@@ -43,8 +43,18 @@ def test_torch_train_and_infer_roundtrip(tmp_path: Path):
 
     tr = TorchTrainBackend(output_root=str(tmp_path / "m"), device="cpu").train(ds, arch, cfg)
     assert tr.backend == "torch" and tr.epochs_run == 2
+    assert tr.provenance is not None
+    assert tr.provenance.device == "cpu"
+    assert tr.provenance.seed == 0
+    assert tr.provenance.architecture == arch
+    assert tr.provenance.training_config == cfg
     assert Path(tr.weights_path).exists()
     assert "train_accuracy" in tr.metrics
+    checkpoint = torch.load(tr.weights_path, map_location="cpu", weights_only=False)
+    assert checkpoint["provenance"]["device"] == "cpu"
+    assert checkpoint["provenance"]["seed"] == 0
+    assert checkpoint["provenance"]["architecture"] == arch.model_dump(mode="json")
+    assert checkpoint["provenance"]["training_config"] == cfg.model_dump(mode="json")
 
     ir = TorchInferBackend(device="cpu").infer(tr.weights_path, ds)
     assert ir.backend == "torch"
