@@ -62,3 +62,29 @@ def test_check_sbatch_structural_failures(tmp_path: Path, monkeypatch):
     assert not ok
     assert any("shebang" in p for p in problems)
     assert any("#SBATCH" in p for p in problems)
+
+
+def test_write_job_creates_log_dir_and_sets_chdir(tmp_path: Path):
+    work = tmp_path / "job"
+    _, script = write_job(str(work), "print('hi')\n", SlurmJobConfig(output_dir="logs/run1"))
+    assert (work / "logs" / "run1").is_dir()
+    text = Path(script).read_text()
+    assert f"#SBATCH --chdir={work.resolve()}" in text
+
+
+def test_check_sbatch_passes_timeout(tmp_path: Path, monkeypatch):
+    import subprocess
+
+    monkeypatch.setattr(_slurm.shutil, "which", lambda _: "/usr/bin/sbatch")
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        seen["cmd"] = cmd
+        seen["timeout"] = kwargs.get("timeout")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="ok")
+
+    monkeypatch.setattr(_slurm.subprocess, "run", fake_run)
+    ok, detail = check_sbatch(str(tmp_path / "job.sbatch"), timeout=12.5)
+    assert ok and detail == ["ok"]
+    assert seen["timeout"] == 12.5
+
