@@ -9,6 +9,7 @@ Agentic AI for autonomous scientific workflows in gravitational lensing research
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white" alt="Python"></a>
   <a href="https://ai.pydantic.dev/"><img src="https://img.shields.io/badge/Pydantic-AI-E92063?logo=pydantic&logoColor=white" alt="Pydantic AI"></a>
   <a href="https://deeplense.org/"><img src="https://img.shields.io/badge/DeepLense-ML4SCI-blueviolet?logo=telescope&logoColor=white" alt="DeepLense"></a>
+  <a href="https://ojs.aaai.org/index.php/AAAI-SS/article/view/43459"><img src="https://img.shields.io/badge/AAAI%202026-Spotlight-7C3AED" alt="AAAI 2026 Spotlight"></a>
 </div>
 
 <p align="center">
