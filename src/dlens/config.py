@@ -66,7 +66,7 @@ class ModelSettings:
     def from_env(cls) -> "ModelSettings":
         provider = os.getenv("DLENS_MODEL_PROVIDER", DEFAULT_PROVIDER).strip().lower()
         # Model default is provider-specific (e.g. gpt-4o-mini for openai), unless set.
-        model = (os.getenv("DLENS_MODEL") or _DEFAULT_MODEL_BY_PROVIDER.get(provider, DEFAULT_MODEL)).strip()
+        model = (os.getenv("DLENS_MODEL") or "").strip() or _DEFAULT_MODEL_BY_PROVIDER.get(provider, DEFAULT_MODEL)
         return cls(
             provider=provider,
             model=model,
@@ -84,6 +84,8 @@ class ModelSettings:
         if self.provider == "llamacpp":
             return LlamaCppModel(model_name=self.model, port=self.port or _DEFAULT_PORT["llamacpp"])
         if self.provider == "openai":
+            if self.api_key:
+                return OpenAIChatModel(self.model, provider=OpenAIProvider(api_key=self.api_key))
             return OpenAIModel(model_name=self.model)
         if self.provider == "openai_compatible":
             # Shared key / remote OpenAI-compatible gateway (e.g. a shared vLLM
