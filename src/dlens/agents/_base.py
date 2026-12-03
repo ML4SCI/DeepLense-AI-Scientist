@@ -1,5 +1,5 @@
 from pydantic import BaseModel, Field
-from pydantic_ai import Agent, AgentStreamEvent
+from pydantic_ai import Agent, AgentRunResultEvent, AgentStreamEvent
 from pydantic_ai.messages import (
     PartDeltaEvent,
     PartStartEvent,
@@ -116,15 +116,16 @@ class DLensBaseAgent:
         *,
         deps: Any | None = None,
         **kwargs: Any,
-    ) -> AsyncIterator[AgentStreamEvent]:
+    ) -> AsyncIterator[AgentStreamEvent | AgentRunResultEvent]:
         """
         Stream raw LLM events (thinking, text deltas, tool calls) as they occur (Buffered).
         Use this for custom streaming handling.
 
         # Refer to https://ai.pydantic.dev/api/messages/ and use this method for UI streaming. The arun_stream is only for logging and not for UI streaming.
         """
-        async for event in self._agent.run_stream_events(query, deps=deps, **kwargs):
-            yield event
+        async with self._agent.run_stream_events(query, deps=deps, **kwargs) as events:
+            async for event in events:
+                yield event
 
     async def arun_stream(
         self,
@@ -141,6 +142,7 @@ class DLensBaseAgent:
         text_buffer = []
         tool_buffer = []
         current_tool_name = None
+        last_event = None
         result = None
 
         logger.info(f"[QUERY] {query}\n")
@@ -189,7 +191,8 @@ class DLensBaseAgent:
             if isinstance(event, FinalResultEvent):
                 logger.info("[RUN COMPLETE]")
 
-        result = last_event.result
+        if isinstance(last_event, AgentRunResultEvent):
+            result = last_event.result
         if result:
             logger.info("[COMPLETE, RESULT OBTAINED]")
 
