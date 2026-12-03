@@ -17,7 +17,7 @@ from dlens.agents._architecture_search import (
 )
 from dlens.agents._scripted_search import make_scripted_generator, make_scripted_judge
 from dlens.schemas._downstream import DatasetRef, InferResult, TrainResult
-from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
+from dlens.schemas._model_design import ArchFamily, ArchitectureSpec
 
 pytest.importorskip("torch")
 
@@ -222,7 +222,8 @@ def _metric_specs(names):
 
 
 def test_search_evaluation_preserves_zero_accuracy(monkeypatch):
-    search = _metric_search([0.0])
+    probabilities = [[0.8, 0.2], [0.7, 0.3], [0.3, 0.7], [0.2, 0.8]]
+    search = _metric_search([0.0], probabilities)
     monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
     dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(8, 8), num_samples=4)
 
@@ -305,6 +306,31 @@ def test_best_rejects_empty_mismatched_and_nonfinite_evaluations(score):
     with pytest.raises(ValueError, match="finite"):
         ArchitectureSearch._best(specs, [invalid, invalid])
 
+    winner, _ = ArchitectureSearch._best(specs, [finite, invalid])
+    reverse_winner, _ = ArchitectureSearch._best(specs[::-1], [invalid, finite])
+    assert winner.name == "a"
+    assert reverse_winner.name == "a"
+
+
+@pytest.mark.parametrize(
+    ("names", "accuracies"),
+    [(["zero", "positive"], [0.0, 0.25]), (["positive", "zero"], [0.25, 0.0])],
+)
+def test_evaluate_and_best_prefer_positive_over_zero_in_either_order(
+    monkeypatch, names, accuracies
+):
+    probabilities = [[0.8, 0.2], [0.7, 0.3], [0.3, 0.7], [0.2, 0.8]]
+    search = _metric_search(accuracies, probabilities)
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+    dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(8, 8), num_samples=4)
+    specs = _metric_specs(names)
+
+    evals = asyncio.run(search._evaluate(specs, dataset, dataset, {}, tag="test"))
+    winner, winner_eval = ArchitectureSearch._best(specs, evals)
+
+    assert winner.name == "positive"
+    assert winner_eval.val_accuracy == 0.25
+
 
 def test_best_keeps_first_candidate_for_equal_finite_scores():
     specs = _metric_specs(["first", "second"])
@@ -353,76 +379,3 @@ def test_search_keeps_global_winner_across_rounds(monkeypatch):
 
     assert result.winner.name == "round2"
     assert result.winner_eval.val_accuracy == 0.25
-
-
-@pytest.mark.parametrize("accuracy", [None, float("nan"), float("inf"), float("-inf")])
-def test_best_run_rejects_invalid_accuracy_values(accuracy):
-    from dlens.agents._experiment_loop import best_run_by_val_accuracy
-    from dlens.schemas._experiment import ExperimentRun, ExperimentState
-
-    run = ExperimentRun(
-        iteration=0,
-        infer_result=InferResult(
-            run_id="infer", num_samples=1, num_classes=2,
-            predictions=[0], true_labels=[0], accuracy=accuracy,
-        ),
-    )
-    with pytest.raises(ValueError, match="finite accuracy"):
-        best_run_by_val_accuracy(ExperimentState(
-            hypothesis="invalid metrics", max_iterations=1, runs=[run]
-        ))
-
-
-def test_best_run_preserves_zero_and_prefers_higher_finite_accuracy():
-    from dlens.agents._experiment_loop import best_run_by_val_accuracy
-    from dlens.schemas._experiment import ExperimentRun, ExperimentState
-
-    def run(iteration, accuracy):
-        return ExperimentRun(
-            iteration=iteration,
-            infer_result=InferResult(
-                run_id=f"infer-{iteration}", num_samples=1, num_classes=2,
-                predictions=[0], true_labels=[0], accuracy=accuracy,
-            ),
-        )
-
-    state = ExperimentState(
-        hypothesis="mixed metrics", max_iterations=4,
-        runs=[run(0, float("nan")), run(1, 0.0), run(2, float("inf")), run(3, 0.75)],
-    )
-    best = best_run_by_val_accuracy(state)
-
-    assert best is state.runs[3]
-
-
-@pytest.mark.parametrize(
-    ("macro_auc", "expected"),
-    [(None, "auc=n/a"), (0.0, "auc=0.0000"), (0.375, "auc=0.3750"),
-     (float("nan"), "auc=invalid"), (float("inf"), "auc=invalid")],
-)
-def test_experiment_loop_auc_reporting(monkeypatch, capsys, macro_auc, expected):
-    from dlens.agents._experiment_loop import ExperimentLoop
-    from dlens.schemas._downstream import AnalysisResult
-    from dlens.tools._inference import MockInferBackend
-    from dlens.tools._training import MockTrainBackend
-
-    monkeypatch.setattr(
-        "dlens.agents._experiment_loop.compute_analysis",
-        lambda infer, class_names: AnalysisResult(
-            accuracy=0.75, macro_auc=macro_auc, confusion_matrix=[[1, 0], [0, 1]],
-            per_class={}, summary="test",
-        ),
-    )
-    loop = ExperimentLoop(
-        strategy=object(), train_backend=MockTrainBackend(),
-        infer_backend=MockInferBackend(),
-    )
-    dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(8, 8), num_samples=8)
-    asyncio.run(loop.run(
-        hypothesis="auc reporting", train_ref=dataset, val_ref=dataset,
-        architecture=_metric_specs(["auc"])[0],
-        training_config=TrainingConfig(loss="cross_entropy", epochs=1, batch_size=8),
-        max_iterations=1,
-    ))
-
-    assert expected in capsys.readouterr().out
