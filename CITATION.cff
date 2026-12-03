@@ -1,0 +1,34 @@
+cff-version: 1.2.0
+message: If you use DLens in your research, please cite the paper below.
+title: DLens (DeepLense AI Scientist)
+type: software
+authors:
+  - family-names: Kumbam
+    given-names: Pranath Reddy
+repository-code: https://github.com/ML4SCI/DeepLense-AI-Scientist
+license: MIT
+preferred-citation:
+  type: article
+  title: >-
+    DLens: Closed-Loop AI Agents for Parsimonious Scientific Machine Learning
+    in Dark Matter Gravitational Lensing
+  authors:
+    - family-names: Amol Salunke
+      given-names: Aatmaj
+    - family-names: Anand
+      given-names: Mywish
+    - family-names: Kumbam
+      given-names: Pranath Reddy
+    - family-names: Toomey
+      given-names: Michael W.
+    - family-names: V. Gleyzer
+      given-names: Sergei
+  journal: Proceedings of the AAAI Symposium Series
+  year: 2026
+  month: 11
+  volume: 10
+  issue: 1
+  start: 586
+  end: 591
+  doi: 10.1609/aaaiss.v10i1.43459
+  url: https://ojs.aaai.org/index.php/AAAI-SS/article/view/43459
