@@ -21,6 +21,10 @@ Agentic AI for autonomous scientific workflows in gravitational lensing research
 
 DLens is a multi-agent framework for autonomously orchestrating scientific workflows in gravitational lensing research. It provides agentic capabilities for reasoning, decision-making, and workflow automation, enabling LLM-powered agents to coordinate complex multi-step processes with minimal human supervision.
 
+## Publication
+
+DLens was presented as a **spotlight talk at the AAAI 2026 Fall Symposium on Parsimonious Scientific Machine Learning** and published in the *Proceedings of the AAAI Symposium Series*. [Read the paper](https://ojs.aaai.org/index.php/AAAI-SS/article/view/43459) · [Symposium program](https://sites.google.com/view/parsciml-fss26/)
+
 ## Technical Foundation
 
 DLens is built as an abstraction layer over [Pydantic AI](https://ai.pydantic.dev/), leveraging its type-safe agent framework to create robust, composable agentic workflows. This foundation provides structured data validation, seamless integration with language models, and a clean API for building complex multi-agent systems.
@@ -113,3 +117,23 @@ the compact iterative autoencoder baseline for 50 epochs on the same paired data
 running the SR scientist. See the [super-resolution workflow guide](docs/SR_WORKFLOW.md)
 for the data contract, baseline and scientist commands, validation checks,
 and report generation.
+
+## Citation
+
+If you use DLens in your research, please cite the paper. [AAAI publication record](https://doi.org/10.1609/aaaiss.v10i1.43459)
+
+```bibtex
+@article{salunke2026dlens,
+  author  = {Amol Salunke, Aatmaj and Anand, Mywish and Kumbam, Pranath Reddy
+             and Toomey, Michael W. and V. Gleyzer, Sergei},
+  title   = {{DLens}: Closed-Loop {AI} Agents for Parsimonious Scientific
+             Machine Learning in Dark Matter Gravitational Lensing},
+  journal = {Proceedings of the AAAI Symposium Series},
+  year    = {2026},
+  volume  = {10},
+  number  = {1},
+  pages   = {586--591},
+  doi     = {10.1609/aaaiss.v10i1.43459},
+  url     = {https://ojs.aaai.org/index.php/AAAI-SS/article/view/43459}
+}
+```
