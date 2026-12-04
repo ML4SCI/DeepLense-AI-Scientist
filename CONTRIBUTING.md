@@ -36,4 +36,5 @@ CI lints a fixed list of modules (see `.github/workflows/`), and those must pass
 ## CI and review
 
 - CI for first-time contributors needs a maintainer to approve it, so it may take a few days to run.
-- Pull requests with no response to review comments for 30 days may be closed.
+- Once CI runs, a **pr-checks** comment on your pull request shows the lint and test results, including the names of any failed tests. It updates after every push.
+- When a maintainer is waiting for you to reply or push, they add the `waiting on author` label. After 14 days with no reply or push from you, a bot posts a reminder; after 30 days the issue or pull request is closed. Replying or pushing stops the clock. A closed item can be reopened when you pick it up again.
