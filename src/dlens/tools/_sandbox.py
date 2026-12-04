@@ -92,7 +92,7 @@ class LocalSandbox:
             try:
                 proc = subprocess.run(
                     [sys.executable, prog],
-                    capture_output=True, text=True, timeout=timeout, env=env, cwd=workdir,
+                    capture_output=True, encoding="utf-8", errors="replace", timeout=timeout, env=env, cwd=workdir,
                 )
             except subprocess.TimeoutExpired:
                 return ExecResult(ok=False, error=f"timed out after {timeout}s")
@@ -128,7 +128,9 @@ class DockerSandbox:
                 self.image, "timeout", str(int(timeout)), "python", "/work/prog.py",
             ]
             try:
-                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 30)
+                proc = subprocess.run(
+                    cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=timeout + 30
+                )
             except FileNotFoundError:
                 return ExecResult(ok=False, error="docker not found on PATH")
             except subprocess.TimeoutExpired:
