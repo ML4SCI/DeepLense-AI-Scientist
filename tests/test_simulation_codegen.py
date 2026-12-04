@@ -15,7 +15,7 @@ from dlens.agents._scripted_codegen import make_scripted_codegen_model
 from dlens.agents._simulation_codegen import SimulationCodegenAgent, validate_output
 from dlens.data import SYNTHETIC_PROMPTS
 from dlens.schemas._codegen import CodegenResult, SimSpec
-from dlens.tools._sandbox import DockerSandbox, LocalSandbox, get_sandbox
+from dlens.tools._sandbox import DockerSandbox, ExecResult, LocalSandbox, get_sandbox
 
 _GOOD = (
     "import os\nimport numpy as np\n"
@@ -46,6 +46,23 @@ def test_validate_output_pass_and_fail():
     bad = validate_output(LocalSandbox().run(_NO_OUTPUT))
     assert not bad.passed
     assert bad.checks["produced_output"] is False
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    ["U1", "S1", "bool", "datetime64[D]", "timedelta64[D]", [("value", "f8")]],
+    ids=["unicode", "bytes", "boolean", "datetime", "timedelta", "structured"],
+)
+def test_validate_output_rejects_unsupported_dtypes(dtype):
+    image = np.arange(4).reshape(2, 2).astype(dtype)
+    buffer = io.BytesIO()
+    np.save(buffer, image, allow_pickle=False)
+
+    result = validate_output(ExecResult(ok=True, output=buffer.getvalue()))
+
+    assert not result.passed
+    assert result.image_shape == (2, 2)
+    assert f"unsupported output dtype {image.dtype}" in result.message
 
 
 def test_get_sandbox():
