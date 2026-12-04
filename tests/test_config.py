@@ -71,3 +71,29 @@ def test_openai_provider_defaults_to_gpt_4o_mini(monkeypatch):
     assert s.model == "gpt-4o-mini"  # provider-specific default, not the ollama tag
     assert s.api_key == "sk-test"
     build_model_from_env()  # constructs without a network call
+
+
+def test_openai_provider_uses_dlens_model_api_key(monkeypatch):
+    _clear(monkeypatch)
+    monkeypatch.setenv("DLENS_MODEL_PROVIDER", "openai")
+    monkeypatch.setenv("DLENS_MODEL_API_KEY", "dlens-key")
+    model = build_model_from_env()  # would raise "Missing credentials" if the key were dropped
+    assert model.model_name == "gpt-4o-mini"
+    assert model.client.api_key == "dlens-key"
+
+
+def test_dlens_model_api_key_takes_precedence_over_openai_api_key(monkeypatch):
+    _clear(monkeypatch)
+    monkeypatch.setenv("DLENS_MODEL_PROVIDER", "openai")
+    monkeypatch.setenv("DLENS_MODEL_API_KEY", "dlens-key")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    assert build_model_from_env().client.api_key == "dlens-key"
+
+
+@pytest.mark.parametrize("provider, expected", [("openai", "gpt-4o-mini"), ("ollama", DEFAULT_MODEL)])
+def test_blank_model_falls_back_to_provider_default(monkeypatch, provider, expected):
+    _clear(monkeypatch)
+    monkeypatch.setenv("DLENS_MODEL_PROVIDER", provider)
+    monkeypatch.setenv("DLENS_MODEL", "   ")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    assert ModelSettings.from_env().model == expected
