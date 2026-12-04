@@ -1,0 +1,182 @@
+name: pr-report
+
+# Posts the results of a pr-checks run as one comment on the pull request and
+# updates that same comment on every later run.
+#
+# workflow_run runs from the default branch with a token that can write, which
+# is what lets it comment on pull requests from forks. To keep that safe it
+# never checks out or runs code from the pull request: it only downloads the
+# pr-checks artifact and reads it as untrusted text. The pull request is found
+# by matching the run's head commit against open pull requests, never from the
+# artifact.
+#
+# This workflow only runs once it is on the default branch.
+
+on:
+  workflow_run:
+    workflows: [pr-checks]
+    types: [completed]
+
+permissions: {}
+
+concurrency:
+  group: pr-report-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
+jobs:
+  comment:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      contains(fromJSON('["success", "failure", "timed_out"]'), github.event.workflow_run.conclusion)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read # download the artifact from the pr-checks run
+      pull-requests: write # find the pull request and write the comment
+    steps:
+      - name: Download the pr-checks results
+        id: download
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pr-checks-results
+          path: ${{ runner.temp }}/pr-checks-results
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Post or update the comment
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          RESULTS_DIR: ${{ runner.temp }}/pr-checks-results
+          DOWNLOAD_OUTCOME: ${{ steps.download.outcome }}
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+
+            const MARKER = '<!-- pr-checks-report -->';
+            const BOT = 'github-actions[bot]';
+            const run = context.payload.workflow_run;
+            const { owner, repo } = context.repo;
+            const defaultBranch = context.payload.repository.default_branch;
+            const contributing = `https://github.com/${owner}/${repo}/blob/${defaultBranch}/CONTRIBUTING.md`;
+
+            // 1. Find the pull request from the run's head commit and head repository.
+            if (!run.head_repository) {
+              core.info('The head repository no longer exists; nothing to do.');
+              return;
+            }
+            const headRepo = run.head_repository.full_name;
+            const candidates = await github.paginate(github.rest.pulls.list, {
+              owner, repo, state: 'open', per_page: 100,
+              head: `${run.head_repository.owner.login}:${run.head_branch}`,
+            });
+            const prs = candidates.filter((pr) =>
+              pr.head.sha === run.head_sha && pr.head.repo && pr.head.repo.full_name === headRepo);
+            if (prs.length === 0) {
+              core.info(`No open pull request has head ${run.head_sha} (it was updated or closed); nothing to do.`);
+              return;
+            }
+
+            // 2. Read the summary. Everything in it came from pull request code, so it is untrusted.
+            let summary = null;
+            if (process.env.DOWNLOAD_OUTCOME === 'success') {
+              const file = path.join(process.env.RESULTS_DIR, 'summary.json');
+              try {
+                if (fs.statSync(file).size > 1000000) throw new Error('summary.json is larger than 1 MB');
+                const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) summary = parsed;
+              } catch (error) {
+                core.warning(`Could not read summary.json: ${error.message}`);
+              }
+            }
+            const obj = (value) => (value && typeof value === 'object' && !Array.isArray(value) ? value : {});
+            const clean = (value, max = 300) => String(value ?? '')
+              .replace(/\u001b\[[0-9;]*[A-Za-z]/g, '')
+              .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+              .replace(/`/g, "'")
+              .slice(0, max);
+            const list = (value, max) => (Array.isArray(value) ? value : [])
+              .filter((v) => typeof v === 'string').slice(0, max).map((v) => clean(v));
+            const count = (value) => (Number.isSafeInteger(value) && value >= 0 ? value : null);
+            const outcome = (value) =>
+              (['success', 'failure', 'skipped', 'cancelled'].includes(value) ? value : 'unknown');
+            const codeBlock = (items) => ['```', ...items, '```'].join('\n');
+
+            // 3. Build the comment.
+            const steps = obj(summary && summary.steps);
+            const passed = run.conclusion === 'success'
+              && (!summary || ['sync', 'ruff', 'pytest'].every((k) => steps[k] === 'success'));
+            const ruff = obj(summary && summary.ruff);
+            const pytest = obj(summary && summary.pytest);
+            const counts = obj(pytest.counts);
+            const label = { success: '✅ passed', failure: '❌ failed', skipped: '⏭️ skipped', cancelled: 'cancelled', unknown: 'unknown' };
+
+            let testResult = label[outcome(steps.pytest)];
+            const total = count(counts.tests);
+            if (total !== null) {
+              const failures = (count(counts.failures) || 0) + (count(counts.errors) || 0);
+              const skipped = count(counts.skipped) || 0;
+              testResult += ` (${total - failures - skipped} passed, ${failures} failed, ${skipped} skipped)`;
+            }
+
+            const sha = run.head_sha.slice(0, 7);
+            const body = [MARKER];
+            body.push(`### pr-checks: ${passed ? '✅ all checks passed' : '❌ some checks failed'}`);
+            body.push('');
+            body.push(`Results for commit ${sha} ([workflow run](${run.html_url})). This comment updates after every push.`);
+            body.push('');
+            if (summary) {
+              body.push('| Check | Result |', '|---|---|');
+              body.push(`| Install (\`uv sync\`) | ${label[outcome(steps.sync)]} |`);
+              body.push(`| Lint (\`ruff check\`, same files as CI) | ${label[outcome(steps.ruff)]} |`);
+              body.push(`| Tests (\`pytest\`) | ${testResult} |`);
+              body.push('');
+
+              if (outcome(steps.sync) === 'failure') {
+                body.push('**`uv sync` failed.** Last lines of its output:', '', codeBlock(list(summary.sync_tail, 15)), '');
+              }
+              const failed = list(pytest.failed, 30);
+              if (failed.length > 0) {
+                const more = (count(pytest.failed_total) || failed.length) - failed.length;
+                body.push(`**Failed tests** (${failed.length}${more > 0 ? ` of ${failed.length + more}` : ''}):`, '', codeBlock(failed), '');
+              } else if (outcome(steps.pytest) === 'failure') {
+                body.push('**pytest failed.** Last lines of its output:', '', codeBlock(list(pytest.tail, 15)), '');
+              }
+              const violations = list(ruff.violations, 30);
+              if (violations.length > 0) {
+                const more = (count(ruff.violations_total) || violations.length) - violations.length;
+                body.push(`**Ruff findings** (${violations.length}${more > 0 ? ` of ${violations.length + more}` : ''}):`, '', codeBlock(violations), '');
+              } else if (outcome(steps.ruff) === 'failure') {
+                body.push('**ruff failed.** Last lines of its output:', '', codeBlock(list(ruff.tail, 5)), '');
+              }
+            } else {
+              body.push('The run finished without saving its results, so there are no details here. Open the workflow run above to see what happened.', '');
+            }
+
+            body.push('**Next steps**', '');
+            if (passed) {
+              body.push('- Nothing to fix. A maintainer will review the pull request.');
+              body.push('- Make sure the description links the issue with `Fixes #N`.');
+            } else {
+              body.push('- Run the same checks locally: `uv sync`, then `uv run pytest` and `uv run ruff check <your files>`.');
+              body.push('- Push a fix to this branch; the checks run again and this comment updates.');
+              body.push('- If a failure looks unrelated to your change, say so in a comment and a maintainer will take a look.');
+            }
+            body.push(`- See [CONTRIBUTING.md](${contributing}#setup-and-checks) for setup and what a pull request needs.`);
+            const text = body.join('\n');
+
+            // 4. Create the comment, or update the one this workflow posted before.
+            for (const pr of prs) {
+              const comments = await github.paginate(github.rest.issues.listComments, {
+                owner, repo, issue_number: pr.number, per_page: 100,
+              });
+              const previous = comments.find((c) => c.user && c.user.login === BOT && (c.body || '').includes(MARKER));
+              if (previous) {
+                await github.rest.issues.updateComment({ owner, repo, comment_id: previous.id, body: text });
+                core.info(`Updated the comment on #${pr.number}.`);
+              } else {
+                await github.rest.issues.createComment({ owner, repo, issue_number: pr.number, body: text });
+                core.info(`Posted a comment on #${pr.number}.`);
+              }
+            }
