@@ -5,7 +5,9 @@ names across lenstronomy versions. Whenever the sandbox image pins a different
 lenstronomy (e.g. 1.9.2 for DeepLenseSim), run this INSIDE that environment and
 paste the output into LENSTRONOMY_API_CHEATSHEET in src/dlens/prompts/_codegen.py:
 
-    docker run --rm dlens-lenstronomy:latest python - < scripts/gen_lenstronomy_cheatsheet.py
+    docker run --rm -i dlens-lenstronomy:latest python - < scripts/gen_lenstronomy_cheatsheet.py
+
+(`-i` is required: without it Docker passes no stdin and Python runs an empty program.)
 """
 
 from __future__ import annotations

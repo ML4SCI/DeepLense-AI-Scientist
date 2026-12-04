@@ -1,0 +1,79 @@
+"""scripts/gen_model1_dataset.py — offline, with a stub `deeplense` simulator."""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+import types
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "gen_model1_dataset.py"
+
+
+class _FakeLens:
+    """Stands in for deeplense.lens.DeepLens; `fail` makes every draw raise."""
+
+    fail = False
+
+    def __init__(self, **_kwargs):
+        pass
+
+    def make_single_halo(self, _mass):
+        pass
+
+    def make_no_sub(self):
+        pass
+
+    def make_source_light(self):
+        pass
+
+    def simple_sim(self):
+        if _FakeLens.fail:
+            raise ValueError("bad realization")
+        self.image_real = np.random.rand(4, 4)
+
+
+@pytest.fixture
+def gen(monkeypatch):
+    _FakeLens.fail = False
+    pkg = types.ModuleType("deeplense")
+    lens_mod = types.ModuleType("deeplense.lens")
+    lens_mod.DeepLens = _FakeLens
+    monkeypatch.setitem(sys.modules, "deeplense", pkg)
+    monkeypatch.setitem(sys.modules, "deeplense.lens", lens_mod)
+    spec = importlib.util.spec_from_file_location("gen_model1_dataset", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    def run(*args):
+        monkeypatch.setattr(sys, "argv", ["gen_model1_dataset.py", *map(str, args)])
+        module.main()
+
+    run.module = module
+    return run
+
+
+def test_creates_missing_output_dir(gen, tmp_path):
+    outdir = tmp_path / "raw" / "nested"
+    gen("no_sub", 2, outdir, 0)
+    assert sorted(p.name for p in outdir.iterdir()) == ["no_sub_00000.npy", "no_sub_00001.npy"]
+
+
+def test_failed_save_is_an_error_not_a_skipped_draw(gen, tmp_path, monkeypatch):
+    def broken_save(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(gen.module.np, "save", broken_save)
+    with pytest.raises(OSError, match="disk full"):
+        gen("no_sub", 2, tmp_path, 0)
+
+
+def test_exits_nonzero_when_fewer_images_than_requested(gen, tmp_path, capsys):
+    _FakeLens.fail = True
+    with pytest.raises(SystemExit) as exc:
+        gen("no_sub", 2, tmp_path, 0)
+    assert exc.value.code == 1
+    assert "DONE 0/2" in capsys.readouterr().out
