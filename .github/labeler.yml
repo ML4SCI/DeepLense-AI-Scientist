@@ -2,8 +2,8 @@
 #
 # Only labels that already exist in the repository may be used here: the
 # workflow's token can't create labels, so a rule for a missing label makes the
-# run fail. To turn on one of the commented rules below, create the label first
-# (Issues -> Labels -> New label), then uncomment the rule.
+# run fail. To add a rule for a new label, create the label first
+# (Issues -> Labels -> New label).
 
 documentation:
   - changed-files:
@@ -13,47 +13,47 @@ documentation:
           - "**/*.md"
           - "CITATION.cff"
 
-# tests:
-#   - changed-files:
-#       - any-glob-to-any-file:
-#           - "tests/**"
-#           - "pytest.ini"
-#
-# agents:
-#   - changed-files:
-#       - any-glob-to-any-file:
-#           - "src/dlens/agents/**"
-#           - "src/dlens/prompts/**"
-#
-# SR:
-#   - changed-files:
-#       - any-glob-to-any-file:
-#           - "src/dlens/sr_*.py"
-#           - "src/dlens/sr3_model.py"
-#           - "src/dlens/agents/_sr_scientist.py"
-#           - "src/dlens/data/sr_dataset.py"
-#           - "src/dlens/schemas/_super_resolution.py"
-#           - "scripts/*sr_*.py"
-#           - "tests/test_sr_*.py"
-#           - "docs/SR_WORKFLOW.md"
-#
-# simulation:
-#   - changed-files:
-#       - any-glob-to-any-file:
-#           - "src/dlens/tools/_sim_*.py"
-#           - "src/dlens/tools/_simulation.py"
-#           - "src/dlens/tools/_sandbox.py"
-#           - "src/dlens/agents/_data_simulation.py"
-#           - "src/dlens/agents/*codegen*.py"
-#           - "sandbox/**"
-#
-# dependencies:
-#   - changed-files:
-#       - any-glob-to-any-file:
-#           - "pyproject.toml"
-#           - "uv.lock"
-#
-# CI:
-#   - changed-files:
-#       - any-glob-to-any-file:
-#           - ".github/**"
+tests:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "tests/**"
+          - "pytest.ini"
+
+agents:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "src/dlens/agents/**"
+          - "src/dlens/prompts/**"
+
+SR:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "src/dlens/sr_*.py"
+          - "src/dlens/sr3_model.py"
+          - "src/dlens/agents/_sr_scientist.py"
+          - "src/dlens/data/sr_dataset.py"
+          - "src/dlens/schemas/_super_resolution.py"
+          - "scripts/*sr_*.py"
+          - "tests/test_sr_*.py"
+          - "docs/SR_WORKFLOW.md"
+
+simulation:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "src/dlens/tools/_sim_*.py"
+          - "src/dlens/tools/_simulation.py"
+          - "src/dlens/tools/_sandbox.py"
+          - "src/dlens/agents/_data_simulation.py"
+          - "src/dlens/agents/*codegen*.py"
+          - "sandbox/**"
+
+dependencies:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "pyproject.toml"
+          - "uv.lock"
+
+CI:
+  - changed-files:
+      - any-glob-to-any-file:
+          - ".github/**"
