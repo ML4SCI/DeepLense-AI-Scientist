@@ -34,6 +34,7 @@ from dlens.sr_losses import (
     reconstruction_loss,
     validate_loss,
 )
+from dlens.sr_advanced_models import WindowAttentionBlock
 from dlens.sr_models import FAMILIES, SRArchitecture, build_sr_model
 from dlens.sr_selection import rank_runs, ranking_details
 from dlens.sr_training import SRTrainer
@@ -116,6 +117,64 @@ class SRScientistTests(unittest.TestCase):
             handle.remove()
         self.assertEqual(seen_shapes, [(2, 1, 22, 26)])
         self.assertEqual(tuple(prediction.shape), (2, 1, 22, 26))
+
+    def test_window_attention_block_does_not_duplicate_residual(self) -> None:
+        def zero_residual_branches(block: WindowAttentionBlock) -> None:
+            with torch.no_grad():
+                if block.channel_transform is not None:
+                    block.channel_transform.project.weight.zero_()
+                    block.channel_transform.project.bias.zero_()
+                    block.channel_transform.feedforward[-1].weight.zero_()
+                    block.channel_transform.feedforward[-1].bias.zero_()
+                    return
+                block.attn.out_proj.weight.zero_()
+                block.attn.out_proj.bias.zero_()
+                block.mlp[-1].weight.zero_()
+                block.mlp[-1].bias.zero_()
+
+        torch.manual_seed(0)
+        x = torch.randn(2, 16, 11, 13)
+
+        # Unshifted and shifted window blocks preserve x (not 2*x) when learned branches are zeroed.
+        for kind, shifted in (("swinir", False), ("swinir", True), ("dat", False)):
+            with self.subTest(kind=kind, shifted=shifted):
+                block = WindowAttentionBlock(16, kind, shifted=shifted).eval()
+                zero_residual_branches(block)
+                with torch.inference_mode():
+                    torch.testing.assert_close(block(x), x, rtol=1e-5, atol=1e-6)
+
+        # Depth-stacked blocks do not amplify feature norm exponentially across depth=6.
+        for family in ("swinir", "dat"):
+            with self.subTest(stacked_family=family):
+                model = build_sr_model(SRArchitecture(family, width=16, depth=6, image_size=25)).eval()
+                for block in model.blocks:
+                    zero_residual_branches(block)
+                with torch.inference_mode():
+                    out = model.blocks(x)
+                torch.testing.assert_close(out, x, rtol=1e-5, atol=1e-6)
+
+        # HAT retains its channel-attention and cross-convolution branches without adding residual twice.
+        for shifted in (False, True):
+            with self.subTest(kind="hat", shifted=shifted):
+                torch.manual_seed(1)
+                block = WindowAttentionBlock(16, "hat", shifted=shifted).eval()
+                zero_residual_branches(block)
+                with torch.inference_mode():
+                    actual = block(x)
+                    expected = x + block.channel(x)
+                    expected = expected + block.cross(expected)
+                torch.testing.assert_close(actual, expected, rtol=1e-5, atol=1e-6)
+                self.assertGreater((actual - x).abs().max().item(), 1e-3)
+
+        # DAT shifted blocks continue to delegate directly to ChannelTransformerBlock.
+        torch.manual_seed(2)
+        dat_shifted = WindowAttentionBlock(16, "dat", shifted=True).eval()
+        self.assertIsNotNone(dat_shifted.channel_transform)
+        with torch.inference_mode():
+            self.assertTrue(torch.equal(dat_shifted(x), dat_shifted.channel_transform(x)))
+        zero_residual_branches(dat_shifted)
+        with torch.inference_mode():
+            torch.testing.assert_close(dat_shifted(x), x, rtol=1e-5, atol=1e-6)
 
     def test_llm_schema_uses_supported_families_and_losses(self) -> None:
         fields = SRCandidate.model_json_schema()["properties"]
