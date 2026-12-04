@@ -59,7 +59,10 @@ def gen(monkeypatch):
 def test_creates_missing_output_dir(gen, tmp_path):
     outdir = tmp_path / "raw" / "nested"
     gen("no_sub", 2, outdir, 0)
-    assert sorted(p.name for p in outdir.iterdir()) == ["no_sub_00000.npy", "no_sub_00001.npy"]
+    assert sorted(p.name for p in outdir.iterdir()) == [
+        "no_sub_00000.npy",
+        "no_sub_00001.npy",
+    ]
 
 
 def test_failed_save_is_an_error_not_a_skipped_draw(gen, tmp_path, monkeypatch):
