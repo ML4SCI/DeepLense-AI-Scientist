@@ -26,6 +26,16 @@ DLens is a multi-agent framework for autonomously orchestrating scientific workf
 
 DLens was presented as a **spotlight talk at the AAAI 2026 Fall Symposium on Parsimonious Scientific Machine Learning** and published in the *Proceedings of the AAAI Symposium Series*. [Read the paper](https://ojs.aaai.org/index.php/AAAI-SS/article/view/43459) · [Symposium program](https://sites.google.com/view/parsciml-fss26/)
 
+## Reproducing the paper
+
+The code and results behind the paper are preserved in the [DLens: AAAI 2026 Fall Symposium](https://github.com/ML4SCI/DeepLense-AI-Scientist/releases/tag/dlens-aaai-fss-2026) release. `main` keeps improving and may behave differently, so start from that tag:
+
+```bash
+git checkout dlens-aaai-fss-2026
+```
+
+The release notes list which commit produced each result in the paper.
+
 ## Technical Foundation
 
 DLens is built as an abstraction layer over [Pydantic AI](https://ai.pydantic.dev/), leveraging its type-safe agent framework to create robust, composable agentic workflows. This foundation provides structured data validation, seamless integration with language models, and a clean API for building complex multi-agent systems.
