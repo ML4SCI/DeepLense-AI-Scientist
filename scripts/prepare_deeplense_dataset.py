@@ -2,7 +2,7 @@
 
 Files are hard-linked (no extra disk) into ``<out>/train`` and ``<out>/val`` with a
 seeded shuffle, preserving the ``<class>_NNNNN.npy`` naming the DatasetRef loaders
-expect.
+expect. Choose a new output directory for each split; existing directories are refused.
 
 Usage:
     uv run python scripts/prepare_deeplense_dataset.py \
@@ -19,7 +19,9 @@ from pathlib import Path
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description="Split DeepLense .npy images into train/val")
+    p = argparse.ArgumentParser(
+        description="Split DeepLense .npy images into train/val"
+    )
     p.add_argument("--src", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--classes", required=True, help="Comma-separated class names.")
@@ -28,21 +30,44 @@ def main() -> None:
     args = p.parse_args()
 
     rng = random.Random(args.seed)
-    for split in ("train", "val"):
-        Path(args.out, split).mkdir(parents=True, exist_ok=True)
+    out = Path(args.out)
+    if not 0 <= args.val_frac <= 1:
+        p.error("--val-frac must be between 0 and 1")
+    classes = args.classes.split(",")
+    if len(set(classes)) != len(classes) or any(
+        not c or Path(c).name != c for c in classes
+    ):
+        p.error("--classes must contain unique, nonempty class names")
+    links = []
+    membership = {}
+    counts = []
 
-    for cls in args.classes.split(","):
-        files = sorted(glob.glob(os.path.join(args.src, f"{cls}_*.npy")))
+    for cls in classes:
+        files = sorted(glob.glob(os.path.join(args.src, f"{glob.escape(cls)}_*.npy")))
         if not files:
             raise SystemExit(f"No files for class {cls!r} under {args.src}")
         rng.shuffle(files)
         n_val = int(len(files) * args.val_frac)
         for split, chunk in (("val", files[:n_val]), ("train", files[n_val:])):
             for i, fp in enumerate(chunk):
-                dst = Path(args.out, split, f"{cls}_{i:05d}.npy")
-                if not dst.exists():
-                    os.link(fp, dst)
-        print(f"{cls}: {len(files) - n_val} train / {n_val} val")
+                stat = os.stat(fp)
+                identity = (stat.st_dev, stat.st_ino)
+                if membership.setdefault(identity, split) != split:
+                    p.error(f"{fp} would appear in both train and val")
+                links.append((fp, out / split / f"{cls}_{i:05d}.npy"))
+        counts.append((cls, len(files) - n_val, n_val))
+
+    # Reserve the directory before creating either split, including on concurrent runs.
+    try:
+        out.mkdir(parents=True)
+    except FileExistsError:
+        p.error(f"{out} already exists; choose a fresh output directory")
+    for split in ("train", "val"):
+        (out / split).mkdir()
+    for source, destination in links:
+        os.link(source, destination)
+    for cls, train, val in counts:
+        print(f"{cls}: {train} train / {val} val")
     print(f"done -> {args.out}/train  {args.out}/val")
 
 

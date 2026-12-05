@@ -1,0 +1,83 @@
+name: linked-issue
+
+# Posts one friendly reminder when a pull request doesn't link an issue with a
+# closing keyword (`Fixes #N`, `Closes #N`, `Resolves #N` and their variants).
+# It never fails the pull request. If an issue is linked later, the reminder is
+# edited to say so.
+#
+# pull_request_target lets the token comment on pull requests from forks. This
+# workflow only reads the pull request through the API; it never checks out or
+# runs code from it. Like every pull_request_target workflow, it only runs once
+# it is on the default branch.
+
+on:
+  pull_request_target:
+    types: [opened, edited, reopened]
+
+permissions: {}
+
+jobs:
+  remind:
+    if: github.event.pull_request.user.type != 'Bot'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: read # see issues linked from the sidebar
+      pull-requests: write # post or edit the reminder
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const MARKER = '<!-- linked-issue-reminder -->';
+            const BOT = 'github-actions[bot]';
+            const pr = context.payload.pull_request;
+            const { owner, repo } = context.repo;
+            const contributing = `https://github.com/${owner}/${repo}/blob/${context.payload.repository.default_branch}/CONTRIBUTING.md`;
+
+            // The keywords GitHub uses to close issues, followed by #N, owner/repo#N or an issue URL.
+            const closing = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+(?:(?:[\w.-]+\/[\w.-]+)?#\d+|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+)/i;
+            let linked = closing.test(pr.body || '');
+            if (!linked) {
+              // Also counts issues linked by hand in the Development sidebar.
+              try {
+                const result = await github.graphql(
+                  `query($owner: String!, $repo: String!, $number: Int!) {
+                    repository(owner: $owner, name: $repo) {
+                      pullRequest(number: $number) { closingIssuesReferences(first: 1) { totalCount } }
+                    }
+                  }`,
+                  { owner, repo, number: pr.number });
+                linked = result.repository.pullRequest.closingIssuesReferences.totalCount > 0;
+              } catch (error) {
+                core.warning(`Could not read linked issues: ${error.message}`);
+              }
+            }
+
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner, repo, issue_number: pr.number, per_page: 100,
+            });
+            const reminder = comments.find((c) => c.user && c.user.login === BOT && (c.body || '').includes(MARKER));
+
+            if (linked) {
+              const thanks = `${MARKER}\nThanks, this pull request now links an issue.`;
+              if (reminder && reminder.body !== thanks) {
+                await github.rest.issues.updateComment({ owner, repo, comment_id: reminder.id, body: thanks });
+              }
+              core.info('An issue is linked.');
+              return;
+            }
+            if (reminder) {
+              core.info('No linked issue; the reminder is already posted.');
+              return;
+            }
+            await github.rest.issues.createComment({
+              owner, repo, issue_number: pr.number,
+              body: [
+                MARKER,
+                `Thanks for the pull request, @${pr.user.login}! It doesn't link an issue yet.`,
+                '',
+                'If it fixes one, please add `Fixes #N` (or `Closes #N`) to the description, so the issue closes when this is merged. If there is no issue, a short note on why is fine.',
+                '',
+                `This is only a reminder; it doesn't block anything. See [CONTRIBUTING.md](${contributing}#pull-requests).`,
+              ].join('\n'),
+            });

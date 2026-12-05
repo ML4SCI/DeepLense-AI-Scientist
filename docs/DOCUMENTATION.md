@@ -1,5 +1,5 @@
 # DLens (DeepLense AI Scientist) Technical Documentation
-**Last updated: 2026-06-04**
+**Last updated: 2026-12-03**
 
 ## Table of Contents
 
@@ -17,50 +17,20 @@
 
 ## 1. High-Level Architecture
 
-### Overview
+DLens runs machine-learning experiments on simulated gravitational lenses. Pydantic AI agents propose architectures and training changes. Python tools generate images, train and score models, and record the measurements that guide the next experiment. The [Agent Tracker](AGENT_TRACKER.md) lists the implementation and example or test for each role.
 
-DLens is an agentic framework built as an abstraction layer over [Pydantic AI](https://ai.pydantic.dev/) for designing modular, type-safe AI agents for autonomous scientific workflows.
+The DLens classification paper was presented as a **spotlight talk at the AAAI 2026 Fall Symposium on Parsimonious Scientific Machine Learning**. With 1,800 training images, the search found a 2.54-million-parameter CNN that reached 87.06% accuracy on the held-out test set. The ResNet-34 reference reached 81.00% with 21.28 million parameters. [Published paper](https://ojs.aaai.org/index.php/AAAI-SS/article/view/43459) · [Experiment protocol and results](PAPER_RUN_RESULTS.md) · [Citation](../CITATION.cff)
 
-### Architectural Principles
+### Running the offline demo
 
-- **Local-First Inference**: Designed to operate with locally hosted LLMs (Ollama, llama.cpp, vLLM) rather than external API services
-- **Type-Safe Design**: Leverages Pydantic for strict input/output validation
-- **Divide-and-Conquer**: Complex tasks are decomposed into focused sub-agents
-- **Multi-Agent Orchestration**: Composable agent pipelines with typed I/O
+Run these commands from the repository root with Python 3.12 or later.
 
-### System Dependency Flow
-
-```
-User Request
-     │
-     ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                     E2E / Orchestration Agents                   │
-│            (Compose multiple sub-agents in workflows)            │
-└─────────────────────────────────────────────────────────────────┘
-     │
-     ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                      DLensBaseAgent                              │
-│  (Wraps Pydantic AI Agent with DLens system prompts)            │
-└─────────────────────────────────────────────────────────────────┘
-     │
-     ├──────────────────┬──────────────────┐
-     ▼                  ▼                  ▼
-┌──────────────┐  ┌──────────────┐  ┌──────────────┐
-│   Toolsets   │  │   Schemas    │  │    Models    │
-│  (MCP/REST)  │  │  (Pydantic)  │  │ (LLM Wrappers│
-└──────────────┘  └──────────────┘  └──────────────┘
+```bash
+uv sync
+uv run python scripts/run_pipeline.py
 ```
 
-### Key Modules
-
-| Module | Path | Responsibility |
-|--------|------|----------------|
-| `agents` | `src/dlens/agents/` | Agent base classes and implementations |
-| `tools` | `src/dlens/tools/` | Tool abstractions, MCP wrappers, REST clients |
-| `memory` | `src/dlens/memory/` | Session stores for conversational agents |
-| `core` | `src/dlens/core.py` | Core utilities (health check) |
+The demo simulates three classes with a mock backend, builds a temporary labeled dataset, runs the experiment loop, and prints a report. It uses scripted models and mock training and inference. Adding `--live` switches the planner and report writer to the configured language model. [Pipeline runner](../scripts/run_pipeline.py)
 
 ---
 
@@ -68,268 +38,101 @@ User Request
 
 ### 2.1 DLensBaseAgent
 
-**Location**: `src/dlens/agents/_base.py`
-
-The primary agent wrapper class that encapsulates Pydantic AI's `Agent` class with DLens-specific configurations and system prompts.
-
-#### Class Definition
-
-```python
-class DLensBaseAgent:
-    def __init__(
-        self,
-        *,
-        config: BaseAgentConfig,
-        deps_type: Any | None = None,
-        output_type: Any | None = None,
-        register_tools: Callable | None = None,
-        **agent_kwargs: Any,
-    )
-```
-
-#### Key Methods
-
-| Method | Description |
-|--------|-------------|
-| `arun(query, deps, **kwargs)` | Execute agent on a query, returns structured result |
-| `arun_stream(query, deps, **kwargs)` | Stream agent execution with event logging |
-| `_arun_stream_events(query, deps, **kwargs)` | Yield raw LLM events for custom streaming handlers |
-| `_build_system_prompt(custom_prompt)` | Construct system prompt with DLens context |
-
-#### Usage Example
-
-```python
-from dlens.agents import DLensBaseAgent, BaseAgentConfig, OllamaModel
-
-config = BaseAgentConfig(
-    name="My Agent",
-    description="Processes scientific data and returns structured results",
-    model=OllamaModel(model_name="qwen3:8b", port="11434"),
-    debug=True
-)
-
-agent = DLensBaseAgent(
-    config=config,
-    output_type=MyOutputSchema,
-    retries=3
-)
-
-result = await agent.arun(query="Analyze this dataset: {...}")
-```
+`DLensBaseAgent` wraps a Pydantic AI `Agent` with a DLens system prompt. Pass a `BaseAgentConfig`, an optional `output_type`, and a `register_tools` callback for agents that call tools. `await agent.arun(query, deps=...)` returns a run result with the validated response in `result.output`. `arun_stream()` logs events and returns the final run result. [Base classes](../src/dlens/agents/_base.py) · [Streaming example](../scripts/simple_agent_stream.py)
 
 ### 2.2 DLensConversationalAgent
 
-**Location**: `src/dlens/agents/_base.py`
-
-Extended base agent with conversation memory support via `InMemorySessionStore`.
-
-```python
-agent = DLensConversationalAgent(config=config)
-session_id = agent.create_session()
-
-result = await agent.arun(query="Hello", session_id=session_id)
-```
+`create_session()` returns a session ID. Pass that ID to successive `arun()` calls to reuse message history or to `clear_session()` to clear it. The simulation agent extends this mechanism to resume a pending tool call after plan approval. [Session store](../src/dlens/memory/session_store.py) · [Simulation agent](../src/dlens/agents/_data_simulation.py)
 
 ### 2.3 BaseAgentConfig
 
-**Location**: `src/dlens/agents/_base.py`
-
-```python
-class BaseAgentConfig(BaseModel):
-    name: str                           # Agent identifier
-    description: str                    # Purpose description (used in system prompt)
-    custom_system_prompt: Optional[str] # Additional instructions
-    model: Any                          # Model wrapper instance
-    max_history_messages: int = 10      # For conversational agents
-    debug: bool = False                 # Enable debug logging
-```
+The required fields are `name`, `description`, and `model`. Optional fields include `custom_system_prompt`, `max_history_messages` (default 10), and `debug` (default false).
 
 ### 2.4 AbstractBaseAgent
 
-Generic abstract base for workflow agents that follow a typed input/output pattern.
-
-```python
-class AbstractBaseAgent[AbstractInputSchema, AbstractOutputSchema]:
-    def arun(self, input: AbstractInputSchema) -> AbstractOutputSchema
-```
+`AbstractBaseAgent` provides a generic input/output interface for custom workflows. The classification runners use the concrete `ArchitectureSearch` and `ExperimentLoop` coordinators described below.
 
 ### 2.5 OutputSchema
 
-Base output schema that all agent outputs should inherit from.
-
-```python
-class OutputSchema(BaseModel):
-    reasoning: str = Field(description="The reasoning process of the agent.")
-```
+`OutputSchema` adds a required `reasoning` string to a Pydantic model. An agent can also use a domain-specific model directly as its output type. For example, the experiment planner returns a `PlannerDecision`. [Planner implementation](../src/dlens/agents/_experiment_planner.py)
 
 ---
 
 ## 3. Agent Workflow Design
 
-### 3.1 Agent Instantiation Pattern
+### 3.1 Simulation
 
-1. **Configuration**: Create a `BaseAgentConfig` with model, name, and description
-2. **Schema Binding**: Specify output type (Pydantic model) at instantiation
-3. **Tool Registration**: Optionally register tools via callback or toolsets
-4. **Execution**: Call `arun()` or `arun_stream()` with query
+`DataSimulationAgent` turns a request into a typed `SimConfig`, asks for clarification when needed, and presents a plan for approval. The approved tool call writes NumPy images and a `metadata.json` file and returns a `SimOutput`. Select `deeplense` for the installed DeepLenseSim backend or `mock` for synthetic demo data. In `auto` mode the backend depends on whether DeepLenseSim is importable. [Simulation demo](../scripts/data_simulation_demo.py) · [Backends](../src/dlens/tools/_sim_backends.py)
 
-### 3.2 Multi-Agent Orchestration (E2E Agents)
+A separate path generates a lenstronomy script from a physics description and validates its output image. The live code-generation demo runs the script in Docker. Its optional `--two-stage` mode first extracts and validates lens parameters, then checks whether the generated code uses those values. [Code-generation demo](../scripts/simulation_codegen_demo.py) · [Sandbox setup](../sandbox/README.md) · [Parameter validation](PARAMETER_EXTRACTION.md)
 
-E2E agents orchestrate multiple sub-agents in a defined workflow:
+### 3.2 Classification and experiment planning
 
-```python
-class MyE2EAgent(AbstractBaseAgent[MyInput, MyOutput]):
-    def __init__(self, *, input_schema, output_schema):
-        super().__init__(input_schema, output_schema)
-        self._step1_agent = DLensBaseAgent(config=step1_config, output_type=Step1Schema)
-        self._step2_agent = DLensBaseAgent(config=step2_config, output_type=Step2Schema)
+| Runner | Inputs and behavior |
+| --- | --- |
+| [Classification](../scripts/run_classification.py) | Reads `train/` and `val/` under `--data-root`. Runs the model-design, training, inference, and analysis agents once using PyTorch. The runner takes the measured results from the tools. |
+| [Architecture search and tuning](../scripts/run_ai_scientist.py) | Reads `train_small/` and `val/` by default. A generator proposes architectures and a judge shortlists them. Short PyTorch training runs determine the winner by validation accuracy. The planner then tunes that architecture. |
+| [Paper experiment](../scripts/run_paper_experiment.py) | Tunes the search winner and a ResNet-34 reference. The runner chooses each checkpoint by validation accuracy and evaluates both on a separate test set once both tuning runs finish. |
 
-    async def arun(self, input: MyInput) -> MyOutput:
-        step1 = await self._step1_agent.arun(query=input.data)
-        step2 = await self._step2_agent.arun(query=step1.output)
-        return self.output_schema(result=step2.output)
+`ExperimentLoop` calls the training and inference backends directly, computes analysis metrics, and appends each run to `ExperimentState`. The planner gets a compact history with accuracy, confusion, and per-class metrics. The loop validates changes before applying them. It can stop on a planner decision, convergence, stalled validation accuracy, or the iteration limit. A small training–validation gap counts as convergence only when validation accuracy stays above the configured floor and within the allowed drop from its previous best. [Loop implementation](../src/dlens/agents/_experiment_loop.py) · [Planner strategy](EXPERIMENT_PLANNER.md)
+
+To run the paper protocol, supply the Model I training and validation directories under `--data-root` and a separate test directory under `--test-root`. The default class prefixes are `no_sub`, `cdm`, and `axion`, with filenames such as `cdm_0000.npy`. Set `OPENAI_API_KEY` in the environment. The command below selects the model used in the published run.
+
+```bash
+DLENS_LLM=gpt-5.2 uv run python scripts/run_paper_experiment.py \
+  --data-root /path/to/model1 --test-root /path/to/model1_test
 ```
+
+The runner writes `paper_run.json` under the data root by default. The repository includes the recorded run and follow-up evaluations of architecture ranking and planner decisions. [Recorded run](paper_run.json) · [Agent reliability](AGENT_RELIABILITY.md)
+
+### 3.3 Super-resolution
+
+The super-resolution runner trains candidate models on paired low- and high-resolution grayscale images at 2× scale. It compares validation PSNR and SSIM against a baseline measured on the same image pairs. Planning and selection are deterministic by default. With `--use-llm`, agents propose candidates, select epoch budgets, tune models, and judge eligible checkpoints. The runner saves state for resuming experiments. [Data layout, baseline, and commands](SR_WORKFLOW.md)
 
 ---
 
 ## 4. Tooling Layer
 
-### 4.1 AbstractBaseTool
-
-**Location**: `src/dlens/tools/_base.py`
-
-Base class for deterministic (non-MCP) tools with typed I/O.
-
-### 4.2 MCP Wrapper
-
-**Location**: `src/dlens/tools/_mcp_wrapper.py`
-
-Converts synchronous REST functions into async MCP-compatible tools.
-
-```python
-from dlens.tools._mcp_wrapper import mcp_rest_tool
-
-mcp_rest_tool(
-    mcp=mcp,
-    name="my_tool",
-    rest_fn=my_api_function,
-    doc="Tool description for the LLM",
-)
-```
-
-Features:
-- Sync-to-async bridging via `asyncio.to_thread()`
-- JSON-safe output handling
-- Uniform error handling
-- Signature copying for Pydantic model generation
-
-### 4.3 RestClient
-
-**Location**: `src/dlens/tools/_rest_client.py`
-
-Reusable HTTP client with connection pooling, retries, and JSON handling.
-
-```python
-from dlens.tools import RestClient, get_api_key
-
-client = RestClient()
-data = client.get_json(url, params={"key": api_key})
-```
-
-### 4.4 Example MCP Server
-
-**Location**: `src/dlens/tools/example_mcp_server.py`
-
-A reference implementation showing how to wrap REST APIs as MCP tools, using NASA's public APIs as an example.
+| Capability | Implementation |
+| --- | --- |
+| Simulation | `execute_simulation` accepts a validated configuration, calls the backend, and writes images and run metadata. The Slurm helper can generate a batch script and check it for later submission. [Simulation runner](../src/dlens/tools/_sim_runner.py) · [Slurm helper](../src/dlens/tools/_slurm.py) |
+| Classification | The training and inference protocols have mock and nearest-centroid implementations. The search and paper runners explicitly select the PyTorch backends. [Training](../src/dlens/tools/_training.py) · [Inference](../src/dlens/tools/_inference.py) · [PyTorch](../src/dlens/tools/_torch_backends.py) |
+| Metrics | `compute_analysis` calculates accuracy, a confusion matrix, per-class precision, recall and F1, and macro AUC where defined. The super-resolution workflow measures PSNR and SSIM. [Classification metrics](../src/dlens/tools/_analysis.py) · [Super-resolution metrics](../src/dlens/sr_metrics.py) |
+| External tools | `AbstractBaseTool` provides a typed interface. `RestClient` handles HTTP requests and retries. `mcp_rest_tool` registers a Python function with FastMCP, runs synchronous functions in a worker thread, and serializes results. [Tool interface](../src/dlens/tools/_base.py) · [HTTP client](../src/dlens/tools/_rest_client.py) · [MCP adapter](../src/dlens/tools/_mcp_wrapper.py) |
 
 ---
 
 ## 5. Model Integration
 
-**Location**: `src/dlens/agents/_models.py`
+| Workflow | Configuration |
+| --- | --- |
+| Agents using `build_model_from_env()`, the live pipeline demo, and LLM-assisted super-resolution | Set `DLENS_MODEL_PROVIDER` and `DLENS_MODEL`. With neither set, DLens uses `qwen3:8b` on Ollama. Other provider values are `llamacpp`, `vllm`, `openai`, and `openai_compatible`. The compatible endpoint requires `DLENS_MODEL_BASE_URL`. |
+| Combined architecture search and tuning | Uses a hosted OpenAI model via `build_llm()`. Set `OPENAI_API_KEY`. The runner accepts `--llm` or `DLENS_LLM` to override its default. |
+| Standalone classification and paper runners | Classification takes an OpenAI model via `--model`. The paper runner checks that `DLENS_LLM=gpt-5.2`. |
 
-| Model Class | Backend | Default Port |
-|-------------|---------|--------------|
-| `OllamaModel` | Ollama | 11434 |
-| `LlamaCppModel` | llama.cpp server | 8080 |
-| `VLLMModel` | vLLM server | 8000 |
-| `OutlinesLlamaCppModel` | Outlines + llama.cpp | — |
-| `LiteLLMModel` | LiteLLM proxy | 4000 |
-| `OpenAIModel` | OpenAI API | — |
-
-All model wrappers inherit from Pydantic AI's `OpenAIChatModel` (for OpenAI-compatible APIs).
-
-The `VLLMModel` and `LiteLLMModel` wrappers use OpenAI-compatible local
-endpoints. Constructing either wrapper only configures the provider; it does
-not contact a server.
-
-```python
-from dlens.agents._models import LiteLLMModel, VLLMModel
-
-vllm = VLLMModel(model_name="Qwen/Qwen3-8B", port="8000")
-litellm = LiteLLMModel(model_name="local-qwen", port="4000")
-```
-
-The default endpoints are `http://localhost:8000/v1/` for vLLM and
-`http://127.0.0.1:4000/v1/` for LiteLLM. The wrappers have offline contract
-tests; live provider checks require a locally running server and should be
-performed separately from the default test suite.
+The local server ports default to 11434 for Ollama, 8080 for llama.cpp, and 8000 for vLLM. Set `DLENS_MODEL_PORT` to override them when using the environment-driven configuration. [Configuration](../src/dlens/config.py) · [Model wrappers](../src/dlens/agents/_models.py) · [Example environment](../.env.example)
 
 ---
 
 ## 6. Design Principles
 
-- **Single Responsibility**: Each agent/tool has a focused purpose
-- **Composition over Inheritance**: E2E agents compose sub-agents
-- **Type Safety**: All inputs/outputs validated through Pydantic models
-- **Local-First**: Default to local inference, no cloud API dependencies
-- **Constrained Prompts**: Information-dense, minimal context usage
-- **Debuggability**: Streaming logs, debug mode, reasoning capture
+- **Typed handoffs.** `DatasetRef` identifies images on disk. `ArchitectureSpec` and `TrainingConfig` describe what to train. `ExperimentState` records results and planner decisions across iterations. [Domain schemas](../src/dlens/schemas/)
+- **Measured results.** In the standalone classification runner, train, inference, and analysis tools retain their full results on the agent dependencies. The runner uses these values for reporting. [Classification runner](../scripts/run_classification.py)
+- **Validation-based selection.** In the paper experiment the judge decides which candidates receive training time. Measured validation accuracy determines the search winner. [Architecture search](../src/dlens/agents/_architecture_search.py)
 
 ---
 
 ## 7. Code Organization Map
 
-```
-src/
-└── dlens/
-    ├── __init__.py              # Package exports
-    ├── core.py                  # Core utilities (ping health check)
-    │
-    ├── agents/
-    │   ├── __init__.py          # Agent exports
-    │   ├── _base.py             # DLensBaseAgent, DLensConversationalAgent, BaseAgentConfig
-    │   └── _models.py           # Model wrappers (Ollama, LlamaCpp, vLLM, etc.)
-    │
-    ├── memory/
-    │   ├── __init__.py
-    │   └── session_store.py     # InMemorySessionStore
-    │
-    ├── tools/
-    │   ├── __init__.py          # Tool exports
-    │   ├── _base.py             # AbstractBaseTool
-    │   ├── _mcp_wrapper.py      # mcp_rest_tool decorator
-    │   ├── _rest_client.py      # RestClient, RestClientConfig
-    │   ├── example_rest_tools.py    # Example REST tool implementations
-    │   └── example_mcp_server.py    # Example MCP server
-    │
-    └── prompts/
-        └── __init__.py
-
-tests/
-└── test_smoke.py                # Basic health check test
-
-scripts/                         # Example scripts
-├── sanity_check.py
-├── simple_agent_run.py
-├── simple_agent_stream.py
-├── simple_mcp_test.py
-└── test_conv_agent.py
-
-Tutorials/
-├── ollama-installation-guide.md
-└── llama-cpp-guide.md
-```
+| Location | Contents |
+| --- | --- |
+| [agents](../src/dlens/agents/) and [prompts](../src/dlens/prompts/) | Agent implementations, workflow coordinators, scripted models for offline runs, and task instructions |
+| [schemas](../src/dlens/schemas/) and [tools](../src/dlens/tools/) | Typed inputs and results, simulation and PyTorch backends, metrics, sandbox execution, and REST/MCP adapters |
+| [memory](../src/dlens/memory/) | In-process conversational session history |
+| [dlens](../src/dlens/) and [data](../src/dlens/data/) | Super-resolution models, training, losses, selection, metrics, visual comparisons, and paired-image loading |
+| [scripts](../scripts/) and [baselines](../baselines/atal_gupta/) | Workflow entry points, evaluation scripts, and the iterative super-resolution baseline |
+| [tests](../tests/) and [CI workflows](../.github/workflows/) | Tests for schemas, backends, agents, orchestration, and super-resolution |
+| [Tutorials](../Tutorials/) | Local Ollama and llama.cpp setup guides |
 
 ---
 
@@ -337,45 +140,58 @@ Tutorials/
 
 ### 8.1 Creating a New Agent
 
-```python
-from dlens.agents import DLensBaseAgent, BaseAgentConfig, OllamaModel, OutputSchema
-from pydantic import Field
+This example uses Pydantic AI’s test model to exercise a typed response offline. To use a configured model for real requests, pass `build_model_from_env()` from `dlens.config` as the model.
 
-class MyOutput(OutputSchema):
-    answer: str = Field(description="The extracted answer")
-    confidence: float = Field(description="Confidence score 0-1")
+```python
+import asyncio
+
+from pydantic_ai.models.test import TestModel
+
+from dlens.agents import BaseAgentConfig, DLensBaseAgent, OutputSchema
+
+
+class ImageShape(OutputSchema):
+    height: int
+    width: int
+
 
 config = BaseAgentConfig(
-    name="My Agent",
-    description="Does a specific task",
-    model=OllamaModel(model_name="qwen3:8b"),
+    name="Image shape reader",
+    description="Extract the dimensions stated in an image description.",
+    model=TestModel(custom_output_args={
+        "height": 64, "width": 64, "reasoning": "The image is 64 by 64 pixels."
+    }),
 )
-
-agent = DLensBaseAgent(config=config, output_type=MyOutput, retries=3)
-result = await agent.arun(query="...")
+agent = DLensBaseAgent(config=config, output_type=ImageShape)
+result = asyncio.run(agent.arun("The image is 64 by 64 pixels."))
+print(result.output.height, result.output.width)
 ```
 
 ### 8.2 Adding a New MCP Tool
 
+This example registers a search function with an MCP server. A client calling `search_images` supplies the query, and the adapter calls the REST function.
+
 ```python
 from mcp.server.fastmcp import FastMCP
-from dlens.tools._mcp_wrapper import mcp_rest_tool
 
-mcp = FastMCP("My Server")
+from dlens.tools import RestClient, mcp_rest_tool
 
-def my_api_call(query: str, limit: int = 10) -> dict:
-    """Synchronous API function."""
-    return make_api_request(url, {"q": query, "limit": limit})
+mcp = FastMCP("Astronomy tools")
+client = RestClient()
 
-mcp_rest_tool(mcp=mcp, name="my_tool", rest_fn=my_api_call, doc="Tool description")
 
-MY_TOOLSET = FastMCPToolset(mcp)
+def search_images(query: str) -> dict | None:
+    """Search the NASA image library."""
+    return client.get_json("https://images-api.nasa.gov/search", params={"q": query})
+
+
+mcp_rest_tool(mcp=mcp, name="search_images", rest_fn=search_images)
 ```
 
 ### 8.3 Running Tests
 
 ```bash
-uv pip install -e .
+uv sync
 uv run pytest
 ```
 
@@ -383,13 +199,10 @@ uv run pytest
 
 ## 9. Known Limitations and TODOs
 
-| Area | Description |
-|------|-------------|
-| VLLMModel | Live server compatibility depends on the local vLLM deployment |
-| LiteLLMModel | Live proxy compatibility depends on the local LiteLLM deployment |
-| Parallel Execution | Sub-agents run sequentially; parallel orchestration not implemented |
-| Caching | No built-in response caching |
-| Monitoring | Relies on loguru; no integrated observability stack |
+- Conversational sessions use in-memory storage scoped to the agent instance. [Session store](../src/dlens/memory/session_store.py)
+- The classification PyTorch backend selects Apple MPS when available and otherwise uses CPU. [Device selection](../src/dlens/tools/_torch_backends.py)
+- Simulation code generation checks execution and image properties. The two-stage path adds checks for supported parameter values in the script. [Parameter extraction and checks](PARAMETER_EXTRACTION.md)
+- `OutlinesLlamaCppModel` relies on an integration removed in Pydantic AI v2. For a running llama.cpp server, use the `llamacpp` provider. [Wrapper implementation](../src/dlens/agents/_models.py)
 
 ---
 
@@ -397,6 +210,8 @@ uv run pytest
 
 | Package | Purpose |
 |---------|---------|
+| `torch` | Classification and super-resolution training and inference |
+| `numpy` | Simulation images, datasets, and metrics |
 | `pydantic-ai` | Agent framework |
 | `pydantic` | Data validation |
 | `mcp` | Model Context Protocol |
