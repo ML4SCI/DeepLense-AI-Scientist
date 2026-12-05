@@ -96,6 +96,8 @@ async def main() -> int:
     p.add_argument("--offline", action="store_true",
                    help="Scripted models + LocalSandbox: plumbing check only, no LLM/Docker.")
     args = p.parse_args()
+    if args.max_codegen_passes < 1:
+        p.error("--max-codegen-passes must be >= 1")
 
     from dlens.agents._param_extraction import ParamExtractionAgent
     from dlens.agents._simulation_codegen import SimulationCodegenAgent

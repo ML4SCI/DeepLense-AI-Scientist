@@ -56,6 +56,10 @@ class TwoStageSimulationAgent:
         max_extraction_retries: int = 3,
         max_codegen_passes: int = 2,
     ) -> None:
+        if isinstance(max_codegen_passes, bool) or max_codegen_passes < 1:
+            raise ValueError(
+                f"max_codegen_passes must be >= 1, got {max_codegen_passes!r}"
+            )
         self.extractor = extractor or ParamExtractionAgent()
         self.codegen = codegen or SimulationCodegenAgent()
         self.ranges = ranges

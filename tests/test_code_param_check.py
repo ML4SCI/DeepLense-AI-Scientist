@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import copy
 
+import pytest
+
 from dlens.agents._param_extraction import ParamExtractionAgent
 from dlens.agents._scripted_codegen import make_scripted_codegen_model
 from dlens.agents._scripted_param_extraction import (
@@ -391,3 +393,26 @@ def test_psf_type_and_pixel_size_are_compared():
         comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM.replace(psf, changed), _PARAMS)
         assert _diverged(comp) == {field: actual}, changed
 
+
+@pytest.mark.parametrize("bad_passes", [0, -1, -5, False, True])
+def test_two_stage_rejects_non_positive_max_codegen_passes(bad_passes):
+    with pytest.raises(ValueError, match="max_codegen_passes"):
+        TwoStageSimulationAgent(
+            extractor=object(),
+            codegen=object(),
+            max_codegen_passes=bad_passes,
+        )
+
+
+def test_two_stage_single_codegen_pass():
+    agent = TwoStageSimulationAgent(
+        extractor=ParamExtractionAgent(model=make_scripted_extraction_model()),
+        codegen=SimulationCodegenAgent(
+            model=make_scripted_codegen_model(code=_MATCHING_PROGRAM),
+            sandbox=LocalSandbox(),
+        ),
+        max_codegen_passes=1,
+    )
+    res = asyncio.run(agent.run(SimSpec(description="x")))
+    assert res.ok
+    assert res.codegen_passes == 1
