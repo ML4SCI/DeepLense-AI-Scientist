@@ -390,4 +390,3 @@ def test_psf_type_and_pixel_size_are_compared():
     ):
         comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM.replace(psf, changed), _PARAMS)
         assert _diverged(comp) == {field: actual}, changed
-

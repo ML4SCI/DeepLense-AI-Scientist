@@ -232,3 +232,6 @@ __marimo__/
 /super-resolution-ai-scientist-source.zip
 notebooks/HSC_HST_SR_Scientist_Kaggle_50_Epochs_2_Rounds.ipynb
 notebooks/DeepLense_HF_HSC_HST_Nemotron_2_Rounds_Kaggle.ipynb
+
+# Generated progressive-search experiment outputs
+/artifacts/
