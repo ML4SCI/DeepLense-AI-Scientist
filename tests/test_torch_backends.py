@@ -74,3 +74,33 @@ def test_train_default_seed_is_zero(tmp_path: Path):
     # Default must stay 0 so previously published single-seed runs reproduce.
     assert TorchTrainBackend(output_root=str(tmp_path)).seed == 0
 
+
+def test_torch_infer_checks_class_order(tmp_path: Path):
+    from dlens.tools._torch_backends import TorchInferBackend
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    rng = np.random.default_rng(0)
+    for c, name in enumerate(["no_sub", "cdm", "axion"]):
+        for i in range(6):
+            img = rng.normal(size=(16, 16)) * 0.1
+            img[c * 5 : c * 5 + 5, :] += 3.0
+            np.save(data_dir / f"{name}_{i:04d}.npy", img)
+
+    train_ref = DatasetRef(root=str(data_dir), class_names=["no_sub", "cdm", "axion"], image_shape=(16, 16))
+    swapped = DatasetRef(root=str(data_dir), class_names=["cdm", "no_sub", "axion"], image_shape=(16, 16))
+    arch = ArchitectureSpec(
+        name="cnn_tiny", family=ArchFamily.CNN, input_shape=(16, 16),
+        num_classes=3, depths=[1, 1], widths=[8, 8],
+    )
+    cfg = TrainingConfig(loss="cross_entropy", epochs=2, batch_size=6, learning_rate=3e-3)
+    trained = TorchTrainBackend(output_root=str(tmp_path / "models"), device="cpu").train(train_ref, arch, cfg)
+
+    infer = TorchInferBackend(device="cpu")
+    res = infer.infer(trained.weights_path, train_ref)
+    assert res.num_samples == 18
+
+    with pytest.raises(ValueError, match="class_names"):
+        infer.infer(trained.weights_path, swapped)
+
+
