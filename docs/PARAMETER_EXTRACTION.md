@@ -39,8 +39,9 @@ the default (my 168-run grounding ablation depends on its exact behavior):
    and noise come from the `LensModel`/`LightModel`/`PSF`/`ImageData` given to the
    `ImageModel` that renders; code in a branch that cannot run, in a function that
    is never called, or after a `return` or `sys.exit()` does not count; and a value
-   that depends on a runtime condition or a loop, or that comes from a call the
-   check does not follow, is unresolved.
+   that depends on a runtime condition or a loop, comes from a call the check does
+   not follow, or is mutated in place (e.g., subscript/attribute writes, `del`, or
+   mutating container methods) is unresolved.
 
 Select it explicitly: `TwoStageSimulationAgent` in code, or
 `scripts/simulation_codegen_demo.py --two-stage`.

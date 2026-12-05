@@ -18,9 +18,13 @@ Resolution rules (in order):
   ``data_configure_simple``, ``ImageData`` and ``ImageModel`` calls are followed
   through assignments.
 Anything else (other calls, loop variables, attribute reads) is reported as
-UNRESOLVED — never guessed, and unresolved values do NOT pass. A None the script
-passes, explicitly or as lenstronomy's default, is compared like any other value;
-a field is missing only when nothing in the script sets it.
+UNRESOLVED — never guessed, and unresolved values do NOT pass. In-place edits to
+tracked containers or lenstronomy objects (subscript/attribute assignments,
+``del``, mutating methods like ``update``/``append``/``pop``, or in-place
+augmented assignments) are not evaluated symbolically; the mutated object and
+any aliases become UNRESOLVED so stale pre-mutation values cannot silently pass.
+A None the script passes, explicitly or as lenstronomy's default, is compared
+like any other value; a field is missing only when nothing in the script sets it.
 
 The script is followed the way it runs. A branch whose condition is known
 statically (``if False:``, ``if DEBUG:`` with ``DEBUG = True``, ``if __name__ ==
@@ -53,8 +57,8 @@ Where each field is looked for:
 from __future__ import annotations
 
 import ast
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, field
+from typing import Any, Callable
 
 from dlens.schemas._lens_params import CodeParamComparison, FieldComparison, LensParameterSet
 
@@ -83,6 +87,20 @@ _CONVENTIONAL = {"lens_model_list": "lens_model_list", "source_model_list": "sou
                  "light_model_list": "source_model_list", "kwargs_lens": "kwargs_lens",
                  "kwargs_source": "kwargs_source"}
 
+# Container and lenstronomy object methods that mutate their receiver in place.
+_MUTATING_METHODS = frozenset({
+    "clear", "pop", "popitem", "setdefault", "update",
+    "append", "extend", "insert", "remove", "reverse", "sort",
+    "__setitem__", "__delitem__", "__iadd__", "__imul__", "__ior__", "__setattr__", "__delattr__",
+    "update_data",
+})
+_MUTATING_FUNCS = frozenset({
+    "setattr", "delattr", "setitem", "delitem", "iadd", "imul", "ior", "iconcat",
+})
+_UNBOUND_MUTATOR_TYPES = frozenset({"dict", "list", "object"})
+_ITER_WRAPPERS = frozenset({"iter", "list", "reversed", "tuple"})
+_CONTAINER_AUG_OPS = (ast.Add, ast.Mult, ast.BitOr)
+
 _ABSENT = object()  # marks a key missing on one control-flow path
 
 
@@ -97,12 +115,132 @@ _MISSING = _Missing()
 _MAX_CALL_DEPTH = 20
 
 
+class _TrackedList(list):
+    """A resolved list carrying stable monotonic identities for alias tracking."""
+
+    def __init__(self, items: Any = (), obj_ids: frozenset[int] = frozenset()) -> None:
+        super().__init__(items)
+        self.obj_ids = obj_ids
+
+
+class _TrackedDict(dict):
+    """A resolved dict carrying stable monotonic identities for alias tracking."""
+
+    def __init__(self, items: Any = (), obj_ids: frozenset[int] = frozenset()) -> None:
+        super().__init__(items)
+        self.obj_ids = obj_ids
+
+
 @dataclass
 class _Built:
     """A lenstronomy object the script builds, with the arguments the check follows."""
 
     kind: str
     fields: dict[str, Any]
+    obj_ids: frozenset[int] = field(default_factory=frozenset, compare=False)
+
+
+def _obj_ids(value: Any) -> frozenset[int]:
+    if isinstance(value, (_TrackedList, _TrackedDict, _Built)):
+        return value.obj_ids
+    return frozenset()
+
+
+def _all_tracked_ids(value: Any, *, include_self: bool = False) -> set[int]:
+    """All tracked object ids nested inside ``value`` (optionally including ``value`` itself)."""
+    ids: set[int] = set()
+    if include_self:
+        ids.update(_obj_ids(value))
+    if isinstance(value, (list, tuple)):
+        for el in value:
+            ids.update(_all_tracked_ids(el, include_self=True))
+    elif isinstance(value, dict):
+        for v in value.values():
+            ids.update(_all_tracked_ids(v, include_self=True))
+    elif isinstance(value, _Built):
+        for v in value.fields.values():
+            ids.update(_all_tracked_ids(v, include_self=True))
+    return ids
+
+
+def _replace_mutated(value: Any, bad_ids: set[int], memo: dict[int, Any]) -> Any:
+    """Copy-on-write replacement of mutated tracked objects with UNRESOLVED."""
+    if not bad_ids:
+        return value
+    oids = _obj_ids(value)
+    if oids and (oids & bad_ids):
+        return UNRESOLVED
+    key = id(value)
+    if key in memo:
+        return memo[key]
+    if isinstance(value, _TrackedList):
+        out = [_replace_mutated(el, bad_ids, memo) for el in value]
+        res = value if all(a is b for a, b in zip(out, value)) else _TrackedList(out, value.obj_ids)
+        memo[key] = res
+        return res
+    if isinstance(value, list):
+        out = [_replace_mutated(el, bad_ids, memo) for el in value]
+        return value if all(a is b for a, b in zip(out, value)) else out
+    if isinstance(value, tuple):
+        out = tuple(_replace_mutated(el, bad_ids, memo) for el in value)
+        return value if all(a is b for a, b in zip(out, value)) else out
+    if isinstance(value, _TrackedDict):
+        out = {k: _replace_mutated(v, bad_ids, memo) for k, v in value.items()}
+        res = value if all(out[k] is value[k] for k in value) else _TrackedDict(out, value.obj_ids)
+        memo[key] = res
+        return res
+    if isinstance(value, dict):
+        out = {k: _replace_mutated(v, bad_ids, memo) for k, v in value.items()}
+        return value if all(out[k] is value[k] for k in value) else out
+    if isinstance(value, _Built):
+        fields = {k: _replace_mutated(v, bad_ids, memo) for k, v in value.fields.items()}
+        res = value if all(fields[k] is value.fields[k] for k in value.fields) else _Built(
+            value.kind, fields, value.obj_ids
+        )
+        memo[key] = res
+        return res
+    return value
+
+
+def _merge_equal(values: list[Any]) -> Any:
+    """Merge structurally equal values while preserving every branch's tracked object identities."""
+    first = values[0]
+    if len(values) == 1:
+        return first
+    if isinstance(first, _TrackedList) and all(isinstance(v, list) for v in values[1:]):
+        items = [_merge_equal([v[i] for v in values]) for i in range(len(first))]
+        oids = frozenset().union(*(_obj_ids(v) for v in values))
+        return _TrackedList(items, oids)
+    if isinstance(first, list) and all(isinstance(v, list) for v in values[1:]):
+        return [_merge_equal([v[i] for v in values]) for i in range(len(first))]
+    if isinstance(first, tuple) and all(isinstance(v, tuple) for v in values[1:]):
+        return tuple(_merge_equal([v[i] for v in values]) for i in range(len(first)))
+    if isinstance(first, _TrackedDict) and all(isinstance(v, dict) for v in values[1:]):
+        items = {k: _merge_equal([v[k] for v in values]) for k in first}
+        oids = frozenset().union(*(_obj_ids(v) for v in values))
+        return _TrackedDict(items, oids)
+    if isinstance(first, dict) and all(isinstance(v, dict) for v in values[1:]):
+        return {k: _merge_equal([v[k] for v in values]) for k in first}
+    if isinstance(first, _Built) and all(isinstance(v, _Built) for v in values[1:]):
+        fields = {k: _merge_equal([v.fields[k] for v in values]) for k in first.fields}
+        oids = frozenset().union(*(_obj_ids(v) for v in values))
+        return _Built(first.kind, fields, oids)
+    return first
+
+
+def _unwrap(value: Any) -> Any:
+    """Convert internal tracked containers back to plain lists/dicts at the public boundary."""
+    if isinstance(value, _TrackedList):
+        return [_unwrap(el) for el in value]
+    if isinstance(value, list):
+        return [_unwrap(el) for el in value]
+    if isinstance(value, tuple):
+        return tuple(_unwrap(el) for el in value)
+    if isinstance(value, _TrackedDict):
+        return {k: _unwrap(v) for k, v in value.items()}
+    if isinstance(value, dict):
+        return {k: _unwrap(v) for k, v in value.items()}
+    return value
 
 
 class _Extracted:
@@ -122,12 +260,22 @@ class _Extracted:
         self.psf_pixel_size: Any = _MISSING
 
 
-def _resolve(node: ast.AST, symbols: dict[str, Any]) -> Any:
+def _new_ids(alloc: Callable[[], int] | None) -> frozenset[int]:
+    return frozenset((alloc(),)) if alloc else frozenset()
+
+
+def _resolve(
+    node: ast.AST,
+    symbols: dict[str, Any],
+    alloc: Callable[[], int] | None = None,
+    built: dict[int, Any] | None = None,
+    mutated: set[int] | None = None,
+) -> Any:
     """Resolve a node to a Python value, UNRESOLVED, or containers thereof."""
     if isinstance(node, ast.Constant):
         return node.value
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
-        val = _resolve(node.operand, symbols)
+        val = _resolve(node.operand, symbols, alloc, built, mutated)
         if isinstance(val, (int, float)) and not isinstance(val, bool):
             return -val if isinstance(node.op, ast.USub) else val
         return UNRESOLVED
@@ -136,7 +284,8 @@ def _resolve(node: ast.AST, symbols: dict[str, Any]) -> Any:
     if isinstance(node, ast.BinOp) and isinstance(
         node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Pow)
     ):
-        left, right = _resolve(node.left, symbols), _resolve(node.right, symbols)
+        left = _resolve(node.left, symbols, alloc, built, mutated)
+        right = _resolve(node.right, symbols, alloc, built, mutated)
         if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (left, right)):
             try:
                 if isinstance(node.op, ast.Add):
@@ -153,40 +302,89 @@ def _resolve(node: ast.AST, symbols: dict[str, Any]) -> Any:
         return UNRESOLVED
     if isinstance(node, ast.Subscript):
         # Still fully static: a dict or list literal reached through a name and
-        # indexed by a constant, e.g. kwargs_data["exposure_time"].
-        base = _resolve(node.value, symbols)
-        key = _resolve(node.slice, symbols)
+        # indexed by a constant (including negative indices or constant slices).
+        base = _resolve(node.value, symbols, alloc, built, mutated)
+        if isinstance(node.slice, ast.Slice) and isinstance(base, (list, tuple)):
+            bounds: list[int | None] = []
+            for bound in (node.slice.lower, node.slice.upper, node.slice.step):
+                if bound is None:
+                    bounds.append(None)
+                else:
+                    val = _resolve(bound, symbols, alloc, built, mutated)
+                    if val is None:
+                        bounds.append(None)
+                    elif isinstance(val, int) and not isinstance(val, bool):
+                        bounds.append(val)
+                    else:
+                        return UNRESOLVED
+            if bounds[2] == 0:
+                return UNRESOLVED
+            sliced = base[slice(*bounds)]
+            if isinstance(base, list):
+                return _TrackedList(sliced, _new_ids(alloc)) if alloc else list(sliced)
+            return tuple(sliced)
+        key = _resolve(node.slice, symbols, alloc, built, mutated)
         if isinstance(base, dict) and isinstance(key, (str, int, float)) and key in base:
             return base[key]
         if (
             isinstance(base, (list, tuple))
             and isinstance(key, int)
             and not isinstance(key, bool)
-            and 0 <= key < len(base)
+            and -len(base) <= key < len(base)
         ):
             return base[key]
         return UNRESOLVED
-    if isinstance(node, ast.List):
-        return [_resolve(el, symbols) for el in node.elts]
-    if isinstance(node, ast.Tuple):
-        return tuple(_resolve(el, symbols) for el in node.elts)
+    if isinstance(node, (ast.List, ast.Tuple)):
+        items: list[Any] = []
+        for el in node.elts:
+            if isinstance(el, ast.Starred):
+                seq = _resolve(el.value, symbols, alloc, built, mutated)
+                if not isinstance(seq, (list, tuple)):
+                    return UNRESOLVED
+                items.extend(seq)
+            else:
+                items.append(_resolve(el, symbols, alloc, built, mutated))
+        if isinstance(node, ast.Tuple):
+            return tuple(items)
+        return _TrackedList(items, _new_ids(alloc)) if alloc else items
     if isinstance(node, ast.Dict):
         out: dict[Any, Any] = {}
         for k, v in zip(node.keys, node.values):
             if k is None:
                 # **mapping: merged in order, so it can override an earlier key.
-                mapping = _resolve(v, symbols)
+                mapping = _resolve(v, symbols, alloc, built, mutated)
                 if not isinstance(mapping, dict):
                     return UNRESOLVED
                 out.update(mapping)
                 continue
-            key = _resolve(k, symbols)
+            key = _resolve(k, symbols, alloc, built, mutated)
             if key == UNRESOLVED or not isinstance(key, (str, int, float, bool, type(None))):
                 return UNRESOLVED  # an unknown key could override any of the others
-            out[key] = _resolve(v, symbols)
-        return out
+            out[key] = _resolve(v, symbols, alloc, built, mutated)
+        return _TrackedDict(out, _new_ids(alloc)) if alloc else out
     if isinstance(node, ast.Call):
-        return _build(node, symbols)
+        if built is not None and id(node) in built:
+            cached = built[id(node)]
+            return _replace_mutated(cached, mutated, {}) if mutated else cached
+        # Shallow-copy container idioms keep shared references to nested mutable elements
+        # while giving the new outer container its own fresh identity.
+        if (isinstance(node.func, ast.Attribute) and node.func.attr == "copy"
+                and not node.args and not node.keywords):
+            recv = _resolve(node.func.value, symbols, alloc, built, mutated)
+            if isinstance(recv, list):
+                return _TrackedList(recv, _new_ids(alloc)) if alloc else list(recv)
+            if isinstance(recv, dict):
+                return _TrackedDict(recv, _new_ids(alloc)) if alloc else dict(recv)
+        if isinstance(node.func, ast.Name) and len(node.args) == 1 and not node.keywords:
+            if not isinstance(node.args[0], ast.Starred):
+                arg_val = _resolve(node.args[0], symbols, alloc, built, mutated)
+                if node.func.id == "list" and isinstance(arg_val, (list, tuple)):
+                    return _TrackedList(arg_val, _new_ids(alloc)) if alloc else list(arg_val)
+                if node.func.id == "tuple" and isinstance(arg_val, (list, tuple)):
+                    return tuple(arg_val)
+                if node.func.id == "dict" and isinstance(arg_val, dict):
+                    return _TrackedDict(arg_val, _new_ids(alloc)) if alloc else dict(arg_val)
+        return _build(node, symbols, alloc, built, mutated)
     return UNRESOLVED
 
 
@@ -199,7 +397,14 @@ def _call_name(call: ast.Call) -> str:
     return ""
 
 
-def _arguments(call: ast.Call, symbols: dict[str, Any], names: tuple[str, ...]) -> dict[str, Any]:
+def _arguments(
+    call: ast.Call,
+    symbols: dict[str, Any],
+    names: tuple[str, ...],
+    alloc: Callable[[], int] | None = None,
+    built: dict[int, Any] | None = None,
+    mutated: set[int] | None = None,
+) -> dict[str, Any]:
     """The call's arguments, resolved and bound to the callee's leading parameter ``names``.
 
     Keyword arguments are kept under their own names. An argument the call does
@@ -213,12 +418,12 @@ def _arguments(call: ast.Call, symbols: dict[str, Any], names: tuple[str, ...]) 
             opaque = True
             break
         if i < len(names):
-            out[names[i]] = _resolve(arg, symbols)
+            out[names[i]] = _resolve(arg, symbols, alloc, built, mutated)
     for keyword in call.keywords:
         if keyword.arg is not None:
-            out[keyword.arg] = _resolve(keyword.value, symbols)
+            out[keyword.arg] = _resolve(keyword.value, symbols, alloc, built, mutated)
             continue
-        mapping = _resolve(keyword.value, symbols)
+        mapping = _resolve(keyword.value, symbols, alloc, built, mutated)
         if isinstance(mapping, dict):
             out.update({k: v for k, v in mapping.items() if isinstance(k, str)})
         else:
@@ -229,33 +434,65 @@ def _arguments(call: ast.Call, symbols: dict[str, Any], names: tuple[str, ...]) 
     return out
 
 
-def _build(call: ast.Call, symbols: dict[str, Any]) -> Any:
+def _build(
+    call: ast.Call,
+    symbols: dict[str, Any],
+    alloc: Callable[[], int] | None = None,
+    built: dict[int, Any] | None = None,
+    mutated: set[int] | None = None,
+) -> Any:
     """What a call returns, as far as the check follows it."""
     name = _call_name(call)
     if name not in _BUILDERS:
         return UNRESOLVED
     if name == "ImageData":
         # Followed when built as ImageData(**kwargs_data) from data_configure_simple.
+        # **kwargs_data unpacks at call time, so snapshot its config into a fresh _Built:
+        # later edits to kwargs_data (e.g. kwargs_data["image_data"] = image) do not
+        # alter an already-constructed ImageData.
         expansions = [k.value for k in call.keywords if k.arg is None]
-        config = _resolve(expansions[0], symbols) if len(expansions) == 1 and not call.args else UNRESOLVED
+        config = (
+            _resolve(expansions[0], symbols, alloc, built, mutated)
+            if len(expansions) == 1 and not call.args
+            else UNRESOLVED
+        )
         is_config = isinstance(config, _Built) and config.kind == "data_configure_simple"
-        return _Built("ImageData", {"config": config if is_config else UNRESOLVED})
-    args = _arguments(call, symbols, _PARAMETERS[name])
+        snapshot = (
+            _Built(config.kind, dict(config.fields), _new_ids(alloc))
+            if is_config
+            else UNRESOLVED
+        )
+        return _Built("ImageData", {"config": snapshot}, _new_ids(alloc))
+    args = _arguments(call, symbols, _PARAMETERS[name], alloc, built, mutated)
     if name == "data_configure_simple":
         for camel, snake in _GRID_ALIASES:
             if snake in args:
                 args[camel] = args.pop(snake)
         # numPix and deltaPix are required; exposure_time and background_rms default to None.
-        return _Built(name, {k: args.get(k, _MISSING if k in ("numPix", "deltaPix") else None)
-                             for k in _PARAMETERS[name]})
+        return _Built(
+            name,
+            {k: args.get(k, _MISSING if k in ("numPix", "deltaPix") else None) for k in _PARAMETERS[name]},
+            _new_ids(alloc),
+        )
     if name == "PSF":
-        return _Built("PSF", {"psf_type": args.get("psf_type", _PSF_DEFAULT_TYPE),
-                              "fwhm": args.get("fwhm"), "pixel_size": args.get("pixel_size")})
+        return _Built(
+            "PSF",
+            {"psf_type": args.get("psf_type", _PSF_DEFAULT_TYPE),
+             "fwhm": args.get("fwhm"), "pixel_size": args.get("pixel_size")},
+            _new_ids(alloc),
+        )
     if name == "ImageModel":
-        return _Built("ImageModel", {"data": args.get("data_class"), "psf": args.get("psf_class"),
-                                     "lens": args.get("lens_model_class"),
-                                     "source": args.get("source_model_class")})
-    return _Built(name, {"models": args.get(_PARAMETERS[name][0], _MISSING)})
+        return _Built(
+            "ImageModel",
+            {"data": args.get("data_class"), "psf": args.get("psf_class"),
+             "lens": args.get("lens_model_class"), "source": args.get("source_model_class")},
+            _new_ids(alloc),
+        )
+    # LensModel/LightModel read the model-name list at construction time, so snapshot it.
+    models = args.get(_PARAMETERS[name][0], _MISSING)
+    if isinstance(models, list):
+        models = _TrackedList(models, _new_ids(alloc)) if alloc else list(models)
+    return _Built(name, {"models": models}, _new_ids(alloc))
 
 
 def _truth(node: ast.AST, symbols: dict[str, Any]) -> bool | None:
@@ -312,35 +549,38 @@ def _names_bound(target: ast.AST) -> list[str]:
     return [n.id for n in ast.walk(target) if isinstance(n, ast.Name)]
 
 
-def _calls_in_order(node: ast.AST) -> list[ast.Call]:
-    """The calls inside an expression or simple statement, in evaluation order."""
-    out: list[ast.Call] = []
-
-    def visit(n: ast.AST) -> None:
-        if isinstance(n, ast.Lambda):
-            return  # its body runs only when called
-        for child in ast.iter_child_nodes(n):
-            visit(child)
-        if isinstance(n, ast.Call):
-            out.append(n)
-
-    visit(node)
-    return out
+def _target_names(target: ast.AST) -> list[str]:
+    """Plain variable names bound by an assignment or loop target (excluding subscript/attribute bases)."""
+    if isinstance(target, ast.Name):
+        return [target.id]
+    if isinstance(target, ast.Starred):
+        return _target_names(target.value)
+    if isinstance(target, (ast.Tuple, ast.List)):
+        out: list[str] = []
+        for el in target.elts:
+            out.extend(_target_names(el))
+        return out
+    return []
 
 
 class _State:
     """The names bound on one control-flow path, and what that path built and rendered."""
 
     def __init__(self, symbols: dict[str, Any] | None = None,
-                 found: dict[str, Any] | None = None) -> None:
+                 found: dict[str, Any] | None = None,
+                 mutated: set[int] | None = None,
+                 aliases: dict[str, set[int]] | None = None) -> None:
         self.symbols: dict[str, Any] = dict(symbols or {})
         self.found: dict[str, Any] = dict(found or {})
+        self.mutated: set[int] = set(mutated or ())
+        self.aliases: dict[str, set[int]] = {k: set(v) for k, v in (aliases or {}).items()}
 
     def copy(self) -> _State:
-        return _State(self.symbols, self.found)
+        return _State(self.symbols, self.found, self.mutated, self.aliases)
 
     def take(self, other: _State) -> None:
         self.symbols, self.found = other.symbols, other.found
+        self.mutated, self.aliases = other.mutated, other.aliases
 
 
 def _merge(paths: list[_State]) -> _State:
@@ -352,7 +592,16 @@ def _merge(paths: list[_State]) -> _State:
         for key in {k for t in tables for k in t}:
             values = [t.get(key, _ABSENT) for t in tables]
             same = values[0] is not _ABSENT and all(v == values[0] for v in values[1:])
-            out[key] = values[0] if same else UNRESOLVED
+            out[key] = _merge_equal(values) if same else UNRESOLVED
+    merged.mutated = set().union(*(p.mutated for p in paths))
+    for key in {k for p in paths for k in (*p.symbols, *p.aliases)}:
+        ids: set[int] = set()
+        for p in paths:
+            ids.update(p.aliases.get(key, ()))
+            ids.update(_obj_ids(p.symbols.get(key)))
+        cur_oids = _obj_ids(merged.symbols.get(key))
+        if ids and (not cur_oids or not ids <= cur_oids):
+            merged.aliases[key] = ids
     return merged
 
 
@@ -372,6 +621,150 @@ class _Walker:
         self.returns: list[list[_State]] = []  # one list per running function
         self.loop_exits: list[list[_State]] = []  # one list per running loop
         self.program_exits: list[_State] = []
+        self._next_obj_id = 0
+
+    def _alloc(self) -> int:
+        self._next_obj_id += 1
+        return self._next_obj_id
+
+    def _mutable_target_ids(self, node: ast.AST, state: _State) -> set[int]:
+        """Object ids of the mutable container/object mutated when editing ``node``."""
+        cur: ast.AST = node
+        while True:
+            val = _resolve(cur, state.symbols)
+            ids = set(_obj_ids(val))
+            if isinstance(cur, ast.Name):
+                ids.update(state.aliases.get(cur.id, ()))
+            if ids:
+                return ids
+            if isinstance(cur, (ast.Subscript, ast.Attribute)):
+                cur = cur.value
+                continue
+            return set()
+
+    def _expr_aliases(self, expr: ast.AST, state: _State) -> set[int]:
+        """Tracked object ids aliased by ``expr`` when ``expr`` resolves to UNRESOLVED."""
+        if isinstance(expr, ast.Name):
+            return set(state.aliases.get(expr.id, ()))
+        if isinstance(expr, ast.Subscript):
+            base = _resolve(expr.value, state.symbols)
+            ids = _all_tracked_ids(base)
+            if ids:
+                return ids
+            return self._expr_aliases(expr.value, state)
+        if isinstance(expr, ast.Call):
+            if (isinstance(expr.func, ast.Attribute) and expr.func.attr == "copy"
+                    and not expr.args and not expr.keywords):
+                return self._expr_aliases(expr.func.value, state)
+            if (isinstance(expr.func, ast.Name) and expr.func.id in ("list", "tuple", "dict")
+                    and len(expr.args) == 1 and not isinstance(expr.args[0], ast.Starred)):
+                return self._expr_aliases(expr.args[0], state)
+        return set()
+
+    def _dict_value_ids(self, dict_node: ast.AST, state: _State) -> set[int]:
+        val = _resolve(dict_node, state.symbols)
+        if isinstance(val, dict):
+            return _all_tracked_ids(val)
+        if isinstance(dict_node, ast.Name):
+            return set(state.aliases.get(dict_node.id, ()))
+        return set()
+
+    def _iter_element_ids(self, iter_node: ast.AST, state: _State) -> set[int]:
+        """Tracked mutable element ids yielded by iterating ``iter_node``."""
+        if isinstance(iter_node, ast.Call):
+            name = _call_name(iter_node)
+            if name in _ITER_WRAPPERS and iter_node.args:
+                return self._iter_element_ids(iter_node.args[0], state)
+            if name == "enumerate" and iter_node.args:
+                return self._iter_element_ids(iter_node.args[0], state)
+            if name == "zip":
+                ids: set[int] = set()
+                for arg in iter_node.args:
+                    ids.update(self._iter_element_ids(arg, state))
+                return ids
+            if name in ("values", "items") and isinstance(iter_node.func, ast.Attribute):
+                return self._dict_value_ids(iter_node.func.value, state)
+        val = _resolve(iter_node, state.symbols)
+        if isinstance(val, dict):
+            return set()  # iterating a dict yields keys, not its mutable values
+        ids = _all_tracked_ids(val)
+        if ids:
+            return ids
+        if isinstance(iter_node, ast.Name):
+            return set(state.aliases.get(iter_node.id, ()))
+        return set()
+
+    def _assign_aliases(self, target: ast.AST, alias_ids: set[int], state: _State) -> None:
+        if not alias_ids:
+            return
+        for name in _target_names(target):
+            state.aliases[name] = set(alias_ids)
+
+    def _bind_loop_target(self, target: ast.AST, iter_node: ast.AST, state: _State) -> None:
+        self.bind(target, UNRESOLVED, state)
+        paired = (isinstance(target, (ast.Tuple, ast.List))
+                  and not any(isinstance(el, ast.Starred) for el in target.elts))
+        if isinstance(iter_node, ast.Call):
+            name = _call_name(iter_node)
+            if name == "enumerate" and iter_node.args:
+                elem_ids = self._iter_element_ids(iter_node.args[0], state)
+                if paired and len(target.elts) == 2:
+                    self._assign_aliases(target.elts[1], elem_ids, state)
+                else:
+                    self._assign_aliases(target, elem_ids, state)
+                return
+            if name == "items" and isinstance(iter_node.func, ast.Attribute):
+                val_ids = self._dict_value_ids(iter_node.func.value, state)
+                if paired and len(target.elts) == 2:
+                    self._assign_aliases(target.elts[1], val_ids, state)
+                else:
+                    self._assign_aliases(target, val_ids, state)
+                return
+            if name == "zip" and paired and len(target.elts) == len(iter_node.args):
+                for el, arg in zip(target.elts, iter_node.args):
+                    self._assign_aliases(el, self._iter_element_ids(arg, state), state)
+                return
+        val = _resolve(iter_node, state.symbols)
+        if (paired and isinstance(val, (list, tuple)) and val
+                and all(isinstance(row, (list, tuple)) and len(row) == len(target.elts) for row in val)):
+            for idx, el in enumerate(target.elts):
+                col_ids: set[int] = set()
+                for row in val:
+                    col_ids.update(_all_tracked_ids(row[idx], include_self=True))
+                self._assign_aliases(el, col_ids, state)
+            return
+        self._assign_aliases(target, self._iter_element_ids(iter_node, state), state)
+
+    def invalidate(self, bad_ids: set[int], state: _State) -> None:
+        """Mark mutated objects UNRESOLVED across the current path without altering rendered snapshots."""
+        if not bad_ids:
+            return
+        tainted = set(bad_ids)
+        state.mutated.update(tainted)
+        memo: dict[int, Any] = {}
+        for name in list(state.symbols):
+            if state.aliases.get(name, set()) & tainted:
+                state.symbols[name] = UNRESOLVED
+                if name in _CONVENTIONAL:
+                    state.found[f"assigned:{_CONVENTIONAL[name]}"] = UNRESOLVED
+            else:
+                state.symbols[name] = _replace_mutated(state.symbols[name], tainted, memo)
+        for key in list(state.found):
+            if key == "rendered":
+                continue
+            state.found[key] = _replace_mutated(state.found[key], tainted, memo)
+
+    def delete(self, target: ast.AST, state: _State) -> None:
+        if isinstance(target, ast.Name):
+            state.symbols.pop(target.id, None)
+            state.aliases.pop(target.id, None)
+            if target.id in _CONVENTIONAL:
+                state.found.pop(f"assigned:{_CONVENTIONAL[target.id]}", None)
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            for el in target.elts:
+                self.delete(el, state)
+        elif isinstance(target, (ast.Subscript, ast.Attribute)):
+            self.invalidate(self._mutable_target_ids(target.value, state), state)
 
     def block(self, stmts: list[ast.stmt], state: _State) -> bool:
         for stmt in stmts:
@@ -383,9 +776,11 @@ class _Walker:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             self.functions[node.name] = node  # the body runs only where it is called
             state.symbols[node.name] = UNRESOLVED
+            state.aliases.pop(node.name, None)
             return False
         if isinstance(node, ast.ClassDef):
             state.symbols[node.name] = UNRESOLVED
+            state.aliases.pop(node.name, None)
             return False
         if isinstance(node, ast.If):
             if self.calls(node.test, state):
@@ -413,21 +808,48 @@ class _Walker:
                 path = state.copy()
                 for name in _names_bound(case.pattern):
                     path.symbols[name] = UNRESOLVED
+                    path.aliases.pop(name, None)
                 cases.append((case.body, path))
             return self.branches([*cases, ([], state.copy())], state)  # or no case matches
-        if self.calls(node, state):
+        built_now: dict[int, Any] = {}
+        if self.calls(node, state, built_now):
             return True
         if isinstance(node, ast.Assign):
-            value = _resolve(node.value, state.symbols)
+            value = _resolve(node.value, state.symbols, self._alloc, built_now, state.mutated)
+            alias_ids = self._expr_aliases(node.value, state) if value == UNRESOLVED else set()
             for target in node.targets:
-                self.bind(target, value, state)
+                self.bind(target, value, state, alias_ids=alias_ids)
         elif isinstance(node, ast.AnnAssign):
             if node.value is not None:  # a bare annotation binds nothing
-                self.bind(node.target, _resolve(node.value, state.symbols), state)
+                value = _resolve(node.value, state.symbols, self._alloc, built_now, state.mutated)
+                alias_ids = self._expr_aliases(node.value, state) if value == UNRESOLVED else set()
+                self.bind(node.target, value, state, alias_ids=alias_ids)
         elif isinstance(node, ast.AugAssign):
-            if isinstance(node.target, ast.Name):  # x += v is x = x + v; x[...] += v is an in-place edit
+            if isinstance(node.target, ast.Name):
+                # x += v is x = x + v for numbers, but mutates containers in place (list +=, list *=, dict |=).
+                if isinstance(node.op, _CONTAINER_AUG_OPS):
+                    mut_ids = self._mutable_target_ids(node.target, state)
+                    if mut_ids:
+                        self.invalidate(mut_ids, state)
                 current = ast.BinOp(left=ast.Name(id=node.target.id, ctx=ast.Load()), op=node.op, right=node.value)
-                self.bind(node.target, _resolve(current, state.symbols), state)
+                self.bind(
+                    node.target,
+                    _resolve(current, state.symbols, self._alloc, built_now, state.mutated),
+                    state,
+                )
+            elif isinstance(node.target, (ast.Subscript, ast.Attribute)):
+                mut_ids = self._mutable_target_ids(node.target.value, state)
+                direct_val = _resolve(node.target, state.symbols)
+                direct_ids = _obj_ids(direct_val)
+                if direct_ids:
+                    mut_ids.update(direct_ids)
+                elif isinstance(node.target, ast.Subscript) and isinstance(node.op, _CONTAINER_AUG_OPS):
+                    # Unresolved subscript target (e.g. wrapper[idx] |= ...) may mutate any nested element.
+                    mut_ids.update(_all_tracked_ids(_resolve(node.target.value, state.symbols)))
+                self.invalidate(mut_ids, state)
+        elif isinstance(node, ast.Delete):
+            for target in node.targets:
+                self.delete(target, state)
         elif isinstance(node, ast.Return):
             if self.returns:
                 self.returns[-1].append(state.copy())
@@ -461,12 +883,13 @@ class _Walker:
         for _ in range(3):
             body = entry.copy()
             if not isinstance(node, ast.While):
-                self.bind(node.target, UNRESOLVED, body)
+                self._bind_loop_target(node.target, node.iter, body)
             self.loop_exits.append([])
             ended = self.block(node.body, body)
             exits = self.loop_exits.pop()
             joined = _merge([state, *([] if ended else [body]), *exits])
-            if joined.symbols == entry.symbols and joined.found == entry.found:
+            if (joined.symbols == entry.symbols and joined.found == entry.found
+                    and joined.mutated == entry.mutated and joined.aliases == entry.aliases):
                 break
             entry = joined
         state.take(entry)
@@ -481,52 +904,124 @@ class _Walker:
             path = _merge([before, state])
             if handler.name:
                 path.symbols[handler.name] = UNRESOLVED
+                path.aliases.pop(handler.name, None)
             if not self.block(handler.body, path):
                 paths.append(path)
         if paths:
             state.take(_merge(paths))
         return self.block(node.finalbody, state) or not paths
 
-    def bind(self, target: ast.AST, value: Any, state: _State) -> None:
+    def bind(
+        self,
+        target: ast.AST,
+        value: Any,
+        state: _State,
+        *,
+        alias_ids: set[int] | None = None,
+    ) -> None:
         if isinstance(target, ast.Name):
             state.symbols[target.id] = value
+            if alias_ids:
+                state.aliases[target.id] = set(alias_ids)
+            else:
+                state.aliases.pop(target.id, None)
             if target.id in _CONVENTIONAL:
                 state.found[f"assigned:{_CONVENTIONAL[target.id]}"] = value
         elif isinstance(target, (ast.Tuple, ast.List)):
             parts = list(value) if isinstance(value, (list, tuple)) else None
             starred = any(isinstance(el, ast.Starred) for el in target.elts)
             if parts is None or starred or len(parts) != len(target.elts):
-                parts = [UNRESOLVED] * len(target.elts)
-            for el, part in zip(target.elts, parts):
-                self.bind(el.value if isinstance(el, ast.Starred) else el, part, state)
-        # Attribute and subscript targets (in-place edits) are not followed.
+                elem_ids = _all_tracked_ids(value) | set(alias_ids or ())
+                for el in target.elts:
+                    inner = el.value if isinstance(el, ast.Starred) else el
+                    self.bind(inner, UNRESOLVED, state, alias_ids=elem_ids)
+            else:
+                for el, part in zip(target.elts, parts):
+                    self.bind(el, part, state)
+        elif isinstance(target, (ast.Subscript, ast.Attribute)):
+            self.invalidate(self._mutable_target_ids(target.value, state), state)
 
-    def calls(self, node: ast.AST, state: _State) -> bool:
+    def calls(self, node: ast.AST, state: _State, built: dict[int, Any] | None = None) -> bool:
         """Follow the calls in an expression or simple statement; True if one never returns."""
-        for call in _calls_in_order(node):
-            if self.call(call, state):
+        if isinstance(node, ast.Lambda):
+            return False  # its body runs only when called
+        if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            comp = state.copy()
+            for gen in node.generators:
+                if self.calls(gen.iter, comp, built):
+                    self.invalidate(comp.mutated, state)
+                    state.found = _merge([state, comp]).found
+                    return True
+                self._bind_loop_target(gen.target, gen.iter, comp)
+                for cond in gen.ifs:
+                    if self.calls(cond, comp, built):
+                        self.invalidate(comp.mutated, state)
+                        state.found = _merge([state, comp]).found
+                        return True
+            elements = [node.key, node.value] if isinstance(node, ast.DictComp) else [node.elt]
+            for elem in elements:
+                if self.calls(elem, comp, built):
+                    self.invalidate(comp.mutated, state)
+                    state.found = _merge([state, comp]).found
+                    return True
+            self.invalidate(comp.mutated, state)
+            state.found = _merge([state, comp]).found
+            return False
+        # Python evaluates RHS before LHS target expressions in assignments.
+        if isinstance(node, ast.Assign):
+            children = [node.value, *node.targets]
+        elif isinstance(node, ast.AnnAssign):
+            children = ([node.value] if node.value is not None else []) + [node.target]
+        else:
+            children = list(ast.iter_child_nodes(node))
+        for child in children:
+            if self.calls(child, state, built):
                 return True
+        if isinstance(node, ast.Call):
+            return self.call(node, state, built)
         return False
 
-    def call(self, call: ast.Call, state: _State) -> bool:
+    def call(self, call: ast.Call, state: _State, built: dict[int, Any] | None = None) -> bool:
         name, found = _call_name(call), state.found
         if name in _BUILDERS:
             key = f"built:{name}"
             previous = found.get(key, ())
-            found[key] = UNRESOLVED if previous == UNRESOLVED else previous + (_build(call, state.symbols),)
+            obj = _build(call, state.symbols, self._alloc, built, state.mutated)
+            if built is not None:
+                built[id(call)] = obj
+            found[key] = UNRESOLVED if previous == UNRESOLVED else previous + (obj,)
         elif name == "image" and isinstance(call.func, ast.Attribute):
-            args = _arguments(call, state.symbols, _PARAMETERS["image"])
-            found["rendered"] = {"kwargs_lens": args.get("kwargs_lens", _MISSING),
-                                 "kwargs_source": args.get("kwargs_source", _MISSING),
-                                 "image_model": _resolve(call.func.value, state.symbols)}
+            args = _arguments(call, state.symbols, _PARAMETERS["image"], self._alloc, built, state.mutated)
+            found["rendered"] = {
+                "kwargs_lens": args.get("kwargs_lens", _MISSING),
+                "kwargs_source": args.get("kwargs_source", _MISSING),
+                "image_model": _resolve(call.func.value, state.symbols, self._alloc, built, state.mutated),
+            }
+        elif isinstance(call.func, ast.Attribute) and name in _MUTATING_METHODS:
+            recv = call.func.value
+            recv_name = recv.attr if isinstance(recv, ast.Attribute) else (
+                recv.id if isinstance(recv, ast.Name) else ""
+            )
+            if recv_name in _UNBOUND_MUTATOR_TYPES and call.args:
+                self.invalidate(self._mutable_target_ids(call.args[0], state), state)
+            else:
+                self.invalidate(self._mutable_target_ids(recv, state), state)
+        elif name in _MUTATING_FUNCS and call.args:
+            self.invalidate(self._mutable_target_ids(call.args[0], state), state)
         if _is_exit_call(call):
             self.program_exits.append(state.copy())
             return True
         if isinstance(call.func, ast.Name) and call.func.id in self.functions:
-            return self.run(self.functions[call.func.id], call, state)
+            return self.run(self.functions[call.func.id], call, state, built)
         return False
 
-    def run(self, fn: ast.FunctionDef | ast.AsyncFunctionDef, call: ast.Call, state: _State) -> bool:
+    def run(
+        self,
+        fn: ast.FunctionDef | ast.AsyncFunctionDef,
+        call: ast.Call,
+        state: _State,
+        built: dict[int, Any] | None = None,
+    ) -> bool:
         """Run a called function's body in its own scope; what it builds still counts.
 
         Returns True when the function never returns (every path raises or exits).
@@ -535,20 +1030,73 @@ class _Walker:
             return False
         a = fn.args
         positional = [p.arg for p in (*a.posonlyargs, *a.args)]
-        given = _arguments(call, state.symbols, tuple(positional))
-        local = _State(state.symbols, state.found)
+        given = _arguments(call, state.symbols, tuple(positional), self._alloc, built, state.mutated)
+        local = _State(state.symbols, state.found, aliases=state.aliases)
         defaults = dict(zip(positional[len(positional) - len(a.defaults):], a.defaults))
         defaults.update({p.arg: d for p, d in zip(a.kwonlyargs, a.kw_defaults) if d is not None})
+
+        # Collect alias ids for arguments passed by position, keyword, *, or **.
+        arg_aliases: dict[str, set[int]] = {}
+        starred_ids: set[int] = set()
+        seen_star = False
+        for i, arg in enumerate(call.args):
+            if isinstance(arg, ast.Starred):
+                seen_star = True
+                starred_ids.update(self._mutable_target_ids(arg.value, state))
+                starred_ids.update(_all_tracked_ids(_resolve(arg.value, state.symbols), include_self=True))
+                starred_ids.update(self._expr_aliases(arg.value, state))
+            elif not seen_star and i < len(positional):
+                arg_aliases[positional[i]] = self._expr_aliases(arg, state)
+        kw_star_ids: set[int] = set()
+        for kw in call.keywords:
+            if kw.arg is not None:
+                arg_aliases[kw.arg] = self._expr_aliases(kw.value, state)
+            else:
+                kw_star_ids.update(self._mutable_target_ids(kw.value, state))
+                kw_star_ids.update(_all_tracked_ids(_resolve(kw.value, state.symbols), include_self=True))
+                kw_star_ids.update(self._expr_aliases(kw.value, state))
+
         for p in (*positional, *(k.arg for k in a.kwonlyargs)):
+            local.aliases.pop(p, None)
             if p in given:
                 local.symbols[p] = given[p]
+                if given[p] == UNRESOLVED:
+                    p_ids = set(arg_aliases.get(p, ()))
+                    if p not in arg_aliases:
+                        if p in positional and seen_star:
+                            p_ids.update(starred_ids)
+                        p_ids.update(kw_star_ids)
+                    if p_ids:
+                        local.aliases[p] = p_ids
             elif p in defaults:
-                local.symbols[p] = _resolve(defaults[p], state.symbols)
+                local.symbols[p] = _resolve(defaults[p], state.symbols, self._alloc, built, state.mutated)
             else:
                 local.symbols[p] = UNRESOLVED
-        for extra in (a.vararg, a.kwarg):
-            if extra is not None:
-                local.symbols[extra.arg] = UNRESOLVED
+        if a.vararg is not None:
+            local.symbols[a.vararg.arg] = UNRESOLVED
+            var_ids = set(starred_ids)
+            for arg in call.args[len(positional):]:
+                inner = arg.value if isinstance(arg, ast.Starred) else arg
+                var_ids.update(self._mutable_target_ids(inner, state))
+                var_ids.update(_all_tracked_ids(_resolve(inner, state.symbols), include_self=True))
+                var_ids.update(self._expr_aliases(inner, state))
+            if var_ids:
+                local.aliases[a.vararg.arg] = var_ids
+            else:
+                local.aliases.pop(a.vararg.arg, None)
+        if a.kwarg is not None:
+            local.symbols[a.kwarg.arg] = UNRESOLVED
+            named = set(positional) | {k.arg for k in a.kwonlyargs}
+            kw_ids = set(kw_star_ids)
+            for kw in call.keywords:
+                if kw.arg is None or kw.arg not in named:
+                    kw_ids.update(self._mutable_target_ids(kw.value, state))
+                    kw_ids.update(_all_tracked_ids(_resolve(kw.value, state.symbols), include_self=True))
+                    kw_ids.update(self._expr_aliases(kw.value, state))
+            if kw_ids:
+                local.aliases[a.kwarg.arg] = kw_ids
+            else:
+                local.aliases.pop(a.kwarg.arg, None)
         shared = {n for node in ast.walk(fn) if isinstance(node, ast.Global) for n in node.names}
         self.active.append(fn.name)
         self.returns.append([])
@@ -559,8 +1107,19 @@ class _Walker:
             return True
         final = _merge(paths)
         state.found = final.found
-        for name in shared & set(final.symbols):
-            state.symbols[name] = final.symbols[name]
+        self.invalidate(final.mutated, state)
+        for name in shared:
+            if name in final.symbols:
+                state.symbols[name] = final.symbols[name]
+                if name in final.aliases:
+                    state.aliases[name] = set(final.aliases[name])
+                else:
+                    state.aliases.pop(name, None)
+            else:
+                state.symbols.pop(name, None)
+                state.aliases.pop(name, None)
+                if name in _CONVENTIONAL:
+                    state.found.pop(f"assigned:{_CONVENTIONAL[name]}", None)
         return False
 
 
@@ -661,6 +1220,8 @@ def extract_lenstronomy_inputs(code: str) -> _Extracted:
         else:
             value = UNRESOLVED
         setattr(found, attr, value)
+    for attr in ("lens_model_list", "source_model_list", "kwargs_lens", "kwargs_source"):
+        setattr(found, attr, _unwrap(getattr(found, attr)))
     return found
 
 
