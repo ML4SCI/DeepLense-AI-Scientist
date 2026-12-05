@@ -492,6 +492,8 @@ async def main() -> int:
     p.add_argument("--skip-b", action="store_true")
     p.add_argument("--tag", default="", help="Suffix for the artifact directory.")
     args = p.parse_args()
+    if args.top_k < 1:
+        p.error("--top-k must be >= 1")
     args.seeds = [int(s) for s in args.seeds.split(",") if s.strip() != ""]
 
     classes = args.classes.split(",")
