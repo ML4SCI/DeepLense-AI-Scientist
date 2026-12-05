@@ -169,6 +169,8 @@ class ArchitectureSearch:
         rounds: int = 3,
         candidate_epochs: int = 4,
     ) -> None:
+        if isinstance(top_k, bool) or top_k < 1:
+            raise ValueError(f"top_k must be >= 1, got {top_k!r}")
         self.generator = generator or ArchitectureGenerator()
         self.judge = judge or ArchitectureJudge()
         self.train_backend = train_backend
