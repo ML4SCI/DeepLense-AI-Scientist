@@ -264,7 +264,7 @@ endpoints. Constructing either wrapper only configures the provider; it does
 not contact a server.
 
 ```python
-from dlens.agents import LiteLLMModel, VLLMModel
+from dlens.agents._models import LiteLLMModel, VLLMModel
 
 vllm = VLLMModel(model_name="Qwen/Qwen3-8B", port="8000")
 litellm = LiteLLMModel(model_name="local-qwen", port="4000")
