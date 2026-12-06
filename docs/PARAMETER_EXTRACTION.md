@@ -40,10 +40,13 @@ the default (my 168-run grounding ablation depends on its exact behavior):
    `ImageModel` that renders; code in a branch that cannot run, in a function that
    is never called, or after a `return` or `sys.exit()` does not count; and a value
    that depends on a runtime condition or a loop, comes from a call the check does
-   not follow, is mutated in place (e.g., subscript/attribute writes, `del`, or
-   mutating container methods), or is reachable from dynamic execution or
-   namespace access (`exec`, `eval`, `globals()`, `locals()`, `vars()`) is
-   unresolved.
+   not follow, or is mutated in place (e.g., subscript/attribute writes, `del`, or
+   mutating container methods) is unresolved; any script that mentions dynamic
+   execution or namespace/frame access (`exec`, `eval`, `globals`, `locals`,
+   `vars`, `__import__`, `sys._getframe`, `__main__`, `f_globals`, `f_locals`)
+   anywhere as a name, attribute, import, keyword, or string leaves every checked
+   parameter unresolved (outside an unmodified `if __name__ == "__main__":`
+   guard).
 
 Select it explicitly: `TwoStageSimulationAgent` in code, or
 `scripts/simulation_codegen_demo.py --two-stage`.
