@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from dlens.tools import _slurm
@@ -69,7 +70,7 @@ def test_write_job_creates_log_dir_and_sets_chdir(tmp_path: Path):
     _, script = write_job(str(work), "print('hi')\n", SlurmJobConfig(output_dir="logs/run1"))
     assert (work / "logs" / "run1").is_dir()
     text = Path(script).read_text()
-    assert f"#SBATCH --chdir={work.resolve()}" in text
+    assert f"#SBATCH --chdir={os.path.abspath(work)}" in text
 
 
 def test_check_sbatch_passes_timeout(tmp_path: Path, monkeypatch):
