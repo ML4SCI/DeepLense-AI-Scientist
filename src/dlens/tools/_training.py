@@ -29,7 +29,7 @@ def load_dataset(ref: DatasetRef) -> tuple[np.ndarray, np.ndarray]:
     xs: list[np.ndarray] = []
     ys: list[int] = []
     for label, name in enumerate(ref.class_names):
-        for fp in sorted(glob.glob(os.path.join(ref.root, f"{name}_*.npy"))):
+        for fp in sorted(glob.glob(os.path.join(glob.escape(ref.root), f"{glob.escape(name)}_*.npy"))):
             xs.append(np.load(fp).astype(np.float64).ravel())
             ys.append(label)
     if not xs:

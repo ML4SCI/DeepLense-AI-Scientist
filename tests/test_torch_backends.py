@@ -12,7 +12,11 @@ torch = pytest.importorskip("torch")
 from dlens.schemas._downstream import DatasetRef  # noqa: E402
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig  # noqa: E402
 from dlens.tools._inference import get_infer_backend  # noqa: E402
-from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend  # noqa: E402
+from dlens.tools._torch_backends import (  # noqa: E402
+    TorchInferBackend,
+    TorchTrainBackend,
+    _load_images,
+)
 from dlens.tools._training import get_train_backend  # noqa: E402
 
 
@@ -42,6 +46,16 @@ def test_torch_train_and_infer_roundtrip(tmp_path: Path):
     assert ir.num_samples == 16 and ir.num_classes == 2
     assert ir.accuracy is not None and 0.0 <= ir.accuracy <= 1.0
     assert len(ir.probabilities) == 16 and len(ir.probabilities[0]) == 2
+
+
+def test_load_images_root_with_glob_metacharacters(tmp_path: Path):
+    # Brackets in the dataset folder name must be matched literally.
+    root = tmp_path / "runs[seed=0]"
+    root.mkdir()
+    ds = _tiny_dataset(root)
+    x, y = _load_images(ds)
+    assert x.shape == (16, 1, 16, 16)
+    assert sorted(set(y.tolist())) == [0, 1]
 
 
 def test_factories_expose_torch():
