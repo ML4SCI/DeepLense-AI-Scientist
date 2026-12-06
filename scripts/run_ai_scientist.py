@@ -127,6 +127,11 @@ async def main() -> int:
     # the outcome of the tuning loop. The whole trajectory is printed too, so the
     # last iteration stays visible either way.
     best = best_run_by_val_accuracy(state)
+    if best is None:
+        raise RuntimeError(
+            "No run produced a usable validation accuracy; "
+            "cannot select a best run."
+        )
     best_train = best.train_result.metrics.get("train_accuracy", float("nan"))
     best_val = best.infer_result.accuracy or float("nan")
     print(f"\n{RULE}\n  SUMMARY\n{RULE}")

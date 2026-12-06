@@ -16,7 +16,7 @@ from dlens.agents._experiment_loop import (
 from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStrategy
 from dlens.agents._scripted_planner import make_scripted_planner_model
 from dlens.schemas._downstream import DatasetRef, InferResult, TrainResult
-from dlens.schemas._experiment import PlannerAction
+from dlens.schemas._experiment import ExperimentRun, ExperimentState, PlannerAction
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.tools._inference import MockInferBackend
 from dlens.tools._training import MockTrainBackend
@@ -322,7 +322,55 @@ def test_best_run_by_val_accuracy_picks_best_not_last():
 
 
 def test_best_run_by_val_accuracy_empty_state():
-    from dlens.schemas._experiment import ExperimentState
-
     assert best_run_by_val_accuracy(ExperimentState(hypothesis="h", max_iterations=1)) is None
 
+
+_MISSING_INFER_RESULT = object()
+
+
+def _state_with_runs(values):
+    """Build a state from accuracy values; ``_MISSING_INFER_RESULT`` means no infer result."""
+    state = ExperimentState(hypothesis="h", max_iterations=len(values) or 1)
+    for i, value in enumerate(values):
+        if value is _MISSING_INFER_RESULT:
+            infer_result = None
+        else:
+            infer_result = InferResult(
+                run_id=f"i{i}",
+                num_samples=4,
+                num_classes=2,
+                predictions=[0, 0, 0, 0],
+                true_labels=[0, 0, 0, 0],
+                accuracy=value,
+            )
+        state.runs.append(ExperimentRun(iteration=i, infer_result=infer_result))
+    return state
+
+
+def test_best_run_by_val_accuracy_skips_missing_infer_result():
+    state = _state_with_runs([_MISSING_INFER_RESULT, 0.8])
+    best = best_run_by_val_accuracy(state)
+    assert best is state.runs[1]
+    assert best.infer_result.accuracy == 0.8
+
+
+def test_best_run_by_val_accuracy_skips_missing_and_nonfinite_accuracy():
+    state = _state_with_runs([None, float("nan"), float("inf"), 0.5])
+    best = best_run_by_val_accuracy(state)
+    assert best is state.runs[3]
+    assert best.infer_result.accuracy == 0.5
+
+
+def test_best_run_by_val_accuracy_returns_none_when_no_run_qualifies():
+    state = _state_with_runs([_MISSING_INFER_RESULT, None, float("nan"), float("inf")])
+    assert best_run_by_val_accuracy(state) is None
+
+
+def test_best_run_by_val_accuracy_treats_zero_as_valid_and_keeps_earliest_tie():
+    state = _state_with_runs([0.0, 0.0, None])
+    best = best_run_by_val_accuracy(state)
+    assert best is state.runs[0]
+    assert best.infer_result.accuracy == 0.0
+
+    tied = _state_with_runs([0.5, 0.5])
+    assert best_run_by_val_accuracy(tied) is tied.runs[0]
