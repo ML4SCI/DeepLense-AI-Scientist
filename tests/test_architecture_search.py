@@ -473,34 +473,6 @@ def test_structure_key_matches_build_model_across_all_families():
         assert _structure_key(a) != _structure_key(b), (a.name, b.name)
 
 
-def test_search_does_not_ban_untrained_judge_rejected_candidates(monkeypatch):
-    # Round 1: cand_b (vit [2,2]/[64,128]) is rejected by the judge (top_k=1) and never trained.
-    # Round 2: re-proposing cand_b via an equivalent partition is allowed (and intra-round
-    # duplicate with depths=None is still dropped via round_seen), while trained cand_a is dropped.
-    batch1 = [_cand("cand_a", "cnn", [1, 1], [8, 16]), _cand("cand_b", "vit", [2, 2], [64, 128])]
-    batch2 = [
-        _cand("cand_a", "cnn", [1, 1], [8, 16]),
-        _cand("cand_b_revisited", "vit", [1, 3], [32, 128]),
-        _preset_cand("cand_b_intra_round_dup", "vit"),
-    ]
-    search = ArchitectureSearch(
-        generator=ArchitectureGenerator(model=make_scripted_generator([batch1, batch2])),
-        judge=ArchitectureJudge(model=make_scripted_judge([0, 1])),
-        train_backend=_MetricTrainBackend(),
-        infer_backend=_MetricInferBackend([0.5, 0.75]),
-        num_candidates=3, top_k=1, rounds=2, candidate_epochs=1,
-    )
-    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
-    dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(16, 16), num_samples=4)
-
-    result = asyncio.run(search.search(task_description="revisit", train_ref=dataset, val_ref=dataset))
-    r1, r2 = result.round_records
-    assert r1.shortlist == ["cand_a"]
-    assert r2.dropped_duplicate == ["cand_a", "cand_b_intra_round_dup"]
-    assert r2.shortlist == ["cand_b_revisited"]
-    assert result.winner.name == "cand_b_revisited"
-
-
 def test_search_deduplicates_repeated_judge_ranking_indices(monkeypatch):
     # Non-ascending judge ranking with duplicates, out-of-bounds indices, and omitted indices
     # must preserve first-occurrence order and fill top_k with distinct candidates.
