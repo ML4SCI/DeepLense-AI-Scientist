@@ -197,9 +197,15 @@ class TorchTrainBackend:
         # architectures being compared.
         es_x = es_y = None
         if config.early_stop_patience > 0:
+            n_total = len(y)
+            n_hold = max(1, n_total // 10)
+            if n_total - n_hold < 1:
+                raise ValueError(
+                    f"Early stopping requires at least 2 training samples after the "
+                    f"10% holdout split (got {n_total} sample(s), holdout={n_hold})."
+                )
             rng = np.random.default_rng(self._seed)
-            idx = rng.permutation(len(y))
-            n_hold = max(1, len(y) // 10)
+            idx = rng.permutation(n_total)
             hold, keep = idx[:n_hold], idx[n_hold:]
             es_x, es_y = x[hold], y[hold]
             x, y = x[keep], y[keep]
