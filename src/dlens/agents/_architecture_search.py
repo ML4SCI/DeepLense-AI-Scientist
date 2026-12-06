@@ -41,7 +41,7 @@ from dlens.prompts._arch_search import (
     ARCH_JUDGE_PROMPT,
 )
 from dlens.schemas._downstream import DatasetRef
-from dlens.schemas._model_design import ArchitectureSpec, TrainingConfig
+from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.tools._analysis import compute_analysis
 from dlens.tools._inference import InferBackend
 from dlens.tools._training import TrainBackend
@@ -138,6 +138,35 @@ class ArchitectureJudge(DLensBaseAgent):
         )
 
 
+def _structure_key(spec: ArchitectureSpec) -> tuple:
+    """Canonical structural key matching the effective model built by ``build_model()``."""
+    from dlens.tools._arch_families import _patch_for
+    from dlens.tools._torch_backends import _BLOCKS_BY_NAME
+
+    in_ch = spec.channels or 1
+    num_classes = spec.num_classes or 2
+    if spec.family in (ArchFamily.RESNET, ArchFamily.CNN):
+        if spec.depths is not None:
+            depths, widths = tuple(spec.depths), tuple(spec.widths)
+        else:
+            depths = _BLOCKS_BY_NAME.get(spec.name.lower(), (2, 2, 2, 2))
+            widths = (64, 128, 256, 512)[: len(depths)]
+        return (spec.family, in_ch, num_classes, depths, widths)
+
+    depths = tuple(spec.depths) if spec.depths else (2, 2)
+    widths = tuple(spec.widths) if spec.widths else (64, 128)
+    if spec.family in (ArchFamily.VIT, ArchFamily.MLPMIXER):
+        h, w = spec.input_shape
+        patch = _patch_for(h)
+        tokens = math.ceil(h / patch) * math.ceil(w / patch)
+        return (spec.family, in_ch, num_classes, patch, tokens, (max(1, sum(depths)),), (int(widths[-1]),))
+    if spec.family == ArchFamily.HYBRID:
+        conv_d = depths[:-1] if len(depths) > 1 else (2,)
+        conv_w = widths[:-1] if len(widths) > 1 else (max(16, int(widths[-1]) // 2),)
+        return (spec.family, in_ch, num_classes, (*conv_d, max(1, depths[-1])), (*conv_w, int(widths[-1])))
+    return (spec.family, in_ch, num_classes, depths, widths)
+
+
 def _params_m(spec: ArchitectureSpec) -> float:
     """Real parameter count (builds the model; torch required)."""
     from dlens.tools._torch_backends import build_model
@@ -225,7 +254,7 @@ class ArchitectureSearch:
             for c in proposed:
                 if not c.is_buildable():
                     continue
-                key = (c.family, tuple(c.depths or []), tuple(c.widths or []))
+                key = _structure_key(c)
                 if key in seen:
                     dropped_duplicate.append(c.name)
                     continue
@@ -253,7 +282,7 @@ class ArchitectureSearch:
             verdict = await self.judge.arun(
                 f"{task_description}\n\nCandidates:\n{listing}\n\nRank all candidate indices."
             )
-            ranking = [i for i in verdict.output.ranking if 0 <= i < len(candidates)]
+            ranking = list(dict.fromkeys(i for i in verdict.output.ranking if 0 <= i < len(candidates)))
             # The judge may omit indices; append anything it left out so the
             # shortlist is always well defined.
             ranking += [i for i in range(len(candidates)) if i not in ranking]
