@@ -96,6 +96,8 @@ async def main() -> int:
     p.add_argument("--tune-iterations", type=int, default=4)
     p.add_argument("--out-json", default=None)
     args = p.parse_args()
+    if args.top_k < 1:
+        p.error("--top-k must be >= 1")
 
     classes = args.classes.split(",")
     train_ref = _ref(os.path.join(args.data_root, args.train_dir), classes)
