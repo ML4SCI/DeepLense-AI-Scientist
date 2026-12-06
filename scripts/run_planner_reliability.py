@@ -35,123 +35,63 @@ import math
 import os
 import time
 from collections import Counter
-from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-BASE_STATE = REPO_ROOT / "docs" / "paper_run.json"
-AI_SCIENTIST_STATE = REPO_ROOT / "docs" / "ai_scientist_run.json"
+BASE_STATE = "docs/paper_run.json"
 
 
 def _base_run_state() -> dict:
     """A real serialized ExperimentState to use as the template."""
-    d = json.loads(Path(BASE_STATE).read_text())
+    d = json.load(open(BASE_STATE))
     return copy.deepcopy(d["arms"]["resnet34_ref"]["trajectory"])
 
 
-def _per_class_from_confusion(
-    confusion: list[list[int]], class_names: list[str]
-) -> dict[str, dict[str, float]]:
-    """Compute per-class precision/recall/F1/support matching tools/_analysis.py."""
-    per_class: dict[str, dict[str, float]] = {}
-    for c, name in enumerate(class_names):
-        tp = int(confusion[c][c])
-        fp = sum(int(row[c]) for row in confusion) - tp
-        fn = sum(int(x) for x in confusion[c]) - tp
-        precision = tp / (tp + fp) if (tp + fp) else 0.0
-        recall = tp / (tp + fn) if (tp + fn) else 0.0
-        f1 = 2 * precision * recall / (precision + recall) if (precision + recall) else 0.0
-        per_class[name] = {
-            "precision": round(precision, 4),
-            "recall": round(recall, 4),
-            "f1": round(f1, 4),
-            "support": float(sum(int(x) for x in confusion[c])),
-        }
-    return per_class
-
-
-def _summary_from_metrics(
-    val_acc: float, auc: float | None, per_class: dict[str, dict[str, float]]
-) -> str:
-    worst = min(per_class.items(), key=lambda kv: kv[1]["recall"])[0] if per_class else "-"
-    return (
-        f"accuracy={val_acc:.3f}"
-        + (f", macro_auc={auc:.3f}" if auc is not None else "")
-        + f"; weakest recall on class '{worst}'."
-    )
-
-
-def _prepare_verbatim_state(state: dict, *, through_iteration: int) -> dict:
-    """Keep the verbatim recorded trajectory through ``through_iteration`` and
-    drop the final run's recorded decision so the planner is not primed."""
-    runs = state.get("runs") or []
-    if not 0 <= through_iteration < len(runs):
-        raise ValueError(
-            f"through_iteration={through_iteration} out of range for {len(runs)} recorded run(s)"
-        )
+def _set_metrics(state: dict, *, train_acc, val_acc, auc, confusion, per_class=None) -> dict:
+    """Overwrite the single run's metric block; drop any recorded decision so
+    the planner is never primed with the answer."""
     st = copy.deepcopy(state)
-    st["runs"] = st["runs"][: through_iteration + 1]
-    st["current_iteration"] = through_iteration
-    for run in st["runs"]:
-        # The recorded JSON has the prediction arrays stripped, but InferResult
-        # requires `predictions`. Backfill an empty list: planner.decide() excludes
-        # these arrays from what it sends, so the observation is unaffected.
-        if run.get("infer_result") is not None:
-            run["infer_result"].setdefault("predictions", [])
-    st["runs"][-1]["planner_decision"] = None
-    return st
-
-
-def _set_metrics(
-    state: dict,
-    *,
-    train_acc,
-    val_acc,
-    auc,
-    confusion,
-    per_class=None,
-) -> dict:
-    """Overwrite the single run's metric block and keep derived analysis fields
-    (per_class, summary) and train metrics internally consistent."""
-    st = _prepare_verbatim_state(state, through_iteration=0)
+    st["runs"] = st["runs"][:1]
+    st["current_iteration"] = 0
     r = st["runs"][0]
+    r["planner_decision"] = None
+    # The recorded JSON has the prediction arrays stripped, but InferResult
+    # requires `predictions`. Backfill an empty list: planner.decide() excludes
+    # these arrays from what it sends, so the observation is unaffected.
+    r["infer_result"].setdefault("predictions", [])
     r["train_result"]["metrics"]["train_accuracy"] = train_acc
-    # Constructed probes override train_accuracy without a matching loss curve;
-    # remove stale iteration-0 final_loss so it cannot contradict train_accuracy.
-    r["train_result"]["metrics"].pop("final_loss", None)
     r["infer_result"]["accuracy"] = val_acc
     r["analysis_result"]["accuracy"] = val_acc
     r["analysis_result"]["macro_auc"] = auc
     r["analysis_result"]["confusion_matrix"] = confusion
-    existing_names = list(r["analysis_result"].get("per_class") or ())
-    class_names = (
-        existing_names
-        if len(existing_names) == len(confusion)
-        else [str(i) for i in range(len(confusion))]
-    )
-    resolved_per_class = (
-        per_class if per_class else _per_class_from_confusion(confusion, class_names)
-    )
-    r["analysis_result"]["per_class"] = resolved_per_class
-    r["analysis_result"]["summary"] = _summary_from_metrics(val_acc, auc, resolved_per_class)
+    if per_class:
+        r["analysis_result"]["per_class"] = per_class
     return st
 
 
 def build_states() -> dict[str, dict]:
     base = _base_run_state()
-    ai0 = json.loads(Path(AI_SCIENTIST_STATE).read_text())["tuning"]["runs"][0]
+    recorded = base["runs"][0]
+    rec_conf = recorded["analysis_result"]["confusion_matrix"]
+
+    healthy_src = json.load(open(BASE_STATE))["arms"]["resnet34_ref"]["trajectory"]["runs"][1]
+    ai0 = json.load(open("docs/ai_scientist_run.json"))["tuning"]["runs"][0]
 
     states = {
         "overfit": {
             "provenance": "VERBATIM RECORDED — paper_run resnet34_ref iteration 0",
             "numbers": "train 0.9839 / val 0.7517 / gap 0.2322 / macro_auc 0.8922",
             "expected": "regularize (augment / dropout / weight decay / early stop)",
-            "state": _prepare_verbatim_state(base, through_iteration=0),
+            "state": _set_metrics(
+                base, train_acc=0.9839, val_acc=0.7516666666666667,
+                auc=0.8921652777777779, confusion=rec_conf),
         },
         "healthy": {
             "provenance": "VERBATIM RECORDED — paper_run resnet34_ref iteration 1",
             "numbers": "train 0.8233 / val 0.8167 / gap 0.0066 / macro_auc 0.9283",
             "expected": "stop or report (the gap is closed)",
-            "state": _prepare_verbatim_state(base, through_iteration=1),
+            "state": _set_metrics(
+                base, train_acc=0.8233, val_acc=0.8166666666666667,
+                auc=0.9283296296296296,
+                confusion=healthy_src["analysis_result"]["confusion_matrix"]),
         },
         "underfit": {
             "provenance": ("CONSTRUCTED PROBE — val/AUC/confusion verbatim from "
@@ -163,8 +103,7 @@ def build_states() -> dict[str, dict]:
             "state": _set_metrics(
                 base, train_acc=0.6500, val_acc=0.6294444444444445,
                 auc=0.8068305555555556,
-                confusion=ai0["analysis_result"]["confusion_matrix"],
-                per_class=ai0["analysis_result"]["per_class"]),
+                confusion=ai0["analysis_result"]["confusion_matrix"]),
         },
         "collapsed": {
             "provenance": ("CONSTRUCTED PROBE — train/val from the loop-guard regression "
@@ -190,19 +129,17 @@ def knobs_of(updated: dict) -> list[str]:
     out = []
     for section, v in (updated or {}).items():
         if isinstance(v, dict):
-            out += [f"{section}.{k}" for k, val in v.items() if val is not None]
-        elif v is not None:
+            out += [f"{section}.{k}" for k in v]
+        else:
             out.append(section)
     return sorted(out)
 
 
 def leaf_names(updated: dict) -> set[str]:
     names = set()
-    for section, v in (updated or {}).items():
+    for _, v in (updated or {}).items():
         if isinstance(v, dict):
-            names |= {k for k, val in v.items() if val is not None}
-        elif v is not None:
-            names.add(section)
+            names |= set(v)
     return names
 
 
@@ -212,11 +149,7 @@ def judge_quality(state_name: str, action: str, updated: dict) -> str:
     if state_name == "overfit":
         if action in ("report", "stop"):
             return "harmful"          # a 0.23 gap is not a finished experiment
-        if action in ("design_model", "simulate"):
-            return "ok"               # downsizing architecture or gathering data addresses overfitting
-        if not leaves:
-            return "noop"
-        return "ok" if leaves & REGULARIZERS else "harmful"
+        return "ok" if leaves & REGULARIZERS else ("noop" if not leaves else "ok")
     if state_name == "healthy":
         if action in ("report", "stop"):
             return "ok"

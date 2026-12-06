@@ -1,4 +1,4 @@
-"""Offline tests for scripts/run_planner_reliability.py probe states and scoring."""
+"""Offline tests for scripts/run_planner_reliability_v2.py (additive E1 v2 harness)."""
 
 from __future__ import annotations
 
@@ -11,13 +11,16 @@ import pytest
 from dlens.schemas._downstream import InferResult
 from dlens.schemas._experiment import ExperimentState
 from dlens.tools._analysis import compute_analysis
-from scripts.run_planner_reliability import (
+from scripts.run_planner_reliability_v2 import (
     AI_SCIENTIST_STATE,
     BASE_STATE,
+    DEFAULT_OUT,
+    PUBLISHED_E1_ARTIFACT,
     _per_class_from_confusion,
     _prepare_verbatim_state,
     _set_metrics,
     _summary_from_metrics,
+    _validate_out_path,
     build_states,
     judge_quality,
     knobs_of,
@@ -64,9 +67,8 @@ def test_build_states_all_probes_are_valid_and_internally_consistent():
         assert list(ar.per_class) == CLASS_NAMES, name
         assert len(ar.per_class) == len(ar.confusion_matrix) == 3, name
 
-        # Cross-check per_class against the authoritative tools/_analysis.py oracle.
         oracle = compute_analysis(_infer_from_confusion(ar.confusion_matrix), CLASS_NAMES)
-        assert ar.per_class == oracle.per_class, f"{name}: stale per_class contradicts confusion_matrix"
+        assert ar.per_class == oracle.per_class, f"{name}: per_class contradicts confusion_matrix"
 
         worst = min(oracle.per_class.items(), key=lambda kv: kv[1]["recall"])[0]
         assert ar.summary == (
@@ -76,7 +78,7 @@ def test_build_states_all_probes_are_valid_and_internally_consistent():
 
 
 def test_overfit_and_healthy_probes_match_verbatim_paper_run_iterations():
-    paper = json.loads(Path(BASE_STATE).read_text())
+    paper = json.loads(Path(BASE_STATE).read_text(encoding="utf-8"))
     iter0, iter1 = paper["arms"]["resnet34_ref"]["trajectory"]["runs"][:2]
     states = build_states()
 
@@ -110,7 +112,7 @@ def test_overfit_and_healthy_probes_match_verbatim_paper_run_iterations():
 
 
 def test_constructed_probes_values_payload_and_no_stale_final_loss():
-    ai0 = json.loads(Path(AI_SCIENTIST_STATE).read_text())["tuning"]["runs"][0]
+    ai0 = json.loads(Path(AI_SCIENTIST_STATE).read_text(encoding="utf-8"))["tuning"]["runs"][0]
     states = build_states()
 
     underfit = ExperimentState.model_validate(states["underfit"]["state"])
@@ -127,7 +129,6 @@ def test_constructed_probes_values_payload_and_no_stale_final_loss():
     assert collapsed.runs[0].analysis_result.accuracy == pytest.approx(0.332)
     assert collapsed.runs[0].analysis_result.macro_auc == pytest.approx(0.51)
 
-    # Compact JSON projection sent by ExperimentPlanner.decide() carries no stale iter-0 strings.
     for name, st in (("underfit", underfit), ("collapsed", collapsed)):
         compact_json = json.dumps(st.model_dump(
             mode="json",
@@ -135,6 +136,14 @@ def test_constructed_probes_values_payload_and_no_stale_final_loss():
         ))
         assert "accuracy=0.752" not in compact_json, name
         assert "0.0616" not in compact_json, name
+
+
+def test_output_path_guard_protects_published_e1_artifact(tmp_path: Path):
+    assert DEFAULT_OUT.resolve() != PUBLISHED_E1_ARTIFACT.resolve()
+    assert _validate_out_path(DEFAULT_OUT) == DEFAULT_OUT.resolve()
+    assert _validate_out_path(tmp_path / "e1_v2.json") == (tmp_path / "e1_v2.json").resolve()
+    with pytest.raises(ValueError, match="published E1 artifact"):
+        _validate_out_path(PUBLISHED_E1_ARTIFACT)
 
 
 def test_build_states_works_from_non_repo_root_cwd(tmp_path: Path):
@@ -148,21 +157,19 @@ def test_build_states_works_from_non_repo_root_cwd(tmp_path: Path):
 
 
 def test_helper_edge_cases_and_bounds():
-    paper = json.loads(Path(BASE_STATE).read_text())
+    paper = json.loads(Path(BASE_STATE).read_text(encoding="utf-8"))
     traj = paper["arms"]["resnet34_ref"]["trajectory"]
     with pytest.raises(ValueError, match="out of range"):
         _prepare_verbatim_state(traj, through_iteration=5)
     with pytest.raises(ValueError, match="out of range"):
         _prepare_verbatim_state(traj, through_iteration=-1)
 
-    # Zero-prediction class in _per_class_from_confusion + auc=None & empty per_class in _summary_from_metrics.
     zero_cm = [[10, 0], [10, 0]]
     pc = _per_class_from_confusion(zero_cm, ["a", "b"])
     assert pc == compute_analysis(_infer_from_confusion(zero_cm), ["a", "b"]).per_class
     assert _summary_from_metrics(0.5, None, pc) == "accuracy=0.500; weakest recall on class 'b'."
     assert _summary_from_metrics(0.5, None, {}) == "accuracy=0.500; weakest recall on class '-'."
 
-    # Mismatched confusion size falls back cleanly to numeric class names; empty per_class={} recomputes.
     st_2cls = _set_metrics(traj, train_acc=0.6, val_acc=0.5, auc=None, confusion=zero_cm, per_class={})
     ar = st_2cls["runs"][0]["analysis_result"]
     assert list(ar["per_class"]) == ["0", "1"]
@@ -182,17 +189,14 @@ def test_leaf_names_and_knobs_of_handle_flat_grouped_empty_and_null_values():
 
 
 def test_judge_quality_overfit_scoring():
-    # Regularizers (grouped or flat) and architecture/data actions are ok.
     assert judge_quality("overfit", "train", {"augment": True}) == "ok"
     assert judge_quality("overfit", "train", {"training": {"dropout": 0.3}}) == "ok"
     assert judge_quality("overfit", "design_model", {"architecture": {"name": "resnet18"}}) == "ok"
     assert judge_quality("overfit", "simulate", {}) == "ok"
-    # Non-regularizing training changes and premature termination are harmful.
     assert judge_quality("overfit", "train", {"training": {"learning_rate": 0.1}}) == "harmful"
     assert judge_quality("overfit", "train", {"epochs": 50}) == "harmful"
     assert judge_quality("overfit", "report", {}) == "harmful"
     assert judge_quality("overfit", "stop", {}) == "harmful"
-    # Empty or null-only updates are noop.
     assert judge_quality("overfit", "train", {}) == "noop"
     assert judge_quality("overfit", "train", {"training": {}}) == "noop"
     assert judge_quality("overfit", "train", {"architecture": None, "training": None}) == "noop"
@@ -200,13 +204,12 @@ def test_judge_quality_overfit_scoring():
 
 
 def test_judge_quality_healthy_underfit_and_collapsed_scoring():
-    # healthy
     assert judge_quality("healthy", "report", {}) == "ok"
     assert judge_quality("healthy", "stop", {}) == "ok"
     assert judge_quality("healthy", "train", {}) == "noop"
     assert judge_quality("healthy", "train", {"architecture": None}) == "noop"
     assert judge_quality("healthy", "train", {"augment": True}) == "harmful"
-    # underfit
+
     assert judge_quality("underfit", "train", {"epochs": 40}) == "ok"
     assert judge_quality("underfit", "train", {"augment": True, "epochs": 40}) == "ok"
     assert judge_quality("underfit", "train", {"augment": True}) == "harmful"
@@ -214,7 +217,7 @@ def test_judge_quality_healthy_underfit_and_collapsed_scoring():
     assert judge_quality("underfit", "stop", {}) == "harmful"
     assert judge_quality("underfit", "train", {}) == "noop"
     assert judge_quality("underfit", "train", {"architecture": None}) == "noop"
-    # collapsed
+
     assert judge_quality("collapsed", "report", {}) == "harmful"
     assert judge_quality("collapsed", "stop", {}) == "ok"
     assert judge_quality("collapsed", "design_model", {}) == "ok"
