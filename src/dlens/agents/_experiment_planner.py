@@ -14,7 +14,11 @@ from typing import Any
 from dlens.agents._base import BaseAgentConfig, DLensBaseAgent
 from dlens.config import build_model_from_env
 from dlens.prompts._planner import PLANNER_SYSTEM_PROMPT
-from dlens.schemas._experiment import ExperimentState, PlannerDecision
+from dlens.schemas._experiment import (
+    ExperimentState,
+    PlannerDecision,
+    compact_state,
+)
 
 
 class ExperimentPlanner(DLensBaseAgent):
@@ -47,24 +51,13 @@ class ExperimentPlanner(DLensBaseAgent):
     async def decide(self, state: ExperimentState):
         """Run the planner on a COMPACT view of the experiment state.
 
-        Prediction arrays (predictions / probabilities / true_labels) are excluded —
+        The compact view is built by :func:`compact_state`
+        (``dlens.schemas._experiment``): prediction arrays
+        (predictions / probabilities / true_labels) and sim outputs are excluded —
         they are far too large for the model context; the planner reasons from the
         aggregate metrics (train metrics, val accuracy/AUC, confusion, per-class).
         """
-        compact = state.model_dump(
-            mode="json",
-            exclude={
-                "runs": {
-                    "__all__": {
-                        "infer_result": {"predictions", "probabilities", "true_labels"},
-                        "sim_output": True,
-                    }
-                }
-            },
-        )
-        import json
-
-        return await self.arun(json.dumps(compact))
+        return await self.arun(compact_state(state))
 
 
 class ReActPlannerStrategy:

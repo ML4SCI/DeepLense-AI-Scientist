@@ -9,6 +9,7 @@ Planner will consume — only the *types* live here; no planning logic.
 
 from __future__ import annotations
 
+import json
 from enum import Enum
 from typing import Any, Optional
 
@@ -60,3 +61,26 @@ class ExperimentState(BaseModel):
     current_iteration: int = Field(default=0, description="Current iteration index.")
     max_iterations: int = Field(default=3, ge=1, description="Iteration budget (guardrail).")
     runs: list[ExperimentRun] = Field(default_factory=list, description="Full run history.")
+
+
+def compact_state(state: ExperimentState) -> str:
+    """Serialize ``state`` to the compact JSON view the LLM agents consume.
+
+    The runs' raw ``predictions`` / ``probabilities`` / ``true_labels`` and
+    ``sim_output`` are far too large for the model context (megabytes of raw
+    numbers per campaign); the agents reason from the aggregate metrics that
+    remain. Shared by the Experiment Planner and the Report Agent so both see
+    the same compact view of the history.
+    """
+    compact = state.model_dump(
+        mode="json",
+        exclude={
+            "runs": {
+                "__all__": {
+                    "infer_result": {"predictions", "probabilities", "true_labels"},
+                    "sim_output": True,
+                }
+            }
+        },
+    )
+    return json.dumps(compact)

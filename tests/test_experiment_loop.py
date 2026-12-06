@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 
 import numpy as np
 import pytest
+from pydantic_ai.models.function import FunctionModel
 
 from dlens.agents._experiment_loop import (
     ExperimentLoop,
@@ -14,7 +16,11 @@ from dlens.agents._experiment_loop import (
     best_run_by_val_accuracy,
 )
 from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStrategy
-from dlens.agents._scripted_planner import make_scripted_planner_model
+from dlens.agents._report import ReportAgent
+from dlens.agents._scripted_planner import (
+    make_scripted_planner_model,
+    make_scripted_report_model,
+)
 from dlens.schemas._downstream import DatasetRef, InferResult, TrainResult
 from dlens.schemas._experiment import ExperimentRun, ExperimentState, PlannerAction
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
@@ -374,3 +380,87 @@ def test_best_run_by_val_accuracy_treats_zero_as_valid_and_keeps_earliest_tie():
 
     tied = _state_with_runs([0.5, 0.5])
     assert best_run_by_val_accuracy(tied) is tied.runs[0]
+
+
+# --------------------------------------------------------------------------- #
+# Compact state view — the report agent must not receive the raw prediction
+# arrays. Regression (#104): ReportAgent.write used to send
+# state.model_dump_json(), i.e. every run's predictions / probabilities /
+# true_labels and sim_output (~100k tokens for a modest campaign), while the
+# planner already worked from a compact view.
+# --------------------------------------------------------------------------- #
+
+
+def _recording_model(inner: FunctionModel, prompts: list) -> FunctionModel:
+    """Wrap a scripted model so it records every user prompt it receives."""
+
+    def respond(messages, info):
+        for m in messages:
+            for part in m.parts:
+                if getattr(part, "part_kind", "") == "user-prompt":
+                    prompts.append(part.content)
+        return inner.function(messages, info)
+
+    return FunctionModel(respond)
+
+
+def _state_with_raw_arrays(n_samples: int = 200, n_runs: int = 2):
+    """An ExperimentState whose runs carry large raw prediction arrays."""
+    k = 3
+    rng = np.random.default_rng(0)
+    probs = rng.dirichlet(np.ones(k), n_samples)
+    runs = [
+        ExperimentRun(
+            iteration=i,
+            train_result=TrainResult(
+                run_id=f"t{i}", weights_path="w", backend="mock", num_classes=k,
+                metrics={"train_accuracy": 0.9},
+            ),
+            infer_result=InferResult(
+                run_id=f"i{i}", num_samples=n_samples, num_classes=k,
+                predictions=probs.argmax(1).tolist(),
+                probabilities=probs.tolist(),
+                true_labels=rng.integers(0, k, n_samples).tolist(),
+                accuracy=0.8,
+            ),
+        )
+        for i in range(n_runs)
+    ]
+    return ExperimentState(hypothesis="compact view", max_iterations=n_runs, runs=runs)
+
+
+def test_report_prompt_contains_no_raw_prediction_arrays():
+    prompts = []
+    agent = ReportAgent(model=_recording_model(make_scripted_report_model(), prompts))
+
+    state = _state_with_raw_arrays()
+    result = asyncio.run(agent.write(state))
+
+    prompt = prompts[-1]
+    for field in ("predictions", "probabilities", "true_labels", "sim_output"):
+        assert field not in prompt, f"raw array field {field!r} leaked into the report prompt"
+    # The compact prompt is a small fraction of the full state serialization...
+    assert len(prompt) * 20 < len(state.model_dump_json())
+    # ... but it still carries the full run history the report summarizes.
+    parsed = json.loads(prompt)
+    assert len(parsed["runs"]) == len(state.runs)
+    assert parsed["hypothesis"] == "compact view"
+    assert result.output.hypothesis == "compact view"
+    assert result.output.findings == [f"{len(state.runs)} iteration(s) completed."]
+
+
+def test_report_and_planner_share_the_same_compact_view():
+    state = _state_with_raw_arrays()
+
+    report_prompts, planner_prompts = [], []
+    report = ReportAgent(
+        model=_recording_model(make_scripted_report_model(), report_prompts)
+    )
+    planner = ExperimentPlanner(
+        model=_recording_model(make_scripted_planner_model([]), planner_prompts)
+    )
+
+    asyncio.run(report.write(state))
+    asyncio.run(planner.decide(state))
+
+    assert report_prompts[-1] == planner_prompts[-1]
