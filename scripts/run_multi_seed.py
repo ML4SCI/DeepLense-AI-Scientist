@@ -273,6 +273,12 @@ async def tune_and_test(*, run_id: str, run_dir: str, arch: ArchitectureSpec,
     tune_s = time.monotonic() - t0
 
     best = best_run_by_val_accuracy(state)
+    if best is None:
+        # Do not unlock the test set: there is no best run to evaluate.
+        raise RuntimeError(
+            "No run produced a usable validation accuracy; "
+            "cannot select a best run or evaluate on the test set."
+        )
     best_val = best.infer_result.accuracy
     print(f"    best-val iteration: it{best.iteration} val={best_val:.4f} "
           f"(of {len(state.runs)} iterations, {tune_s/60:.1f} min)", flush=True)
