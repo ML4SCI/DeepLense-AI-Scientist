@@ -110,6 +110,51 @@ on underfit (regularizing an underfit model). The rule is a convenience for
 tabulation, not ground truth — every rationale string is kept in the artifact so
 the labels can be re-read by hand.
 
+### E1 v2 (additive harness)
+
+The published E1 results above come from `scripts/run_planner_reliability.py`,
+`docs/agent_reliability/e1_planner.json`, and the `agent-reliability-e1` tag.
+Those files stay untouched as the reference for the published study; E1 v2 is
+an additive harness (`scripts/run_planner_reliability_v2.py`) that fixes
+internal-consistency and scoring bugs found in v1 without replacing v1.
+
+What changed from v1 and why:
+
+- **Two-run verbatim `healthy` probe (changes what is measured):** v2 keeps the
+  verbatim recorded `resnet34_ref` trajectory from `docs/paper_run.json`
+  through iteration 0 (`overfit`) and through iterations 0 and 1 (`healthy`,
+  preserving iteration 1's `augment=True`, `final_loss=0.4051`, `per_class`,
+  and `summary`, clearing only the final run's `planner_decision`). In v1,
+  `healthy` was constructed by overwriting metrics onto iteration 0, so the
+  planner saw a single run with iteration-0 config/loss/per-class fields rather
+  than the two-run history showing that augmentation had already closed the
+  gap.
+- **Internally consistent constructed probes (`underfit`, `collapsed`):** v2
+  recomputes `per_class` and `analysis_result.summary` from `confusion_matrix`,
+  drops stale iteration-0 `final_loss` when metrics are overwritten, and
+  derives `collapsed`'s `val_acc` directly from its confusion matrix
+  (`599/1800 = 0.3328` instead of v1's mismatched `0.3320`).
+- **Key extraction and `overfit` scoring (changes what is measured):**
+  `leaf_names()` and `knobs_of()` handle both grouped and flat `updated_params`
+  dicts while ignoring `None` values. On `overfit`, `judge_quality()` now
+  scores non-regularizing training changes as `harmful` (v1 counted them as
+  `ok`) and scores `design_model` or `simulate` as `ok`. **Because both the
+  `healthy` observation history and the `overfit` scoring rule changed, v1 and
+  v2 quality counts are not directly comparable.** As in v1, the scoring rule
+  is a convenience for tabulation, not ground truth; raw rationale text is
+  saved on every trial for manual review.
+- **Separate v2 output and labeling:** v2 records `"harness_version": "e1_v2"`,
+  prints `(E1 v2)` headers, defaults to
+  `docs/agent_reliability/e1_planner_v2.json`, and refuses to overwrite
+  `docs/agent_reliability/e1_planner.json`. Any future E1 v2 trial numbers
+  should be reported under this v2 heading, separate from the published E1
+  table above. No live E1 v2 run is recorded yet.
+
+```bash
+DLENS_LLM=gpt-5.2 .venv/bin/python scripts/run_planner_reliability_v2.py \
+    --out docs/agent_reliability/e1_planner_v2.json --trials 20
+```
+
 ---
 
 ## 2. E2 — judge ranking stability

@@ -68,6 +68,9 @@ def test_build_states_all_probes_are_valid_and_internally_consistent():
         assert len(ar.per_class) == len(ar.confusion_matrix) == 3, name
 
         oracle = compute_analysis(_infer_from_confusion(ar.confusion_matrix), CLASS_NAMES)
+        assert ar.accuracy == pytest.approx(oracle.accuracy), (
+            f"{name}: accuracy {ar.accuracy} contradicts confusion_matrix {oracle.accuracy}"
+        )
         assert ar.per_class == oracle.per_class, f"{name}: per_class contradicts confusion_matrix"
 
         worst = min(oracle.per_class.items(), key=lambda kv: kv[1]["recall"])[0]
@@ -126,8 +129,10 @@ def test_constructed_probes_values_payload_and_no_stale_final_loss():
     assert len(collapsed.runs) == 1
     assert collapsed.runs[0].train_result.metrics["train_accuracy"] == pytest.approx(0.374)
     assert "final_loss" not in collapsed.runs[0].train_result.metrics
-    assert collapsed.runs[0].analysis_result.accuracy == pytest.approx(0.332)
+    assert collapsed.runs[0].analysis_result.accuracy == pytest.approx(599 / 1800)
+    assert collapsed.runs[0].infer_result.accuracy == pytest.approx(599 / 1800)
     assert collapsed.runs[0].analysis_result.macro_auc == pytest.approx(0.51)
+    assert "val 0.3328 / gap 0.0412" in states["collapsed"]["numbers"]
 
     for name, st in (("underfit", underfit), ("collapsed", collapsed)):
         compact_json = json.dumps(st.model_dump(
@@ -144,6 +149,13 @@ def test_output_path_guard_protects_published_e1_artifact(tmp_path: Path):
     assert _validate_out_path(tmp_path / "e1_v2.json") == (tmp_path / "e1_v2.json").resolve()
     with pytest.raises(ValueError, match="published E1 artifact"):
         _validate_out_path(PUBLISHED_E1_ARTIFACT)
+    rel = Path(os.path.relpath(PUBLISHED_E1_ARTIFACT, Path.cwd()))
+    with pytest.raises(ValueError, match="published E1 artifact"):
+        _validate_out_path(rel)
+    alias = tmp_path / "e1_alias.json"
+    alias.symlink_to(PUBLISHED_E1_ARTIFACT)
+    with pytest.raises(ValueError, match="published E1 artifact"):
+        _validate_out_path(alias)
 
 
 def test_build_states_works_from_non_repo_root_cwd(tmp_path: Path):

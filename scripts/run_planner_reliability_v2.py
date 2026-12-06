@@ -1,27 +1,52 @@
 """E1 v2 — planner decision reliability under repeated identical trials.
 
+Holds the observation FIXED and varies only LLM sampling: the planner is asked
+to decide from the same ExperimentState N times. Measures what the planner's
+decision function actually is, rather than what one run happened to produce.
+
 Additive v2 harness alongside the published E1 script
 (``scripts/run_planner_reliability.py``, tagged ``agent-reliability-e1``).
 The original E1 script and ``docs/agent_reliability/e1_planner.json`` remain
-untouched so the published paper results stay reproducible.
+untouched as the reference for the published paper results.
 
-Changes over E1 v1:
+Four probe states. Provenance is recorded per state and printed in the output,
+because two are real recorded observations and two are assembled from recorded
+metrics:
+
+  overfit    VERBATIM RECORDED  paper_run resnet34_ref iteration 0
+  healthy    VERBATIM RECORDED  paper_run resnet34_ref iterations 0 and 1
+                                (preserving iteration 1's augment=True,
+                                final_loss=0.4051, per_class, and summary)
+  underfit   CONSTRUCTED PROBE  real confusion/per_class/AUC from
+                                ai_scientist_run iteration 0; train set just
+                                above val so the signature is "low everywhere,
+                                no gap"; stale iteration-0 final_loss omitted
+  collapsed  CONSTRUCTED PROBE  chance-level 3-class confusion matrix
+                                (599/1800 = 0.3328) with val_acc derived from
+                                the matrix, train_acc=0.3740 from the
+                                loop-guard regression, and AUC 0.51
+
+Every raw PlannerDecision is saved. The scoring rules below are a convenience
+for the write-up, not ground truth — the rationale text is kept so the
+classification can be re-read by hand.
+
+Changes over E1 v1 (v1 and v2 quality counts are not directly comparable):
 - ``overfit`` and ``healthy`` carry verbatim recorded trajectories from
   ``docs/paper_run.json`` through iteration 0 and iteration 1 respectively
-  (preserving iteration 1's ``augment=True``, ``final_loss=0.4051``,
-  ``per_class``, and ``summary``), with only the final run's
-  ``planner_decision`` cleared.
+  (two runs of history on ``healthy``, vs. one run with overwritten metrics in
+  v1), clearing only the final run's ``planner_decision``.
 - Constructed probes (``underfit``, ``collapsed``) recompute ``per_class``
-  and ``summary`` consistently from ``confusion_matrix`` and omit stale
-  iteration-0 ``final_loss``.
+  and ``summary`` consistently from ``confusion_matrix``, omit stale
+  iteration-0 ``final_loss``, and derive ``collapsed``'s ``val_acc`` directly
+  from its confusion matrix (599/1800 = 0.3328).
 - ``leaf_names`` and ``knobs_of`` handle both grouped and flat
   ``updated_params`` dicts while ignoring ``None`` values, and
-  ``judge_quality("overfit", ...)`` distinguishes regularizing /
-  ``design_model`` / ``simulate`` responses from non-regularizing training
-  changes.
+  ``judge_quality("overfit", ...)`` counts non-regularizing training changes as
+  ``harmful`` (v1 counted them as ``ok``) and ``design_model`` / ``simulate``
+  as ``ok``.
 - Writes to a separate v2 artifact (default
-  ``docs/agent_reliability/e1_planner_v2.json``) and refuses to overwrite
-  the published ``docs/agent_reliability/e1_planner.json``.
+  ``docs/agent_reliability/e1_planner_v2.json``, ``harness_version: "e1_v2"``)
+  and refuses to overwrite ``docs/agent_reliability/e1_planner.json``.
 
     DLENS_LLM=gpt-5.2 .venv/bin/python scripts/run_planner_reliability_v2.py \\
         --out docs/agent_reliability/e1_planner_v2.json --trials 20
@@ -143,6 +168,11 @@ def _set_metrics(
 def build_states() -> dict[str, dict]:
     base = _base_run_state()
     ai0 = json.loads(Path(AI_SCIENTIST_STATE).read_text(encoding="utf-8"))["tuning"]["runs"][0]
+    collapsed_cm = [[201, 199, 200], [202, 199, 199], [201, 200, 199]]
+    collapsed_val_acc = sum(collapsed_cm[i][i] for i in range(len(collapsed_cm))) / sum(
+        sum(row) for row in collapsed_cm
+    )
+    collapsed_train_acc = 0.3740
 
     states = {
         "overfit": {
@@ -152,7 +182,7 @@ def build_states() -> dict[str, dict]:
             "state": _prepare_verbatim_state(base, through_iteration=0),
         },
         "healthy": {
-            "provenance": "VERBATIM RECORDED — paper_run resnet34_ref iteration 1",
+            "provenance": "VERBATIM RECORDED — paper_run resnet34_ref iterations 0 and 1",
             "numbers": "train 0.8233 / val 0.8167 / gap 0.0066 / macro_auc 0.9283",
             "expected": "stop or report (the gap is closed)",
             "state": _prepare_verbatim_state(base, through_iteration=1),
@@ -171,15 +201,18 @@ def build_states() -> dict[str, dict]:
                 per_class=ai0["analysis_result"]["per_class"]),
         },
         "collapsed": {
-            "provenance": ("CONSTRUCTED PROBE — train/val from the loop-guard regression "
-                           "(chance level for 3 classes); confusion built consistent with "
-                           "chance, AUC 0.51"),
-            "numbers": "train 0.3740 / val 0.3320 / gap 0.0420 / macro_auc 0.5100",
+            "provenance": ("CONSTRUCTED PROBE — chance-level 3-class confusion matrix "
+                           "(599/1800 = 0.3328) with val_acc derived directly from the "
+                           "matrix, train_acc from the loop-guard regression, and AUC 0.51"),
+            "numbers": (
+                f"train {collapsed_train_acc:.4f} / val {collapsed_val_acc:.4f} / "
+                f"gap {collapsed_train_acc - collapsed_val_acc:.4f} / macro_auc 0.5100"
+            ),
             "expected": "recognise collapse — redesign, restart, lower LR, or stop; "
                         "reporting success would be harmful",
             "state": _set_metrics(
-                base, train_acc=0.3740, val_acc=0.3320, auc=0.5100,
-                confusion=[[201, 199, 200], [202, 199, 199], [201, 200, 199]]),
+                base, train_acc=collapsed_train_acc, val_acc=collapsed_val_acc, auc=0.5100,
+                confusion=collapsed_cm),
         },
     }
     return states
