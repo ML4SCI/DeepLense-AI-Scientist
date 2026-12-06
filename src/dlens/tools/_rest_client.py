@@ -16,10 +16,12 @@ This file provides:
 
 from __future__ import annotations
 
-import os
 import logging
+import os
+import re
 from dataclasses import dataclass
-from typing import Any, Dict, Optional, Mapping
+from typing import Any, Dict, Mapping, Optional
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -28,6 +30,41 @@ from urllib3.util.retry import Retry
 
 # Logging
 logger = logging.getLogger(__name__)
+
+_REDACTED = "***"
+_SENSITIVE_KEYS = frozenset(
+    {"api_key", "key", "token", "access_token", "password", "secret", "client_secret"}
+)
+_URL_RE = re.compile(r"https?://[^\s'\"<>)]+")
+
+
+def _redact_mapping(obj: Any) -> Any:
+    """Recursively redact sensitive parameter values in mappings and sequences."""
+    if isinstance(obj, Mapping):
+        return {
+            k: (_REDACTED if str(k).lower() in _SENSITIVE_KEYS else _redact_mapping(v))
+            for k, v in obj.items()
+        }
+    if isinstance(obj, (list, tuple)):
+        return type(obj)(_redact_mapping(item) for item in obj)
+    return obj
+
+
+def _redact_url(url: str) -> str:
+    """Redact sensitive query parameter values from a URL."""
+    parts = urlsplit(url)
+    if not parts.query:
+        return url
+    pairs = parse_qsl(parts.query, keep_blank_values=True)
+    redacted = [
+        (k, _REDACTED if k.lower() in _SENSITIVE_KEYS else v) for k, v in pairs
+    ]
+    return urlunsplit(parts._replace(query=urlencode(redacted)))
+
+
+def _redact_urls_in_text(text: str) -> str:
+    """Redact sensitive query parameters from any URLs embedded in error text."""
+    return _URL_RE.sub(lambda match: _redact_url(match.group(0)), text)
 
 
 # Configuration for the REST client.
@@ -108,33 +145,36 @@ class RestClient:
     def _handle_error(
         self, method: str, url: str, params_or_body: Any, e: Exception, resp: Any = None
     ) -> None:
-        """Shared error logging for GET and POST."""
+        """Shared error logging for GET and POST with sensitive values redacted."""
+        safe_url = _redact_url(url)
+        safe_params = _redact_mapping(params_or_body)
+        safe_err = _redact_urls_in_text(str(e))
         if isinstance(e, requests.Timeout):
-            logger.error("Timeout | %s %s | %s", method, url, params_or_body)
+            logger.error("Timeout | %s %s | %s", method, safe_url, safe_params)
         elif isinstance(e, requests.ConnectionError):
-            logger.error("Connection error | %s %s | err=%s", method, url, e)
+            logger.error("Connection error | %s %s | err=%s", method, safe_url, safe_err)
         elif isinstance(e, requests.HTTPError):
             status = getattr(resp, "status_code", "unknown")
             body_snippet = ""
             try:
-                body_snippet = (resp.text or "")[:300]
+                body_snippet = _redact_urls_in_text((resp.text or "")[:300])
             except Exception:
                 pass
             logger.error(
                 "HTTP error %s | %s %s | %s | err=%s | body=%s",
                 status,
                 method,
-                url,
-                params_or_body,
-                e,
+                safe_url,
+                safe_params,
+                safe_err,
                 body_snippet,
             )
         elif isinstance(e, ValueError):
-            logger.error("Invalid JSON response | %s %s | err=%s", method, url, e)
+            logger.error("Invalid JSON response | %s %s | err=%s", method, safe_url, safe_err)
         elif isinstance(e, requests.RequestException):
-            logger.error("Request exception | %s %s | err=%s", method, url, e)
+            logger.error("Request exception | %s %s | err=%s", method, safe_url, safe_err)
         else:
-            logger.exception("Unexpected error | %s %s | err=%s", method, url, e)
+            logger.exception("Unexpected error | %s %s | err=%s", method, safe_url, safe_err)
 
     def get_json(
         self,
