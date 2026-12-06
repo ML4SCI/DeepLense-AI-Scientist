@@ -6,11 +6,11 @@ import asyncio
 import io
 import os
 import subprocess
+import sys
 import tempfile
 
 import numpy as np
 import pytest
-
 from dlens.agents._scripted_codegen import make_scripted_codegen_model
 from dlens.agents._simulation_codegen import SimulationCodegenAgent, validate_output
 from dlens.data import SYNTHETIC_PROMPTS
@@ -70,6 +70,28 @@ def test_get_sandbox():
     assert isinstance(get_sandbox("docker"), DockerSandbox)
     with pytest.raises(ValueError):
         get_sandbox("nope")
+
+
+def test_local_sandbox_replaces_non_utf8_bytes():
+    code = "import sys; sys.stderr.buffer.write(b'warning: \\xff\\n')\n"
+    r = LocalSandbox().run(code, timeout=30)
+    assert r.ok is True
+    assert "warning: \ufffd" in r.stderr
+
+
+def test_docker_sandbox_replaces_non_utf8_bytes(monkeypatch):
+    real_run = subprocess.run
+
+    def fake_run(_cmd, **kwargs):
+        return real_run(
+            [sys.executable, "-c", "import sys; sys.stderr.buffer.write(b'warning: \\xff\\n')"],
+            **kwargs,
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    r = DockerSandbox().run("print('ignored')\n", timeout=30)
+    assert r.ok is True
+    assert "warning: \ufffd" in r.stderr
 
 
 def test_agent_generate_and_validate_offline():
