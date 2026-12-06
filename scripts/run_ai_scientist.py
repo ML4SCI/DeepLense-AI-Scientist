@@ -56,6 +56,8 @@ async def main() -> int:
     p.add_argument("--tune-iterations", type=int, default=4)
     p.add_argument("--out-json", default=None)
     args = p.parse_args()
+    if args.top_k < 1:
+        p.error("--top-k must be >= 1")
 
     classes = args.classes.split(",")
     train_ref = _ref(os.path.join(args.data_root, args.train_dir), classes)
@@ -127,6 +129,11 @@ async def main() -> int:
     # the outcome of the tuning loop. The whole trajectory is printed too, so the
     # last iteration stays visible either way.
     best = best_run_by_val_accuracy(state)
+    if best is None:
+        raise RuntimeError(
+            "No run produced a usable validation accuracy; "
+            "cannot select a best run."
+        )
     best_train = best.train_result.metrics.get("train_accuracy", float("nan"))
     best_val = best.infer_result.accuracy or float("nan")
     print(f"\n{RULE}\n  SUMMARY\n{RULE}")

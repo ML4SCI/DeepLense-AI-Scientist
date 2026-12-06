@@ -28,6 +28,7 @@ the planner react to the collapse instead of reporting success.
 
 from __future__ import annotations
 
+import math
 from typing import Optional, Protocol, runtime_checkable
 
 from pydantic import ValidationError
@@ -199,20 +200,28 @@ class ExperimentLoop:
 
 
 def best_run_by_val_accuracy(state: ExperimentState) -> Optional[ExperimentRun]:
-    """The iteration with the highest validation accuracy (``None`` if no runs).
+    """The iteration with the highest validation accuracy.
+
+    Returns ``None`` if there are no runs or no run has a usable validation
+    accuracy. A run is usable only when it has an inference result and that
+    result has a finite accuracy; ``0.0`` is a valid accuracy.
 
     Runners should report this rather than ``state.runs[-1]``: the last iteration
     may be a failed intervention, which must not be presented as the outcome of
     the tuning loop. Ties keep the earliest iteration (simpler config wins).
     """
-    if not state.runs:
-        return None
-
-    def _val(run: ExperimentRun) -> float:
+    best = None
+    best_acc = float("-inf")
+    for run in state.runs:
+        if run.infer_result is None:
+            continue
         acc = run.infer_result.accuracy
-        return float(acc) if acc is not None else float("-inf")
-
-    return max(state.runs, key=_val)
+        if acc is None or not math.isfinite(acc):
+            continue
+        if best is None or acc > best_acc:
+            best = run
+            best_acc = acc
+    return best
 
 
 def _apply(

@@ -381,6 +381,43 @@ def test_search_keeps_global_winner_across_rounds(monkeypatch):
     assert result.winner_eval.val_accuracy == 0.25
 
 
+@pytest.mark.parametrize("bad_top_k", [0, -1, -5, False, True])
+def test_search_rejects_non_positive_top_k(bad_top_k):
+    with pytest.raises(ValueError, match="top_k"):
+        ArchitectureSearch(
+            generator=object(),
+            judge=object(),
+            train_backend=_MetricTrainBackend(),
+            infer_backend=_MetricInferBackend([]),
+            top_k=bad_top_k,
+        )
+
+
+def test_search_top_k_larger_than_candidates_shortlists_all(monkeypatch):
+    batch = [_cand("a"), _cand("b", family="cnn")]
+    search = ArchitectureSearch(
+        generator=ArchitectureGenerator(model=make_scripted_generator([batch])),
+        judge=ArchitectureJudge(model=make_scripted_judge([1, 0])),
+        train_backend=_MetricTrainBackend(),
+        infer_backend=_MetricInferBackend([0.25, 0.5]),
+        num_candidates=2,
+        top_k=10,
+        rounds=1,
+    )
+    monkeypatch.setattr(
+        "dlens.agents._architecture_search._params_m", lambda spec: 0.1
+    )
+    dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(8, 8), num_samples=4)
+
+    result = asyncio.run(search.search(
+        task_description="top_k > len(candidates)", train_ref=dataset, val_ref=dataset
+    ))
+
+    assert result.round_records[0].shortlist == ["b", "a"]
+    assert len(result.rounds[0]) == 2
+    assert result.winner.name == "a"
+
+
 def _preset_cand(name: str, family: str = "resnet") -> dict:
     return {
         "name": name, "family": family, "input_shape": (16, 16), "channels": 1,

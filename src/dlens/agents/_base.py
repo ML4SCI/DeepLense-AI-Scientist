@@ -200,7 +200,17 @@ class DLensBaseAgent:
 
     def __getattr__(self, name: str):
         # Forward access to underlying Agent attributes (tools, name, etc.)
-        return getattr(self._agent, name)
+        # Read `_agent` from the instance dict: before `__init__` sets it (as in
+        # `copy.copy`, or a subclass reading an attribute before calling
+        # `super().__init__()`), `self._agent` would re-enter `__getattr__` and
+        # recurse until RecursionError.
+        try:
+            agent = self.__dict__["_agent"]
+        except KeyError:
+            raise AttributeError(
+                f"{type(self).__name__!r} object has no attribute {name!r}"
+            ) from None
+        return getattr(agent, name)
 
 
 # Base agent for user-facing conversational agents.
