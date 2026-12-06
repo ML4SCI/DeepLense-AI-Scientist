@@ -39,6 +39,7 @@ from dlens.sr_selection import rank_runs, ranking_details
 from dlens.sr_training import SRTrainer
 from scripts.report_sr_scientist import render
 from scripts.run_sr_scientist import (
+    PROPOSALS_PER_ROUND,
     _apply_llm_change,
     _epoch_budget,
     _best_per_family,
@@ -582,6 +583,77 @@ class SRScientistTests(unittest.TestCase):
             self.assertIsNone(state["selected_id"])
             self.assertEqual(state["selection_cycles"][0]["promotion_source_ids"], [])
             self.assertTrue(all(not run["passes_baseline"] for run in state["runs"]))
+            self.assertEqual(
+                (out / "bicubic_val_per_image.csv").read_text(),
+                "sample_id,psnr_db,ssim\none,28.0,0.6\n",
+            )
+
+    def test_rejected_non_resume_run_preserves_existing_bicubic_csv(self) -> None:
+        class Pairs:
+            _pairs = [(None, None, "train")]
+
+        baseline_rows = [{"sample_id": "val", "psnr_db": 28.0, "ssim": 0.6}]
+        baseline_stats = {"psnr_db": {"mean": 28.0}, "ssim": {"mean": 0.6}}
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            out = root / "results"
+            out.mkdir()
+            (out / "sr_scientist_state.json").write_text("{}")
+            csv_path = out / "bicubic_val_per_image.csv"
+            original_csv = b"sample_id,psnr_db,ssim\r\nold,31.0,0.82\r\n"
+            csv_path.write_bytes(original_csv)
+            command = ["run_sr_scientist.py", "--splits-root", str(root),
+                       "--out-dir", str(out), "--baseline-dir", str(root)]
+
+            with (patch("scripts.run_sr_scientist.SRPairDataset", return_value=Pairs()),
+                  patch("scripts.run_sr_scientist.DataLoader", return_value=object()),
+                  patch("scripts.run_sr_scientist._evaluate",
+                        return_value=(baseline_rows, baseline_stats)),
+                  patch("scripts.run_sr_scientist.load_baseline",
+                        return_value=({"psnr_db": 30.0, "ssim": 0.8},
+                                      {"name": "Iterative Auto Encoder"})),
+                  patch.object(sys, "argv", command),
+                  self.assertRaises(SystemExit) as raised):
+                main()
+
+            self.assertEqual(raised.exception.code, 2)
+            self.assertEqual(csv_path.read_bytes(), original_csv)
+
+    def test_rejected_resume_preserves_existing_bicubic_csv(self) -> None:
+        class Pairs:
+            _pairs = [(None, None, "train")]
+
+        baseline_rows = [{"sample_id": "val", "psnr_db": 28.0, "ssim": 0.6}]
+        baseline_stats = {"psnr_db": {"mean": 28.0}, "ssim": {"mean": 0.6}}
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            out = root / "results"
+            out.mkdir()
+            (out / "sr_scientist_state.json").write_text(json.dumps({
+                "state_version": 2,
+                "config": {"proposals_per_round": PROPOSALS_PER_ROUND},
+                "metric_policy": METRIC_POLICY,
+                "baseline_pairs": 2,
+            }))
+            csv_path = out / "bicubic_val_per_image.csv"
+            original_csv = b"sample_id,psnr_db,ssim\r\nold-1,31.0,0.82\r\nold-2,32.0,0.83\r\n"
+            csv_path.write_bytes(original_csv)
+            command = ["run_sr_scientist.py", "--splits-root", str(root),
+                       "--out-dir", str(out), "--baseline-dir", str(root),
+                       "--resume", "--max-val-pairs", "1"]
+
+            with (patch("scripts.run_sr_scientist.SRPairDataset", return_value=Pairs()),
+                  patch("scripts.run_sr_scientist.DataLoader", return_value=object()),
+                  patch("scripts.run_sr_scientist._evaluate",
+                        return_value=(baseline_rows, baseline_stats)),
+                  patch("scripts.run_sr_scientist.load_baseline",
+                        return_value=({"psnr_db": 30.0, "ssim": 0.8},
+                                      {"name": "Iterative Auto Encoder"})),
+                  patch.object(sys, "argv", command),
+                  self.assertRaisesRegex(ValueError, "different validation policy or pair count")):
+                main()
+
+            self.assertEqual(csv_path.read_bytes(), original_csv)
 
     def test_resume_state_rewrites_checkpoint_paths_and_legacy_srcnn_name(self) -> None:
         from scripts.run_sr_scientist import _RESUME_CONFIG_KEYS
@@ -680,6 +752,9 @@ class SRScientistTests(unittest.TestCase):
                 first_state = json.loads((out / "sr_scientist_state.json").read_text())
                 self.assertEqual(first_state["rounds_completed"], 1)
                 self.assertEqual(first_state["status"], "ready_to_resume")
+                expected_bicubic_csv = "sample_id,psnr_db,ssim\none,29.0,0.7\n"
+                self.assertEqual((out / "bicubic_val_per_image.csv").read_text(),
+                                 expected_bicubic_csv)
                 self.assertEqual(trainer.call_count, 14)
                 with (patch.object(sys, "argv", command + ["--resume"]),
                       self.assertRaisesRegex(RuntimeError, "session interruption")):
@@ -693,6 +768,8 @@ class SRScientistTests(unittest.TestCase):
                 second_state = json.loads((out / "sr_scientist_state.json").read_text())
                 self.assertEqual(second_state["rounds_completed"], 2)
                 self.assertEqual(second_state["status"], "complete")
+                self.assertEqual((out / "bicubic_val_per_image.csv").read_text(),
+                                 expected_bicubic_csv)
                 self.assertEqual(trainer.call_count, 29)
                 self.assertEqual(second_state["proposal_rounds"][1]["winner_before_id"],
                                  first_state["selection_cycles"][0]["selected_id"])

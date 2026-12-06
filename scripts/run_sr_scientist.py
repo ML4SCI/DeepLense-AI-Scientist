@@ -827,6 +827,13 @@ def main() -> None:
             parser.error(f"{stage} epoch bounds must satisfy 1 <= minimum <= maximum <= 100")
     if args.promotion_epochs * args.special_promotion_multiplier > 100:
         parser.error("special-family promotion maximum must be at most 100 epochs")
+    state_path = args.out_dir / "sr_scientist_state.json"
+    has_saved_state = state_path.exists()
+    if has_saved_state and not args.resume:
+        parser.error("output directory has saved progress; pass --resume to continue")
+    if args.resume and not has_saved_state:
+        parser.error("--resume requested but sr_scientist_state.json is missing")
+
     model_settings = ModelSettings.from_env() if args.use_llm else None
     llm_identity = ({"provider": model_settings.provider, "model": model_settings.model,
                      "base_url": model_settings.base_url} if model_settings else None)
@@ -836,25 +843,15 @@ def main() -> None:
     train_ids = [sample_id for _, _, sample_id in train_set._pairs]
     val_set = SRPairDataset(_ref(args.splits_root / "val", args.lr_size))
     val_loader = DataLoader(val_set, batch_size=args.batch_size, shuffle=False, num_workers=0)
-    args.out_dir.mkdir(parents=True, exist_ok=True)
     baseline_rows, baseline_stats = _evaluate(None, val_loader, device, args.max_val_pairs)
-    with (args.out_dir / "bicubic_val_per_image.csv").open("w", newline="") as file:
-        writer = csv.DictWriter(file, fieldnames=("sample_id", "psnr_db", "ssim"))
-        writer.writeheader()
-        writer.writerows(baseline_rows)
     bicubic_reference = {k: baseline_stats[k]["mean"] for k in ("psnr_db", "ssim")}
     baseline, baseline_source = load_baseline(args.baseline_dir, baseline_rows)
-    state_path = args.out_dir / "sr_scientist_state.json"
-    if state_path.exists():
-        if not args.resume:
-            parser.error("output directory has saved progress; pass --resume to continue")
+    if has_saved_state:
         state = _restore_state(state_path, args, baseline, len(baseline_rows),
                                baseline_source["name"], train_ids)
         if state.get("llm", {}).get("model_identity") != llm_identity:
             raise ValueError("resume model provider or model ID changed")
     else:
-        if args.resume:
-            parser.error("--resume requested but sr_scientist_state.json is missing")
         prior_runs = _load_prior_history(args.prior_run_json, baseline,
                                          len(baseline_rows), baseline_source["name"])
         state = {"state_version": 2,
@@ -880,10 +877,9 @@ def main() -> None:
                  "llm": {"model_identity": llm_identity,
                          "prior_run_json": str(args.prior_run_json) if prior_runs else None,
                          "prior_runs_seen": len(prior_runs)},
-                 "test_split_used": False,
-                 "stopping": {"patience": args.patience,
-                              "max_tuning_runs": args.max_tuning_runs}}
-        _write_state(state_path, state)
+                  "test_split_used": False,
+                  "stopping": {"patience": args.patience,
+                               "max_tuning_runs": args.max_tuning_runs}}
     runs = state["runs"]
     prior_runs = state["prior_history"]
     llm_log = state["llm"]
@@ -903,6 +899,13 @@ def main() -> None:
     if not set(visual_ids) <= {row["sample_id"] for row in baseline_rows}:
         raise ValueError("saved comparison images are not in the validation set")
     visual_rounds = visuals.setdefault("rounds", {})
+
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    with (args.out_dir / "bicubic_val_per_image.csv").open("w", newline="") as file:
+        writer = csv.DictWriter(file, fieldnames=("sample_id", "psnr_db", "ssim"))
+        writer.writeheader()
+        writer.writerows(baseline_rows)
+
     persist()
 
     def ensure_plot(filename: str, selected_runs: list[dict], title: str) -> str:
