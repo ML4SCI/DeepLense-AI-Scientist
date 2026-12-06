@@ -1,6 +1,6 @@
 # Experiment Planner — ReAct prototype (working)
 
-**Last updated: 2026-07-20** · **Status: working prototype on branch `feat/experiment-planner` — for discussion, not final design**
+**Last updated: 2026-12-06** · **Status: on `main`. `ExperimentPlanner` is in [`src/dlens/agents/_experiment_planner.py`](../src/dlens/agents/_experiment_planner.py), with tests in [`tests/test_experiment_loop.py`](../tests/test_experiment_loop.py).**
 
 The Experiment Planner is the reasoning core of the AI-Scientist loop (see
 [WORKFLOW_DESIGN.md](./WORKFLOW_DESIGN.md), agent #6). The earlier version of this
