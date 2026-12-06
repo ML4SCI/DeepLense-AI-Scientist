@@ -74,3 +74,39 @@ def test_train_default_seed_is_zero(tmp_path: Path):
     # Default must stay 0 so previously published single-seed runs reproduce.
     assert TorchTrainBackend(output_root=str(tmp_path)).seed == 0
 
+
+def test_train_early_stopping_rejects_insufficient_samples(tmp_path: Path):
+    np.save(
+        tmp_path / "a_0000.npy",
+        np.random.default_rng(0).random((16, 16)).astype(np.float32),
+    )
+    ds = DatasetRef(root=str(tmp_path), class_names=["a", "b"], image_shape=(16, 16), num_samples=1)
+    arch = ArchitectureSpec(
+        name="resnet18", family=ArchFamily.RESNET, input_shape=(16, 16), channels=1, num_classes=2
+    )
+    cfg = TrainingConfig(
+        loss="cross_entropy",
+        epochs=2,
+        batch_size=1,
+        learning_rate=1e-3,
+        early_stop_patience=1,
+    )
+    with pytest.raises(ValueError, match="at least 2 training samples"):
+        TorchTrainBackend(output_root=str(tmp_path / "models"), device="cpu").train(ds, arch, cfg)
+
+
+def test_train_two_samples_without_early_stopping_succeeds(tmp_path: Path):
+    ds = _tiny_dataset(tmp_path, n_per=1)
+    arch = ArchitectureSpec(
+        name="resnet18", family=ArchFamily.RESNET, input_shape=(16, 16), channels=1, num_classes=2
+    )
+    cfg = TrainingConfig(
+        loss="cross_entropy",
+        epochs=1,
+        batch_size=2,
+        learning_rate=1e-3,
+        early_stop_patience=0,
+    )
+    tr = TorchTrainBackend(output_root=str(tmp_path / "models"), device="cpu").train(ds, arch, cfg)
+    assert tr.epochs_run == 1
+
