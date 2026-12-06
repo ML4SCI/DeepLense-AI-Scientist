@@ -220,7 +220,7 @@ class ArchitectureSearch:
         # Everything measured so far, in proposal order, so round r>1 can be told
         # what has already been tried and how it scored.
         history: list[tuple[ArchitectureSpec, CandidateEval]] = []
-        seen: set[tuple] = set()
+        evaluated: set[tuple] = set()
         all_proposed: list[ArchitectureSpec] = []
         all_dropped: list[str] = []
         best_spec: ArchitectureSpec | None = None
@@ -251,14 +251,15 @@ class ArchitectureSearch:
             dropped_unbuildable = [c.name for c in proposed if not c.is_buildable()]
             dropped_duplicate: list[str] = []
             candidates: list[ArchitectureSpec] = []
+            round_seen: set[tuple] = set()
             for c in proposed:
                 if not c.is_buildable():
                     continue
                 key = _structure_key(c)
-                if key in seen:
+                if key in evaluated or key in round_seen:
                     dropped_duplicate.append(c.name)
                     continue
-                seen.add(key)
+                round_seen.add(key)
                 candidates.append(c)
             all_dropped.extend(dropped_unbuildable)
 
@@ -299,6 +300,7 @@ class ArchitectureSearch:
             train_s = round(time.monotonic() - t0, 1)
             rounds_evals.append(evals)
             history.extend(zip(top, evals))
+            evaluated.update(_structure_key(c) for c in top)
 
             round_spec, round_eval = self._best(top, evals)
             if (
