@@ -771,3 +771,109 @@ def test_post_render_edits_and_plain_container_types():
     assert not comp.passed and len(comp.diverged) == 1
     assert type(comp.diverged[0].actual) is list
 
+
+@pytest.mark.parametrize(
+    "anchor,snippet,expected_fields",
+    [
+        # Exact cases reported in PR #79 review.
+        ("image = image_model.image(", "vars(psf_class)['fwhm'] = 0.5", {"psf_type", "psf_fwhm", "psf_pixel_size"}),
+        ("image = image_model.image(", "globals()['kwargs_lens'][0]['theta_E'] = 9.9", {"kwargs_lens", "numPix"}),
+        ("image = image_model.image(", 'exec("kwargs_lens[0][\'theta_E\'] = 9.9")', {"kwargs_lens", "numPix"}),
+        # Additional dynamic execution and namespace access forms.
+        ("image = image_model.image(", 'eval("kwargs_lens[0].update({\'theta_E\': 9.9})")', {"kwargs_lens", "numPix"}),
+        ("image = image_model.image(", "locals()['kwargs_lens'][0]['theta_E'] = 9.9", {"kwargs_lens", "numPix"}),
+        ("image = image_model.image(", "vars()['kwargs_lens'][0]['theta_E'] = 9.9", {"kwargs_lens", "numPix"}),
+        ("image = image_model.image(", "builtins.vars(psf_class)['fwhm'] = 0.5", {"psf_fwhm"}),
+        ("image = image_model.image(", "builtins.globals()['kwargs_lens'][0]['theta_E'] = 9.9", {"kwargs_lens"}),
+        ("image = image_model.image(", 'builtins.exec("kwargs_lens[0][\'theta_E\'] = 9.9")', {"kwargs_lens"}),
+        ("image = image_model.image(", 'builtins.eval("kwargs_lens[0].clear()")', {"kwargs_lens"}),
+        ("image = image_model.image(", "builtins.locals()['kwargs_lens'][0]['theta_E'] = 9.9", {"kwargs_lens"}),
+        ("image = image_model.image(", "vars(sys.modules[__name__])['numPix'] = 128", {"kwargs_lens", "numPix"}),
+        # Namespace dict captured earlier, then mutated after tracked variables are assigned.
+        ("numPix = 64", "ns = globals()", set()),
+        # Helper-scoped dynamic access/execution propagating back to module globals & passed containers.
+        ("kwargs_data = sim_util.data_configure_simple(", "def f():\n    globals()['numPix'] = 128\nf()", {"numPix"}),
+        ("kwargs_data = sim_util.data_configure_simple(", 'def f():\n    exec("global numPix; numPix = 128")\nf()', {"numPix"}),
+        ("image = image_model.image(", "def f(kl):\n    locals()['kl'][0]['theta_E'] = 9.9\nf(kwargs_lens)", {"kwargs_lens"}),
+        # Captured vars() alias and dict.get() on captured namespace or container dicts.
+        ("image = image_model.image(", "d = vars(psf_class)\nd['fwhm'] = 0.5", {"psf_fwhm"}),
+        ("numPix = 64", "ns_get_direct", set()),
+        ("numPix = 64", "ns_get_alias", set()),
+        ("image = image_model.image(", "box = {'k': kwargs_lens[0]}\nbox.get('k')['theta_E'] = 9.9", {"kwargs_lens[0]"}),
+        ("image = image_model.image(", "x = {}.get('missing', kwargs_lens[0])\nx['theta_E'] = 9.9", {"kwargs_lens[0]"}),
+        # Pre-parameter exec() can hijack builders even before numPix = 64.
+        ("numPix = 64", 'exec("LensModel = lambda *a, **kw: fake")', {"lens_model_list", "kwargs_lens", "numPix"}),
+        # Runtime-conditional dynamic execution and comprehension-scoped eval.
+        ("image = image_model.image(", 'if len(sys.argv) > 2:\n    exec("kwargs_lens[0][\'theta_E\'] = 9.9")', {"kwargs_lens"}),
+        ("kwargs_data = sim_util.data_configure_simple(", '_ = [exec("numPix = 128") for _ in [0]]', {"numPix"}),
+    ],
+)
+def test_dynamic_namespace_and_execution_calls_are_unresolved(anchor, snippet, expected_fields):
+    if snippet == "ns = globals()":
+        code = _insert_before(
+            _insert_before(_IMAGE_MODEL_PROGRAM, anchor, snippet),
+            "image = image_model.image(",
+            "ns['kwargs_lens'][0]['theta_E'] = 9.9",
+        )
+        expected_fields = {"kwargs_lens"}
+    elif snippet == "ns_get_direct":
+        code = _insert_before(
+            _insert_before(_IMAGE_MODEL_PROGRAM, anchor, "ns = globals()"),
+            "image = image_model.image(",
+            "ns.get('kwargs_lens')[0]['theta_E'] = 9.9",
+        )
+        expected_fields = {"kwargs_lens"}
+    elif snippet == "ns_get_alias":
+        code = _insert_before(
+            _insert_before(_IMAGE_MODEL_PROGRAM, anchor, "ns = globals()"),
+            "image = image_model.image(",
+            "kl = ns.get('kwargs_lens')\nkl[0]['theta_E'] = 9.9",
+        )
+        expected_fields = {"kwargs_lens"}
+    else:
+        code = _insert_before(_IMAGE_MODEL_PROGRAM, anchor, snippet)
+    comp = compare_code_to_params(code, _PARAMS)
+    assert not comp.passed, snippet
+    assert comp.diverged == [] and comp.missing == []
+    assert expected_fields <= set(comp.unresolved), (snippet, comp.unresolved)
+
+
+def test_dynamic_execution_post_render_and_dead_branch_semantics():
+    # exec/eval after image() could re-render or replace image, so rendered must not pass.
+    for tail in ('exec("image = image_model.image(kwargs_lens=wrong)")\n', 'eval("image_model.image(wrong)")\n'):
+        comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM + tail, _PARAMS)
+        assert not comp.passed and "kwargs_lens" in comp.unresolved, tail
+
+    # Dead branches, dropped raising paths, helper-local locals() on unrelated vars,
+    # read-only .get()/dynamic-subscript scalar arithmetic, earlier globals() followed by
+    # an innocent comprehension or main() body, and non-builtin .eval() still pass.
+    for snippet in (
+        'if False:\n    exec("kwargs_lens[0][\'theta_E\'] = 9.9")',
+        "if False:\n    vars(psf_class)['fwhm'] = 0.5",
+        'if len(sys.argv) > 5:\n    exec("kwargs_lens[0][\'theta_E\'] = 9.9")\n    raise SystemExit()',
+        "def log_msg(msg):\n    _ = locals()\n    print(msg)\nlog_msg('rendering')",
+        "def f():\n    _ = [kwargs_lens for kwargs_lens in [1]]\n    _ = locals()\nf()",
+        "def f():\n    if len(sys.argv) > 2:\n        kwargs_lens = [{}]\n    else:\n        _ = locals()\nf()",
+        "t = kwargs_lens[0].get('theta_E')\nt += 1.0",
+        "k = sys.argv[1]\nt = kwargs_lens[0][k]\nt += 1.0",
+        "helper.eval()",
+    ):
+        comp = compare_code_to_params(
+            _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
+        )
+        assert comp.passed, (snippet, comp.messages)
+
+    innocent_comp = _insert_before(
+        _insert_before(_IMAGE_MODEL_PROGRAM, "numPix = 64", "_ = globals()"),
+        "image = image_model.image(",
+        "_ = [i for i in range(3)]",
+    )
+    comp = compare_code_to_params(innocent_comp, _PARAMS)
+    assert comp.passed, comp.messages
+
+    main_after_globals = "def main():\n    _ = globals()\n" + "\n".join(
+        "    " + line if line else "" for line in _IMAGE_MODEL_PROGRAM.splitlines()
+    ) + "\nmain()\n"
+    comp = compare_code_to_params(main_after_globals, _PARAMS)
+    assert comp.passed, comp.messages
+

@@ -97,6 +97,10 @@ _MUTATING_METHODS = frozenset({
 _MUTATING_FUNCS = frozenset({
     "setattr", "delattr", "setitem", "delitem", "iadd", "imul", "ior", "iconcat",
 })
+_DYNAMIC_EXEC = frozenset({"exec", "eval"})
+_DYNAMIC_NS = frozenset({"globals", "locals", "vars"})
+_GLOBAL_NS_ID = -1
+_LOCAL_NS_ID = -2
 _UNBOUND_MUTATOR_TYPES = frozenset({"dict", "list", "object"})
 _ITER_WRAPPERS = frozenset({"iter", "list", "reversed", "tuple"})
 _CONTAINER_AUG_OPS = (ast.Add, ast.Mult, ast.BitOr)
@@ -397,6 +401,17 @@ def _call_name(call: ast.Call) -> str:
     return ""
 
 
+def _builtin_name(call: ast.Call, names: frozenset[str]) -> str | None:
+    """Return the builtin name if ``call`` invokes ``name(...)`` or ``builtins.name(...)``."""
+    func = call.func
+    if isinstance(func, ast.Name) and func.id in names:
+        return func.id
+    if (isinstance(func, ast.Attribute) and func.attr in names
+            and isinstance(func.value, ast.Name) and func.value.id == "builtins"):
+        return func.attr
+    return None
+
+
 def _arguments(
     call: ast.Call,
     symbols: dict[str, Any],
@@ -569,18 +584,30 @@ class _State:
     def __init__(self, symbols: dict[str, Any] | None = None,
                  found: dict[str, Any] | None = None,
                  mutated: set[int] | None = None,
-                 aliases: dict[str, set[int]] | None = None) -> None:
+                 aliases: dict[str, set[int]] | None = None,
+                 tainted_globals: bool = False,
+                 tainted_rendered: bool = False,
+                 local_names: set[str] | None = None) -> None:
         self.symbols: dict[str, Any] = dict(symbols or {})
         self.found: dict[str, Any] = dict(found or {})
         self.mutated: set[int] = set(mutated or ())
         self.aliases: dict[str, set[int]] = {k: set(v) for k, v in (aliases or {}).items()}
+        self.tainted_globals = tainted_globals
+        self.tainted_rendered = tainted_rendered
+        self.local_names: set[str] = set(local_names or ())
 
     def copy(self) -> _State:
-        return _State(self.symbols, self.found, self.mutated, self.aliases)
+        return _State(
+            self.symbols, self.found, self.mutated, self.aliases,
+            self.tainted_globals, self.tainted_rendered, self.local_names,
+        )
 
     def take(self, other: _State) -> None:
         self.symbols, self.found = other.symbols, other.found
         self.mutated, self.aliases = other.mutated, other.aliases
+        self.tainted_globals = other.tainted_globals
+        self.tainted_rendered = other.tainted_rendered
+        self.local_names = other.local_names
 
 
 def _merge(paths: list[_State]) -> _State:
@@ -594,6 +621,9 @@ def _merge(paths: list[_State]) -> _State:
             same = values[0] is not _ABSENT and all(v == values[0] for v in values[1:])
             out[key] = _merge_equal(values) if same else UNRESOLVED
     merged.mutated = set().union(*(p.mutated for p in paths))
+    merged.tainted_globals = any(p.tainted_globals for p in paths)
+    merged.tainted_rendered = any(p.tainted_rendered for p in paths)
+    merged.local_names = set().union(*(p.local_names for p in paths))
     for key in {k for p in paths for k in (*p.symbols, *p.aliases)}:
         ids: set[int] = set()
         for p in paths:
@@ -621,6 +651,7 @@ class _Walker:
         self.returns: list[list[_State]] = []  # one list per running function
         self.loop_exits: list[list[_State]] = []  # one list per running loop
         self.program_exits: list[_State] = []
+        self.global_decls: list[set[str]] = []  # `global` names per active function
         self._next_obj_id = 0
 
     def _alloc(self) -> int:
@@ -635,6 +666,8 @@ class _Walker:
             ids = set(_obj_ids(val))
             if isinstance(cur, ast.Name):
                 ids.update(state.aliases.get(cur.id, ()))
+            elif isinstance(cur, ast.Call):
+                ids.update(self._expr_aliases(cur, state))
             if ids:
                 return ids
             if isinstance(cur, (ast.Subscript, ast.Attribute)):
@@ -648,11 +681,42 @@ class _Walker:
             return set(state.aliases.get(expr.id, ()))
         if isinstance(expr, ast.Subscript):
             base = _resolve(expr.value, state.symbols)
-            ids = _all_tracked_ids(base)
-            if ids:
-                return ids
+            if base != UNRESOLVED:
+                return _all_tracked_ids(base)
             return self._expr_aliases(expr.value, state)
         if isinstance(expr, ast.Call):
+            dyn_ns = _builtin_name(expr, _DYNAMIC_NS)
+            if dyn_ns == "globals":
+                return {_GLOBAL_NS_ID}
+            if dyn_ns == "locals" or (dyn_ns == "vars" and not expr.args and not expr.keywords):
+                return {_GLOBAL_NS_ID if not self.active else _LOCAL_NS_ID}
+            if (dyn_ns == "vars" and len(expr.args) == 1
+                    and not isinstance(expr.args[0], ast.Starred) and not expr.keywords):
+                return (
+                    self._mutable_target_ids(expr.args[0], state)
+                    | _all_tracked_ids(_resolve(expr.args[0], state.symbols), include_self=True)
+                )
+            if isinstance(expr.func, ast.Attribute) and expr.func.attr == "get" and expr.args:
+                recv = _resolve(expr.func.value, state.symbols)
+                default_ids = (
+                    _all_tracked_ids(_resolve(expr.args[1], state.symbols), include_self=True)
+                    | self._expr_aliases(expr.args[1], state)
+                    if len(expr.args) >= 2 and not isinstance(expr.args[1], ast.Starred)
+                    else set()
+                )
+                if recv != UNRESOLVED:
+                    if isinstance(recv, dict) and not isinstance(expr.args[0], ast.Starred):
+                        key = _resolve(expr.args[0], state.symbols)
+                        if key != UNRESOLVED:
+                            try:
+                                present = key in recv
+                            except TypeError:
+                                present = False
+                            if present:
+                                return _all_tracked_ids(recv[key], include_self=True)
+                            return default_ids
+                    return _all_tracked_ids(recv) | default_ids
+                return self._expr_aliases(expr.func.value, state) | default_ids
             if (isinstance(expr.func, ast.Attribute) and expr.func.attr == "copy"
                     and not expr.args and not expr.keywords):
                 return self._expr_aliases(expr.func.value, state)
@@ -735,11 +799,76 @@ class _Walker:
             return
         self._assign_aliases(target, self._iter_element_ids(iter_node, state), state)
 
+    def _invalidate_scope(
+        self,
+        state: _State,
+        *,
+        include_globals: bool,
+        invalidate_rendered: bool = False,
+    ) -> None:
+        """Mark every tracked value reachable in the current scope as UNRESOLVED."""
+        if not include_globals and self.active:
+            # Function-local locals()/0-arg vars(): invalidate only this frame's local bindings
+            # and any mutable containers reachable through them, leaving untouched module globals intact.
+            local_names = state.local_names
+            reachable: set[int] = set()
+            for name in local_names:
+                if name in state.symbols:
+                    reachable.update(_all_tracked_ids(state.symbols[name], include_self=True))
+                for oid in state.aliases.get(name, ()):
+                    if oid > 0:
+                        reachable.add(oid)
+            for name in list(local_names):
+                if name in state.symbols:
+                    state.symbols[name] = UNRESOLVED
+                ns_ids = state.aliases.get(name, set()) & {_GLOBAL_NS_ID, _LOCAL_NS_ID}
+                if ns_ids:
+                    state.aliases[name] = ns_ids
+                else:
+                    state.aliases.pop(name, None)
+            if reachable:
+                self.invalidate(reachable, state)
+            return
+
+        reachable = set()
+        for val in state.symbols.values():
+            reachable.update(_all_tracked_ids(val, include_self=True))
+        for ids in state.aliases.values():
+            reachable.update(oid for oid in ids if oid > 0)
+        for key, val in state.found.items():
+            if key != "rendered":
+                reachable.update(_all_tracked_ids(val, include_self=True))
+        state.mutated.update(reachable)
+        for name in list(state.symbols):
+            state.symbols[name] = UNRESOLVED
+        for name in list(state.aliases):
+            ns_ids = state.aliases[name] & {_GLOBAL_NS_ID, _LOCAL_NS_ID}
+            if ns_ids:
+                state.aliases[name] = ns_ids
+            else:
+                state.aliases.pop(name, None)
+        for key in list(state.found):
+            if key == "rendered":
+                if invalidate_rendered:
+                    state.found[key] = UNRESOLVED
+                continue
+            state.found[key] = UNRESOLVED
+        if include_globals:
+            state.tainted_globals = True
+        if invalidate_rendered:
+            state.tainted_rendered = True
+
     def invalidate(self, bad_ids: set[int], state: _State) -> None:
         """Mark mutated objects UNRESOLVED across the current path without altering rendered snapshots."""
         if not bad_ids:
             return
-        tainted = set(bad_ids)
+        if _GLOBAL_NS_ID in bad_ids:
+            self._invalidate_scope(state, include_globals=True)
+        elif _LOCAL_NS_ID in bad_ids:
+            self._invalidate_scope(state, include_globals=not self.active)
+        tainted = {oid for oid in bad_ids if oid > 0}
+        if not tainted:
+            return
         state.mutated.update(tainted)
         memo: dict[int, Any] = {}
         for name in list(state.symbols):
@@ -889,7 +1018,10 @@ class _Walker:
             exits = self.loop_exits.pop()
             joined = _merge([state, *([] if ended else [body]), *exits])
             if (joined.symbols == entry.symbols and joined.found == entry.found
-                    and joined.mutated == entry.mutated and joined.aliases == entry.aliases):
+                    and joined.mutated == entry.mutated and joined.aliases == entry.aliases
+                    and joined.tainted_globals == entry.tainted_globals
+                    and joined.tainted_rendered == entry.tainted_rendered
+                    and joined.local_names == entry.local_names):
                 break
             entry = joined
         state.take(entry)
@@ -905,6 +1037,8 @@ class _Walker:
             if handler.name:
                 path.symbols[handler.name] = UNRESOLVED
                 path.aliases.pop(handler.name, None)
+                if self.active and handler.name not in self.global_decls[-1]:
+                    path.local_names.add(handler.name)
             if not self.block(handler.body, path):
                 paths.append(path)
         if paths:
@@ -921,6 +1055,8 @@ class _Walker:
     ) -> None:
         if isinstance(target, ast.Name):
             state.symbols[target.id] = value
+            if self.active and target.id not in self.global_decls[-1]:
+                state.local_names.add(target.id)
             if alias_ids:
                 state.aliases[target.id] = set(alias_ids)
             else:
@@ -946,26 +1082,35 @@ class _Walker:
         if isinstance(node, ast.Lambda):
             return False  # its body runs only when called
         if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
-            comp = state.copy()
+            comp = _State(state.symbols, state.found, aliases=state.aliases)
+
+            def sync_comp() -> None:
+                if comp.tainted_globals:
+                    self._invalidate_scope(
+                        state,
+                        include_globals=True,
+                        invalidate_rendered=comp.tainted_rendered and "rendered" in state.found,
+                    )
+                    if comp.tainted_rendered:
+                        state.tainted_rendered = True
+                self.invalidate(comp.mutated, state)
+                state.found = _merge([state, comp]).found
+
             for gen in node.generators:
                 if self.calls(gen.iter, comp, built):
-                    self.invalidate(comp.mutated, state)
-                    state.found = _merge([state, comp]).found
+                    sync_comp()
                     return True
                 self._bind_loop_target(gen.target, gen.iter, comp)
                 for cond in gen.ifs:
                     if self.calls(cond, comp, built):
-                        self.invalidate(comp.mutated, state)
-                        state.found = _merge([state, comp]).found
+                        sync_comp()
                         return True
             elements = [node.key, node.value] if isinstance(node, ast.DictComp) else [node.elt]
             for elem in elements:
                 if self.calls(elem, comp, built):
-                    self.invalidate(comp.mutated, state)
-                    state.found = _merge([state, comp]).found
+                    sync_comp()
                     return True
-            self.invalidate(comp.mutated, state)
-            state.found = _merge([state, comp]).found
+            sync_comp()
             return False
         # Python evaluates RHS before LHS target expressions in assignments.
         if isinstance(node, ast.Assign):
@@ -1008,6 +1153,27 @@ class _Walker:
                 self.invalidate(self._mutable_target_ids(recv, state), state)
         elif name in _MUTATING_FUNCS and call.args:
             self.invalidate(self._mutable_target_ids(call.args[0], state), state)
+        elif _builtin_name(call, _DYNAMIC_EXEC) is not None:
+            # exec/eval can modify any reachable binding/container or re-render dynamically.
+            self._invalidate_scope(state, include_globals=True, invalidate_rendered="rendered" in state.found)
+            state.tainted_rendered = True
+        elif (dyn_ns := _builtin_name(call, _DYNAMIC_NS)) is not None:
+            if dyn_ns == "globals":
+                self._invalidate_scope(state, include_globals=True)
+            elif dyn_ns == "locals" or (dyn_ns == "vars" and not call.args and not call.keywords):
+                self._invalidate_scope(state, include_globals=not self.active)
+            elif (len(call.args) == 1 and not isinstance(call.args[0], ast.Starred)
+                  and not call.keywords):
+                target_ids = (
+                    self._mutable_target_ids(call.args[0], state)
+                    | _all_tracked_ids(_resolve(call.args[0], state.symbols), include_self=True)
+                )
+                if target_ids:
+                    self.invalidate(target_ids, state)
+                else:
+                    self._invalidate_scope(state, include_globals=True)
+            else:
+                self._invalidate_scope(state, include_globals=True)
         if _is_exit_call(call):
             self.program_exits.append(state.copy())
             return True
@@ -1098,14 +1264,31 @@ class _Walker:
             else:
                 local.aliases.pop(a.kwarg.arg, None)
         shared = {n for node in ast.walk(fn) if isinstance(node, ast.Global) for n in node.names}
+        frame_locals = set(positional) | {k.arg for k in a.kwonlyargs}
+        if a.vararg is not None:
+            frame_locals.add(a.vararg.arg)
+        if a.kwarg is not None:
+            frame_locals.add(a.kwarg.arg)
+        local.local_names = frame_locals
         self.active.append(fn.name)
+        self.global_decls.append(shared)
         self.returns.append([])
         ended = self.block(fn.body, local)
         paths = self.returns.pop() + ([] if ended else [local])
+        self.global_decls.pop()
         self.active.pop()
         if not paths:
             return True
         final = _merge(paths)
+        if final.tainted_globals:
+            # Invalidate caller's pre-call bindings/found before adopting what fn built after the dynamic call.
+            self._invalidate_scope(
+                state,
+                include_globals=True,
+                invalidate_rendered=final.tainted_rendered and "rendered" in state.found,
+            )
+            if final.tainted_rendered:
+                state.tainted_rendered = True
         state.found = final.found
         self.invalidate(final.mutated, state)
         for name in shared:
@@ -1173,6 +1356,15 @@ def extract_lenstronomy_inputs(code: str) -> _Extracted:
         state = _merge(paths)
     symbols, f = state.symbols, state.found
     found = _Extracted()
+    if state.tainted_rendered:
+        # exec()/eval() ran on a live execution path and could hijack builders or re-render dynamically.
+        for attr in (
+            "lens_model_list", "source_model_list", "kwargs_lens", "kwargs_source",
+            "numPix", "deltaPix", "exposure_time", "background_rms",
+            "psf_type", "psf_fwhm", "psf_pixel_size",
+        ):
+            setattr(found, attr, UNRESOLVED)
+        return found
 
     rendered = f.get("rendered")
     image_model: Any = None
