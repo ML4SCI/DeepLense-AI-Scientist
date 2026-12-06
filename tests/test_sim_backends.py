@@ -134,3 +134,39 @@ def test_runner_run_id_collision_is_explicit(tmp_path: Path, monkeypatch):
     out = execute_simulation(_cfg(), backend=MockBackend(seed=0), output_root=tmp_path,
                              make_preview=False)
     assert out.run_id != "deadbeef" and (tmp_path / out.run_id).is_dir()
+
+
+class _FailingBackend:
+    """Stub backend whose generation always raises."""
+
+    name = "failing"
+
+    def generate(self, config):
+        raise RuntimeError("simulation failed")
+
+
+class _EmptyBackend:
+    """Stub backend that generates nothing."""
+
+    name = "empty"
+
+    def generate(self, config):
+        return []
+
+
+def test_runner_removes_run_dir_when_backend_raises(tmp_path: Path):
+    # Regression (#103): a failing backend must not leave an empty run
+    # directory behind, and the original error must propagate unchanged.
+    with pytest.raises(RuntimeError, match="simulation failed"):
+        execute_simulation(_cfg(), backend=_FailingBackend(), output_root=tmp_path,
+                           make_preview=False)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_runner_removes_run_dir_when_backend_returns_no_images(tmp_path: Path):
+    # Regression (#103): a backend returning no images must not leave an
+    # empty run directory behind.
+    with pytest.raises(RuntimeError, match="Backend returned no images"):
+        execute_simulation(_cfg(), backend=_EmptyBackend(), output_root=tmp_path,
+                           make_preview=False)
+    assert list(tmp_path.iterdir()) == []

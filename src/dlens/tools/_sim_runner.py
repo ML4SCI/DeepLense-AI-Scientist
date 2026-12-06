@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -65,34 +66,44 @@ def execute_simulation(
             f"after {_RUN_ID_ATTEMPTS} attempts."
         )
 
-    images = backend.generate(config)
-    if not images:
-        raise RuntimeError("Backend returned no images.")
+    # Everything from here until metadata.json is written happens inside the
+    # run directory this call just created. If any step fails, that directory
+    # holds nothing but partial output, so it is removed and the original
+    # error propagates: a failed run must not leave an empty directory behind.
+    # It is always safe to delete — the directory was created above with
+    # exist_ok=False, so nothing that existed before this call can go missing.
+    try:
+        images = backend.generate(config)
+        if not images:
+            raise RuntimeError("Backend returned no images.")
 
-    filenames: list[str] = []
-    for i, img in enumerate(images):
-        fname = f"{config.substructure_type.value}_{i:04d}.npy"
-        np.save(output_dir / fname, img)
-        filenames.append(fname)
+        filenames: list[str] = []
+        for i, img in enumerate(images):
+            fname = f"{config.substructure_type.value}_{i:04d}.npy"
+            np.save(output_dir / fname, img)
+            filenames.append(fname)
 
-    all_pixels = np.concatenate([np.asarray(img).ravel() for img in images])
-    shape = tuple(int(s) for s in np.asarray(images[0]).shape)
+        all_pixels = np.concatenate([np.asarray(img).ravel() for img in images])
+        shape = tuple(int(s) for s in np.asarray(images[0]).shape)
 
-    output = SimOutput(
-        run_id=run_id,
-        config=config,
-        num_generated=len(images),
-        image_shape=(shape[0], shape[1]),
-        pixel_value_range=(float(all_pixels.min()), float(all_pixels.max())),
-        timestamp=datetime.now(timezone.utc).isoformat(),
-        output_dir=str(output_dir),
-        filenames=filenames,
-        backend=backend.name,
-    )
+        output = SimOutput(
+            run_id=run_id,
+            config=config,
+            num_generated=len(images),
+            image_shape=(shape[0], shape[1]),
+            pixel_value_range=(float(all_pixels.min()), float(all_pixels.max())),
+            timestamp=datetime.now(timezone.utc).isoformat(),
+            output_dir=str(output_dir),
+            filenames=filenames,
+            backend=backend.name,
+        )
 
-    (output_dir / "metadata.json").write_text(
-        json.dumps(output.model_dump(mode="json"), indent=2, default=str)
-    )
+        (output_dir / "metadata.json").write_text(
+            json.dumps(output.model_dump(mode="json"), indent=2, default=str)
+        )
+    except BaseException:
+        shutil.rmtree(output_dir, ignore_errors=True)
+        raise
 
     if make_preview:
         _write_preview(images, output, output_dir / "preview.png")
