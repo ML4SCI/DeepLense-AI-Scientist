@@ -21,7 +21,7 @@ from dlens.agents._scripted_downstream import (
     make_scripted_train_model,
 )
 from dlens.agents._train import TrainAgent, TrainReport
-from dlens.schemas._downstream import DatasetRef
+from dlens.schemas._downstream import DatasetRef, InferResult
 from dlens.schemas._experiment import ExperimentRun, ExperimentState
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.tools._analysis import _macro_auc, compute_analysis
@@ -159,6 +159,49 @@ def test_analysis_agent_offline():
     # authoritative tool-computed result surfaced code-side
     assert agent.last_result is not None
     assert agent.last_result.accuracy == res.output.result.accuracy
+
+
+
+
+@pytest.mark.parametrize(
+    ("predictions", "true_labels", "invalid_field"),
+    [
+        ([-1, 1], [0, 1], "predictions"),
+        ([0, 1], [-1, 1], "true_labels"),
+        ([2, 1], [0, 1], "predictions"),
+        ([0, 1], [2, 1], "true_labels"),
+    ],
+)
+def test_compute_analysis_rejects_invalid_class_indices(
+    predictions: list[int], true_labels: list[int], invalid_field: str
+):
+    result = InferResult(
+        run_id="invalid-class-index",
+        num_samples=2,
+        num_classes=2,
+        predictions=predictions,
+        true_labels=true_labels,
+        backend="test",
+    )
+
+    with pytest.raises(ValueError, match=rf"InferResult\.{invalid_field}"):
+        compute_analysis(result)
+
+
+def test_compute_analysis_accepts_valid_class_indices():
+    result = InferResult(
+        run_id="valid-class-indices",
+        num_samples=3,
+        num_classes=2,
+        predictions=[0, 1, 1],
+        true_labels=[0, 0, 1],
+        backend="test",
+    )
+
+    analysis = compute_analysis(result, ["class_a", "class_b"])
+
+    assert analysis.confusion_matrix == [[1, 1], [0, 1]]
+    assert analysis.accuracy == pytest.approx(2 / 3)
 
 
 def test_experiment_run_assembly(tmp_path: Path):
