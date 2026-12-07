@@ -152,6 +152,7 @@ def test_docker_job_root_defaults_under_home(monkeypatch, tmp_path):
     # $HOME is shared with the Docker VM by Colima and Docker Desktop; /var/folders isn't.
     monkeypatch.delenv("DLENS_SANDBOX_DIR", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     root = _docker_job_root()
     assert root == str(tmp_path / ".cache" / "dlens" / "sandbox")
     assert os.path.isdir(root)
