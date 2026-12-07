@@ -11,6 +11,7 @@ torch = pytest.importorskip("torch")
 
 from dlens.schemas._downstream import DatasetRef  # noqa: E402
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig  # noqa: E402
+from dlens.tools._analysis import compute_analysis  # noqa: E402
 from dlens.tools._inference import get_infer_backend  # noqa: E402
 from dlens.tools._torch_backends import (  # noqa: E402
     TorchInferBackend,
@@ -20,13 +21,17 @@ from dlens.tools._torch_backends import (  # noqa: E402
 from dlens.tools._training import get_train_backend  # noqa: E402
 
 
-def _tiny_dataset(tmp_path: Path, n_per: int = 8, shape=(16, 16)) -> DatasetRef:
+def _tiny_dataset(
+    tmp_path: Path, n_per: int = 8, shape=(16, 16), classes: tuple[str, ...] = ("a", "b")
+) -> DatasetRef:
     rng = np.random.default_rng(0)
-    for label, c in enumerate(["a", "b"]):
+    for label, c in enumerate(classes):
         for i in range(n_per):
-            base = np.zeros(shape) if label == 0 else np.ones(shape) * 3.0
+            base = np.full(shape, float(label) * 3.0)
             np.save(tmp_path / f"{c}_{i:04d}.npy", (base + rng.normal(0, 0.1, shape)).astype(np.float32))
-    return DatasetRef(root=str(tmp_path), class_names=["a", "b"], image_shape=shape, num_samples=n_per * 2)
+    return DatasetRef(
+        root=str(tmp_path), class_names=list(classes), image_shape=shape, num_samples=n_per * len(classes)
+    )
 
 
 def test_torch_train_and_infer_roundtrip(tmp_path: Path):
@@ -123,4 +128,36 @@ def test_train_two_samples_without_early_stopping_succeeds(tmp_path: Path):
     )
     tr = TorchTrainBackend(output_root=str(tmp_path / "models"), device="cpu").train(ds, arch, cfg)
     assert tr.epochs_run == 1
+
+
+def test_train_resolves_none_num_classes_from_dataset(tmp_path: Path):
+    ds = _tiny_dataset(tmp_path, n_per=4, classes=("no_sub", "cdm", "axion"))
+    arch = ArchitectureSpec(name="resnet18", family=ArchFamily.RESNET, input_shape=(16, 16))
+    cfg = TrainingConfig(loss="cross_entropy", epochs=1, batch_size=4, learning_rate=1e-3)
+
+    tr = TorchTrainBackend(output_root=str(tmp_path / "models"), device="cpu").train(ds, arch, cfg)
+    assert tr.num_classes == 3
+    ckpt = torch.load(tr.weights_path, map_location="cpu", weights_only=False)
+    assert ckpt["architecture"]["num_classes"] == 3
+
+    ir = TorchInferBackend(device="cpu").infer(tr.weights_path, ds)
+    assert ir.num_classes == 3
+    assert len(ir.probabilities[0]) == 3
+    ar = compute_analysis(ir, ds.class_names)
+    assert set(ar.per_class) == {"no_sub", "cdm", "axion"}
+
+
+def test_train_rejects_mismatched_num_classes(tmp_path: Path):
+    ds = _tiny_dataset(tmp_path, n_per=2)
+    arch = ArchitectureSpec(
+        name="resnet18", family=ArchFamily.RESNET, input_shape=(16, 16), num_classes=4
+    )
+    cfg = TrainingConfig(loss="cross_entropy", epochs=1, batch_size=4, learning_rate=1e-3)
+
+    with pytest.raises(ValueError) as exc_info:
+        TorchTrainBackend(output_root=str(tmp_path / "models"), device="cpu").train(ds, arch, cfg)
+
+    msg = str(exc_info.value)
+    assert "4" in msg and "2" in msg and "num_classes" in msg
+    assert not (tmp_path / "models").exists()
 
