@@ -21,12 +21,17 @@ from dlens.agents._scripted_downstream import (
     make_scripted_train_model,
 )
 from dlens.agents._train import TrainAgent, TrainReport
-from dlens.schemas._downstream import DatasetRef
+from dlens.schemas._downstream import DatasetRef, InferResult
 from dlens.schemas._experiment import ExperimentRun, ExperimentState
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.tools._analysis import _macro_auc, compute_analysis
 from dlens.tools._inference import CentroidInferBackend, MockInferBackend, get_infer_backend
-from dlens.tools._training import CentroidTrainBackend, MockTrainBackend, get_train_backend
+from dlens.tools._training import (
+    CentroidTrainBackend,
+    MockTrainBackend,
+    get_train_backend,
+    load_dataset,
+)
 
 
 def _make_dataset(tmp_path: Path, n_per: int = 6, shape: tuple[int, int] = (4, 4)) -> DatasetRef:
@@ -64,6 +69,30 @@ def test_centroid_train_rejects_class_without_samples(tmp_path: Path):
     with pytest.raises(RuntimeError, match=r"class\(es\) \['c'\]"):
         CentroidTrainBackend(output_root=str(tmp_path / "models")).train(ds, _arch(), _cfg())
     assert not (tmp_path / "models").exists()
+
+
+@pytest.mark.parametrize("dirname", ["runs[seed=0]", "data [v2]"])
+def test_load_dataset_root_with_glob_metacharacters(tmp_path: Path, dirname: str):
+    # A dataset folder name is a literal path, not a glob pattern: brackets in it
+    # must not make the loader report "no samples".
+    root = tmp_path / dirname
+    root.mkdir()
+    ds = _make_dataset(root)
+    x, y = load_dataset(ds)
+    assert x.shape[0] == ds.num_samples
+    assert sorted(set(y.tolist())) == [0, 1]
+
+
+def test_load_dataset_does_not_read_a_sibling_matching_the_root_as_a_pattern(tmp_path: Path):
+    # Unescaped, "data[1]" is the pattern "data1" and loads the wrong folder.
+    wanted, sibling = tmp_path / "data[1]", tmp_path / "data1"
+    wanted.mkdir()
+    sibling.mkdir()
+    np.save(wanted / "a_0000.npy", np.full((4, 4), 1.0))
+    np.save(sibling / "a_0000.npy", np.full((4, 4), 999.0))
+    x, _ = load_dataset(DatasetRef(root=str(wanted), class_names=["a"], image_shape=(4, 4)))
+    assert x.shape[0] == 1
+    assert np.all(x == 1.0)
 
 
 def test_real_backends_chain(tmp_path: Path):
@@ -130,6 +159,49 @@ def test_analysis_agent_offline():
     # authoritative tool-computed result surfaced code-side
     assert agent.last_result is not None
     assert agent.last_result.accuracy == res.output.result.accuracy
+
+
+
+
+@pytest.mark.parametrize(
+    ("predictions", "true_labels", "invalid_field"),
+    [
+        ([-1, 1], [0, 1], "predictions"),
+        ([0, 1], [-1, 1], "true_labels"),
+        ([2, 1], [0, 1], "predictions"),
+        ([0, 1], [2, 1], "true_labels"),
+    ],
+)
+def test_compute_analysis_rejects_invalid_class_indices(
+    predictions: list[int], true_labels: list[int], invalid_field: str
+):
+    result = InferResult(
+        run_id="invalid-class-index",
+        num_samples=2,
+        num_classes=2,
+        predictions=predictions,
+        true_labels=true_labels,
+        backend="test",
+    )
+
+    with pytest.raises(ValueError, match=rf"InferResult\.{invalid_field}"):
+        compute_analysis(result)
+
+
+def test_compute_analysis_accepts_valid_class_indices():
+    result = InferResult(
+        run_id="valid-class-indices",
+        num_samples=3,
+        num_classes=2,
+        predictions=[0, 1, 1],
+        true_labels=[0, 0, 1],
+        backend="test",
+    )
+
+    analysis = compute_analysis(result, ["class_a", "class_b"])
+
+    assert analysis.confusion_matrix == [[1, 1], [0, 1]]
+    assert analysis.accuracy == pytest.approx(2 / 3)
 
 
 def test_experiment_run_assembly(tmp_path: Path):

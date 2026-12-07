@@ -374,3 +374,105 @@ def test_best_run_by_val_accuracy_treats_zero_as_valid_and_keeps_earliest_tie():
 
     tied = _state_with_runs([0.5, 0.5])
     assert best_run_by_val_accuracy(tied) is tied.runs[0]
+
+
+# --------------------------------------------------------------------------- #
+# design_model decisions that leave the built model unchanged (issue #72).
+# A searched spec carries explicit depths/widths, which build_model prefers over
+# the name; a name-only change then retrains a bit-identical model while the
+# history records the new name. The loop must stop with a guard instead.
+# --------------------------------------------------------------------------- #
+
+
+class _CountingTrain(MockTrainBackend):
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls: list[ArchitectureSpec] = []
+
+    def train(self, dataset, architecture, config):
+        self.calls.append(architecture)
+        return super().train(dataset, architecture, config)
+
+
+def _searched(family: ArchFamily, name: str = "search_winner") -> ArchitectureSpec:
+    return ArchitectureSpec(
+        name=name, family=family, input_shape=(8, 8), channels=1, num_classes=2,
+        depths=[1, 2], widths=[8, 16],
+    )
+
+
+def _run_design_change(arch: ArchitectureSpec, params: dict):
+    train = _CountingTrain()
+    decisions = [{"action": "design_model", "rationale": "try another model",
+                  "updated_params": params}]
+    loop = ExperimentLoop(
+        strategy=_scripted_strategy(decisions),
+        train_backend=train,
+        infer_backend=MockInferBackend(),
+    )
+    state = asyncio.run(loop.run(
+        hypothesis="h", train_ref=_ref(), val_ref=_ref(),
+        architecture=arch, training_config=_cfg(),
+        max_iterations=4, gap_threshold=0.06, patience=3,
+    ))
+    return state, train
+
+
+@pytest.mark.parametrize("family", [ArchFamily.RESNET, ArchFamily.CNN])
+def test_loop_stops_on_name_only_change_of_searched_architecture(family):
+    state, train = _run_design_change(_searched(family), {"name": "resnet34"})
+    assert len(train.calls) == 1  # no second, identical training run
+    assert len(state.runs) == 1
+    last = state.runs[-1].planner_decision
+    assert last.action == PlannerAction.REPORT
+    assert "[loop guard]" in last.rationale
+    assert "resnet34" in last.rationale
+    assert "unchanged" in last.rationale
+
+
+def test_loop_still_trains_when_design_change_alters_the_model():
+    # Preset resnet18 -> resnet34 builds a different network.
+    state, train = _run_design_change(_arch("resnet18"), {"name": "resnet34"})
+    assert [a.name for a in train.calls[:2]] == ["resnet18", "resnet34"]
+    assert len(state.runs) >= 2
+
+
+def test_loop_still_trains_when_training_config_changes_with_name():
+    # The model is unchanged, but the dropout change makes the run a new one.
+    state, train = _run_design_change(
+        _searched(ArchFamily.RESNET), {"name": "resnet34", "dropout": 0.3}
+    )
+    assert len(train.calls) >= 2
+    assert state.runs[1].training_config.dropout == 0.3
+
+
+def test_effective_architecture_ignores_labels_and_follows_structure():
+    from dlens.agents._experiment_loop import _effective_architecture as eff
+
+    base = _searched(ArchFamily.RESNET)
+    assert eff(base) == eff(base.model_copy(update={"name": "other", "physics_informed": True}))
+    assert eff(base) != eff(base.model_copy(update={"depths": [2, 2]}))
+    assert eff(base) != eff(base.model_copy(update={"widths": [8, 32]}))
+    assert eff(base) != eff(base.model_copy(update={"family": ArchFamily.CNN}))
+    # presets: the name decides only while depths/widths are absent
+    assert eff(_arch("resnet18")) != eff(_arch("resnet34"))
+    assert eff(_arch("resnet18")) == eff(_arch("not_a_preset"))  # build_model's fallback
+
+
+def test_effective_architecture_agrees_with_build_model():
+    pytest.importorskip("torch")
+    from dlens.agents._experiment_loop import _effective_architecture as eff
+    from dlens.tools._torch_backends import build_model
+
+    def shapes(spec):
+        return tuple(tuple(v.shape) for v in build_model(spec).state_dict().values())
+
+    specs = [
+        _arch("resnet18"), _arch("resnet34"), _arch("custom"),
+        _searched(ArchFamily.RESNET), _searched(ArchFamily.CNN),
+        _searched(ArchFamily.RESNET).model_copy(update={"name": "resnet34"}),
+        _searched(ArchFamily.VIT), _searched(ArchFamily.MLPMIXER),
+    ]
+    for a in specs:
+        for b in specs:
+            assert (eff(a) == eff(b)) == (shapes(a) == shapes(b)), (a.name, a.family, b.name)

@@ -144,7 +144,7 @@ def _load_images(ref: DatasetRef) -> tuple[np.ndarray, np.ndarray]:
     xs: list[np.ndarray] = []
     ys: list[int] = []
     for label, name in enumerate(ref.class_names):
-        for fp in sorted(glob.glob(os.path.join(ref.root, f"{name}_*.npy"))):
+        for fp in sorted(glob.glob(os.path.join(glob.escape(ref.root), f"{glob.escape(name)}_*.npy"))):
             item = np.load(fp, allow_pickle=True)
             if item.dtype == object:  # official axion files store [image, axion_mass]
                 item = np.asarray(item[0])
@@ -180,6 +180,14 @@ class TorchTrainBackend:
     def train(
         self, dataset: DatasetRef, architecture: ArchitectureSpec, config: TrainingConfig
     ) -> TrainResult:
+        if architecture.num_classes is None:
+            architecture = architecture.model_copy(update={"num_classes": dataset.num_classes})
+        elif architecture.num_classes != dataset.num_classes:
+            raise ValueError(
+                f"architecture.num_classes ({architecture.num_classes}) does not match "
+                f"dataset.num_classes ({dataset.num_classes})"
+            )
+
         torch = _require_torch()
         from torch import nn
         from torch.utils.data import DataLoader, TensorDataset

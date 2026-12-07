@@ -73,6 +73,14 @@ def compute_analysis(infer: InferResult, class_names: Optional[list[str]] = None
     y = np.asarray(infer.true_labels)
     pred = np.asarray(infer.predictions)
 
+    for values, field_name in ((y, "true_labels"), (pred, "predictions")):
+        invalid = (values < 0) | (values >= k)
+        if np.any(invalid):
+            raise ValueError(
+                f"InferResult.{field_name} contains class indices outside "
+                f"[0, {k}): {values[invalid].tolist()}"
+            )
+
     cm = np.zeros((k, k), dtype=int)
     for t, p in zip(y, pred):
         cm[t, p] += 1

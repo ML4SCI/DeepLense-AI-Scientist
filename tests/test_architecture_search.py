@@ -554,3 +554,52 @@ def test_search_deduplicates_repeated_judge_ranking_indices(monkeypatch):
     fallback_res = asyncio.run(fallback_search.search(task_description="oob", train_ref=dataset, val_ref=dataset))
     assert fallback_res.round_records[0].judge_ranking == [0, 1, 2, 3]
     assert trained == ["c0", "c1"]
+
+
+def test_search_does_not_ban_untrained_judge_rejected_candidates(monkeypatch):
+    # Round 1: cand_b (vit [2,2]/[64,128]) is rejected by the judge (top_k=1) and never trained.
+    # Round 2: re-proposing cand_b via an equivalent partition is allowed and trained
+    #          (while intra-round duplicate with depths=None is still dropped via round_seen,
+    #          and already-trained cand_a is dropped via evaluated).
+    # Round 3: once cand_b has been evaluated in Round 2, re-proposing it in Round 3 is dropped.
+    batch1 = [
+        _cand("cand_a", "cnn", [1, 1], [8, 16]),
+        _cand("cand_b", "vit", [2, 2], [64, 128]),
+    ]
+    batch2 = [
+        _cand("cand_a", "cnn", [1, 1], [8, 16]),
+        _cand("cand_b_revisited", "vit", [1, 3], [32, 128]),
+        _preset_cand("cand_b_intra_round_dup", "vit"),
+    ]
+    batch3 = [
+        _cand("cand_b_already_trained", "vit", [2, 2], [64, 128]),
+        _cand("cand_c_novel", "cnn", [2, 2], [8, 16]),
+    ]
+    trained: list[str] = []
+
+    class RecordingTrain(_MetricTrainBackend):
+        def train(self, dataset, architecture, config):
+            trained.append(architecture.name)
+            return super().train(dataset, architecture, config)
+
+    search = ArchitectureSearch(
+        generator=ArchitectureGenerator(model=make_scripted_generator([batch1, batch2, batch3])),
+        judge=ArchitectureJudge(model=make_scripted_judge([0, 1])),
+        train_backend=RecordingTrain(),
+        infer_backend=_MetricInferBackend([0.5, 0.75, 0.5]),
+        num_candidates=3, top_k=1, rounds=3, candidate_epochs=1,
+    )
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+    dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(16, 16), num_samples=4)
+
+    result = asyncio.run(search.search(task_description="revisit", train_ref=dataset, val_ref=dataset))
+    r1, r2, r3 = result.round_records
+    assert r1.dropped_duplicate == []
+    assert r1.shortlist == ["cand_a"]
+    assert r2.dropped_duplicate == ["cand_a", "cand_b_intra_round_dup"]
+    assert r2.shortlist == ["cand_b_revisited"]
+    assert r3.dropped_duplicate == ["cand_b_already_trained"]
+    assert r3.shortlist == ["cand_c_novel"]
+    assert trained == ["cand_a", "cand_b_revisited", "cand_c_novel"]
+    assert result.winner.name == "cand_b_revisited"
+    assert result.winner_eval.val_accuracy == 0.75
