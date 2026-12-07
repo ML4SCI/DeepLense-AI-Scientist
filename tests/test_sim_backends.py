@@ -90,6 +90,37 @@ def test_runner_writes_expected_layout(tmp_path: Path):
     assert meta["config"]["axion_mass"] == 1e-23
 
 
+def test_runner_removes_run_directory_when_backend_fails(tmp_path: Path):
+    error = RuntimeError("simulation failed")
+
+    class FailingBackend:
+        name = "failing"
+
+        def generate(self, config):
+            raise error
+
+    with pytest.raises(RuntimeError, match="simulation failed") as exc_info:
+        execute_simulation(_cfg(), backend=FailingBackend(), output_root=tmp_path,
+                           make_preview=False)
+
+    assert exc_info.value is error
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_runner_removes_run_directory_when_backend_returns_no_images(tmp_path: Path):
+    class EmptyBackend:
+        name = "empty"
+
+        def generate(self, config):
+            return []
+
+    with pytest.raises(RuntimeError, match="^Backend returned no images\\.$"):
+        execute_simulation(_cfg(), backend=EmptyBackend(), output_root=tmp_path,
+                           make_preview=False)
+
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_mock_center_jitter_is_independent_in_x_and_y():
     # Regression (PR #8 review): cx/cy used the same normal deviate, so the
     # ring centre only ever moved along the diagonal.
