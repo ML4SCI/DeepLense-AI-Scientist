@@ -110,8 +110,7 @@ class DataSimulationAgent(DLensConversationalAgent):
                 "reject() before sending a new message."
             )
         result = await super().arun(query, session_id=sid, deps=deps or self._deps, **kwargs)
-        if isinstance(result.output, DeferredToolRequests):
-            self._pending[sid] = (result.output, result.all_messages())
+        self._hold_if_deferred(sid, result)
         return result
 
     async def approve(self, *, session_id: str | None = None) -> Any:
@@ -140,7 +139,17 @@ class DataSimulationAgent(DLensConversationalAgent):
             message_history=history, deferred_tool_results=results, deps=self._deps
         )
         self._session_store.add_messages(session_id, result.new_messages())
+        # The resumed run can propose another plan (a revision after a
+        # rejection, or the next run after an approval). It needs approval
+        # like the first one; without this, approve() found nothing pending
+        # and the unanswered call blocked every later arun() (#118).
+        self._hold_if_deferred(session_id, result)
         return result
+
+    def _hold_if_deferred(self, session_id: str, result: Any) -> None:
+        """Keep a proposed plan pending until approve() or reject() answers it."""
+        if isinstance(result.output, DeferredToolRequests):
+            self._pending[session_id] = (result.output, result.all_messages())
 
     def reset(self) -> None:
         """Clear the default session, pending plan, and last output (handy in tests)."""
