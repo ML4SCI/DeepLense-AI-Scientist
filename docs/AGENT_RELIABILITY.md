@@ -115,8 +115,8 @@ the labels can be re-read by hand.
 The published E1 results above come from `scripts/run_planner_reliability.py`,
 `docs/agent_reliability/e1_planner.json`, and the `agent-reliability-e1` tag.
 Those files stay untouched as the reference for the published study; E1 v2 is
-an additive harness (`scripts/run_planner_reliability_v2.py`) that fixes
-internal-consistency and scoring bugs found in v1 without replacing v1.
+an additive harness (`scripts/run_planner_reliability_v2.py`) that changes the
+probes and scoring relative to v1, without replacing v1.
 
 What changed from v1 and why:
 
