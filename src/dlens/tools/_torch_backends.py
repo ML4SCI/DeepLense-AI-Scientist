@@ -180,6 +180,14 @@ class TorchTrainBackend:
     def train(
         self, dataset: DatasetRef, architecture: ArchitectureSpec, config: TrainingConfig
     ) -> TrainResult:
+        if architecture.num_classes is None:
+            architecture = architecture.model_copy(update={"num_classes": dataset.num_classes})
+        elif architecture.num_classes != dataset.num_classes:
+            raise ValueError(
+                f"architecture.num_classes ({architecture.num_classes}) does not match "
+                f"dataset.num_classes ({dataset.num_classes})"
+            )
+
         torch = _require_torch()
         from torch import nn
         from torch.utils.data import DataLoader, TensorDataset
