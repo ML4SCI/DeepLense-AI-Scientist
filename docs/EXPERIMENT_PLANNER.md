@@ -97,8 +97,9 @@ nothing: keys the loop does not know (such as `lr` for `learning_rate`, flat or
 grouped), values that are already set, or no params at all. The guard's rationale
 names the ignored or unchanged params. A decision that also changes the training
 config, or that changes the built model (for example preset `resnet18` ->
-`resnet34`), still trains a new run. Making a name-only change take effect on a searched spec is a separate
-design question (see the open item on routing `design_model` below).
+`resnet34`), still trains a new run. Making a name-only change take effect on a
+searched spec is a separate design question (see the open item on routing
+`design_model` below).
 
 ## Open items (for discussion)
 
