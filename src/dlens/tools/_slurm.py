@@ -57,7 +57,12 @@ class SlurmJobConfig(BaseModel):
     )
 
 
-def render_sbatch(config: SlurmJobConfig, *, program: str = _PROGRAM_NAME) -> str:
+def render_sbatch(
+    config: SlurmJobConfig,
+    *,
+    program: str = _PROGRAM_NAME,
+    chdir: Optional[str] = None,
+) -> str:
     """Render the sbatch script text for a generated program file."""
     is_array = config.array_size is not None and config.array_size > 1
     log_stem = f"{config.output_dir}/%x_%A_%a" if is_array else f"{config.output_dir}/%x_%j"
@@ -71,6 +76,8 @@ def render_sbatch(config: SlurmJobConfig, *, program: str = _PROGRAM_NAME) -> st
         f"#SBATCH --output={log_stem}.out",
         f"#SBATCH --error={log_stem}.err",
     ]
+    if chdir:
+        lines.append(f"#SBATCH --chdir={chdir}")
     if config.partition:
         lines.append(f"#SBATCH --partition={config.partition}")
     if is_array:
@@ -100,17 +107,24 @@ def write_job(workdir: str, code: str, config: SlurmJobConfig) -> tuple[str, str
     Generate-and-show only: returns (program_path, script_path); nothing is
     submitted.
     """
-    os.makedirs(workdir, exist_ok=True)
-    program_path = os.path.join(workdir, _PROGRAM_NAME)
-    script_path = os.path.join(workdir, _SCRIPT_NAME)
+    abs_workdir = os.path.abspath(workdir)
+    os.makedirs(abs_workdir, exist_ok=True)
+    log_dir = (
+        config.output_dir
+        if os.path.isabs(config.output_dir)
+        else os.path.join(abs_workdir, config.output_dir)
+    )
+    os.makedirs(log_dir, exist_ok=True)
+    program_path = os.path.join(abs_workdir, _PROGRAM_NAME)
+    script_path = os.path.join(abs_workdir, _SCRIPT_NAME)
     with open(program_path, "w") as fh:
         fh.write(code)
     with open(script_path, "w") as fh:
-        fh.write(render_sbatch(config))
+        fh.write(render_sbatch(config, chdir=abs_workdir))
     return program_path, script_path
 
 
-def check_sbatch(script_path: str) -> tuple[bool, list[str]]:
+def check_sbatch(script_path: str, *, timeout: float = 30.0) -> tuple[bool, list[str]]:
     """Dry-run validation of an sbatch script — never submits.
 
     Uses ``sbatch --test-only`` when sbatch is on PATH (validates against the
@@ -118,9 +132,15 @@ def check_sbatch(script_path: str) -> tuple[bool, list[str]]:
     check of the script text.
     """
     if shutil.which("sbatch"):
-        proc = subprocess.run(
-            ["sbatch", "--test-only", script_path], capture_output=True, text=True
-        )
+        try:
+            proc = subprocess.run(
+                ["sbatch", "--test-only", script_path],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired:
+            return False, [f"sbatch --test-only timed out after {timeout}s"]
         # --test-only reports the would-be schedule on stderr and exits 0.
         detail = (proc.stderr or proc.stdout).strip()
         return proc.returncode == 0, [detail] if detail else []
