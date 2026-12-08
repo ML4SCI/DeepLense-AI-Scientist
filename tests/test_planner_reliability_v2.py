@@ -152,8 +152,14 @@ def test_output_path_guard_protects_published_e1_artifact(tmp_path: Path):
     rel = Path(os.path.relpath(PUBLISHED_E1_ARTIFACT, Path.cwd()))
     with pytest.raises(ValueError, match="published E1 artifact"):
         _validate_out_path(rel)
+
+
+def test_output_path_guard_follows_symlink_to_published_e1_artifact(tmp_path: Path):
     alias = tmp_path / "e1_alias.json"
-    alias.symlink_to(PUBLISHED_E1_ARTIFACT)
+    try:
+        alias.symlink_to(PUBLISHED_E1_ARTIFACT)
+    except OSError as exc:
+        pytest.skip(f"symlinks not permitted here: {exc}")
     with pytest.raises(ValueError, match="published E1 artifact"):
         _validate_out_path(alias)
 
