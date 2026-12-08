@@ -34,6 +34,13 @@ class CentroidInferBackend:
 
     def infer(self, weights_path: str, dataset: DatasetRef) -> InferResult:
         data = np.load(weights_path)
+        if "class_names" in data.files:
+            ckpt_classes = data["class_names"].tolist()
+            if ckpt_classes != list(dataset.class_names):
+                raise ValueError(
+                    f"Dataset class_names {list(dataset.class_names)} do not match "
+                    f"checkpoint class_names {ckpt_classes}"
+                )
         centroids, mu, sd = data["centroids"], data["mean"], data["std"]
         x, y = load_dataset(dataset)
         xn = (x - mu) / sd

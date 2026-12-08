@@ -82,7 +82,13 @@ class CentroidTrainBackend:
         out_dir = Path(self._output_root) / run_id
         out_dir.mkdir(parents=True, exist_ok=True)
         weights_path = str(out_dir / "centroids.npz")
-        np.savez(weights_path, centroids=centroids, mean=mu, std=sd)
+        np.savez(
+            weights_path,
+            centroids=centroids,
+            mean=mu,
+            std=sd,
+            class_names=np.array(dataset.class_names),
+        )
 
         return TrainResult(
             run_id=run_id,

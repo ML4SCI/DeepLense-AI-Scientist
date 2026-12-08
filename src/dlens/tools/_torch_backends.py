@@ -329,6 +329,12 @@ class TorchInferBackend:
 
         device = torch.device(self._device_override) if self._device_override else _device(torch)
         ckpt = torch.load(weights_path, map_location=device, weights_only=False)
+        ckpt_classes = ckpt.get("class_names")
+        if ckpt_classes is not None and list(ckpt_classes) != list(dataset.class_names):
+            raise ValueError(
+                f"Dataset class_names {list(dataset.class_names)} do not match "
+                f"checkpoint class_names {list(ckpt_classes)}"
+            )
         arch = ArchitectureSpec(**ckpt["architecture"])
         model = _build_resnet(arch, dropout=ckpt.get("dropout", 0.0)).to(device)
         model.load_state_dict(ckpt["state_dict"])
