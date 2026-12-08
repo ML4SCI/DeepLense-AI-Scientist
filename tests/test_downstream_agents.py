@@ -204,6 +204,94 @@ def test_compute_analysis_accepts_valid_class_indices():
     assert analysis.accuracy == pytest.approx(2 / 3)
 
 
+@pytest.mark.parametrize(
+    ("predictions", "true_labels"),
+    [
+        ([], []),
+        ([], [0]),
+        ([0], []),
+    ],
+)
+def test_compute_analysis_rejects_empty_inputs(
+    predictions: list[int], true_labels: list[int]
+):
+    result = InferResult(
+        run_id="empty",
+        num_samples=len(true_labels),
+        num_classes=2,
+        predictions=predictions,
+        true_labels=true_labels,
+        backend="test",
+    )
+
+    with pytest.raises(ValueError, match="at least one prediction and true label"):
+        compute_analysis(result, ["a", "b"])
+
+
+@pytest.mark.parametrize(
+    ("predictions", "true_labels"),
+    [
+        ([0], [0, 1]),
+        ([0, 1], [0]),
+        ([0, 1], [0, 1, 0]),
+    ],
+)
+def test_compute_analysis_rejects_mismatched_lengths(
+    predictions: list[int], true_labels: list[int]
+):
+    result = InferResult(
+        run_id="mismatch",
+        num_samples=len(true_labels),
+        num_classes=2,
+        predictions=predictions,
+        true_labels=true_labels,
+        backend="test",
+    )
+
+    with pytest.raises(ValueError, match=r"predictions length .* must match .*true_labels length"):
+        compute_analysis(result, ["a", "b"])
+
+
+@pytest.mark.parametrize("bad_names", [[], ["a"], ["a", "b", "c"]])
+def test_compute_analysis_rejects_mismatched_class_names(bad_names: list[str]):
+    result = InferResult(
+        run_id="bad-names",
+        num_samples=2,
+        num_classes=2,
+        predictions=[0, 1],
+        true_labels=[0, 1],
+        backend="test",
+    )
+
+    with pytest.raises(ValueError, match="class_names length"):
+        compute_analysis(result, bad_names)
+
+
+@pytest.mark.parametrize(
+    "bad_probs",
+    [
+        [[0.8, 0.2]],
+        [[0.7, 0.2, 0.1], [0.2, 0.7, 0.1]],
+        [[], []],
+        [[0.8, 0.2], [0.5]],
+        [],
+    ],
+)
+def test_compute_analysis_rejects_wrong_probabilities_shape(bad_probs):
+    result = InferResult(
+        run_id="bad-probs",
+        num_samples=2,
+        num_classes=2,
+        predictions=[0, 1],
+        true_labels=[0, 1],
+        probabilities=bad_probs,
+        backend="test",
+    )
+
+    with pytest.raises(ValueError, match=r"InferResult\.probabilities"):
+        compute_analysis(result, ["a", "b"])
+
+
 def test_experiment_run_assembly(tmp_path: Path):
     ds, arch, cfg = _make_dataset(tmp_path), _arch(), _cfg()
     tr = CentroidTrainBackend(output_root=str(tmp_path / "m")).train(ds, arch, cfg)

@@ -69,9 +69,26 @@ def compute_analysis(infer: InferResult, class_names: Optional[list[str]] = None
     if infer.true_labels is None:
         raise ValueError("AnalysisResult requires InferResult.true_labels to be set.")
     k = infer.num_classes
-    names = class_names or [str(i) for i in range(k)]
+    if k < 1:
+        raise ValueError(f"InferResult.num_classes must be >= 1, got {k}.")
+    if class_names is not None and len(class_names) != k:
+        raise ValueError(
+            f"class_names length ({len(class_names)}) must match InferResult.num_classes ({k})."
+        )
+    names = class_names if class_names is not None else [str(i) for i in range(k)]
     y = np.asarray(infer.true_labels)
     pred = np.asarray(infer.predictions)
+    if y.ndim != 1 or pred.ndim != 1:
+        raise ValueError(
+            "InferResult.true_labels and InferResult.predictions must be 1-D sequences."
+        )
+    if y.size == 0 or pred.size == 0:
+        raise ValueError("AnalysisResult requires at least one prediction and true label.")
+    if y.size != pred.size:
+        raise ValueError(
+            f"InferResult.predictions length ({pred.size}) must match "
+            f"InferResult.true_labels length ({y.size})."
+        )
 
     for values, field_name in ((y, "true_labels"), (pred, "predictions")):
         invalid = (values < 0) | (values >= k)
@@ -79,6 +96,20 @@ def compute_analysis(infer: InferResult, class_names: Optional[list[str]] = None
             raise ValueError(
                 f"InferResult.{field_name} contains class indices outside "
                 f"[0, {k}): {values[invalid].tolist()}"
+            )
+
+    probs: Optional[np.ndarray] = None
+    if infer.probabilities is not None:
+        try:
+            probs = np.asarray(infer.probabilities)
+        except ValueError as exc:
+            raise ValueError(
+                f"InferResult.probabilities must have shape ({y.size}, {k})."
+            ) from exc
+        if probs.shape != (y.size, k):
+            raise ValueError(
+                f"InferResult.probabilities shape {probs.shape} must match "
+                f"({y.size}, {k})."
             )
 
     cm = np.zeros((k, k), dtype=int)
@@ -101,9 +132,7 @@ def compute_analysis(infer: InferResult, class_names: Optional[list[str]] = None
         }
 
     accuracy = float((y == pred).mean())
-    macro_auc = None
-    if infer.probabilities is not None:
-        macro_auc = _macro_auc(np.asarray(infer.probabilities), y, k)
+    macro_auc = _macro_auc(probs, y, k) if probs is not None else None
 
     worst = min(per_class.items(), key=lambda kv: kv[1]["recall"])[0] if per_class else "-"
     summary = (
