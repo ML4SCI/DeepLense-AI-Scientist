@@ -6,6 +6,7 @@ import asyncio
 import io
 import os
 import subprocess
+import sys
 import tempfile
 
 import numpy as np
@@ -189,3 +190,29 @@ def test_docker_sandbox_mounts_a_job_dir_under_the_job_root(monkeypatch, tmp_pat
     assert validate_output(r).passed
     assert list(tmp_path.iterdir()) == []
 
+
+def test_local_sandbox_replaces_non_utf8_output():
+    code = "import sys; sys.stderr.buffer.write(b'warning: \\xff\\n')\n"
+    r = LocalSandbox().run(code, timeout=30)
+    assert r.ok
+    assert "warning:" in r.stderr
+    assert "\ufffd" in r.stderr
+
+
+def test_docker_sandbox_replaces_non_utf8_output(monkeypatch, tmp_path):
+    from dlens.tools import _sandbox
+
+    monkeypatch.setenv("DLENS_SANDBOX_DIR", str(tmp_path))
+    real_run = subprocess.run
+
+    def fake_run(cmd, **kwargs):
+        return real_run(
+            [sys.executable, "-c", "import sys; sys.stderr.buffer.write(b'warning: \\xff\\n')"],
+            **kwargs,
+        )
+
+    monkeypatch.setattr(_sandbox.subprocess, "run", fake_run)
+    r = DockerSandbox().run("pass\n", timeout=30)
+    assert r.ok
+    assert "warning:" in r.stderr
+    assert "\ufffd" in r.stderr
