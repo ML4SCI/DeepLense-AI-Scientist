@@ -29,7 +29,15 @@ def load_dataset(ref: DatasetRef) -> tuple[np.ndarray, np.ndarray]:
     xs: list[np.ndarray] = []
     ys: list[int] = []
     for label, name in enumerate(ref.class_names):
+        name_prefix = os.path.normcase(f"{name}_")
+        longer_prefixes = tuple(
+            os.path.normcase(f"{other}_")
+            for other in ref.class_names
+            if os.path.normcase(other).startswith(name_prefix)
+        )
         for fp in sorted(glob.glob(os.path.join(glob.escape(ref.root), f"{glob.escape(name)}_*.npy"))):
+            if os.path.normcase(os.path.basename(fp)).startswith(longer_prefixes):
+                continue
             xs.append(np.load(fp).astype(np.float64).ravel())
             ys.append(label)
     if not xs:

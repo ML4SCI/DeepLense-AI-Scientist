@@ -26,6 +26,7 @@ from dlens.schemas._experiment import ExperimentRun, ExperimentState
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.tools._analysis import _macro_auc, compute_analysis
 from dlens.tools._inference import CentroidInferBackend, MockInferBackend, get_infer_backend
+from dlens.tools._torch_backends import _load_images
 from dlens.tools._training import (
     CentroidTrainBackend,
     MockTrainBackend,
@@ -93,6 +94,51 @@ def test_load_dataset_does_not_read_a_sibling_matching_the_root_as_a_pattern(tmp
     x, _ = load_dataset(DatasetRef(root=str(wanted), class_names=["a"], image_shape=(4, 4)))
     assert x.shape[0] == 1
     assert np.all(x == 1.0)
+
+
+@pytest.mark.parametrize("loader", [load_dataset, _load_images])
+@pytest.mark.parametrize(
+    ("class_names", "filenames", "values", "expected_labels", "expected_values", "root_name"),
+    [
+        (["a", "a_b"], ["a_0000.npy", "a_b_0000.npy"], [10, 20],
+         [0, 1], [10, 20], "data"),
+        (["a_b", "a"], ["a_0000.npy", "a_b_0000.npy"], [10, 20],
+         [0, 1], [20, 10], "data"),
+        (["a", "a_b", "a_b_c"],
+         ["a_0000.npy", "a_b_0000.npy", "a_b_c_0000.npy"], [10, 20, 30],
+         [0, 1, 2], [10, 20, 30], "data"),
+        (["a", "a_b"], ["a_image.npy", "a_b_simulation.npy"], [10, 20],
+         [0, 1], [10, 20], "data"),
+        (["a[1]", "a[1]_b"], ["a[1]_image.npy", "a[1]_b_simulation.npy"], [10, 20],
+         [0, 1], [10, 20], "runs[seed=0]"),
+        (["A", "a_b"], ["A_0000.npy", "a_b_0000.npy"], [10, 20],
+         [0, 1], [10, 20], "data"),
+        (["no_sub", "cdm", "axon"],
+         ["no_sub_0000.npy", "cdm_0000.npy", "axon_0000.npy"], [10, 20, 30],
+         [0, 1, 2], [10, 20, 30], "data"),
+    ],
+    ids=["original", "reversed", "three-prefixes", "nonnumeric-suffix",
+         "literal-glob", "windows-case", "published-classes"],
+)
+def test_loaders_assign_each_file_to_longest_class_prefix(
+    tmp_path: Path, loader, class_names, filenames, values,
+    expected_labels, expected_values, root_name,
+):
+    root = tmp_path / root_name
+    root.mkdir()
+    for filename, value in zip(filenames, values, strict=True):
+        np.save(root / filename, np.full((2, 2), value, dtype=np.float32))
+    ref = DatasetRef(root=str(root), class_names=class_names, image_shape=(2, 2),
+                     num_samples=len(filenames))
+
+    images, labels = loader(ref)
+
+    assert len(images) == len(filenames)
+    assert labels.tolist() == expected_labels
+    assert images.reshape(len(images), -1)[:, 0].tolist() == expected_values
+    assert images.shape == ((len(filenames), 4) if loader is load_dataset
+                            else (len(filenames), 1, 2, 2))
+    assert images.dtype == (np.float64 if loader is load_dataset else np.float32)
 
 
 def test_real_backends_chain(tmp_path: Path):
