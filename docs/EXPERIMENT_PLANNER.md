@@ -82,7 +82,7 @@ closed-loop run on DeepLense Model_I data (overfitting-reduction trajectory), an
 [ARCHITECTURE_SEARCH_RESULTS.md](./ARCHITECTURE_SEARCH_RESULTS.md) for the combined
 tree-search + tuning runs with the per-phase runtime breakdown.
 
-## Design changes that do not change the model
+## Decisions that do not change the model
 
 An architecture-search winner carries explicit `depths`/`widths`, and
 `build_model` prefers them over the preset named by `name`. A `design_model`
@@ -92,10 +92,14 @@ previous run while the history showed a new architecture name. After applying a
 decision, the loop compares what `build_model` would build (labels such as `name`
 and `physics_informed` ignored). If the architecture is unchanged and the training
 config is unchanged, the loop ends with a `[loop guard]` decision instead of
-retraining. A decision that also changes the training config, or that changes
-the built model (for example preset `resnet18` -> `resnet34`), still trains a new
-run. Making a name-only change take effect on a searched spec is a separate
-design question (see the open item on routing `design_model` below).
+retraining. The same applies to any decision, whatever its action, that changes
+nothing: keys the loop does not know (such as `lr` for `learning_rate`, flat or
+grouped), values that are already set, or no params at all. The guard's rationale
+names the ignored or unchanged params. A decision that also changes the training
+config, or that changes the built model (for example preset `resnet18` ->
+`resnet34`), still trains a new run. Making a name-only change take effect on a
+searched spec is a separate design question (see the open item on routing
+`design_model` below).
 
 ## Open items (for discussion)
 
