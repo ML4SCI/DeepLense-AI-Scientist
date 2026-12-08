@@ -45,6 +45,22 @@ Planner-decided (`report`/`stop`) **plus** code-side guards recorded as
 `[loop guard]` decisions: gap ≤ threshold (default 0.06), no val improvement for 2
 iterations, or the iteration budget (default 4).
 
+## How `train_accuracy` is measured
+
+The gap is `train_accuracy` minus validation accuracy. `train_accuracy` is now
+measured on the saved checkpoint (the restored best-holdout weights when early
+stopping is on), in eval mode, on the training data without augmentation and
+without the early-stopping holdout (#40, #41). That is the same way validation
+accuracy is measured. `final_loss` is still the mean training loss of the last
+epoch run.
+
+Earlier code reported the accuracy accumulated during the last epoch's training
+steps, in training mode (dropout, BatchNorm batch statistics and augmentation
+active), even when early stopping had restored an earlier checkpoint. The gaps in
+the paper used that earlier definition. They are frozen in the
+[`dlens-aaai-fss-2026`](https://github.com/ML4SCI/DeepLense-AI-Scientist/releases/tag/dlens-aaai-fss-2026)
+release, so gaps from current `main` are not directly comparable with them.
+
 ## Bias control (the research point)
 
 The planner prompt contains **no domain preferences** — no lensing-specific or
