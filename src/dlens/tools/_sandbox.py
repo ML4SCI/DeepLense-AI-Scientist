@@ -16,6 +16,7 @@ Two backends:
 
 from __future__ import annotations
 
+import math
 import os
 import subprocess
 import sys
@@ -24,6 +25,8 @@ from dataclasses import dataclass
 from typing import Optional, Protocol, runtime_checkable
 
 _OUTPUT_NAME = "output.npy"
+# GNU `timeout` returns 124 on timeout and 137 when a process is killed (SIGKILL).
+_TIMEOUT_RETURN_CODES = (124, 137)
 
 
 def _docker_job_root() -> str:
@@ -116,6 +119,7 @@ class DockerSandbox:
         self.image = image
 
     def run(self, code: str, *, timeout: float = 120.0) -> ExecResult:
+        container_timeout = max(1, math.ceil(timeout))
         with _job_dir("dlens_docker_sandbox_", _docker_job_root()) as workdir:
             with open(os.path.join(workdir, "prog.py"), "w") as fh:
                 fh.write(code)
@@ -125,7 +129,7 @@ class DockerSandbox:
                 "--network=none", "--memory=2g", "--cpus=1", "--pids-limit=256",
                 "-v", f"{workdir}:/work", "-w", "/work",
                 "-e", "DLENS_OUTPUT=/work/" + _OUTPUT_NAME,
-                self.image, "timeout", str(int(timeout)), "python", "/work/prog.py",
+                self.image, "timeout", str(container_timeout), "python", "/work/prog.py",
             ]
             try:
                 proc = subprocess.run(
@@ -139,10 +143,16 @@ class DockerSandbox:
         # `ok` means the container process exited successfully; output existence is
         # reported separately via `output` (validation checks both).
         ok = proc.returncode == 0
+        if ok:
+            error = None
+        elif proc.returncode in _TIMEOUT_RETURN_CODES:
+            error = f"timed out after {container_timeout}s"
+        else:
+            error = f"docker run exited with code {proc.returncode}"
         return ExecResult(
             ok=ok, returncode=proc.returncode, stdout=proc.stdout, stderr=proc.stderr,
             output=output,
-            error=None if ok else f"docker run exited with code {proc.returncode}",
+            error=error,
         )
 
 
