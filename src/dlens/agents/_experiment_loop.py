@@ -198,23 +198,20 @@ class ExperimentLoop:
                 )
                 break
 
-            # A changed spec that builds the same model (e.g. a new `name` on a
-            # searched spec whose explicit depths/widths win) would retrain a
+            # A decision that changes neither the training config nor the built
+            # model (unknown keys, values already set, no params, or a new `name`
+            # on a searched spec whose explicit depths/widths win) would retrain a
             # bit-identical run and record a change that never happened.
-            if (
-                arch != prev_arch
-                and cfg == prev_cfg
-                and _effective_architecture(arch) == _effective_architecture(prev_arch)
-            ):
-                print("    [guard] design change leaves the built architecture "
-                      "unchanged — not retraining.", flush=True)
+            if cfg == prev_cfg and _effective_architecture(arch) == _effective_architecture(prev_arch):
+                why = _no_effect_reason(decision.updated_params, arch, prev_arch, prev_cfg)
+                print(f"    [guard] decision leaves the training config and the built "
+                      f"architecture unchanged ({why}) — not retraining.", flush=True)
                 run.planner_decision = PlannerDecision(
                     action=PlannerAction.REPORT,
                     rationale=f"[loop guard] planner decision {decision.updated_params} "
-                              f"leaves the built architecture unchanged (only labels "
-                              f"changed; explicit depths/widths take precedence over "
-                              f"the name), so retraining would reproduce the previous "
-                              f"run.",
+                              f"leaves the training config and the built architecture "
+                              f"unchanged ({why}), so retraining would reproduce the "
+                              f"previous run.",
                 )
                 break
 
@@ -254,22 +251,74 @@ def _apply(
     Accepts both flat params ({"dropout": 0.3}) and the grouped form the LLM may
     emit ({"training": {"dropout": 0.3}, "architecture": {"name": ...}}).
     """
-    flat = dict(params or {})
-    arch_updates: dict = {}
-    cfg_updates: dict = {}
-    for group_key, sink in (("architecture", arch_updates), ("training", cfg_updates)):
-        group = flat.pop(group_key, None)
-        if isinstance(group, dict):
-            sink.update(group)
-    arch_updates.update(flat)
-    cfg_updates.update(flat)
-    arch_updates = {k: v for k, v in arch_updates.items() if k in _ARCH_KEYS}
-    cfg_updates = {k: v for k, v in cfg_updates.items() if k in _CFG_KEYS}
+    arch_updates, cfg_updates, _ = _split_params(params)
     if arch_updates:
         arch = ArchitectureSpec(**{**arch.model_dump(), **arch_updates})
     if cfg_updates:
         cfg = TrainingConfig(**{**cfg.model_dump(), **cfg_updates})
     return arch, cfg
+
+
+def _split_params(params: dict) -> tuple[dict, dict, list[str]]:
+    """Sort planner params into architecture updates, config updates and ignored keys.
+
+    Grouped values are read first and flat keys override them. Ignored keys are
+    reported with their group prefix (e.g. ``training.lr``).
+    """
+    flat = dict(params or {})
+    arch_updates: dict = {}
+    cfg_updates: dict = {}
+    ignored: list[str] = []
+    for group_key, sink, allowed in (
+        ("architecture", arch_updates, _ARCH_KEYS),
+        ("training", cfg_updates, _CFG_KEYS),
+    ):
+        if group_key not in flat:
+            continue
+        group = flat.pop(group_key)
+        if not isinstance(group, dict):
+            ignored.append(group_key)
+            continue
+        for key, value in group.items():
+            if key in allowed:
+                sink[key] = value
+            else:
+                ignored.append(f"{group_key}.{key}")
+    for key, value in flat.items():
+        if key in _ARCH_KEYS:
+            arch_updates[key] = value
+        elif key in _CFG_KEYS:
+            cfg_updates[key] = value
+        else:
+            ignored.append(key)
+    return arch_updates, cfg_updates, ignored
+
+
+def _no_effect_reason(
+    params: dict, arch: ArchitectureSpec, prev_arch: ArchitectureSpec, prev_cfg: TrainingConfig
+) -> str:
+    """Say why applying ``params`` changed neither the config nor the built model."""
+    arch_updates, cfg_updates, ignored = _split_params(params)
+    reasons: list[str] = []
+    if not arch_updates and not cfg_updates and not ignored:
+        reasons.append("no params given")
+    if ignored:
+        reasons.append(f"ignored unknown params: {', '.join(ignored)}")
+    already = [f"{k}={getattr(prev_cfg, k)!r}" for k in cfg_updates]
+    already += [f"{k}={getattr(prev_arch, k)!r}" for k in arch_updates
+                if getattr(arch, k) == getattr(prev_arch, k)]
+    if already:
+        reasons.append(f"already set: {', '.join(already)}")
+    labels = [f"{k}={getattr(arch, k)!r}" for k in arch_updates
+              if getattr(arch, k) != getattr(prev_arch, k)]
+    if labels:
+        note = (
+            "; explicit depths/widths take precedence over the name"
+            if "name" in arch_updates and arch.depths is not None
+            else ""
+        )
+        reasons.append(f"only labels changed: {', '.join(labels)}{note}")
+    return "; ".join(reasons)
 
 
 def _effective_architecture(arch: ArchitectureSpec) -> tuple:

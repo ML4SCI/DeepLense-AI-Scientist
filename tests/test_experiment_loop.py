@@ -476,3 +476,66 @@ def test_effective_architecture_agrees_with_build_model():
     for a in specs:
         for b in specs:
             assert (eff(a) == eff(b)) == (shapes(a) == shapes(b)), (a.name, a.family, b.name)
+
+
+# --------------------------------------------------------------------------- #
+# Decisions that change nothing at all (issue #120): an unknown key (flat or
+# grouped), a value that is already set, or no params. The #72 guard only ran
+# when the architecture spec changed, so these retrained an identical run.
+# --------------------------------------------------------------------------- #
+
+
+def _run_decision(params: dict, action: str = "train"):
+    train = _CountingTrain()
+    decisions = [{"action": action, "rationale": "lower the learning rate",
+                  "updated_params": params}]
+    loop = ExperimentLoop(
+        strategy=_scripted_strategy(decisions),
+        train_backend=train,
+        infer_backend=MockInferBackend(),
+    )
+    state = asyncio.run(loop.run(
+        hypothesis="h", train_ref=_ref(), val_ref=_ref(),
+        architecture=_arch(), training_config=_cfg(learning_rate=1e-3),
+        max_iterations=4, gap_threshold=0.06, patience=3,
+    ))
+    return state, train
+
+
+@pytest.mark.parametrize(
+    ("params", "reason"),
+    [
+        ({"lr": 1e-4}, "ignored unknown params: lr"),
+        ({"training": {"lr": 1e-4}}, "ignored unknown params: training.lr"),
+        ({"learning_rate": 1e-3}, "already set: learning_rate=0.001"),
+        ({}, "no params given"),
+    ],
+)
+def test_loop_stops_when_decision_changes_nothing(params, reason):
+    state, train = _run_decision(params)
+    assert len(train.calls) == 1  # no second, identical training run
+    assert len(state.runs) == 1
+    last = state.runs[-1].planner_decision
+    assert last.action == PlannerAction.REPORT
+    assert "[loop guard]" in last.rationale
+    assert "unchanged" in last.rationale
+    assert reason in last.rationale
+
+
+@pytest.mark.parametrize("action", ["design_model", "simulate"])
+def test_no_change_guard_applies_whatever_the_action(action):
+    state, train = _run_decision({"lr": 1e-4}, action=action)
+    assert len(train.calls) == 1
+    assert "[loop guard]" in state.runs[-1].planner_decision.rationale
+
+
+def test_loop_still_trains_when_config_really_changes():
+    state, train = _run_decision({"learning_rate": 1e-4})
+    assert len(train.calls) >= 2
+    assert state.runs[1].training_config.learning_rate == 1e-4
+
+
+def test_loop_still_trains_when_an_unknown_key_comes_with_a_real_change():
+    state, train = _run_decision({"lr": 1e-4, "dropout": 0.3})
+    assert len(train.calls) >= 2
+    assert state.runs[1].training_config.dropout == 0.3
