@@ -446,22 +446,24 @@ def test_loop_still_trains_when_training_config_changes_with_name():
     assert state.runs[1].training_config.dropout == 0.3
 
 
-def test_effective_architecture_ignores_labels_and_follows_structure():
-    from dlens.agents._experiment_loop import _effective_architecture as eff
+def test_structure_key_ignores_labels_and_follows_structure():
+    # The key the guard and the search dedup share: labels (name, physics_informed)
+    # do not matter, structure and presets do.
+    from dlens.agents._architecture_search import _structure_key as key
 
     base = _searched(ArchFamily.RESNET)
-    assert eff(base) == eff(base.model_copy(update={"name": "other", "physics_informed": True}))
-    assert eff(base) != eff(base.model_copy(update={"depths": [2, 2]}))
-    assert eff(base) != eff(base.model_copy(update={"widths": [8, 32]}))
-    assert eff(base) != eff(base.model_copy(update={"family": ArchFamily.CNN}))
+    assert key(base) == key(base.model_copy(update={"name": "other", "physics_informed": True}))
+    assert key(base) != key(base.model_copy(update={"depths": [2, 2]}))
+    assert key(base) != key(base.model_copy(update={"widths": [8, 32]}))
+    assert key(base) != key(base.model_copy(update={"family": ArchFamily.CNN}))
     # presets: the name decides only while depths/widths are absent
-    assert eff(_arch("resnet18")) != eff(_arch("resnet34"))
-    assert eff(_arch("resnet18")) == eff(_arch("not_a_preset"))  # build_model's fallback
+    assert key(_arch("resnet18")) != key(_arch("resnet34"))
+    assert key(_arch("resnet18")) == key(_arch("not_a_preset"))  # build_model's fallback
 
 
-def test_effective_architecture_agrees_with_build_model():
+def test_architecture_identity_agrees_with_build_model_for_every_family():
     pytest.importorskip("torch")
-    from dlens.agents._experiment_loop import _effective_architecture as eff
+    from dlens.agents._architecture_search import _structure_key as key
     from dlens.tools._torch_backends import build_model
 
     def shapes(spec):
@@ -469,13 +471,32 @@ def test_effective_architecture_agrees_with_build_model():
 
     specs = [
         _arch("resnet18"), _arch("resnet34"), _arch("custom"),
-        _searched(ArchFamily.RESNET), _searched(ArchFamily.CNN),
         _searched(ArchFamily.RESNET).model_copy(update={"name": "resnet34"}),
-        _searched(ArchFamily.VIT), _searched(ArchFamily.MLPMIXER),
     ]
+    for family in ArchFamily:
+        specs.append(_searched(family))
+        specs.append(_searched(family).model_copy(update={"name": "renamed", "physics_informed": True}))
+        specs.append(_searched(family).model_copy(update={"depths": [2, 2], "widths": [8, 16]}))
+        if family in (ArchFamily.VIT, ArchFamily.MLPMIXER, ArchFamily.HYBRID):
+            specs.append(_searched(family).model_copy(update={"depths": [1, 1, 2], "widths": [8, 8, 16]}))
     for a in specs:
         for b in specs:
-            assert (eff(a) == eff(b)) == (shapes(a) == shapes(b)), (a.name, a.family, b.name)
+            same_model = shapes(a) == shapes(b)
+            if key(a) == key(b):
+                # never merge two specs that build different models
+                assert same_model, (a.name, a.family, b.name, b.family)
+            elif len(a.depths or ()) <= 2 and len(b.depths or ()) <= 2:
+                # for presets and two-stage specs a split means a real difference
+                assert not same_model, (a.name, a.family, b.name, b.family)
+
+
+def test_loop_guard_stops_on_a_label_only_change_in_every_family():
+    # The same decision through the loop: a rename that builds the identical model
+    # is a no-op in each family, so the loop reports instead of retraining.
+    for family in ArchFamily:
+        state, train = _run_design_change(_searched(family), {"name": "just_a_label"})
+        assert len(train.calls) == 1, family
+        assert "[loop guard]" in state.runs[-1].planner_decision.rationale, family
 
 
 # --------------------------------------------------------------------------- #

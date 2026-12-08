@@ -33,6 +33,7 @@ from typing import Optional, Protocol, runtime_checkable
 
 from pydantic import ValidationError
 
+from dlens.agents._architecture_search import _structure_key
 from dlens.schemas._downstream import DatasetRef
 from dlens.schemas._experiment import (
     ExperimentRun,
@@ -40,10 +41,9 @@ from dlens.schemas._experiment import (
     PlannerAction,
     PlannerDecision,
 )
-from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
+from dlens.schemas._model_design import ArchitectureSpec, TrainingConfig
 from dlens.tools._analysis import compute_analysis
 from dlens.tools._inference import InferBackend
-from dlens.tools._torch_backends import _BLOCKS_BY_NAME
 from dlens.tools._training import TrainBackend
 
 _TERMINAL = {PlannerAction.REPORT, PlannerAction.STOP}
@@ -202,7 +202,7 @@ class ExperimentLoop:
             # model (unknown keys, values already set, no params, or a new `name`
             # on a searched spec whose explicit depths/widths win) would retrain a
             # bit-identical run and record a change that never happened.
-            if cfg == prev_cfg and _effective_architecture(arch) == _effective_architecture(prev_arch):
+            if cfg == prev_cfg and _structure_key(arch) == _structure_key(prev_arch):
                 why = _no_effect_reason(decision.updated_params, arch, prev_arch, prev_cfg)
                 print(f"    [guard] decision leaves the training config and the built "
                       f"architecture unchanged ({why}) — not retraining.", flush=True)
@@ -319,26 +319,3 @@ def _no_effect_reason(
         )
         reasons.append(f"only labels changed: {', '.join(labels)}{note}")
     return "; ".join(reasons)
-
-
-def _effective_architecture(arch: ArchitectureSpec) -> tuple:
-    """What ``build_model`` actually builds, ignoring labels (``name``, ``physics_informed``).
-
-    Mirrors ``build_model``: explicit ``depths``/``widths`` win; otherwise cnn/resnet
-    read the named preset (unknown names fall back to resnet18's blocks) and the
-    other families fall back to their own defaults. Kept in step with ``build_model``
-    by ``test_effective_architecture_agrees_with_build_model``.
-
-    Deliberately conservative: for vit/mlpmixer/hybrid/equivariant specs with explicit
-    stage lists the key compares the full lists, although the build uses only part of
-    them (e.g. ``sum(depths)`` and ``widths[-1]`` for vit). It can therefore miss a
-    no-op, but never reports "unchanged" for a model that would differ.
-    """
-    if arch.depths is not None:
-        structure = (tuple(arch.depths), tuple(arch.widths or ()))
-    elif arch.family in (ArchFamily.CNN, ArchFamily.RESNET):
-        blocks = _BLOCKS_BY_NAME.get(arch.name.lower(), (2, 2, 2, 2))
-        structure = (blocks, (64, 128, 256, 512)[: len(blocks)])
-    else:
-        structure = ((2, 2), (64, 128))
-    return (arch.family, structure, arch.input_shape, arch.channels, arch.num_classes)
