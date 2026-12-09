@@ -43,7 +43,19 @@ def main() -> None:
     counts = []
 
     for cls in classes:
-        files = sorted(glob.glob(os.path.join(args.src, f"{glob.escape(cls)}_*.npy")))
+        cls_prefix = os.path.normcase(f"{cls}_")
+        longer_prefixes = tuple(
+            os.path.normcase(f"{other}_")
+            for other in classes
+            if os.path.normcase(other).startswith(cls_prefix)
+        )
+        files = sorted(
+            fp
+            for fp in glob.glob(
+                os.path.join(glob.escape(args.src), f"{glob.escape(cls)}_*.npy")
+            )
+            if not os.path.normcase(os.path.basename(fp)).startswith(longer_prefixes)
+        )
         if not files:
             raise SystemExit(f"No files for class {cls!r} under {args.src}")
         rng.shuffle(files)
