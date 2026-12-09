@@ -53,13 +53,11 @@ Agents and workflows that call `build_model_from_env()` use the local-model
 settings below. The defaults select Ollama with `qwen3:8b`.
 | Variable | Purpose |
 |---|---|
-| `DLENS_MODEL_PROVIDER` | Selects the local model provider. |
-| `DLENS_MODEL` | Specifies the local model name. |
-| `DLENS_MODEL_PORT` | Sets the local model server port. |
-| `DLENS_MODEL_BASE_URL` | Specifies the local model server URL. |
-| `DLENS_MODEL_API_KEY` | API key for compatible model providers. |
-| `OPENAI_API_KEY` | API key for hosted OpenAI models. |
-| `DLENS_LLM` | Overrides the default hosted AI-Scientist model. |
+| `DLENS_MODEL_PROVIDER` | provider: ollama (default), vllm, llamacpp, openai, or openai_compatible. |
+| `DLENS_MODEL` | Model name or tag. Defaults to qwen3:8b for the local providers. |
+| `DLENS_MODEL_PORT` | Optional server port. Defaults are 11434 for Ollama, 8000 for vLLM, and 8080 for llama.cpp. |
+| `DLENS_MODEL_BASE_URL` | Base URL for the openai_compatible provider. |
+| `DLENS_MODEL_API_KEY` | API key for openai or openai_compatible; when omitted, OPENAI_API_KEY is used if set. |
 
 These settings configure the model factory `build_model_from_env()`; they do
 not select the AI-Scientist reasoning model described below.
