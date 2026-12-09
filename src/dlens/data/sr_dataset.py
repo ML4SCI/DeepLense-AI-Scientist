@@ -23,10 +23,17 @@ def _as_chw(
     if array.ndim == 2 and channels == 1:
         array = array[None, :, :]
     if shape is not None and array.shape != (channels, *shape):
-        raise ValueError(f"{path}: expected shape {(channels, *shape)}, got {array.shape}")
+        raise ValueError(
+            f"{path}: expected shape {(channels, *shape)}, got {array.shape}"
+        )
     if array.ndim != 3 or array.shape[0] != channels:
-        raise ValueError(f"{path}: expected {channels} channels in CHW order, got {array.shape}")
-    if not (np.issubdtype(array.dtype, np.floating) or np.issubdtype(array.dtype, np.integer)):
+        raise ValueError(
+            f"{path}: expected {channels} channels in CHW order, got {array.shape}"
+        )
+    if not (
+        np.issubdtype(array.dtype, np.floating)
+        or np.issubdtype(array.dtype, np.integer)
+    ):
         raise ValueError(f"{path}: expected a real numeric array, got {array.dtype}")
     if not np.isfinite(array).all():
         raise ValueError(f"{path}: image contains NaN or infinity")
@@ -38,12 +45,15 @@ def _as_chw(
 def random_pair_transform(
     lr: torch.Tensor, hr: torch.Tensor
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Apply identical flips and a 90-degree rotation to an aligned pair."""
+    """Apply identical flips and a rotation to an aligned pair."""
     if bool(torch.randint(0, 2, ()).item()):
         lr, hr = lr.flip(-1), hr.flip(-1)
     if bool(torch.randint(0, 2, ()).item()):
         lr, hr = lr.flip(-2), hr.flip(-2)
-    turns = int(torch.randint(0, 4, ()).item())
+    if lr.shape[-2] == lr.shape[-1]:
+        turns = int(torch.randint(0, 4, ()).item())
+    else:
+        turns = int(torch.randint(0, 2, ()).item()) * 2
     return lr.rot90(turns, (-2, -1)), hr.rot90(turns, (-2, -1))
 
 
@@ -82,11 +92,15 @@ class SRPairDataset(Dataset[tuple[torch.Tensor, torch.Tensor, str]]):
             )
         if not lr_files:
             raise ValueError(f"No .npy pairs found under {root}")
-        self._pairs = [(lr_files[name], hr_files[name], Path(name).stem)
-                       for name in sorted(lr_files)]
+        self._pairs = [
+            (lr_files[name], hr_files[name], Path(name).stem)
+            for name in sorted(lr_files)
+        ]
         if isinstance(ref, SRDatasetRef):
             if ref.num_samples is not None and len(self._pairs) != ref.num_samples:
-                raise ValueError(f"{root}: expected {ref.num_samples} pairs, found {len(self._pairs)}")
+                raise ValueError(
+                    f"{root}: expected {ref.num_samples} pairs, found {len(self._pairs)}"
+                )
             for lr_path, hr_path, _ in self._pairs:
                 self._check_header(lr_path, ref.lr_shape, ref.channels)
                 self._check_header(hr_path, ref.hr_shape, ref.channels)
@@ -97,8 +111,13 @@ class SRPairDataset(Dataset[tuple[torch.Tensor, torch.Tensor, str]]):
         expected = (channels, *shape)
         if array.shape != expected and not (channels == 1 and array.shape == shape):
             raise ValueError(f"{path}: expected shape {expected}, got {array.shape}")
-        if not (np.issubdtype(array.dtype, np.floating) or np.issubdtype(array.dtype, np.integer)):
-            raise ValueError(f"{path}: expected a real numeric array, got {array.dtype}")
+        if not (
+            np.issubdtype(array.dtype, np.floating)
+            or np.issubdtype(array.dtype, np.integer)
+        ):
+            raise ValueError(
+                f"{path}: expected a real numeric array, got {array.dtype}"
+            )
 
     def __len__(self) -> int:
         return len(self._pairs)
@@ -107,15 +126,25 @@ class SRPairDataset(Dataset[tuple[torch.Tensor, torch.Tensor, str]]):
         lr_path, hr_path, sample_id = self._pairs[index]
         ref = self.ref
         channels = ref.channels if ref is not None else 1
-        lr = torch.from_numpy(_as_chw(
-            np.load(lr_path, mmap_mode="r", allow_pickle=False),
-            channels, ref.lr_shape if ref is not None else None, lr_path,
-        ))
-        hr_shape = ref.hr_shape if ref is not None else (2 * lr.shape[-2], 2 * lr.shape[-1])
-        hr = torch.from_numpy(_as_chw(
-            np.load(hr_path, mmap_mode="r", allow_pickle=False),
-            channels, hr_shape, hr_path,
-        ))
+        lr = torch.from_numpy(
+            _as_chw(
+                np.load(lr_path, mmap_mode="r", allow_pickle=False),
+                channels,
+                ref.lr_shape if ref is not None else None,
+                lr_path,
+            )
+        )
+        hr_shape = (
+            ref.hr_shape if ref is not None else (2 * lr.shape[-2], 2 * lr.shape[-1])
+        )
+        hr = torch.from_numpy(
+            _as_chw(
+                np.load(hr_path, mmap_mode="r", allow_pickle=False),
+                channels,
+                hr_shape,
+                hr_path,
+            )
+        )
         if self.augment:
             lr, hr = random_pair_transform(lr, hr)
         if self.pair_transform is not None:
