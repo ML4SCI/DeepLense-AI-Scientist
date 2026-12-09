@@ -17,7 +17,7 @@ adds the deferred-tool resume cycle that the base class does not expose.
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
 from pydantic import Field
 from pydantic_ai import DeferredToolRequests, DeferredToolResults, ToolDenied
@@ -47,6 +47,21 @@ class SimReport(OutputSchema):
     run_id: Optional[str] = Field(default=None, description="Run id, if a run completed.")
     num_generated: Optional[int] = Field(default=None, description="Images generated, if any.")
     output_dir: Optional[str] = Field(default=None, description="Output directory, if any.")
+
+
+# ``arun()`` keyword arguments that also apply when approve()/reject() resumes a
+# held plan. The rest (``message_history``, ``deferred_tool_results`` and so on)
+# would clash with the stored history or are specific to the first call.
+_RESUMABLE_KWARGS = ("usage_limits", "model_settings")
+
+
+class _PendingPlan(NamedTuple):
+    """A proposed plan waiting for approve()/reject(), with what resuming it needs."""
+
+    requests: DeferredToolRequests
+    history: list[ModelMessage]
+    deps: SimDeps
+    run_kwargs: dict[str, Any]
 
 
 class DataSimulationAgent(DLensConversationalAgent):
@@ -93,8 +108,11 @@ class DataSimulationAgent(DLensConversationalAgent):
             output_root=output_root,
             make_preview=make_preview,
         )
-        # Per-session stash of the pending approval (request + full history to resume from).
-        self._pending: dict[str, tuple[DeferredToolRequests, list[ModelMessage]]] = {}
+        # Per-session stash of the pending approval: the request, the full history
+        # to resume from, and the deps and run options of the arun() that led to it.
+        self._pending: dict[str, _PendingPlan] = {}
+        # The deps of the most recent approved run, which last_output reads.
+        self._last_deps: SimDeps = self._deps
         # A default session so callers can use the agent without juggling ids.
         self._session: str = self.create_session()
 
@@ -102,15 +120,22 @@ class DataSimulationAgent(DLensConversationalAgent):
 
     async def arun(self, query: str, *, session_id: str | None = None, deps: Any = None, **kwargs) -> Any:
         """Send a user message. Returns the raw pydantic-ai result; inspect
-        ``result.output`` (``SimClarification`` | ``SimReport`` | ``DeferredToolRequests``)."""
+        ``result.output`` (``SimClarification`` | ``SimReport`` | ``DeferredToolRequests``).
+
+        ``deps`` (a ``SimDeps``) replaces the agent's own deps for this message and
+        for the plan it proposes, so approve() runs the simulation with them. The
+        ``usage_limits`` and ``model_settings`` keyword arguments carry over to
+        approve()/reject() in the same way."""
         sid = session_id or self._session
         if sid in self._pending:
             raise RuntimeError(
                 "A plan is awaiting approval for this session; call approve() or "
                 "reject() before sending a new message."
             )
-        result = await super().arun(query, session_id=sid, deps=deps or self._deps, **kwargs)
-        self._hold_if_deferred(sid, result)
+        run_deps = deps if deps is not None else self._deps
+        result = await super().arun(query, session_id=sid, deps=run_deps, **kwargs)
+        run_kwargs = {k: kwargs[k] for k in _RESUMABLE_KWARGS if k in kwargs}
+        self._hold_if_deferred(sid, result, run_deps, run_kwargs)
         return result
 
     async def approve(self, *, session_id: str | None = None) -> Any:
@@ -131,37 +156,54 @@ class DataSimulationAgent(DLensConversationalAgent):
             raise RuntimeError(
                 "No plan is awaiting approval for this session; call arun() first."
             )
-        requests, history = self._pending.pop(session_id)
+        pending = self._pending.pop(session_id)
         results = DeferredToolResults()
-        for call in requests.approvals:
+        for call in pending.requests.approvals:
             results.approvals[call.tool_call_id] = True if approved else ToolDenied(reason)
+        # Resume with the deps and options of the arun() that proposed the plan,
+        # not the agent's own: the simulation runs here, not in arun() (#147).
         result = await self._agent.run(
-            message_history=history, deferred_tool_results=results, deps=self._deps
+            message_history=pending.history,
+            deferred_tool_results=results,
+            deps=pending.deps,
+            **pending.run_kwargs,
         )
+        if approved:
+            self._last_deps = pending.deps
         self._session_store.add_messages(session_id, result.new_messages())
         # The resumed run can propose another plan (a revision after a
         # rejection, or the next run after an approval). It needs approval
         # like the first one; without this, approve() found nothing pending
         # and the unanswered call blocked every later arun() (#118).
-        self._hold_if_deferred(session_id, result)
+        # A revised plan keeps the same deps and options.
+        self._hold_if_deferred(session_id, result, pending.deps, pending.run_kwargs)
         return result
 
-    def _hold_if_deferred(self, session_id: str, result: Any) -> None:
+    def _hold_if_deferred(
+        self, session_id: str, result: Any, deps: SimDeps, run_kwargs: dict[str, Any]
+    ) -> None:
         """Keep a proposed plan pending until approve() or reject() answers it."""
         if isinstance(result.output, DeferredToolRequests):
-            self._pending[session_id] = (result.output, result.all_messages())
+            self._pending[session_id] = _PendingPlan(
+                result.output, result.all_messages(), deps, run_kwargs
+            )
 
     def reset(self) -> None:
         """Clear the default session, pending plan, and last output (handy in tests)."""
         self.clear_session(self._session)
         self._pending.pop(self._session, None)
         self._deps.last_output = None
+        self._last_deps = self._deps
         self._session = self.create_session()
 
     @property
     def last_output(self) -> SimOutput | None:
-        """The most recent authoritative simulation output, if any."""
-        return self._deps.last_output
+        """The most recent authoritative simulation output, if any.
+
+        Read from the deps of the most recent approved run: the agent's own, or
+        the ones passed to the arun() that proposed that plan.
+        """
+        return self._last_deps.last_output
 
 
 # --------------------------------------------------------------------------- #
