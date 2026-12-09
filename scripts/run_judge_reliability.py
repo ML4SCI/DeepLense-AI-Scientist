@@ -27,6 +27,8 @@ import statistics
 import time
 from collections import Counter
 
+from dlens.tools._rank_validity import kendall_tau_b
+
 PILOT = os.path.expanduser(
     "~/GSoC/deeplense_artifacts/pilot/experiment_b/expB_run0_seed0/metrics.json"
 )
@@ -37,19 +39,15 @@ TASK = (
 
 
 def kendall_tau(a: list[int], b: list[int]) -> float:
-    """tau over the rank vectors of two orderings of the same items."""
+    """Tau over the rank vectors of two orderings of the same items (best first).
+
+    Positions are converted to per-item ranks and passed to the shared tau-b helper.
+    Orderings have no ties, so tau-b equals the tau-a this script used before.
+    """
     items = sorted(set(a) & set(b))
     ra = {v: i for i, v in enumerate(a)}
     rb = {v: i for i, v in enumerate(b)}
-    c = d = 0
-    for x, y in itertools.combinations(items, 2):
-        s = (ra[x] - ra[y]) * (rb[x] - rb[y])
-        if s > 0:
-            c += 1
-        elif s < 0:
-            d += 1
-    n = len(items)
-    return (c - d) / (0.5 * n * (n - 1)) if n > 1 else float("nan")
+    return kendall_tau_b([ra[x] for x in items], [rb[x] for x in items])
 
 
 async def main() -> int:
