@@ -57,20 +57,34 @@ def validate_output(
             msg = result.error or "process failed before producing output"
         return ValidationResult(passed=False, checks=checks, message=msg)
     try:
-        arr = np.load(io.BytesIO(result.output))
+        arr = np.load(io.BytesIO(result.output), allow_pickle=False)
     except Exception as exc:  # noqa: BLE001 - report any load failure
         return ValidationResult(passed=False, checks=checks, message=f"output not loadable: {exc}")
 
-    checks["is_2d"] = arr.ndim == 2
-    try:
-        checks["finite"] = bool(np.all(np.isfinite(arr)))
-        checks["non_trivial"] = bool(arr.size > 0 and float(np.max(arr) - np.min(arr)) > 0.0)
-    except TypeError as exc:
+    if not isinstance(arr, np.ndarray):
+        close = getattr(arr, "close", None)
+        if callable(close):
+            close()
         return ValidationResult(
-            passed=False, checks=checks,
-            image_shape=tuple(int(x) for x in arr.shape),
-            message=f"unsupported output dtype {arr.dtype}: {exc}",
+            passed=False,
+            checks=checks,
+            message=f"output must be a single .npy array, got {type(arr).__name__}",
         )
+
+    checks["is_2d"] = arr.ndim == 2
+    image_shape = tuple(int(x) for x in arr.shape)
+    # Check dtype kind before value checks: np.isfinite accepts bool/timedelta/complex,
+    # and float() casts complex scalars with a warning instead of raising TypeError.
+    if arr.dtype.kind not in ("i", "u", "f"):
+        return ValidationResult(
+            passed=False,
+            checks=checks,
+            image_shape=image_shape,
+            message=f"unsupported output dtype {arr.dtype}: expected integer or floating array",
+        )
+
+    checks["finite"] = bool(np.all(np.isfinite(arr)))
+    checks["non_trivial"] = bool(arr.size > 0 and np.max(arr) > np.min(arr))
     if expected_shape is not None:
         checks["matches_requested_size"] = tuple(arr.shape) == tuple(expected_shape)
     passed = result.ok and all(checks.values())
@@ -78,7 +92,7 @@ def validate_output(
     return ValidationResult(
         passed=passed,
         checks=checks,
-        image_shape=tuple(int(x) for x in arr.shape),
+        image_shape=image_shape,
         message="ok" if passed else "failed checks: " + ", ".join(failed),
     )
 

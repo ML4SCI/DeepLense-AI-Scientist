@@ -17,6 +17,7 @@ Two backends:
 from __future__ import annotations
 
 import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -49,10 +50,38 @@ def _job_dir(prefix: str, root: Optional[str] = None) -> tempfile.TemporaryDirec
 
 
 def _read_output(path: str) -> Optional[bytes]:
-    """The .npy bytes the script wrote, read before its job dir is deleted."""
-    if not os.path.exists(path):
+    """Read regular output bytes without following symlinks or reading special files."""
+    try:
+        lstat_info = os.lstat(path)
+    except OSError:
         return None
-    with open(path, "rb") as fh:
+    if not stat.S_ISREG(lstat_info.st_mode):
+        return None
+
+    # Combine O_NOFOLLOW (prevent symlink race after lstat) and O_NONBLOCK (never hang on a FIFO).
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        fh = os.fdopen(fd, "rb")
+        fd = -1
+    except OSError:
+        return None
+    finally:
+        if fd != -1:
+            os.close(fd)
+
+    with fh:
         return fh.read()
 
 

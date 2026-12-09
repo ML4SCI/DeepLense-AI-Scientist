@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import warnings
 
 import numpy as np
 import pytest
@@ -216,3 +217,148 @@ def test_docker_sandbox_replaces_non_utf8_output(monkeypatch, tmp_path):
     assert r.ok
     assert "warning:" in r.stderr
     assert "\ufffd" in r.stderr
+
+
+def _require_symlink_support(tmp_path):
+    probe_target = tmp_path / "probe_target"
+    probe_target.write_text("ok")
+    probe_link = tmp_path / "probe_link"
+    try:
+        os.symlink(probe_target, probe_link)
+    except OSError as exc:
+        pytest.skip(f"symlinks not permitted here: {exc}")
+
+
+def test_local_sandbox_rejects_symlink_output(tmp_path):
+    _require_symlink_support(tmp_path)
+    canary = tmp_path / "host_canary.txt"
+    canary.write_text("HOST_CANARY_BYTES")
+
+    r = LocalSandbox().run(f"import os\nos.symlink({str(canary)!r}, os.environ['DLENS_OUTPUT'])\n")
+    assert r.ok
+    assert r.output is None
+
+    v = validate_output(r)
+    assert not v.passed
+    assert v.checks["produced_output"] is False
+
+
+def test_docker_sandbox_rejects_symlink_output(monkeypatch, tmp_path):
+    from dlens.tools import _sandbox
+
+    _require_symlink_support(tmp_path)
+    canary = tmp_path / "host_canary.txt"
+    canary.write_text("HOST_CANARY_BYTES")
+    jobs = tmp_path / "jobs"
+    jobs.mkdir()
+    monkeypatch.setenv("DLENS_SANDBOX_DIR", str(jobs))
+
+    def fake_run(cmd, **kwargs):
+        job_dir = cmd[cmd.index("-v") + 1].removesuffix(":/work")
+        os.symlink(canary, os.path.join(job_dir, "output.npy"))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(_sandbox.subprocess, "run", fake_run)
+    r = DockerSandbox().run("pass\n")
+    assert r.ok
+    assert r.output is None
+    assert list(jobs.iterdir()) == []
+
+
+def test_local_sandbox_ignores_dangling_symlink_output(tmp_path):
+    _require_symlink_support(tmp_path)
+    missing = tmp_path / "does_not_exist"
+
+    r = LocalSandbox().run(f"import os\nos.symlink({str(missing)!r}, os.environ['DLENS_OUTPUT'])\n")
+    assert r.ok
+    assert r.output is None
+
+
+def test_local_sandbox_ignores_directory_output():
+    r = LocalSandbox().run("import os\nos.mkdir(os.environ['DLENS_OUTPUT'])\n")
+    assert r.ok
+    assert r.output is None
+
+    v = validate_output(r)
+    assert not v.passed
+    assert v.checks["produced_output"] is False
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="os.mkfifo requires POSIX")
+def test_local_sandbox_ignores_fifo_output():
+    r = LocalSandbox().run("import os\nos.mkfifo(os.environ['DLENS_OUTPUT'])\n", timeout=5)
+    assert r.ok
+    assert r.output is None
+
+
+def test_validate_output_rejects_npz_archive():
+    r = LocalSandbox().run(
+        "import os, numpy as np\n"
+        "with open(os.environ['DLENS_OUTPUT'], 'wb') as f:\n"
+        "    np.savez(f, a=np.arange(16).reshape(4, 4))\n"
+    )
+    assert r.ok and r.output is not None
+
+    v = validate_output(r)
+    assert not v.passed
+    assert v.checks["produced_output"] is True
+    assert v.checks["is_2d"] is False
+    assert v.image_shape is None
+    assert "NpzFile" in v.message
+
+
+@pytest.mark.parametrize(
+    ("dtype", "values"),
+    [
+        (np.int8, [[-100, 100], [0, 1]]),
+        (np.int16, [[-32768, 32767], [0, 1]]),
+        (np.int32, [[-(2**31), 2**31 - 1], [0, 1]]),
+        (np.int64, [[-(2**62), 2**62], [0, 1]]),
+        (np.int64, [[2**62, 2**62 + 1], [2**62, 2**62]]),
+        (np.uint8, [[0, 255], [1, 2]]),
+        (np.float64, [[-1e308, 1e308], [0.0, 1.0]]),
+    ],
+    ids=[
+        "int8-wide",
+        "int16-wide",
+        "int32-wide",
+        "int64-wide",
+        "int64-high-precision",
+        "uint8-wide",
+        "float64-wide",
+    ],
+)
+def test_validate_output_handles_wide_ranges_without_overflow(dtype, values):
+    arr = np.array(values, dtype=dtype)
+    buffer = io.BytesIO()
+    np.save(buffer, arr, allow_pickle=False)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        v = validate_output(ExecResult(ok=True, output=buffer.getvalue()))
+
+    overflow_warnings = [w for w in caught if issubclass(w.category, RuntimeWarning)]
+    assert overflow_warnings == []
+    assert v.passed
+    assert v.checks["non_trivial"] is True
+
+
+def test_validate_output_rejects_constant_integer_array():
+    arr = np.ones((4, 4), dtype=np.int8)
+    buffer = io.BytesIO()
+    np.save(buffer, arr, allow_pickle=False)
+
+    v = validate_output(ExecResult(ok=True, output=buffer.getvalue()))
+    assert not v.passed
+    assert v.checks["finite"] is True
+    assert v.checks["non_trivial"] is False
+
+
+def test_validate_output_rejects_complex_dtype():
+    arr = np.array([[1 + 2j, 3 + 4j], [0j, 1j]], dtype=np.complex64)
+    buffer = io.BytesIO()
+    np.save(buffer, arr, allow_pickle=False)
+
+    v = validate_output(ExecResult(ok=True, output=buffer.getvalue()))
+    assert not v.passed
+    assert f"unsupported output dtype {arr.dtype}" in v.message
