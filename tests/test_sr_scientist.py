@@ -811,6 +811,23 @@ class SRScientistTests(unittest.TestCase):
             for name, tensor in checkpoint["model"].items():
                 self.assertTrue(torch.equal(tensor, direct["model"][name]), name)
 
+    def test_checkpoint_extra_does_not_move_discriminator(self):
+        spec = SRArchitecture("realesrgan", width=8, depth=1, image_size=15)
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        trainer = SRTrainer(build_sr_model(spec), spec, 3e-4, device)
+        disc = trainer.discriminator
+        before = next(disc.parameters()).device
+
+        def fail():
+            raise AssertionError("discriminator.cpu() moves the live model")
+        disc.cpu = fail  # the old code path; state must be copied per-tensor
+        extra = trainer.checkpoint_extra()["discriminator"]
+
+        self.assertEqual(next(disc.parameters()).device, before)
+        for key, value in disc.state_dict().items():
+            self.assertEqual(extra[key].device.type, "cpu")
+            self.assertTrue(torch.equal(extra[key], value.cpu()))
+
 
 if __name__ == "__main__":
     unittest.main()
