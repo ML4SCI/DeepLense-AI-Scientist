@@ -206,6 +206,17 @@ def _all_tracked_ids(value: Any, *, include_self: bool = False) -> set[int]:
     return ids
 
 
+def _is_scalar(value: Any) -> bool:
+    """True for immutable scalar literals (and tuples thereof), never UNRESOLVED or containers."""
+    if value == UNRESOLVED:
+        return False
+    if isinstance(value, (int, float, str, bool, type(None))):
+        return True
+    if isinstance(value, tuple):
+        return all(_is_scalar(el) for el in value)
+    return False
+
+
 def _has_unresolved(value: Any) -> bool:
     """True when ``value`` is or contains UNRESOLVED."""
     if value == UNRESOLVED:
@@ -864,6 +875,8 @@ class _Walker:
         self._lenstronomy_ids: set[int] = set()
         self._image_model_ids: set[int] = set()
         self._data_value_ids: set[int] = set()
+        self._flat_dict_ids: set[int] = set()
+        self._flat_list_ids: set[int] = set()
         self._comp_value_ids: dict[int, set[int]] = {}
 
     def _alloc(self) -> int:
@@ -880,12 +893,55 @@ class _Walker:
                 self._data_value_ids.update(value.value_ids)
             for v in value.fields.values():
                 self._record_built(v)
+        elif isinstance(value, _TrackedDict):
+            if value.obj_ids and all(_is_scalar(k) and _is_scalar(v) for k, v in value.items()):
+                self._flat_dict_ids.update(value.obj_ids)
+            else:
+                for v in value.values():
+                    self._record_built(v)
+        elif isinstance(value, _TrackedList):
+            if value.obj_ids and all(_is_scalar(el) for el in value):
+                self._flat_list_ids.update(value.obj_ids)
+            else:
+                for el in value:
+                    self._record_built(el)
         elif isinstance(value, (list, tuple)):
             for el in value:
                 self._record_built(el)
         elif isinstance(value, dict):
             for v in value.values():
                 self._record_built(v)
+
+    def _is_flat_container_expr(
+        self,
+        expr: ast.AST,
+        state: _State,
+        *,
+        dicts_only: bool = False,
+    ) -> bool:
+        """True when ``expr`` can only evaluate to an unmodified container of immutable scalars."""
+        val = _resolve(expr, state.symbols, bound=self.bound_names)
+        if val != UNRESOLVED:
+            if self._expr_value_aliases(expr, state):
+                return False
+            if isinstance(val, dict):
+                return (
+                    all(_is_scalar(k) and _is_scalar(v) for k, v in val.items())
+                    and not (_obj_ids(val) & state.mutated)
+                )
+            if not dicts_only and isinstance(val, list):
+                return (
+                    all(_is_scalar(el) for el in val)
+                    and not (_obj_ids(val) & state.mutated)
+                )
+            return False
+        if self._expr_value_aliases(expr, state):
+            return False
+        aids = self._expr_aliases(expr, state)
+        if not aids:
+            return False
+        flat = self._flat_dict_ids if dicts_only else (self._flat_dict_ids | self._flat_list_ids)
+        return aids <= (flat - state.mutated)
 
     def _expr_tracked_ids(
         self,
@@ -973,7 +1029,12 @@ class _Walker:
             base = _resolve(expr.value, state.symbols, bound=self.bound_names)
             if base != UNRESOLVED:
                 return _all_tracked_ids(base) | self._expr_value_aliases(expr.value, state)
-            return self._expr_value_aliases(expr.value, state) | self._expr_aliases(expr.value, state)
+            vids = self._expr_value_aliases(expr.value, state)
+            aids = self._expr_aliases(expr.value, state)
+            if (not isinstance(expr.slice, ast.Slice) and not vids and aids
+                    and aids <= ((self._flat_dict_ids | self._flat_list_ids) - state.mutated)):
+                return set()
+            return vids | aids
         if isinstance(expr, ast.Attribute) and expr.attr in _MUTABLE_ATTR_VIEWS:
             base = _resolve(expr.value, state.symbols, bound=self.bound_names)
             if base != UNRESOLVED:
@@ -1004,17 +1065,28 @@ class _Walker:
                                 )
                             return default_ids
                     return _all_tracked_ids(recv) | recv_vids | default_ids
-                return (
-                    self._expr_value_aliases(expr.func.value, state)
-                    | self._expr_aliases(expr.func.value, state)
-                    | default_ids
-                )
+                vids = self._expr_value_aliases(expr.func.value, state)
+                aids = self._expr_aliases(expr.func.value, state)
+                if not vids and aids and aids <= (self._flat_dict_ids - state.mutated):
+                    return default_ids
+                return vids | aids | default_ids
             if (isinstance(expr.func, ast.Attribute) and expr.func.attr == "copy"
                     and not expr.args and not expr.keywords):
-                return self._expr_aliases(expr.func.value, state)
+                inner_aliases = self._expr_aliases(expr.func.value, state)
+                if (inner_aliases
+                        and inner_aliases <= ((self._flat_dict_ids | self._flat_list_ids) - state.mutated)
+                        and not self._expr_value_aliases(expr.func.value, state)):
+                    return set()
+                return inner_aliases
             if (isinstance(expr.func, ast.Name) and expr.func.id in _COPY_BUILTINS
                     and len(expr.args) == 1 and not isinstance(expr.args[0], ast.Starred)):
-                return self._expr_aliases(expr.args[0], state)
+                inner_aliases = self._expr_aliases(expr.args[0], state)
+                flat = self._flat_dict_ids if expr.func.id == "dict" else (self._flat_dict_ids | self._flat_list_ids)
+                if (expr.func.id not in self.bound_names
+                        and inner_aliases and inner_aliases <= (flat - state.mutated)
+                        and not self._expr_value_aliases(expr.args[0], state)):
+                    return set()
+                return inner_aliases
         return set()
 
     def _expr_value_aliases(self, expr: ast.AST, state: _State) -> set[int]:
@@ -1044,9 +1116,12 @@ class _Walker:
             ids = set()
             for k, v in zip(expr.keys, expr.values):
                 if k is None:
-                    ids.update(self._expr_tracked_ids(v, state, include_self=False))
+                    vids = self._expr_tracked_ids(v, state, include_self=False)
+                    ids.update(vids)
                     if _resolve(v, state.symbols, bound=self.bound_names) == UNRESOLVED:
-                        ids.update(self._expr_aliases(v, state))
+                        aids = self._expr_aliases(v, state)
+                        if not (not vids and aids and aids <= (self._flat_dict_ids - state.mutated)):
+                            ids.update(aids)
                 else:
                     ids.update(self._expr_tracked_ids(k, state, include_self=True))
                     ids.update(self._expr_tracked_ids(v, state, include_self=True))
@@ -1055,9 +1130,12 @@ class _Walker:
             ids = set()
             for el in expr.elts:
                 if isinstance(el, ast.Starred):
-                    ids.update(self._expr_tracked_ids(el.value, state, include_self=False))
+                    vids = self._expr_tracked_ids(el.value, state, include_self=False)
+                    ids.update(vids)
                     if _resolve(el.value, state.symbols, bound=self.bound_names) == UNRESOLVED:
-                        ids.update(self._expr_aliases(el.value, state))
+                        aids = self._expr_aliases(el.value, state)
+                        if not (not vids and aids and aids <= (self._flat_list_ids - state.mutated)):
+                            ids.update(aids)
                 else:
                     ids.update(self._expr_tracked_ids(el, state, include_self=True))
             return ids
@@ -1077,8 +1155,16 @@ class _Walker:
         if isinstance(val, _Built) and val.kind == "data_configure_simple":
             return set(val.value_ids)
         if isinstance(dict_node, ast.Name):
-            return set(state.value_aliases.get(dict_node.id, ())) | set(state.aliases.get(dict_node.id, ()))
-        return self._expr_value_aliases(dict_node, state) | self._expr_aliases(dict_node, state)
+            vids = set(state.value_aliases.get(dict_node.id, ()))
+            aids = set(state.aliases.get(dict_node.id, ()))
+            if not vids and aids and aids <= (self._flat_dict_ids - state.mutated):
+                return set()
+            return vids | aids
+        vids = self._expr_value_aliases(dict_node, state)
+        aids = self._expr_aliases(dict_node, state)
+        if not vids and aids and aids <= (self._flat_dict_ids - state.mutated):
+            return set()
+        return vids | aids
 
     def _iter_element_ids(self, iter_node: ast.AST, state: _State) -> set[int]:
         """Tracked mutable element ids yielded by iterating ``iter_node``."""
@@ -1385,6 +1471,7 @@ class _Walker:
         alias_ids: set[int] | None = None,
         value_alias_ids: set[int] | None = None,
     ) -> None:
+        self._record_built(value)
         if isinstance(target, ast.Name):
             state.symbols[target.id] = value
             if alias_ids:
@@ -1728,36 +1815,37 @@ class _Walker:
                         self.invalidate(target_ids, state)
                         modeled = True
                     elif name in _SAFE_READONLY_CONTAINER_METHODS:
-                        recv_val = _resolve(
-                            recv, state.symbols, built=built, mutated=state.mutated, bound=self.bound_names
-                        )
-                        is_known_dict = isinstance(recv_val, dict) or (
-                            isinstance(recv_val, _Built) and recv_val.kind == "data_configure_simple"
-                        )
-                        is_tracked_recv = bool(self._expr_tracked_ids(recv, state, built, include_self=True))
                         if name in ("keys", "values", "items", "copy"):
                             if not call.args and not call.keywords:
                                 modeled = True
                                 if name in ("values", "items") and not in_loop_iter:
                                     self.invalidate(self._dict_value_ids(recv, state), state)
-                                elif name == "keys" and not in_loop_iter and not is_known_dict:
-                                    self.invalidate(self._dict_value_ids(recv, state), state)
-                        elif name == "get":
-                            if (
-                                (is_known_dict or is_tracked_recv)
-                                and 1 <= len(call.args) <= 2
-                                and not call.keywords
-                                and not any(isinstance(a, ast.Starred) for a in call.args)
-                            ):
-                                modeled = True
-                        elif name in ("count", "index"):
-                            if (
-                                ((recv_val != UNRESOLVED and isinstance(recv_val, (list, tuple, str)))
-                                 or is_tracked_recv)
-                                and not call.keywords
-                                and not any(isinstance(a, ast.Starred) for a in call.args)
-                            ):
-                                modeled = True
+                                elif name == "keys" and not in_loop_iter:
+                                    recv_val = _resolve(
+                                        recv, state.symbols, built=built, mutated=state.mutated, bound=self.bound_names
+                                    )
+                                    is_known_dict = isinstance(recv_val, dict) or (
+                                        isinstance(recv_val, _Built) and recv_val.kind == "data_configure_simple"
+                                    )
+                                    if not is_known_dict:
+                                        self.invalidate(self._dict_value_ids(recv, state), state)
+                        elif not call.keywords and not any(isinstance(a, ast.Starred) for a in call.args):
+                            recv_val = _resolve(
+                                recv, state.symbols, built=built, mutated=state.mutated, bound=self.bound_names
+                            )
+                            is_tracked_recv = bool(self._expr_tracked_ids(recv, state, built, include_self=True))
+                            if name == "get":
+                                is_known_dict = isinstance(recv_val, dict) or (
+                                    isinstance(recv_val, _Built) and recv_val.kind == "data_configure_simple"
+                                )
+                                if (is_known_dict or is_tracked_recv) and 1 <= len(call.args) <= 2:
+                                    modeled = True
+                            elif name in ("count", "index"):
+                                if (
+                                    (recv_val != UNRESOLVED and isinstance(recv_val, (list, tuple, str)))
+                                    or is_tracked_recv
+                                ):
+                                    modeled = True
             if not handled_method and name in _MUTATING_FUNCS and call.args:
                 mut_ids = self._first_arg_target_ids(call, state, built)
                 if mut_ids:
@@ -1783,20 +1871,46 @@ class _Walker:
                     self._handle_getattr_call(call, state, built)
                     return False
                 if (call.func.id in _COPY_BUILTINS and len(call.args) == 1
-                        and not call.keywords and not isinstance(call.args[0], ast.Starred)):
+                        and not isinstance(call.args[0], ast.Starred)):
+                    arg0 = call.args[0]
                     arg_val = _resolve(
-                        call.args[0], state.symbols, built=built, mutated=state.mutated, bound=self.bound_names
+                        arg0, state.symbols, built=built, mutated=state.mutated, bound=self.bound_names
                     )
-                    is_modeled_copy = (
-                        (call.func.id in ("list", "tuple") and isinstance(arg_val, (list, tuple)))
-                        or (call.func.id == "dict" and (
-                            isinstance(arg_val, dict)
-                            or (isinstance(arg_val, _Built) and arg_val.kind == "data_configure_simple")
-                        ))
-                        or not self._expr_tracked_ids(call.args[0], state, built, include_self=True)
-                    )
-                    if is_modeled_copy or (in_loop_iter and call.func.id in _ITER_WRAPPERS):
+                    if not call.keywords:
+                        is_modeled_copy = (
+                            (call.func.id in ("list", "tuple") and (
+                                isinstance(arg_val, (list, tuple))
+                                or self._is_flat_container_expr(arg0, state)
+                            ))
+                            or (call.func.id == "dict" and (
+                                isinstance(arg_val, dict)
+                                or (isinstance(arg_val, _Built) and arg_val.kind == "data_configure_simple")
+                                or self._is_flat_container_expr(arg0, state, dicts_only=True)
+                            ))
+                            or not self._expr_tracked_ids(arg0, state, built, include_self=True)
+                        )
+                        if is_modeled_copy or (in_loop_iter and call.func.id in _ITER_WRAPPERS):
+                            return False
+                    elif (call.func.id == "dict"
+                            and (
+                                self._is_flat_container_expr(arg0, state, dicts_only=True)
+                                or not self._expr_tracked_ids(arg0, state, built, include_self=True)
+                            )
+                            and all(
+                                (self._is_flat_container_expr(kw.value, state, dicts_only=True)
+                                 if kw.arg is None else False)
+                                or not self._expr_tracked_ids(kw.value, state, built, include_self=True)
+                                for kw in call.keywords
+                            )):
                         return False
+                elif (call.func.id == "dict" and not call.args and call.keywords
+                        and all(
+                            (self._is_flat_container_expr(kw.value, state, dicts_only=True)
+                             if kw.arg is None else False)
+                            or not self._expr_tracked_ids(kw.value, state, built, include_self=True)
+                            for kw in call.keywords
+                        )):
+                    return False
             self._escape_call_args(call, state, built, include_receiver=True)
         return False
 
@@ -1817,6 +1931,8 @@ class _Walker:
         a = fn.args
         positional = [p.arg for p in (*a.posonlyargs, *a.args)]
         given = _arguments(call, state.symbols, tuple(positional), self._alloc, built, state.mutated, self.bound_names)
+        for v in given.values():
+            self._record_built(v)
         local = _State(state.symbols, state.found, aliases=state.aliases, value_aliases=state.value_aliases)
         defaults = dict(zip(positional[len(positional) - len(a.defaults):], a.defaults))
         defaults.update({p.arg: d for p, d in zip(a.kwonlyargs, a.kw_defaults) if d is not None})

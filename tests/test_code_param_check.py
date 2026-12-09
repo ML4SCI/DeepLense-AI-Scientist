@@ -1386,3 +1386,56 @@ def test_indirect_calls_and_aliases_non_regressions():
         assert comp.passed, (snippet, comp.messages)
     assert compare_code_to_params(_IMAGE_MODEL_PROGRAM + "print(psf_class.fwhm)\n", _PARAMS).passed
 
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        # Comprehensions and generators reading scalar fields passed to calls.
+        "_ = np.array([kw['theta_E'] for kw in kwargs_lens])",
+        "_ = sum(kw['theta_E'] for kw in kwargs_lens)",
+        "_ = max(kw['theta_E'] for kw in kwargs_lens)",
+        "_ = max([kw['theta_E'] for kw in kwargs_lens])",
+        "_ = sum(kw.get('theta_E', 0.0) for kw in kwargs_lens)",
+        "_ = sum(v for kw in kwargs_lens for v in kw.values())",
+        # Per-element copies of flat dicts that are edited without touching kwargs_lens.
+        "perturbed = [dict(d, theta_E=d['theta_E'] + 0.1) for d in kwargs_lens]\nperturbed[0]['theta_E'] = 9.9",
+        "for kw in kwargs_lens:\n    p = {**kw}\n    p['theta_E'] += 0.1",
+        "for kw in kwargs_lens:\n    p = kw.copy()\n    p['theta_E'] += 0.1",
+        "for kw in kwargs_lens:\n    p = dict(kw)\n    p['theta_E'] += 0.1",
+        "for kw in kwargs_lens:\n    p = dict(**kw, theta_E=kw['theta_E'] + 0.1)\n    p['e1'] = 0.2",
+        "for kw in kwargs_lens:\n    p = {k: v for k, v in kw.items()}\n    p['theta_E'] += 0.1",
+        "p = dict(kwargs_lens[0], theta_E=2.0)\np['theta_E'] = 9.9",
+    ],
+)
+def test_scalar_comprehensions_and_flat_element_copies_pass(snippet):
+    comp = compare_code_to_params(
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
+    )
+    assert comp.passed, (snippet, comp.messages)
+
+
+@pytest.mark.parametrize(
+    "snippet,expected_field",
+    [
+        # Nested mutable containers / captured refs / shadowed dict must remain UNRESOLVED.
+        ("box = {'a': kwargs_lens[0]}\n_ = np.array([b['a'] for b in [box]])", "kwargs_lens[0]"),
+        ("_ = custom_fn([kw for kw in kwargs_lens])", "kwargs_lens[0]"),
+        ("box = {'a': kwargs_lens[0]}\nfor b in [box]:\n    p = dict(b, extra=1)\n    p['a']['theta_E'] = 9.9", "kwargs_lens"),
+        ("box = {'a': kwargs_lens[0]}\np = dict(box, extra=1)\np['a']['theta_E'] = 9.9", "kwargs_lens[0]"),
+        ("box = {'a': kwargs_lens[0]}\np = dict(**box, extra=1)\np['a']['theta_E'] = 9.9", "kwargs_lens[0]"),
+        ("for d in kwargs_lens:\n    p = dict(d, ref=d)\n    p['ref']['theta_E'] = 9.9", "kwargs_lens"),
+        ("xs = [dict(d, ref=d) for d in kwargs_lens]\nxs[0]['ref']['theta_E'] = 9.9", "kwargs_lens[0]"),
+        ("for kw in kwargs_lens:\n    p = {**kw, 'ref': kw}\n    p['ref']['theta_E'] = 9.9", "kwargs_lens"),
+        ("def dict(x, **kw):\n    return x\n_ = [dict(d, theta_E=2.0) for d in kwargs_lens]", "kwargs_lens[0]"),
+        ("for kd in [kwargs_data]:\n    p = {**kd}\n    p['transform_pix2angle'][0, 0] = -0.05", "deltaPix"),
+        ("mixed = [{'theta_E': 1.0}, {'a': kwargs_lens[0]}]\nfor d in mixed:\n    p = {**d}\n    p['a']['theta_E'] = 9.9", "kwargs_lens"),
+    ],
+)
+def test_nested_element_copies_and_ref_captures_stay_unresolved(snippet, expected_field):
+    comp = compare_code_to_params(
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
+    )
+    assert not comp.passed, snippet
+    assert comp.diverged == [] and comp.missing == []
+    assert expected_field in comp.unresolved, (snippet, comp.unresolved)
+
