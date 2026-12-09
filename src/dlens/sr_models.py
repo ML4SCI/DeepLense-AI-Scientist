@@ -12,24 +12,9 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-FAMILIES = (
-    "cnn",
-    "srcnn",
-    "resnet",
-    "vit",
-    "equivariant",
-    "mlpmixer",
-    "hybrid",
-    "edsr",
-    "rcan",
-    "swinir",
-    "hat",
-    "dat",
-    "imdn",
-    "bsrn",
-    "realesrgan",
-    "sr3",
-)
+FAMILIES = ("cnn", "srcnn", "resnet", "vit", "equivariant", "mlpmixer", "hybrid",
+            "edsr", "rcan", "swinir", "hat", "dat", "imdn", "bsrn",
+            "realesrgan", "sr3")
 
 
 def canonical_sr_family(family: str) -> str:
@@ -50,9 +35,7 @@ class SRArchitecture:
             raise ValueError(f"unsupported SR family: {self.family}")
         object.__setattr__(self, "family", family)
         if self.width < 8 or self.depth < 1 or self.patch < 1 or self.image_size < 1:
-            raise ValueError(
-                "width >= 8, depth >= 1, patch >= 1, and image_size >= 1 are required"
-            )
+            raise ValueError("width >= 8, depth >= 1, patch >= 1, and image_size >= 1 are required")
 
     @property
     def name(self) -> str:
@@ -62,11 +45,8 @@ class SRArchitecture:
 class ResidualBlock(nn.Module):
     def __init__(self, width: int):
         super().__init__()
-        self.net = nn.Sequential(
-            nn.Conv2d(width, width, 3, padding=1),
-            nn.ReLU(),
-            nn.Conv2d(width, width, 3, padding=1),
-        )
+        self.net = nn.Sequential(nn.Conv2d(width, width, 3, padding=1), nn.ReLU(),
+                                 nn.Conv2d(width, width, 3, padding=1))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return x + self.net(x)
@@ -76,14 +56,11 @@ class ConvFeatures(nn.Module):
     def __init__(self, width: int, depth: int, residual: bool):
         super().__init__()
         self.stem = nn.Conv2d(1, width, 3, padding=1)
-        self.blocks = nn.Sequential(
-            *(
-                ResidualBlock(width)
-                if residual
-                else nn.Sequential(nn.Conv2d(width, width, 3, padding=1), nn.ReLU())
-                for _ in range(depth)
-            )
-        )
+        self.blocks = nn.Sequential(*(
+            ResidualBlock(width) if residual else
+            nn.Sequential(nn.Conv2d(width, width, 3, padding=1), nn.ReLU())
+            for _ in range(depth)
+        ))
         self.head = nn.Conv2d(width, 1, 3, padding=1)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -102,9 +79,8 @@ class SRCNN(nn.Module):
         hidden = max(8, width // 2)
         layers: list[nn.Module] = [nn.Conv2d(1, width, 9, padding=4), nn.ReLU()]
         for index in range(depth):
-            layers.extend(
-                (nn.Conv2d(width if index == 0 else hidden, hidden, 1), nn.ReLU())
-            )
+            layers.extend((nn.Conv2d(width if index == 0 else hidden, hidden, 1),
+                           nn.ReLU()))
         layers.append(nn.Conv2d(hidden, 1, 5, padding=2))
         self.net = nn.Sequential(*layers)
 
@@ -116,15 +92,11 @@ class MixerBlock(nn.Module):
     def __init__(self, width: int, tokens: int):
         super().__init__()
         self.token_norm = nn.LayerNorm(width)
-        self.token_mlp = nn.Sequential(
-            nn.Linear(tokens, max(8, tokens // 2)),
-            nn.GELU(),
-            nn.Linear(max(8, tokens // 2), tokens),
-        )
+        self.token_mlp = nn.Sequential(nn.Linear(tokens, max(8, tokens // 2)), nn.GELU(),
+                                       nn.Linear(max(8, tokens // 2), tokens))
         self.channel_norm = nn.LayerNorm(width)
-        self.channel_mlp = nn.Sequential(
-            nn.Linear(width, width * 2), nn.GELU(), nn.Linear(width * 2, width)
-        )
+        self.channel_mlp = nn.Sequential(nn.Linear(width, width * 2), nn.GELU(),
+                                         nn.Linear(width * 2, width))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         x = x + self.token_mlp(self.token_norm(x).transpose(1, 2)).transpose(1, 2)
@@ -142,26 +114,17 @@ class TokenFeatures(nn.Module):
             self.position = nn.Parameter(torch.zeros(1, tokens, spec.width))
             nn.init.trunc_normal_(self.position, std=0.02)
             layer = nn.TransformerEncoderLayer(
-                d_model=spec.width,
-                nhead=4 if spec.width % 4 == 0 else 1,
-                dim_feedforward=spec.width * 2,
-                dropout=0,
-                batch_first=True,
+                d_model=spec.width, nhead=4 if spec.width % 4 == 0 else 1,
+                dim_feedforward=spec.width * 2, dropout=0, batch_first=True,
                 norm_first=True,
             )
-            self.blocks = nn.TransformerEncoder(
-                layer, num_layers=spec.depth, enable_nested_tensor=False
-            )
+            self.blocks = nn.TransformerEncoder(layer, num_layers=spec.depth,
+                                                enable_nested_tensor=False)
         else:
-            self.blocks = nn.ModuleList(
-                MixerBlock(spec.width, tokens) for _ in range(spec.depth)
-            )
+            self.blocks = nn.ModuleList(MixerBlock(spec.width, tokens)
+                                        for _ in range(spec.depth))
         self.decode = nn.ConvTranspose2d(spec.width, 1, spec.patch, stride=spec.patch)
-        self.stem = (
-            ConvFeatures(spec.width, 1, residual=True)
-            if spec.family == "hybrid"
-            else None
-        )
+        self.stem = ConvFeatures(spec.width, 1, residual=True) if spec.family == "hybrid" else None
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         height, width = x.shape[-2:]
@@ -203,20 +166,12 @@ class SRModel(nn.Module):
             return base + self.features(base)
         if self.spec.family == "equivariant":
             # C4 group average shares predictions over four right-angle rotations.
-            residual = (
-                sum(
-                    torch.rot90(
-                        self.features(torch.rot90(lr, k, (-2, -1))), -k, (-2, -1)
-                    )
-                    for k in range(4)
-                )
-                / 4
-            )
+            residual = sum(torch.rot90(self.features(torch.rot90(lr, k, (-2, -1))),
+                                          -k, (-2, -1)) for k in range(4)) / 4
         else:
             residual = self.features(lr)
-        return base + F.interpolate(
-            residual, size=base.shape[-2:], mode="bilinear", align_corners=False
-        )
+        return base + F.interpolate(residual, size=base.shape[-2:],
+                                    mode="bilinear", align_corners=False)
 
 
 def build_sr_model(spec: SRArchitecture) -> nn.Module:
@@ -224,16 +179,8 @@ def build_sr_model(spec: SRArchitecture) -> nn.Module:
         from dlens.sr3_model import SR3Model
 
         return SR3Model(spec.width, spec.depth)
-    if spec.family in {
-        "edsr",
-        "rcan",
-        "swinir",
-        "hat",
-        "dat",
-        "imdn",
-        "bsrn",
-        "realesrgan",
-    }:
+    if spec.family in {"edsr", "rcan", "swinir", "hat", "dat", "imdn", "bsrn",
+                       "realesrgan"}:
         from dlens.sr_advanced_models import AdvancedSR
 
         return AdvancedSR(spec.family, spec.width, spec.depth)

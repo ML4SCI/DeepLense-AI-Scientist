@@ -24,12 +24,8 @@ class SRDatasetTests(unittest.TestCase):
         (self.root / "LR").mkdir()
         (self.root / "HR").mkdir()
         self.ref = SRDatasetRef(
-            root=str(self.root),
-            lr_shape=(2, 2),
-            hr_shape=(4, 4),
-            scale_factor=2,
-            channels=1,
-            num_samples=1,
+            root=str(self.root), lr_shape=(2, 2), hr_shape=(4, 4),
+            scale_factor=2, channels=1, num_samples=1,
         )
 
     def write_pair(self, lr: np.ndarray, name: str = "sample1") -> None:
@@ -68,10 +64,7 @@ class SRDatasetTests(unittest.TestCase):
         self.write_pair(np.zeros((1, 4, 5)), "b")
         dataset = SRPairDataset(self.root)
         self.assertEqual(
-            [
-                (tuple(lr.shape), tuple(hr.shape), sample_id)
-                for lr, hr, sample_id in dataset
-            ],
+            [(tuple(lr.shape), tuple(hr.shape), sample_id) for lr, hr, sample_id in dataset],
             [((1, 2, 3), (1, 4, 6), "a"), ((1, 4, 5), (1, 8, 10), "b")],
         )
 
