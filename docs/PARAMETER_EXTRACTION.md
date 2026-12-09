@@ -40,7 +40,8 @@ the default (my 168-run grounding ablation depends on its exact behavior):
    `ImageModel` that renders; code in a branch that cannot run, in a function that
    is never called, or after a `return` or `sys.exit()` does not count; and a value
    that depends on a runtime condition or a loop, comes from a call the check does
-   not follow, or is mutated in place (e.g., subscript/attribute writes, `del`,
+   not follow, or is mutated in place or escapes into an unmodeled call, expression,
+   or non-call method read (e.g., subscript/attribute writes, `del`,
    mutating container methods, non-`image()` method calls on tracked lenstronomy
    objects, or writes inside `kwargs_data` values) is unresolved; any script that mentions dynamic
    execution or namespace/frame access (`exec`, `eval`, `globals`, `locals`,
