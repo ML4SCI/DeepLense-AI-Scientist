@@ -99,6 +99,35 @@ the AI-Scientist pipeline's training/inference backends need it, so a plain
 `uv` picks the newest interpreter satisfying `requires-python = ">=3.12"`. Pin one
 explicitly with `uv venv --python 3.12` if you want to match the paper runs.
 
+## Configure models
+
+Copy `.env.example` to `.env` to keep your settings in one place. `src/dlens/config.py`
+loads `.env` automatically, and `.env` is ignored by Git. The local Ollama, vLLM,
+and llama.cpp paths do not require an OpenAI API key; hosted providers may require
+their own key. Keep any key private in your own `.env`. Never share it, add it to
+`.env.example`, or commit it.
+
+### ModelSettings path
+
+The local-agent settings are `DLENS_MODEL_PROVIDER`, `DLENS_MODEL`,
+`DLENS_MODEL_PORT`, `DLENS_MODEL_BASE_URL`, and `DLENS_MODEL_API_KEY`. The defaults
+are Ollama and `qwen3:8b`. Supported providers are `ollama`, `vllm`, `llamacpp`,
+`openai`, and `openai_compatible`. `DLENS_MODEL_PORT` overrides a local server's
+port; `DLENS_MODEL_BASE_URL` is used by `openai_compatible`. Set
+`DLENS_MODEL_API_KEY` for a keyed provider, or use `OPENAI_API_KEY` as its fallback.
+
+This path is used by `scripts/run_pipeline.py --live` and
+`scripts/run_sr_scientist.py --use-llm`.
+
+### Hosted AI-Scientist path
+
+The hosted reasoning scripts use `OPENAI_API_KEY` and `DLENS_LLM`. The default
+model is `gpt-5.6-luna`; `scripts/run_ai_scientist.py` also accepts `--llm` to
+override it. These specific scripts require an OpenAI API key:
+`scripts/run_ai_scientist.py`, `scripts/run_paper_experiment.py`,
+`scripts/run_multi_seed.py`, and `scripts/finish_broader_search.py`.
+`ArchitectureSearch` also uses this hosted path.
+
 ## 5. Run the sanity check or pytest
 
 ```bash

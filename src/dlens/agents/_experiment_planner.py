@@ -9,9 +9,11 @@ to apply next. A thin LLM agent with structured output; no tools.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from dlens.agents._base import BaseAgentConfig, DLensBaseAgent
+from dlens.agents._experiment_loop import compact_state
 from dlens.config import build_model_from_env
 from dlens.prompts._planner import PLANNER_SYSTEM_PROMPT
 from dlens.schemas._experiment import ExperimentState, PlannerDecision
@@ -47,24 +49,12 @@ class ExperimentPlanner(DLensBaseAgent):
     async def decide(self, state: ExperimentState):
         """Run the planner on a COMPACT view of the experiment state.
 
-        Prediction arrays (predictions / probabilities / true_labels) are excluded —
-        they are far too large for the model context; the planner reasons from the
-        aggregate metrics (train metrics, val accuracy/AUC, confusion, per-class).
+        Prediction arrays (predictions / probabilities / true_labels) and
+        ``sim_output`` are excluded — they are far too large for the model context;
+        the planner reasons from the aggregate metrics (train metrics, val
+        accuracy/AUC, confusion, per-class).
         """
-        compact = state.model_dump(
-            mode="json",
-            exclude={
-                "runs": {
-                    "__all__": {
-                        "infer_result": {"predictions", "probabilities", "true_labels"},
-                        "sim_output": True,
-                    }
-                }
-            },
-        )
-        import json
-
-        return await self.arun(json.dumps(compact))
+        return await self.arun(json.dumps(compact_state(state)))
 
 
 class ReActPlannerStrategy:
