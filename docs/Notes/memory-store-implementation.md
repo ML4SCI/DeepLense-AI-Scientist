@@ -10,11 +10,11 @@ The base agent (`DLensBaseAgent`) is stateless — each `arun()` call starts fre
 
 ### InMemorySessionStore (`src/dlens/memory/session_store.py`)
 
-A dictionary-based store with sliding window trimming:
+A dictionary-based store that trims history at turn boundaries:
 
 - `create_session()` — returns a UUID session ID
 - `get_history(session_id)` — returns `List[ModelMessage]`
-- `add_messages(session_id, messages)` — appends and trims to max
+- `add_messages(session_id, messages)` — appends and trims to about the max (see below)
 - `clear_session(session_id)` — deletes session
 - `list_sessions()` — lists active session IDs
 
@@ -50,9 +50,9 @@ response2 = await agent.arun("What did I say my name was?", session_id=session_i
 agent.clear_session(session_id)
 ```
 
-## Sliding Window Strategy
+## Trimming Strategy
 
-The store keeps only the most recent N messages per session (`max_messages_per_session`), preventing unbounded memory growth while maintaining recent context.
+The store keeps roughly the most recent N messages per session (`max_messages_per_session`), so memory doesn't grow without bound. It only cuts at a request that starts with a user prompt, so the history never begins mid-turn and a tool call is never separated from its result. The first request's system prompt is copied onto the first kept request, because pydantic-ai only adds it when the history is empty. If the latest turn alone is longer than N, it is kept whole.
 
 ## References
 

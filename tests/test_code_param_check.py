@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import copy
 
+import pytest
+
 from dlens.agents._param_extraction import ParamExtractionAgent
 from dlens.agents._scripted_codegen import make_scripted_codegen_model
 from dlens.agents._scripted_param_extraction import (
@@ -390,4 +392,744 @@ def test_psf_type_and_pixel_size_are_compared():
     ):
         comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM.replace(psf, changed), _PARAMS)
         assert _diverged(comp) == {field: actual}, changed
+
+
+def _insert_before(program: str, anchor: str, snippet: str) -> str:
+    assert anchor in program
+    return program.replace(anchor, f"{snippet}\n{anchor}", 1)
+
+
+@pytest.mark.parametrize(
+    "snippet,expected_field",
+    [
+        ("kwargs_lens[0]['theta_E'] = 9.9", "kwargs_lens[0]"),
+        ("kwargs_lens[0]['theta_E']: float = 9.9", "kwargs_lens[0]"),
+        ("kwargs_lens[0]['theta_E'] += 5.0", "kwargs_lens[0]"),
+        ("kwargs_lens[0] |= {'theta_E': 9.9}", "kwargs_lens"),
+        ("del kwargs_lens[0]['theta_E']", "kwargs_lens[0]"),
+        ("del kwargs_lens[0]", "kwargs_lens"),
+        ("del (kwargs_lens[0], kwargs_source[0])", "kwargs_lens"),
+        ("idx = int(sys.argv[1])\nkwargs_lens[idx]['theta_E'] = 9.9", "kwargs_lens"),
+        ("kwargs_lens[-1]['theta_E'] = 9.9", "kwargs_lens[0]"),
+        ("kwargs_lens[:] = [{'theta_E': 9.9}]", "kwargs_lens"),
+        ("_, kwargs_lens[0]['theta_E'] = 0, 9.9", "kwargs_lens[0]"),
+        ("for kwargs_lens[0]['theta_E'] in [9.9]:\n    pass", "kwargs_lens"),
+        ("with open('/dev/null') as kwargs_lens[0]['theta_E']:\n    pass", "kwargs_lens[0]"),
+    ],
+)
+def test_inplace_subscript_and_delete_mutations_are_unresolved(snippet, expected_field):
+    comp = compare_code_to_params(
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
+    )
+    assert not comp.passed
+    assert comp.diverged == [] and comp.missing == []
+    assert expected_field in comp.unresolved
+    assert "psf_fwhm" in comp.matched and "numPix" in comp.matched
+
+
+def test_inplace_edits_in_no_image_model_fallback_and_lens_list():
+    # List-element edit before LensModel construction.
+    comp = compare_code_to_params(
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image_model = ImageModel(", "lens_model_list[0] = 'SIS'"),
+        _PARAMS,
+    )
+    assert not comp.passed and comp.unresolved == ["lens_model_list"]
+
+    # No-ImageModel fallback (assigned:kwargs_lens) catches in-place edits and del.
+    comp = compare_code_to_params(_MATCHING_PROGRAM + "kwargs_lens[0]['theta_E'] = 9.9\n", _PARAMS)
+    assert not comp.passed and comp.unresolved == ["kwargs_lens[0]"]
+    assert "kwargs_source[0].amp" in comp.matched
+
+    comp = compare_code_to_params(_MATCHING_PROGRAM + "del kwargs_lens\n", _PARAMS)
+    assert not comp.passed and "kwargs_lens" in comp.missing
+
+
+def test_inplace_mutation_isolates_affected_profile_only():
+    # Mutating kwargs_lens[0] in a 2-profile list invalidates only kwargs_lens[0], leaving kwargs_lens[1] matched.
+    two_lens = copy.deepcopy(GOOD_PARAMS)
+    two_lens["lens_model_list"] = ["SIE", "SHEAR"]
+    two_lens["kwargs_lens"].append({"gamma1": 0.02, "gamma2": -0.01})
+    params = LensParameterSet.model_validate(two_lens)
+    program = (
+        _IMAGE_MODEL_PROGRAM
+        .replace("lens_model_list = ['SIE']", "lens_model_list = ['SIE', 'SHEAR']")
+        .replace(
+            "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+            "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}, "
+            "{'gamma1': 0.02, 'gamma2': -0.01}]",
+        )
+    )
+    comp = compare_code_to_params(
+        _insert_before(program, "image = image_model.image(", "kwargs_lens[0]['theta_E'] = 9.9"),
+        params,
+    )
+    assert not comp.passed
+    assert comp.unresolved == ["kwargs_lens[0]"]
+    assert "kwargs_lens[1].gamma1" in comp.matched and "kwargs_lens[1].gamma2" in comp.matched
+
+
+@pytest.mark.parametrize(
+    "anchor,snippet,expected_field",
+    [
+        ("image = image_model.image(", "kwargs_lens[0].update({'theta_E': 9.9})", "kwargs_lens[0]"),
+        ("image = image_model.image(", "kwargs_lens[0].pop('theta_E')", "kwargs_lens[0]"),
+        ("image = image_model.image(", "kwargs_lens[0].popitem()", "kwargs_lens[0]"),
+        ("image = image_model.image(", "kwargs_lens[0].clear()", "kwargs_lens[0]"),
+        ("image = image_model.image(", "kwargs_lens[0].setdefault('theta_E', 9.9)", "kwargs_lens[0]"),
+        ("image = image_model.image(", "kwargs_lens.pop()", "kwargs_lens"),
+        ("image = image_model.image(", "kwargs_lens.clear()", "kwargs_lens"),
+        ("image = image_model.image(", "dict.update(kwargs_lens[0], {'theta_E': 9.9})", "kwargs_lens[0]"),
+        ("image = image_model.image(", "builtins.dict.update(kwargs_lens[0], {'theta_E': 9.9})", "kwargs_lens[0]"),
+        ("image = image_model.image(", "operator.setitem(kwargs_lens[0], 'theta_E', 9.9)", "kwargs_lens[0]"),
+        ("image = image_model.image(", "operator.delitem(kwargs_lens[0], 'theta_E')", "kwargs_lens[0]"),
+        ("image = image_model.image(", "operator.ior(kwargs_lens[0], {'theta_E': 9.9})", "kwargs_lens[0]"),
+        ("image = image_model.image(", "kwargs_lens[0].__setitem__('theta_E', 9.9)", "kwargs_lens[0]"),
+        ("image = image_model.image(", "kwargs_lens[0].__init__(theta_E=2.5)", "kwargs_lens[0]"),
+        ("image = image_model.image(", "dict.__init__(kwargs_lens[0], theta_E=2.5)", "kwargs_lens[0]"),
+        ("image = image_model.image(", "builtins.dict.__init__(kwargs_lens[0], theta_E=2.5)", "kwargs_lens[0]"),
+        ("image = image_model.image(", "kwargs_lens.__init__([{'theta_E': 2.5}])", "kwargs_lens"),
+        ("image = image_model.image(", "list.__init__(kwargs_lens, [{'theta_E': 2.5}])", "kwargs_lens"),
+        ("image_model = ImageModel(", "lens_model_list.append('SHEAR')", "lens_model_list"),
+        ("image_model = ImageModel(", "lens_model_list.extend(['SHEAR'])", "lens_model_list"),
+        ("image_model = ImageModel(", "lens_model_list.insert(0, 'SHEAR')", "lens_model_list"),
+        ("image_model = ImageModel(", "lens_model_list.pop()", "lens_model_list"),
+        ("image_model = ImageModel(", "lens_model_list.remove('SIE')", "lens_model_list"),
+        ("image_model = ImageModel(", "lens_model_list.clear()", "lens_model_list"),
+        ("image_model = ImageModel(", "lens_model_list.reverse()", "lens_model_list"),
+        ("image_model = ImageModel(", "lens_model_list.sort()", "lens_model_list"),
+        ("image_model = ImageModel(", "list.append(lens_model_list, 'SHEAR')", "lens_model_list"),
+        ("image_model = ImageModel(", "operator.iadd(lens_model_list, ['SHEAR'])", "lens_model_list"),
+    ],
+)
+def test_inplace_container_method_mutations_are_unresolved(anchor, snippet, expected_field):
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, anchor, snippet), _PARAMS)
+    assert not comp.passed
+    assert comp.diverged == [] and comp.missing == []
+    assert comp.unresolved == [expected_field]
+
+
+@pytest.mark.parametrize(
+    "anchor,snippet,expected_fields",
+    [
+        ("data_class = ImageData(**kwargs_data)", "kwargs_data['exposure_time'] = 10.0",
+         {"numPix", "deltaPix", "exposure_time", "background_rms"}),
+        ("data_class = ImageData(**kwargs_data)", "kwargs_data.update({'exposure_time': 10.0})",
+         {"numPix", "deltaPix", "exposure_time", "background_rms"}),
+        ("data_class = ImageData(**kwargs_data)", "kwargs_data.pop('exposure_time')",
+         {"numPix", "deltaPix", "exposure_time", "background_rms"}),
+        ("data_class = ImageData(**kwargs_data)", "del kwargs_data['exposure_time']",
+         {"numPix", "deltaPix", "exposure_time", "background_rms"}),
+        ("data_class = ImageData(**kwargs_data)", "cfg = kwargs_data\ncfg |= {'exposure_time': 10.0}",
+         {"numPix", "deltaPix", "exposure_time", "background_rms"}),
+        ("image_model = ImageModel(", "psf_class.fwhm = 0.5", {"psf_type", "psf_fwhm", "psf_pixel_size"}),
+        ("image = image_model.image(", "psf_class.fwhm = 0.5", {"psf_type", "psf_fwhm", "psf_pixel_size"}),
+        ("image = image_model.image(", "del psf_class.fwhm", {"psf_type", "psf_fwhm", "psf_pixel_size"}),
+        ("image = image_model.image(", "setattr(psf_class, 'fwhm', 0.5)", {"psf_type", "psf_fwhm", "psf_pixel_size"}),
+        ("image = image_model.image(", "builtins.setattr(psf_class, 'fwhm', 0.5)",
+         {"psf_type", "psf_fwhm", "psf_pixel_size"}),
+        ("image = image_model.image(", "object.__setattr__(psf_class, 'fwhm', 0.5)",
+         {"psf_type", "psf_fwhm", "psf_pixel_size"}),
+        ("image = image_model.image(", "psf_class.__init__(psf_type='GAUSSIAN', fwhm=0.5, pixel_size=deltaPix)",
+         {"psf_type", "psf_fwhm", "psf_pixel_size"}),
+        ("image = image_model.image(", "PSF.__init__(psf_class, psf_type='GAUSSIAN', fwhm=0.5, pixel_size=deltaPix)",
+         {"psf_type", "psf_fwhm", "psf_pixel_size"}),
+        ("image = image_model.image(", "delattr(psf_class, 'fwhm')", {"psf_type", "psf_fwhm", "psf_pixel_size"}),
+        ("image = image_model.image(", "data_class.update_data(other_image)",
+         {"numPix", "deltaPix", "exposure_time", "background_rms"}),
+    ],
+)
+def test_inplace_mutations_of_data_and_psf_objects_are_unresolved(anchor, snippet, expected_fields):
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, anchor, snippet), _PARAMS)
+    assert not comp.passed
+    assert comp.diverged == [] and comp.missing == []
+    assert expected_fields <= set(comp.unresolved)
+
+
+def test_inplace_mutations_of_built_fallbacks_and_same_statement_order():
+    # No-ImageData fallback (built:data_configure_simple) and no-ImageModel fallback (built:PSF).
+    no_imdata = (
+        _MATCHING_PROGRAM
+        + "kwargs_data = data_configure_simple(numPix, deltaPix, exposure_time=exposure_time, background_rms=background_rms)\n"
+        + "kwargs_data['exposure_time'] = 10.0\n"
+    )
+    assert "exposure_time" in compare_code_to_params(no_imdata, _PARAMS).unresolved
+    assert "psf_fwhm" in compare_code_to_params(_MATCHING_PROGRAM + "psf_class.fwhm = 0.5\n", _PARAMS).unresolved
+
+    # Mid-statement invalidation after building ImageModel in the same expression (built_now freshness).
+    im_stmt = (
+        "image_model = ImageModel(data_class, psf_class,\n"
+        "                         lens_model_class=LensModel(lens_model_list=lens_model_list),\n"
+        "                         source_model_class=LightModel(light_model_list=source_model_list),\n"
+        "                         kwargs_numerics={'supersampling_factor': 1})"
+    )
+    same_stmt = _IMAGE_MODEL_PROGRAM.replace(
+        im_stmt,
+        "image_model, _ = (ImageModel(data_class, psf_class,\n"
+        "                             lens_model_class=LensModel(lens_model_list=lens_model_list),\n"
+        "                             source_model_class=LightModel(light_model_list=source_model_list),\n"
+        "                             kwargs_numerics={'supersampling_factor': 1}),\n"
+        "                  setattr(psf_class, 'fwhm', 0.5))",
+    )
+    comp = compare_code_to_params(same_stmt, _PARAMS)
+    assert not comp.passed and "psf_fwhm" in comp.unresolved
+
+    # RHS executes before LHS target subscript in Python assignments.
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    rhs_first = _IMAGE_MODEL_PROGRAM.replace(
+        render,
+        "sink = {}\n"
+        "sink[image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)] = "
+        "kwargs_lens[0].update({'theta_E': 9.9})",
+    )
+    comp = compare_code_to_params(rhs_first, _PARAMS)
+    assert not comp.passed and "kwargs_lens[0]" in comp.unresolved
+
+
+@pytest.mark.parametrize(
+    "snippet,expected_field",
+    [
+        # Element, list, negative, dynamic, and shallow-copy aliases.
+        ("first = kwargs_lens[0]\nfirst['theta_E'] = 9.9", "kwargs_lens[0]"),
+        ("last = kwargs_lens[-1]\nlast['theta_E'] = 9.9", "kwargs_lens[0]"),
+        ("idx = int(sys.argv[1])\nd = kwargs_lens[idx]\nd['theta_E'] = 9.9", "kwargs_lens[0]"),
+        ("alias = kwargs_lens\nalias[0]['theta_E'] = 9.9", "kwargs_lens[0]"),
+        ("copy_list = kwargs_lens[:]\ncopy_list[0]['theta_E'] = 9.9", "kwargs_lens[0]"),
+        ("start = None\ncopy_list = kwargs_lens[start:]\ncopy_list[0]['theta_E'] = 9.9", "kwargs_lens[0]"),
+        ("copy_list = kwargs_lens.copy()\ncopy_list[0]['theta_E'] = 9.9", "kwargs_lens[0]"),
+        ("copy_list = list(kwargs_lens)\ncopy_list[0]['theta_E'] = 9.9", "kwargs_lens[0]"),
+        ("copy_list = [*kwargs_lens]\ncopy_list[0]['theta_E'] = 9.9", "kwargs_lens[0]"),
+        ("d, *rest = kwargs_lens\nd['theta_E'] = 9.9", "kwargs_lens[0]"),
+        # Loop, comprehension, zip, values/items, tuple-paired, and alias-forwarded edits.
+        ("for kw in kwargs_lens:\n    kw['theta_E'] = 9.9", "kwargs_lens"),
+        ("for kw in kwargs_lens:\n    x = kw\n    x['theta_E'] = 9.9", "kwargs_lens"),
+        ("def tweak(d):\n    d['theta_E'] = 9.9\nfor kw in kwargs_lens:\n    tweak(kw)", "kwargs_lens"),
+        ("for _, kw in enumerate(kwargs_lens):\n    kw.update({'theta_E': 9.9})", "kwargs_lens"),
+        ("for _, kw in zip(lens_model_list, kwargs_lens):\n    kw['theta_E'] = 9.9", "kwargs_lens"),
+        ("by_name = {'lens': kwargs_lens[0]}\nfor kw in by_name.values():\n    kw['theta_E'] = 9.9", "kwargs_lens"),
+        ("by_name = {'lens': kwargs_lens[0]}\nfor _, kw in by_name.items():\n    kw['theta_E'] = 9.9", "kwargs_lens"),
+        ("for kw, val in [(kwargs_lens[0], 9.9)]:\n    kw['theta_E'] = val", "kwargs_lens"),
+        ("_ = [kw.update({'theta_E': 9.9}) for kw in kwargs_lens]", "kwargs_lens[0]"),
+        ("_ = {0: kw.pop('theta_E') for kw in kwargs_lens}", "kwargs_lens[0]"),
+        # Helper functions: closure, parameter, *args, **kwargs, starred call, early return.
+        ("def tweak():\n    kwargs_lens[0]['theta_E'] = 9.9\ntweak()", "kwargs_lens[0]"),
+        ("def tweak(kl):\n    kl[0]['theta_E'] = 9.9\ntweak(kwargs_lens)", "kwargs_lens[0]"),
+        ("def tweak(kl):\n    kl[0]['theta_E'] = 9.9\ntweak(*[kwargs_lens])", "kwargs_lens"),
+        ("def tweak(*a):\n    a[0][0]['theta_E'] = 9.9\ntweak(kwargs_lens)", "kwargs_lens"),
+        ("def tweak(*a):\n    kl = a[0]\n    kl[0]['theta_E'] = 9.9\ntweak(kwargs_lens)", "kwargs_lens"),
+        ("def tweak(**kw):\n    kw['kl'][0]['theta_E'] = 9.9\ntweak(kl=kwargs_lens)", "kwargs_lens"),
+        ("def tweak(kl):\n    if len(sys.argv) > 2:\n        return\n    kl[0]['theta_E'] = 9.9\ntweak(kwargs_lens)",
+         "kwargs_lens[0]"),
+        # Control-flow: conditional, try/except/finally.
+        ("if len(sys.argv) > 2:\n    kwargs_lens[0]['theta_E'] = 9.9", "kwargs_lens"),
+        ("try:\n    kwargs_lens[0]['theta_E'] = 9.9\nexcept Exception:\n    pass", "kwargs_lens"),
+        ("try:\n    pass\nexcept Exception:\n    kwargs_lens[0]['theta_E'] = 9.9", "kwargs_lens"),
+        ("try:\n    pass\nfinally:\n    kwargs_lens[0]['theta_E'] = 9.9", "kwargs_lens[0]"),
+    ],
+)
+def test_inplace_mutations_through_aliases_loops_and_helpers_are_unresolved(snippet, expected_field):
+    comp = compare_code_to_params(
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
+    )
+    assert not comp.passed
+    assert comp.diverged == [] and comp.missing == []
+    assert expected_field in comp.unresolved
+
+
+def test_branch_merged_nested_identities_and_augassign_aliases_are_unresolved():
+    lens_line = "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+
+    # Nested dict alias mutated directly, via |=, via wrapper[-1] |=, or via wrapper[idx] |=.
+    for mutation in (
+        "sie['theta_E'] = 9.9",
+        "sie |= {'theta_E': 9.9}",
+        "wrapper = [sie]\nwrapper[-1] |= {'theta_E': 9.9}",
+        "wrapper = [sie]\nidx = int(sys.argv[1])\nwrapper[idx] |= {'theta_E': 9.9}",
+    ):
+        program = _IMAGE_MODEL_PROGRAM.replace(
+            lens_line,
+            "sie = {'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}\n"
+            "kwargs_lens = [sie]\n" + mutation,
+        )
+        comp = compare_code_to_params(program, _PARAMS)
+        assert not comp.passed and "kwargs_lens[0]" in comp.unresolved, mutation
+
+    # Branch-merged containers preserve nested identities even if the temp variable is overwritten.
+    for merged_block in (
+        "sie = {'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}\n"
+        "if len(sys.argv) > 2:\n"
+        "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]\n"
+        "else:\n"
+        "    kwargs_lens = [sie]\n"
+        "sie['theta_E'] = 9.9",
+        "sie = {'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}\n"
+        "if len(sys.argv) > 2:\n"
+        "    d = {'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}\n"
+        "else:\n"
+        "    d = sie\n"
+        "kwargs_lens = [d]\n"
+        "d = None\n"
+        "sie['theta_E'] = 9.9",
+    ):
+        comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM.replace(lens_line, merged_block), _PARAMS)
+        assert not comp.passed and "kwargs_lens[0]" in comp.unresolved, merged_block
+
+    # Branch-merged ImageModel preserves nested PSF identities across branches.
+    im_stmt = (
+        "image_model = ImageModel(data_class, psf_class,\n"
+        "                         lens_model_class=LensModel(lens_model_list=lens_model_list),\n"
+        "                         source_model_class=LightModel(light_model_list=source_model_list),\n"
+        "                         kwargs_numerics={'supersampling_factor': 1})"
+    )
+    merged_psf = _IMAGE_MODEL_PROGRAM.replace(
+        im_stmt,
+        "psf2 = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)\n"
+        "if len(sys.argv) > 2:\n"
+        "    image_model = ImageModel(data_class, psf_class, lens_model_class=LensModel(lens_model_list=lens_model_list), source_model_class=LightModel(light_model_list=source_model_list))\n"
+        "else:\n"
+        "    image_model = ImageModel(data_class, psf2, lens_model_class=LensModel(lens_model_list=lens_model_list), source_model_class=LightModel(light_model_list=source_model_list))\n"
+        "psf2.fwhm = 0.5",
+    )
+    comp = compare_code_to_params(merged_psf, _PARAMS)
+    assert not comp.passed and "psf_fwhm" in comp.unresolved
+
+    # In-place += on a list alias before LensModel, and del on a plain/global variable.
+    comp = compare_code_to_params(
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image_model = ImageModel(", "alias = lens_model_list\nalias += ['SHEAR']"),
+        _PARAMS,
+    )
+    assert not comp.passed and "lens_model_list" in comp.unresolved
+
+    for delete_snippet in ("del numPix", "def wipe():\n    global numPix\n    del numPix\nwipe()"):
+        comp = compare_code_to_params(
+            _insert_before(_IMAGE_MODEL_PROGRAM, "kwargs_data = sim_util.data_configure_simple(", delete_snippet),
+            _PARAMS,
+        )
+        assert not comp.passed and "numPix" in comp.unresolved, delete_snippet
+
+
+def test_two_stage_regenerates_on_inplace_mutation():
+    # End-to-end: Pass 1 passes L1 sandbox but mutates theta_E in place; L3 must reject it and retry.
+    mutated = _MATCHING_PROGRAM.replace("rng =", "kwargs_lens[0]['theta_E'] = 9.9\nrng =")
+    responses = iter([mutated, _MATCHING_PROGRAM])
+
+    from pydantic_ai import ModelResponse, ToolCallPart
+    from pydantic_ai.models.function import FunctionModel
+
+    def respond(messages, info):
+        return ModelResponse(parts=[ToolCallPart(
+            info.output_tools[0].name,
+            {"reasoning": "scripted", "code": next(responses)},
+        )])
+
+    agent = TwoStageSimulationAgent(
+        extractor=ParamExtractionAgent(model=make_scripted_extraction_model()),
+        codegen=SimulationCodegenAgent(model=FunctionModel(respond), sandbox=LocalSandbox()),
+    )
+    res = asyncio.run(agent.run(SimSpec(description="x")))
+    assert res.ok
+    assert res.codegen_passes == 2
+    assert res.codegen_pass_log[0].accepted is False
+    assert "kwargs_lens[0]" in res.codegen_pass_log[0].comparison.unresolved
+    assert res.code_param_comparison is not None and res.code_param_comparison.passed
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        # Read-only container methods, inspection calls, and loop index/key arithmetic.
+        "t = kwargs_lens[0].get('theta_E')\n_ = list(kwargs_lens[0].keys())\nprint(kwargs_lens)\n_ = lens_model_list.count('SIE')",
+        "for kw in kwargs_lens:\n    _ = kw['theta_E']",
+        "for i, kw in enumerate(kwargs_lens):\n    i += 1\n    _ = kw['theta_E']",
+        "by_name = {'lens': kwargs_lens[0]}\nfor k in by_name:\n    k += '_tag'",
+        "by_name = {'lens': kwargs_lens[0]}\nfor k, v in by_name.items():\n    k += '_tag'\n    _ = v['theta_E']",
+        "for name, kw in zip(lens_model_list, kwargs_lens):\n    name += '_tag'\n    _ = kw['theta_E']",
+        # Independent shallow copies mutated on their outer container only.
+        "other = {**kwargs_lens[0]}\nother['theta_E'] = 9.9",
+        "other = kwargs_lens[0].copy()\nother['theta_E'] = 9.9",
+        "other_list = kwargs_lens[:]\nother_list.append({'theta_E': 9.9})",
+        "other_list = kwargs_lens.copy()\nother_list.append({'theta_E': 9.9})",
+        "other_list = list(kwargs_lens)\nother_list.append({'theta_E': 9.9})",
+        # Helper mutating its own local container of the same name.
+        "def scratch():\n    kwargs_lens = [{'theta_E': 2.5}]\n    kwargs_lens[0]['theta_E'] = 9.9\nscratch()",
+        # Dead static branch, bare annotation, dropped raising path, and except handler rebinding.
+        "if False:\n    kwargs_lens[0]['theta_E'] = 9.9",
+        "kwargs_lens[0]['theta_E']: float",
+        "if len(sys.argv) > 5:\n    kwargs_lens[0]['theta_E'] = 9.9\n    raise SystemExit('abort')",
+        "try:\n    pass\nexcept Exception:\n    kwargs_lens[0]['theta_E'] = 9.9\n    raise",
+        # Post-construction edits to already-snapshotted kwargs_data / model lists.
+        "kwargs_data['image_data'] = 'later'",
+        "lens_model_list.append('SHEAR')\nsource_model_list.append('SERSIC')",
+    ],
+)
+def test_readonly_operations_copies_dead_branches_and_snapshots_still_pass(snippet):
+    comp = compare_code_to_params(
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
+    )
+    assert comp.passed, (snippet, comp.messages)
+
+
+def test_post_render_edits_and_plain_container_types():
+    # Mutations after the final image() render cannot alter the rendered image.
+    post_render = _IMAGE_MODEL_PROGRAM + "kwargs_lens[0]['theta_E'] = 9.9\npsf_class.fwhm = 0.5\n"
+    comp = compare_code_to_params(post_render, _PARAMS)
+    assert comp.passed, comp.messages
+
+    # Public comparison outputs use plain built-in list/dict, never internal tracking wrappers.
+    diverged_prog = _IMAGE_MODEL_PROGRAM.replace("lens_model_list = ['SIE']", "lens_model_list = ['SIS']")
+    comp = compare_code_to_params(diverged_prog, _PARAMS)
+    assert not comp.passed and len(comp.diverged) == 1
+    assert type(comp.diverged[0].actual) is list
+
+    # Container dict.get() aliases propagate mutations while read-only scalar .get()/subscript reads pass.
+    for mut in (
+        "box = {'k': kwargs_lens[0]}\nbox.get('k')['theta_E'] = 9.9",
+        "x = {}.get('missing', kwargs_lens[0])\nx['theta_E'] = 9.9",
+    ):
+        comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", mut), _PARAMS)
+        assert not comp.passed and "kwargs_lens[0]" in comp.unresolved, mut
+    for readonly in (
+        "t = kwargs_lens[0].get('theta_E')\nt += 1.0",
+        "k = sys.argv[1]\nt = kwargs_lens[0][k]\nt += 1.0",
+    ):
+        comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", readonly), _PARAMS)
+        assert comp.passed, (readonly, comp.messages)
+
+
+_ALL_CHECKED_PARAMS = {
+    "lens_model_list", "source_model_list", "kwargs_lens", "kwargs_source",
+    "numPix", "deltaPix", "exposure_time", "background_rms",
+    "psf_type", "psf_fwhm", "psf_pixel_size",
+}
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        # Review 1 forms.
+        "vars(psf_class)['fwhm'] = 0.5",
+        "globals()['kwargs_lens'][0]['theta_E'] = 9.9",
+        'exec("kwargs_lens[0][\'theta_E\'] = 9.9")',
+        # Review 2 forms (all seven exact snippets).
+        'e = exec\ne("kwargs_lens[0][\'theta_E\'] = 9.9")',
+        'getattr(__builtins__, \'exec\')("kwargs_lens[0][\'theta_E\'] = 9.9")',
+        '__import__(\'builtins\').exec("kwargs_lens[0][\'theta_E\'] = 9.9")',
+        "sys._getframe().f_globals['kwargs_lens'][0]['theta_E'] = 9.9",
+        "inspect.currentframe().f_globals['kwargs_lens'][0]['theta_E'] = 9.9",
+        "import __main__\n__main__.kwargs_lens[0]['theta_E'] = 9.9",
+        "sys.modules['__main__'].kwargs_lens[0]['theta_E'] = 9.9",
+        # Additional name, attribute, string, import, and frame-attribute mentions.
+        'eval("kwargs_lens[0].update({\'theta_E\': 9.9})")',
+        "locals()['kwargs_lens'][0]['theta_E'] = 9.9",
+        "vars()['kwargs_lens'][0]['theta_E'] = 9.9",
+        "builtins.vars(psf_class)['fwhm'] = 0.5",
+        "builtins.globals()['kwargs_lens'][0]['theta_E'] = 9.9",
+        'builtins.exec("kwargs_lens[0][\'theta_E\'] = 9.9")',
+        'builtins.eval("kwargs_lens[0].clear()")',
+        "builtins.locals()['kwargs_lens'][0]['theta_E'] = 9.9",
+        "inspect.currentframe().f_locals['kwargs_lens'][0]['theta_E'] = 9.9",
+        "getattr(inspect.currentframe(), 'f_globals')['kwargs_lens'][0]['theta_E'] = 9.9",
+        "getattr(inspect.currentframe(), 'f_locals')['kwargs_lens'][0]['theta_E'] = 9.9",
+        "getattr(sys, '_getframe')().f_globals['kwargs_lens'][0]['theta_E'] = 9.9",
+        "import __main__ as m\nm.kwargs_lens[0]['theta_E'] = 9.9",
+        "from __main__ import kwargs_lens as kl\nkl[0]['theta_E'] = 9.9",
+        'from builtins import exec as run_code\nrun_code("kwargs_lens[0][\'theta_E\'] = 9.9")',
+        'from sys import _getframe as gf\ngf().f_globals[\'kwargs_lens\'][0][\'theta_E\'] = 9.9',
+        'if False:\n    exec("kwargs_lens[0][\'theta_E\'] = 9.9")',
+        "name = 'sys._getframe'",
+        "name = 'builtins.exec'",
+        'getattr(__builtins__, "exec ".strip())("kwargs_lens[0][\'theta_E\'] = 9.9")',
+        'name = f"{mod}._getframe"',
+        'import timeit\ntimeit.timeit("kl[0][\'theta_E\'] = 9.9", globals={"kl": kwargs_lens}, number=1)',
+        'import timeit\ntimeit.timeit("import __main__; __main__.kwargs_lens[0][\'theta_E\'] = 9.9", number=1)',
+        'import timeit\ntimeit.timeit("sys._getframe(1).f_globals[\'kwargs_lens\'][0][\'theta_E\'] = 9.9", setup="import sys", number=1)',
+        "__import__('importlib').import_module('builtins')",
+    ],
+)
+def test_dynamic_escape_mentions_make_all_parameters_unresolved(snippet):
+    code = _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet)
+    comp = compare_code_to_params(code, _PARAMS)
+    assert not comp.passed, snippet
+    assert comp.matched == [] and comp.diverged == [] and comp.missing == []
+    assert set(comp.unresolved) == _ALL_CHECKED_PARAMS, (snippet, comp.unresolved)
+
+
+def test_dynamic_escape_rule_preserves_main_guard_and_benign_strings():
+    # The standard __main__ entry-point guard still passes...
+    head, body = _IMAGE_MODEL_PROGRAM.split("numPix = 64")
+    indented = "".join(f"    {line}\n" if line.strip() else "\n" for line in ("numPix = 64" + body).splitlines())
+    script = f"{head}def main():\n{indented}\nif __name__ == '__main__':\n    main()\n"
+    comp = compare_code_to_params(script, _PARAMS)
+    assert comp.passed, comp.messages
+
+    # ...but using '__main__' as a module lookup inside a __main__ guard or rebinding __name__ is unresolved.
+    sneaky = (
+        f"{head}def main():\n{indented}\n"
+        "if __name__ == '__main__':\n"
+        "    main()\n"
+        "    sys.modules['__main__'].kwargs_lens[0]['theta_E'] = 9.9\n"
+    )
+    comp = compare_code_to_params(sneaky, _PARAMS)
+    assert not comp.passed and set(comp.unresolved) == _ALL_CHECKED_PARAMS
+
+    rebind_name = _insert_before(
+        _IMAGE_MODEL_PROGRAM,
+        "image = image_model.image(",
+        "__name__ = trap\nif __name__ == '__main__':\n    pass",
+    )
+    comp = compare_code_to_params(rebind_name, _PARAMS)
+    assert not comp.passed and set(comp.unresolved) == _ALL_CHECKED_PARAMS
+
+    # Benign prose/filenames containing substrings or '<word>.<ext>' stems still pass.
+    benign = _insert_before(
+        _IMAGE_MODEL_PROGRAM,
+        "image = image_model.image(",
+        'note = "evaluate and execute lens simulation"\n'
+        'out_files = ("image_eval.png", "eval.png", "vars.json", "locals.npy")',
+    )
+    comp = compare_code_to_params(benign, _PARAMS)
+    assert comp.passed, comp.messages
+
+
+@pytest.mark.parametrize(
+    "snippet,expected_field",
+    [
+        # Exact review cases: def list, def dict, and lambda assignment.
+        (
+            "def list(x):\n"
+            "    return [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]\n"
+            "kwargs_lens = list(kwargs_lens)",
+            "kwargs_lens",
+        ),
+        (
+            "def dict(x):\n"
+            "    return {'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}\n"
+            "kwargs_lens = [dict(kwargs_lens[0])]",
+            "kwargs_lens[0]",
+        ),
+        (
+            "list = lambda x: [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]\n"
+            "kwargs_lens = list(kwargs_lens)",
+            "kwargs_lens",
+        ),
+        (
+            "def tuple(x):\n"
+            "    return ({'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0},)\n"
+            "kwargs_lens = tuple(kwargs_lens)",
+            "kwargs_lens",
+        ),
+        # All other binding forms: class, import, parameter, loop/comprehension, with, except, walrus, match.
+        ("class list:\n    pass\nkwargs_lens = list(kwargs_lens)", "kwargs_lens"),
+        ("import custom as list\nkwargs_lens = list(kwargs_lens)", "kwargs_lens"),
+        ("from custom import dict\nkwargs_lens = [dict(kwargs_lens[0])]", "kwargs_lens[0]"),
+        ("from custom import *\nkwargs_lens = list(kwargs_lens)", "kwargs_lens"),
+        ("def helper(list):\n    return list\nkwargs_lens = list(kwargs_lens)", "kwargs_lens"),
+        ("f = lambda tuple: tuple\nkwargs_lens = tuple(kwargs_lens)", "kwargs_lens"),
+        ("for list in [fn]:\n    kwargs_lens = list(kwargs_lens)", "kwargs_lens"),
+        ("_ = [tuple(kwargs_lens) for tuple in [fn]]\nkwargs_lens = tuple(kwargs_lens)", "kwargs_lens"),
+        ("with ctx() as list:\n    kwargs_lens = list(kwargs_lens)", "kwargs_lens"),
+        ("try:\n    pass\nexcept Exception as dict:\n    pass\nkwargs_lens = [dict(kwargs_lens[0])]", "kwargs_lens[0]"),
+        ("if (list := fn):\n    kwargs_lens = list(kwargs_lens)", "kwargs_lens"),
+        ("match x:\n    case list:\n        pass\nkwargs_lens = list(kwargs_lens)", "kwargs_lens"),
+        (
+            "def list(x):\n    return []\n"
+            "if list([1]):\n    pass\nelse:\n"
+            "    kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+            "kwargs_lens",
+        ),
+    ],
+)
+def test_copy_shortcuts_disabled_when_builtin_name_is_bound(snippet, expected_field):
+    comp = compare_code_to_params(
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
+    )
+    assert not comp.passed, snippet
+    assert expected_field in comp.unresolved, (snippet, comp.unresolved)
+
+
+def test_copy_shortcuts_and_init_non_regressions():
+    # Copy shortcuts still work when list/dict/tuple are never bound (annotations, attrs, keywords don't bind).
+    for snippet in (
+        "kwargs_lens = list(kwargs_lens)",
+        "kwargs_lens = [dict(kwargs_lens[0])]",
+        "kwargs_lens = tuple(kwargs_lens)",
+        "def helper(x: list[dict]) -> tuple:\n    return ()\nkwargs_lens = list(kwargs_lens)",
+        "obj.list = 1\nfoo(dict=2)\nkwargs_lens = list(kwargs_lens)",
+        "other = kwargs_lens[0].copy()\nother.__init__(theta_E=2.5)",
+        "class Dummy:\n    def __init__(self):\n        super().__init__()",
+    ):
+        comp = compare_code_to_params(
+            _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
+        )
+        assert comp.passed, (snippet, comp.messages)
+
+
+@pytest.mark.parametrize(
+    "anchor,snippet,expected_fields",
+    [
+        # Exact review case: image_model.update_psf(...) before image().
+        (
+            "image = image_model.image(",
+            "image_model.update_psf(PSF(psf_type='GAUSSIAN', fwhm=0.5, pixel_size=deltaPix))",
+            {"psf_type", "psf_fwhm", "psf_pixel_size"},
+        ),
+        (
+            "image = image_model.image(",
+            "ImageModel.update_psf(image_model, PSF(psf_type='GAUSSIAN', fwhm=0.5, pixel_size=deltaPix))",
+            {"psf_type", "psf_fwhm", "psf_pixel_size"},
+        ),
+        ("image = image_model.image(", "image_model.update_data(other_data)", {"numPix", "deltaPix"}),
+        ("image = image_model.image(", "image_model.reset_point_source_cache()", {"psf_fwhm", "numPix"}),
+        (
+            "image = image_model.image(",
+            "for im in [image_model]:\n    im.update_psf(PSF(psf_type='GAUSSIAN', fwhm=0.5, pixel_size=deltaPix))",
+            {"psf_fwhm"},
+        ),
+        (
+            "image = image_model.image(",
+            "def swap(im):\n    im.update_psf(PSF(psf_type='GAUSSIAN', fwhm=0.5, pixel_size=deltaPix))\nswap(image_model)",
+            {"psf_fwhm"},
+        ),
+        (
+            "image = image_model.image(",
+            "box = {'m': image_model}\nbox.get('m').update_psf(PSF(psf_type='GAUSSIAN', fwhm=0.5, pixel_size=deltaPix))",
+            {"psf_fwhm"},
+        ),
+        (
+            "image = image_model.image(",
+            "data_class.update_coordinate_system(ra_at_xy_0=0, dec_at_xy_0=0, transform_pix2angle=m)",
+            {"numPix", "deltaPix", "exposure_time", "background_rms"},
+        ),
+        ("image_model = ImageModel(", "psf_class.custom_method()", {"psf_type", "psf_fwhm", "psf_pixel_size"}),
+        ("image = image_model.image(", "psf_class.custom_method()", {"psf_type", "psf_fwhm", "psf_pixel_size"}),
+    ],
+)
+def test_lenstronomy_object_methods_other_than_image_are_unresolved(anchor, snippet, expected_fields):
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, anchor, snippet), _PARAMS)
+    assert not comp.passed, snippet
+    assert comp.diverged == [] and comp.missing == []
+    assert expected_fields <= set(comp.unresolved), (snippet, comp.unresolved)
+
+
+def test_lens_and_light_model_methods_and_lenstronomy_method_non_regressions():
+    named_models = (
+        _IMAGE_MODEL_PROGRAM
+        .replace("lens_model_class=LensModel(lens_model_list=lens_model_list),", "lens_model_class=lm,")
+        .replace("source_model_class=LightModel(light_model_list=source_model_list),", "source_model_class=sm,")
+    )
+    named_models = _insert_before(
+        named_models,
+        "image_model = ImageModel(",
+        "lm = LensModel(lens_model_list=lens_model_list)\nsm = LightModel(light_model_list=source_model_list)",
+    )
+    for snippet, expected_field in (
+        ("lm.set_static(kwargs_lens)", "lens_model_list"),
+        ("sm.custom_method()", "source_model_list"),
+    ):
+        comp = compare_code_to_params(_insert_before(named_models, "image = image_model.image(", snippet), _PARAMS)
+        assert not comp.passed and comp.unresolved == [expected_field], (snippet, comp.unresolved)
+
+    # Post-render update_psf, unused ImageModel method, read-only kwargs_data.get, and image().astype still pass.
+    post_render = (
+        _IMAGE_MODEL_PROGRAM
+        + "image_model.update_psf(PSF(psf_type='GAUSSIAN', fwhm=0.5, pixel_size=deltaPix))\n"
+    )
+    assert compare_code_to_params(post_render, _PARAMS).passed
+
+    unused_im = _insert_before(
+        _IMAGE_MODEL_PROGRAM,
+        "image = image_model.image(",
+        "unused_im = ImageModel(data_class, psf_class, "
+        "lens_model_class=LensModel(lens_model_list=lens_model_list), "
+        "source_model_class=LightModel(light_model_list=source_model_list))\n"
+        "unused_im.update_psf(PSF(psf_type='GAUSSIAN', fwhm=0.5, pixel_size=deltaPix))\n"
+        "_ = kwargs_data.get('exposure_time')",
+    )
+    assert compare_code_to_params(unused_im, _PARAMS).passed
+
+    chained = _IMAGE_MODEL_PROGRAM.replace(
+        "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+        "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source).astype(float)",
+    )
+    assert compare_code_to_params(chained, _PARAMS).passed
+
+
+@pytest.mark.parametrize(
+    "anchor,snippet",
+    [
+        # Exact review case: mutating transform_pix2angle inside kwargs_data after ImageData(**kwargs_data).
+        (
+            "image = image_model.image(",
+            "kwargs_data['transform_pix2angle'][0, 0] = -0.05\nkwargs_data['transform_pix2angle'][1, 1] = 0.05",
+        ),
+        ("image_model = ImageModel(", "kwargs_data['transform_pix2angle'][0, 0] = -0.05"),
+        ("data_class = ImageData(**kwargs_data)", "kwargs_data['transform_pix2angle'][0, 0] = -0.05"),
+        ("image = image_model.image(", "kwargs_data['transform_pix2angle'][0, 0] += 0.03"),
+        ("image = image_model.image(", "kwargs_data['transform_pix2angle'] *= 0.5"),
+        ("image = image_model.image(", "kwargs_data['transform_pix2angle'] /= 2.0"),
+        ("image = image_model.image(", "M = kwargs_data['transform_pix2angle']\nM[0, 0] = -0.05"),
+        ("image = image_model.image(", "M = kwargs_data['transform_pix2angle']\nM /= 2.0"),
+        ("image = image_model.image(", "kwargs_data.get('transform_pix2angle')[0, 0] = -0.05"),
+        ("image = image_model.image(", "M = kwargs_data.pop('transform_pix2angle')\nM[0, 0] = -0.05"),
+        (
+            "image = image_model.image(",
+            "kwargs_data['image_data'] = 'later'\nkwargs_data['transform_pix2angle'][0, 0] = -0.05",
+        ),
+        ("image = image_model.image(", "kwargs_data['transform_pix2angle'].fill(-0.05)"),
+        ("image = image_model.image(", "kwargs_data['transform_pix2angle'].itemset((0, 0), -0.05)"),
+        ("image = image_model.image(", "np.copyto(kwargs_data['transform_pix2angle'], new_m)"),
+        (
+            "image = image_model.image(",
+            "np.multiply(kwargs_data['transform_pix2angle'], 0.5, out=kwargs_data['transform_pix2angle'])",
+        ),
+        ("image = image_model.image(", "v = kwargs_data['transform_pix2angle'].T\nv[0, 0] = -0.05"),
+        ("image = image_model.image(", "kd2 = kwargs_data.copy()\nkd2['transform_pix2angle'][0, 0] = -0.05"),
+        ("image = image_model.image(", "kd2 = dict(kwargs_data)\nkd2['transform_pix2angle'][0, 0] = -0.05"),
+        ("image = image_model.image(", "kd2 = {**kwargs_data}\nkd2['transform_pix2angle'][0, 0] = -0.05"),
+        ("image = image_model.image(", "for v in kwargs_data.values():\n    v[0, 0] = -0.05"),
+        ("image = image_model.image(", "for _, v in kwargs_data.items():\n    v[0, 0] = -0.05"),
+        ("image = image_model.image(", "def tweak(kd):\n    kd['transform_pix2angle'][0, 0] = -0.05\ntweak(kwargs_data)"),
+        (
+            "image = image_model.image(",
+            "def tweak(a):\n    a[0, 0] = -0.05\ntweak(kwargs_data['transform_pix2angle'])",
+        ),
+        ("image = image_model.image(", "box = {'m': kwargs_data['transform_pix2angle']}\nbox['m'][0, 0] = -0.05"),
+    ],
+)
+def test_writes_inside_kwargs_data_values_invalidate_imagedata(anchor, snippet):
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, anchor, snippet), _PARAMS)
+    assert not comp.passed, snippet
+    assert comp.diverged == [] and comp.missing == []
+    assert {"numPix", "deltaPix", "exposure_time", "background_rms"} <= set(comp.unresolved)
+    assert "kwargs_lens[0].theta_E" in comp.matched
+    if not snippet.startswith("for "):
+        assert "psf_fwhm" in comp.matched
+
+
+def test_kwargs_data_pre_imagedata_alias_and_non_regressions():
+    # Array alias captured before ImageData(**kwargs_data) and mutated after still invalidates ImageData.
+    pre_alias = _insert_before(
+        _insert_before(_IMAGE_MODEL_PROGRAM, "data_class = ImageData(**kwargs_data)", "M = kwargs_data['transform_pix2angle']"),
+        "image = image_model.image(",
+        "M[0, 0] = -0.05",
+    )
+    comp = compare_code_to_params(pre_alias, _PARAMS)
+    assert not comp.passed and {"numPix", "deltaPix", "exposure_time", "background_rms"} <= set(comp.unresolved)
+
+    # Top-level post-ImageData writes, read-only array access, key iteration, unrelated dicts, and post-render edits pass.
+    for snippet in (
+        "kwargs_data['image_data'] = 'later'\nkwargs_data['extra'] = 1",
+        "kd2 = kwargs_data.copy()\nkd2['image_data'] = 'later'",
+        "M = kwargs_data['transform_pix2angle']\ns = M.shape\n_ = M.copy()",
+        "for k in kwargs_data:\n    k += '_tag'",
+        "for k, v in kwargs_data.items():\n    k += '_tag'\n    _ = v",
+        "other = sim_util.data_configure_simple(64, 0.08, exposure_time=5400.0, background_rms=0.01)\n"
+        "other['transform_pix2angle'][0, 0] = -0.05",
+    ):
+        comp = compare_code_to_params(
+            _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
+        )
+        assert comp.passed, (snippet, comp.messages)
+
+    post_render = _IMAGE_MODEL_PROGRAM + "kwargs_data['transform_pix2angle'][0, 0] = -0.05\n"
+    assert compare_code_to_params(post_render, _PARAMS).passed
 

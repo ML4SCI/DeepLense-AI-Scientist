@@ -21,12 +21,18 @@ from dlens.agents._scripted_downstream import (
     make_scripted_train_model,
 )
 from dlens.agents._train import TrainAgent, TrainReport
-from dlens.schemas._downstream import DatasetRef
+from dlens.schemas._downstream import DatasetRef, InferResult
 from dlens.schemas._experiment import ExperimentRun, ExperimentState
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.tools._analysis import _macro_auc, compute_analysis
 from dlens.tools._inference import CentroidInferBackend, MockInferBackend, get_infer_backend
-from dlens.tools._training import CentroidTrainBackend, MockTrainBackend, get_train_backend
+from dlens.tools._torch_backends import _load_images
+from dlens.tools._training import (
+    CentroidTrainBackend,
+    MockTrainBackend,
+    get_train_backend,
+    load_dataset,
+)
 
 
 def _make_dataset(tmp_path: Path, n_per: int = 6, shape: tuple[int, int] = (4, 4)) -> DatasetRef:
@@ -64,6 +70,75 @@ def test_centroid_train_rejects_class_without_samples(tmp_path: Path):
     with pytest.raises(RuntimeError, match=r"class\(es\) \['c'\]"):
         CentroidTrainBackend(output_root=str(tmp_path / "models")).train(ds, _arch(), _cfg())
     assert not (tmp_path / "models").exists()
+
+
+@pytest.mark.parametrize("dirname", ["runs[seed=0]", "data [v2]"])
+def test_load_dataset_root_with_glob_metacharacters(tmp_path: Path, dirname: str):
+    # A dataset folder name is a literal path, not a glob pattern: brackets in it
+    # must not make the loader report "no samples".
+    root = tmp_path / dirname
+    root.mkdir()
+    ds = _make_dataset(root)
+    x, y = load_dataset(ds)
+    assert x.shape[0] == ds.num_samples
+    assert sorted(set(y.tolist())) == [0, 1]
+
+
+def test_load_dataset_does_not_read_a_sibling_matching_the_root_as_a_pattern(tmp_path: Path):
+    # Unescaped, "data[1]" is the pattern "data1" and loads the wrong folder.
+    wanted, sibling = tmp_path / "data[1]", tmp_path / "data1"
+    wanted.mkdir()
+    sibling.mkdir()
+    np.save(wanted / "a_0000.npy", np.full((4, 4), 1.0))
+    np.save(sibling / "a_0000.npy", np.full((4, 4), 999.0))
+    x, _ = load_dataset(DatasetRef(root=str(wanted), class_names=["a"], image_shape=(4, 4)))
+    assert x.shape[0] == 1
+    assert np.all(x == 1.0)
+
+
+@pytest.mark.parametrize("loader", [load_dataset, _load_images])
+@pytest.mark.parametrize(
+    ("class_names", "filenames", "values", "expected_labels", "expected_values", "root_name"),
+    [
+        (["a", "a_b"], ["a_0000.npy", "a_b_0000.npy"], [10, 20],
+         [0, 1], [10, 20], "data"),
+        (["a_b", "a"], ["a_0000.npy", "a_b_0000.npy"], [10, 20],
+         [0, 1], [20, 10], "data"),
+        (["a", "a_b", "a_b_c"],
+         ["a_0000.npy", "a_b_0000.npy", "a_b_c_0000.npy"], [10, 20, 30],
+         [0, 1, 2], [10, 20, 30], "data"),
+        (["a", "a_b"], ["a_image.npy", "a_b_simulation.npy"], [10, 20],
+         [0, 1], [10, 20], "data"),
+        (["a[1]", "a[1]_b"], ["a[1]_image.npy", "a[1]_b_simulation.npy"], [10, 20],
+         [0, 1], [10, 20], "runs[seed=0]"),
+        (["A", "a_b"], ["A_0000.npy", "a_b_0000.npy"], [10, 20],
+         [0, 1], [10, 20], "data"),
+        (["no_sub", "cdm", "axon"],
+         ["no_sub_0000.npy", "cdm_0000.npy", "axon_0000.npy"], [10, 20, 30],
+         [0, 1, 2], [10, 20, 30], "data"),
+    ],
+    ids=["original", "reversed", "three-prefixes", "nonnumeric-suffix",
+         "literal-glob", "windows-case", "published-classes"],
+)
+def test_loaders_assign_each_file_to_longest_class_prefix(
+    tmp_path: Path, loader, class_names, filenames, values,
+    expected_labels, expected_values, root_name,
+):
+    root = tmp_path / root_name
+    root.mkdir()
+    for filename, value in zip(filenames, values, strict=True):
+        np.save(root / filename, np.full((2, 2), value, dtype=np.float32))
+    ref = DatasetRef(root=str(root), class_names=class_names, image_shape=(2, 2),
+                     num_samples=len(filenames))
+
+    images, labels = loader(ref)
+
+    assert len(images) == len(filenames)
+    assert labels.tolist() == expected_labels
+    assert images.reshape(len(images), -1)[:, 0].tolist() == expected_values
+    assert images.shape == ((len(filenames), 4) if loader is load_dataset
+                            else (len(filenames), 1, 2, 2))
+    assert images.dtype == (np.float64 if loader is load_dataset else np.float32)
 
 
 def test_real_backends_chain(tmp_path: Path):
@@ -130,6 +205,137 @@ def test_analysis_agent_offline():
     # authoritative tool-computed result surfaced code-side
     assert agent.last_result is not None
     assert agent.last_result.accuracy == res.output.result.accuracy
+
+
+
+
+@pytest.mark.parametrize(
+    ("predictions", "true_labels", "invalid_field"),
+    [
+        ([-1, 1], [0, 1], "predictions"),
+        ([0, 1], [-1, 1], "true_labels"),
+        ([2, 1], [0, 1], "predictions"),
+        ([0, 1], [2, 1], "true_labels"),
+    ],
+)
+def test_compute_analysis_rejects_invalid_class_indices(
+    predictions: list[int], true_labels: list[int], invalid_field: str
+):
+    result = InferResult(
+        run_id="invalid-class-index",
+        num_samples=2,
+        num_classes=2,
+        predictions=predictions,
+        true_labels=true_labels,
+        backend="test",
+    )
+
+    with pytest.raises(ValueError, match=rf"InferResult\.{invalid_field}"):
+        compute_analysis(result)
+
+
+def test_compute_analysis_accepts_valid_class_indices():
+    result = InferResult(
+        run_id="valid-class-indices",
+        num_samples=3,
+        num_classes=2,
+        predictions=[0, 1, 1],
+        true_labels=[0, 0, 1],
+        backend="test",
+    )
+
+    analysis = compute_analysis(result, ["class_a", "class_b"])
+
+    assert analysis.confusion_matrix == [[1, 1], [0, 1]]
+    assert analysis.accuracy == pytest.approx(2 / 3)
+
+
+@pytest.mark.parametrize(
+    ("predictions", "true_labels"),
+    [
+        ([], []),
+        ([], [0]),
+        ([0], []),
+    ],
+)
+def test_compute_analysis_rejects_empty_inputs(
+    predictions: list[int], true_labels: list[int]
+):
+    result = InferResult(
+        run_id="empty",
+        num_samples=len(true_labels),
+        num_classes=2,
+        predictions=predictions,
+        true_labels=true_labels,
+        backend="test",
+    )
+
+    with pytest.raises(ValueError, match="at least one prediction and true label"):
+        compute_analysis(result, ["a", "b"])
+
+
+@pytest.mark.parametrize(
+    ("predictions", "true_labels"),
+    [
+        ([0], [0, 1]),
+        ([0, 1], [0]),
+        ([0, 1], [0, 1, 0]),
+    ],
+)
+def test_compute_analysis_rejects_mismatched_lengths(
+    predictions: list[int], true_labels: list[int]
+):
+    result = InferResult(
+        run_id="mismatch",
+        num_samples=len(true_labels),
+        num_classes=2,
+        predictions=predictions,
+        true_labels=true_labels,
+        backend="test",
+    )
+
+    with pytest.raises(ValueError, match=r"predictions length .* must match .*true_labels length"):
+        compute_analysis(result, ["a", "b"])
+
+
+@pytest.mark.parametrize("bad_names", [[], ["a"], ["a", "b", "c"]])
+def test_compute_analysis_rejects_mismatched_class_names(bad_names: list[str]):
+    result = InferResult(
+        run_id="bad-names",
+        num_samples=2,
+        num_classes=2,
+        predictions=[0, 1],
+        true_labels=[0, 1],
+        backend="test",
+    )
+
+    with pytest.raises(ValueError, match="class_names length"):
+        compute_analysis(result, bad_names)
+
+
+@pytest.mark.parametrize(
+    "bad_probs",
+    [
+        [[0.8, 0.2]],
+        [[0.7, 0.2, 0.1], [0.2, 0.7, 0.1]],
+        [[], []],
+        [[0.8, 0.2], [0.5]],
+        [],
+    ],
+)
+def test_compute_analysis_rejects_wrong_probabilities_shape(bad_probs):
+    result = InferResult(
+        run_id="bad-probs",
+        num_samples=2,
+        num_classes=2,
+        predictions=[0, 1],
+        true_labels=[0, 1],
+        probabilities=bad_probs,
+        backend="test",
+    )
+
+    with pytest.raises(ValueError, match=r"InferResult\.probabilities"):
+        compute_analysis(result, ["a", "b"])
 
 
 def test_experiment_run_assembly(tmp_path: Path):
@@ -215,3 +421,36 @@ def test_backend_selectors():
         get_train_backend("nope")
     with pytest.raises(ValueError):
         get_infer_backend("nope")
+
+
+def test_centroid_infer_checks_class_order(tmp_path: Path):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    rng = np.random.default_rng(0)
+    for c, name in enumerate(["no_sub", "cdm", "axion"]):
+        for i in range(6):
+            img = rng.normal(size=(16, 16)) * 0.1
+            img[c * 5 : c * 5 + 5, :] += 3.0
+            np.save(data_dir / f"{name}_{i:04d}.npy", img)
+
+    train_ref = DatasetRef(root=str(data_dir), class_names=["no_sub", "cdm", "axion"], image_shape=(16, 16))
+    swapped = DatasetRef(root=str(data_dir), class_names=["cdm", "no_sub", "axion"], image_shape=(16, 16))
+    arch = ArchitectureSpec(
+        name="centroid_test", family=ArchFamily.CNN, input_shape=(16, 16),
+        num_classes=3, depths=[1, 1], widths=[8, 8],
+    )
+    cfg = TrainingConfig(loss="cross_entropy", epochs=1, batch_size=6)
+    trained = get_train_backend("centroid", output_root=str(tmp_path / "models")).train(train_ref, arch, cfg)
+
+    infer = get_infer_backend("centroid")
+    assert infer.infer(trained.weights_path, train_ref).num_samples == 18
+
+    with pytest.raises(ValueError, match="class_names"):
+        infer.infer(trained.weights_path, swapped)
+
+    # Legacy checkpoints without class_names still load.
+    legacy_path = str(tmp_path / "legacy.npz")
+    old = np.load(trained.weights_path)
+    np.savez(legacy_path, centroids=old["centroids"], mean=old["mean"], std=old["std"])
+    assert infer.infer(legacy_path, train_ref).num_samples == 18
+

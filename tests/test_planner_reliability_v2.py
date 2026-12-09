@@ -1,0 +1,245 @@
+"""Offline tests for scripts/run_planner_reliability_v2.py (additive E1 v2 harness)."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+import pytest
+
+from dlens.schemas._downstream import InferResult
+from dlens.schemas._experiment import ExperimentState
+from dlens.tools._analysis import compute_analysis
+from scripts.run_planner_reliability_v2 import (
+    AI_SCIENTIST_STATE,
+    BASE_STATE,
+    DEFAULT_OUT,
+    PUBLISHED_E1_ARTIFACT,
+    _per_class_from_confusion,
+    _prepare_verbatim_state,
+    _set_metrics,
+    _summary_from_metrics,
+    _validate_out_path,
+    build_states,
+    judge_quality,
+    knobs_of,
+    leaf_names,
+)
+
+CLASS_NAMES = ["no_sub", "cdm", "axion"]
+
+
+def _infer_from_confusion(confusion: list[list[int]]) -> InferResult:
+    """Build a synthetic InferResult whose confusion matrix equals ``confusion``."""
+    true_labels: list[int] = []
+    predictions: list[int] = []
+    for t, row in enumerate(confusion):
+        for p, count in enumerate(row):
+            true_labels.extend([t] * count)
+            predictions.extend([p] * count)
+    n = len(true_labels)
+    acc = sum(t == p for t, p in zip(true_labels, predictions)) / n
+    return InferResult(
+        run_id="synthetic",
+        num_samples=n,
+        num_classes=len(confusion),
+        predictions=predictions,
+        true_labels=true_labels,
+        accuracy=acc,
+        backend="synthetic",
+    )
+
+
+def test_build_states_all_probes_are_valid_and_internally_consistent():
+    states = build_states()
+    assert set(states) == {"overfit", "healthy", "underfit", "collapsed"}
+
+    for name, meta in states.items():
+        st = ExperimentState.model_validate(meta["state"])
+        last = st.runs[-1]
+        assert last.planner_decision is None, name
+        assert st.current_iteration == last.iteration, name
+        ar = last.analysis_result
+        ir = last.infer_result
+        assert ar is not None and ir is not None, name
+        assert ir.accuracy == pytest.approx(ar.accuracy), name
+        assert list(ar.per_class) == CLASS_NAMES, name
+        assert len(ar.per_class) == len(ar.confusion_matrix) == 3, name
+
+        oracle = compute_analysis(_infer_from_confusion(ar.confusion_matrix), CLASS_NAMES)
+        assert ar.accuracy == pytest.approx(oracle.accuracy), (
+            f"{name}: accuracy {ar.accuracy} contradicts confusion_matrix {oracle.accuracy}"
+        )
+        assert ar.per_class == oracle.per_class, f"{name}: per_class contradicts confusion_matrix"
+
+        worst = min(oracle.per_class.items(), key=lambda kv: kv[1]["recall"])[0]
+        assert ar.summary == (
+            f"accuracy={ar.accuracy:.3f}, macro_auc={ar.macro_auc:.3f}; "
+            f"weakest recall on class '{worst}'."
+        ), (name, ar.summary)
+
+
+def test_overfit_and_healthy_probes_match_verbatim_paper_run_iterations():
+    paper = json.loads(Path(BASE_STATE).read_text(encoding="utf-8"))
+    iter0, iter1 = paper["arms"]["resnet34_ref"]["trajectory"]["runs"][:2]
+    states = build_states()
+
+    overfit = ExperimentState.model_validate(states["overfit"]["state"])
+    assert overfit.current_iteration == 0
+    assert len(overfit.runs) == 1
+    assert overfit.runs[0].training_config.augment is False
+    assert overfit.runs[0].train_result.metrics["train_accuracy"] == pytest.approx(0.9839)
+    assert overfit.runs[0].train_result.metrics["final_loss"] == pytest.approx(
+        iter0["train_result"]["metrics"]["final_loss"]
+    )
+    assert overfit.runs[0].analysis_result.per_class == iter0["analysis_result"]["per_class"]
+    assert overfit.runs[0].analysis_result.summary == iter0["analysis_result"]["summary"]
+    assert overfit.runs[0].planner_decision is None
+
+    healthy = ExperimentState.model_validate(states["healthy"]["state"])
+    assert healthy.current_iteration == 1
+    assert len(healthy.runs) == 2
+    assert healthy.runs[0].training_config.augment is False
+    assert healthy.runs[0].planner_decision is not None
+    last = healthy.runs[1]
+    assert last.iteration == 1
+    assert last.training_config.augment is True
+    assert last.train_result.metrics["train_accuracy"] == pytest.approx(0.8233)
+    assert last.train_result.metrics["final_loss"] == pytest.approx(
+        iter1["train_result"]["metrics"]["final_loss"]
+    )
+    assert last.analysis_result.per_class == iter1["analysis_result"]["per_class"]
+    assert last.analysis_result.summary == iter1["analysis_result"]["summary"]
+    assert last.planner_decision is None
+
+
+def test_constructed_probes_values_payload_and_no_stale_final_loss():
+    ai0 = json.loads(Path(AI_SCIENTIST_STATE).read_text(encoding="utf-8"))["tuning"]["runs"][0]
+    states = build_states()
+
+    underfit = ExperimentState.model_validate(states["underfit"]["state"])
+    assert len(underfit.runs) == 1
+    assert underfit.runs[0].train_result.metrics["train_accuracy"] == pytest.approx(0.65)
+    assert "final_loss" not in underfit.runs[0].train_result.metrics
+    assert underfit.runs[0].analysis_result.accuracy == pytest.approx(0.6294444444444445)
+    assert underfit.runs[0].analysis_result.per_class == ai0["analysis_result"]["per_class"]
+
+    collapsed = ExperimentState.model_validate(states["collapsed"]["state"])
+    assert len(collapsed.runs) == 1
+    assert collapsed.runs[0].train_result.metrics["train_accuracy"] == pytest.approx(0.374)
+    assert "final_loss" not in collapsed.runs[0].train_result.metrics
+    assert collapsed.runs[0].analysis_result.accuracy == pytest.approx(599 / 1800)
+    assert collapsed.runs[0].infer_result.accuracy == pytest.approx(599 / 1800)
+    assert collapsed.runs[0].analysis_result.macro_auc == pytest.approx(0.51)
+    assert "val 0.3328 / gap 0.0412" in states["collapsed"]["numbers"]
+
+    for name, st in (("underfit", underfit), ("collapsed", collapsed)):
+        compact_json = json.dumps(st.model_dump(
+            mode="json",
+            exclude={"runs": {"__all__": {"infer_result": {"predictions", "probabilities", "true_labels"}, "sim_output": True}}},
+        ))
+        assert "accuracy=0.752" not in compact_json, name
+        assert "0.0616" not in compact_json, name
+
+
+def test_output_path_guard_protects_published_e1_artifact(tmp_path: Path):
+    assert DEFAULT_OUT.resolve() != PUBLISHED_E1_ARTIFACT.resolve()
+    assert _validate_out_path(DEFAULT_OUT) == DEFAULT_OUT.resolve()
+    assert _validate_out_path(tmp_path / "e1_v2.json") == (tmp_path / "e1_v2.json").resolve()
+    with pytest.raises(ValueError, match="published E1 artifact"):
+        _validate_out_path(PUBLISHED_E1_ARTIFACT)
+    rel = Path(os.path.relpath(PUBLISHED_E1_ARTIFACT, Path.cwd()))
+    with pytest.raises(ValueError, match="published E1 artifact"):
+        _validate_out_path(rel)
+
+
+def test_output_path_guard_follows_symlink_to_published_e1_artifact(tmp_path: Path):
+    alias = tmp_path / "e1_alias.json"
+    try:
+        alias.symlink_to(PUBLISHED_E1_ARTIFACT)
+    except OSError as exc:
+        pytest.skip(f"symlinks not permitted here: {exc}")
+    with pytest.raises(ValueError, match="published E1 artifact"):
+        _validate_out_path(alias)
+
+
+def test_build_states_works_from_non_repo_root_cwd(tmp_path: Path):
+    prev = Path.cwd()
+    os.chdir(tmp_path)
+    try:
+        states = build_states()
+        assert set(states) == {"overfit", "healthy", "underfit", "collapsed"}
+    finally:
+        os.chdir(prev)
+
+
+def test_helper_edge_cases_and_bounds():
+    paper = json.loads(Path(BASE_STATE).read_text(encoding="utf-8"))
+    traj = paper["arms"]["resnet34_ref"]["trajectory"]
+    with pytest.raises(ValueError, match="out of range"):
+        _prepare_verbatim_state(traj, through_iteration=5)
+    with pytest.raises(ValueError, match="out of range"):
+        _prepare_verbatim_state(traj, through_iteration=-1)
+
+    zero_cm = [[10, 0], [10, 0]]
+    pc = _per_class_from_confusion(zero_cm, ["a", "b"])
+    assert pc == compute_analysis(_infer_from_confusion(zero_cm), ["a", "b"]).per_class
+    assert _summary_from_metrics(0.5, None, pc) == "accuracy=0.500; weakest recall on class 'b'."
+    assert _summary_from_metrics(0.5, None, {}) == "accuracy=0.500; weakest recall on class '-'."
+
+    st_2cls = _set_metrics(traj, train_acc=0.6, val_acc=0.5, auc=None, confusion=zero_cm, per_class={})
+    ar = st_2cls["runs"][0]["analysis_result"]
+    assert list(ar["per_class"]) == ["0", "1"]
+    assert ar["summary"] == "accuracy=0.500; weakest recall on class '1'."
+
+
+def test_leaf_names_and_knobs_of_handle_flat_grouped_empty_and_null_values():
+    assert leaf_names({"augment": True, "dropout": 0.2}) == {"augment", "dropout"}
+    assert leaf_names({"training": {"augment": True}, "dropout": 0.2}) == {"augment", "dropout"}
+    assert leaf_names({"augment": False, "dropout": 0.0}) == {"augment", "dropout"}
+    assert leaf_names({}) == set()
+    assert leaf_names(None) == set()
+    assert leaf_names({"training": {}}) == set()
+    assert leaf_names({"architecture": None, "training": None}) == set()
+    assert leaf_names({"training": {"dropout": None}}) == set()
+    assert knobs_of({"architecture": None, "training": {"augment": True, "dropout": None}}) == ["training.augment"]
+
+
+def test_judge_quality_overfit_scoring():
+    assert judge_quality("overfit", "train", {"augment": True}) == "ok"
+    assert judge_quality("overfit", "train", {"training": {"dropout": 0.3}}) == "ok"
+    assert judge_quality("overfit", "design_model", {"architecture": {"name": "resnet18"}}) == "ok"
+    assert judge_quality("overfit", "simulate", {}) == "ok"
+    assert judge_quality("overfit", "train", {"training": {"learning_rate": 0.1}}) == "harmful"
+    assert judge_quality("overfit", "train", {"epochs": 50}) == "harmful"
+    assert judge_quality("overfit", "report", {}) == "harmful"
+    assert judge_quality("overfit", "stop", {}) == "harmful"
+    assert judge_quality("overfit", "train", {}) == "noop"
+    assert judge_quality("overfit", "train", {"training": {}}) == "noop"
+    assert judge_quality("overfit", "train", {"architecture": None, "training": None}) == "noop"
+    assert judge_quality("overfit", "train", None) == "noop"
+
+
+def test_judge_quality_healthy_underfit_and_collapsed_scoring():
+    assert judge_quality("healthy", "report", {}) == "ok"
+    assert judge_quality("healthy", "stop", {}) == "ok"
+    assert judge_quality("healthy", "train", {}) == "noop"
+    assert judge_quality("healthy", "train", {"architecture": None}) == "noop"
+    assert judge_quality("healthy", "train", {"augment": True}) == "harmful"
+
+    assert judge_quality("underfit", "train", {"epochs": 40}) == "ok"
+    assert judge_quality("underfit", "train", {"augment": True, "epochs": 40}) == "ok"
+    assert judge_quality("underfit", "train", {"augment": True}) == "harmful"
+    assert judge_quality("underfit", "report", {}) == "harmful"
+    assert judge_quality("underfit", "stop", {}) == "harmful"
+    assert judge_quality("underfit", "train", {}) == "noop"
+    assert judge_quality("underfit", "train", {"architecture": None}) == "noop"
+
+    assert judge_quality("collapsed", "report", {}) == "harmful"
+    assert judge_quality("collapsed", "stop", {}) == "ok"
+    assert judge_quality("collapsed", "design_model", {}) == "ok"
+    assert judge_quality("collapsed", "simulate", {}) == "ok"
+    assert judge_quality("collapsed", "train", {"learning_rate": 1e-4}) == "ok"
+    assert judge_quality("collapsed", "train", {}) == "noop"
+    assert judge_quality("collapsed", "train", {"architecture": None}) == "noop"

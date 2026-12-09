@@ -379,3 +379,227 @@ def test_search_keeps_global_winner_across_rounds(monkeypatch):
 
     assert result.winner.name == "round2"
     assert result.winner_eval.val_accuracy == 0.25
+
+
+@pytest.mark.parametrize("bad_top_k", [0, -1, -5, False, True])
+def test_search_rejects_non_positive_top_k(bad_top_k):
+    with pytest.raises(ValueError, match="top_k"):
+        ArchitectureSearch(
+            generator=object(),
+            judge=object(),
+            train_backend=_MetricTrainBackend(),
+            infer_backend=_MetricInferBackend([]),
+            top_k=bad_top_k,
+        )
+
+
+def test_search_top_k_larger_than_candidates_shortlists_all(monkeypatch):
+    batch = [_cand("a"), _cand("b", family="cnn")]
+    search = ArchitectureSearch(
+        generator=ArchitectureGenerator(model=make_scripted_generator([batch])),
+        judge=ArchitectureJudge(model=make_scripted_judge([1, 0])),
+        train_backend=_MetricTrainBackend(),
+        infer_backend=_MetricInferBackend([0.25, 0.5]),
+        num_candidates=2,
+        top_k=10,
+        rounds=1,
+    )
+    monkeypatch.setattr(
+        "dlens.agents._architecture_search._params_m", lambda spec: 0.1
+    )
+    dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(8, 8), num_samples=4)
+
+    result = asyncio.run(search.search(
+        task_description="top_k > len(candidates)", train_ref=dataset, val_ref=dataset
+    ))
+
+    assert result.round_records[0].shortlist == ["b", "a"]
+    assert len(result.rounds[0]) == 2
+    assert result.winner.name == "a"
+
+
+def _preset_cand(name: str, family: str = "resnet") -> dict:
+    return {
+        "name": name, "family": family, "input_shape": (16, 16), "channels": 1,
+        "num_classes": 2, "depths": None, "widths": None, "rationale": "preset",
+    }
+
+
+def test_search_dedup_distinguishes_presets_and_catches_equivalent_structures(monkeypatch):
+    # 1. Preset resnet18 vs resnet34 (both depths=None, widths=None) build distinct models
+    #    and must NOT collide; explicit resnet18 ([2,2,2,2]/[64,128,256,512]) matches preset resnet18.
+    # 2. ViT and MLPMixer depend only on (sum(depths), widths[-1]), so different partitions
+    #    with identical effective structure must be deduplicated across rounds and within a round.
+    batch1 = [
+        _preset_cand("resnet18", "resnet"),
+        _preset_cand("resnet34", "resnet"),
+        _cand("resnet18_explicit", "resnet", [2, 2, 2, 2], [64, 128, 256, 512]),
+        _cand("vit_a", "vit", [2, 2, 2, 2], [192, 192, 192, 192]),
+        _cand("vit_a_same_round_dup", "vit", [4, 4], [96, 192]),
+        _cand("mixer_a", "mlpmixer", [4, 4], [256, 256]),
+    ]
+    batch2 = [
+        _cand("vit_b_equiv", "vit", [3, 5], [64, 192]),
+        _cand("mixer_b_equiv", "mlpmixer", [3, 3, 2], [128, 192, 256]),
+        _cand("mixer_distinct", "mlpmixer", [4, 4], [128, 128]),
+    ]
+    search = ArchitectureSearch(
+        generator=ArchitectureGenerator(model=make_scripted_generator([batch1, batch2])),
+        judge=ArchitectureJudge(model=make_scripted_judge([0, 1, 2, 3])),
+        train_backend=_MetricTrainBackend(),
+        infer_backend=_MetricInferBackend([0.5] * 10),
+        num_candidates=6, top_k=4, rounds=2, candidate_epochs=1,
+    )
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+    dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(16, 16), num_samples=4)
+
+    result = asyncio.run(search.search(task_description="dedup", train_ref=dataset, val_ref=dataset))
+    r1, r2 = result.round_records
+    assert r1.dropped_duplicate == ["resnet18_explicit", "vit_a_same_round_dup"]
+    assert r1.shortlist == ["resnet18", "resnet34", "vit_a", "mixer_a"]
+    assert r2.dropped_duplicate == ["vit_b_equiv", "mixer_b_equiv"]
+    assert r2.shortlist == ["mixer_distinct"]
+
+
+def test_structure_key_matches_build_model_across_all_families():
+    from dlens.agents._architecture_search import _structure_key
+    from dlens.tools._torch_backends import build_model
+
+    def make(name, family, depths=None, widths=None, input_shape=(16, 16), channels=1, num_classes=2):
+        return ArchitectureSpec(
+            name=name, family=family, input_shape=input_shape,
+            channels=channels, num_classes=num_classes, depths=depths, widths=widths,
+        )
+
+    def nparams(spec):
+        return sum(p.numel() for p in build_model(spec).parameters())
+
+    # Pairs that build identical models must share the same key (and exact parameter count).
+    equivalent_pairs = [
+        (make("resnet18", ArchFamily.RESNET), make("r18_exp", ArchFamily.RESNET, [2, 2, 2, 2], [64, 128, 256, 512])),
+        (make("ResNet34", ArchFamily.RESNET), make("resnet34", ArchFamily.RESNET)),
+        (make("resnet50", ArchFamily.RESNET), make("resnet18", ArchFamily.RESNET)),  # unknown preset falls back
+        (make("cnn_def", ArchFamily.CNN), make("cnn_exp", ArchFamily.CNN, [2, 2, 2, 2], [64, 128, 256, 512])),
+        (make("vit_def", ArchFamily.VIT), make("vit_exp", ArchFamily.VIT, [2, 2], [64, 128])),
+        (make("vit_def", ArchFamily.VIT), make("vit_part", ArchFamily.VIT, [1, 3], [32, 128])),
+        (make("mix_def", ArchFamily.MLPMIXER), make("mix_exp", ArchFamily.MLPMIXER, [2, 2], [64, 128])),
+        (make("mix_def", ArchFamily.MLPMIXER), make("mix_part", ArchFamily.MLPMIXER, [1, 3], [32, 128])),
+        (make("hyb_def", ArchFamily.HYBRID), make("hyb_exp", ArchFamily.HYBRID, [2, 2], [64, 128])),
+        (make("eq_def", ArchFamily.EQUIVARIANT), make("eq_exp", ArchFamily.EQUIVARIANT, [2, 2], [64, 128])),
+    ]
+    for a, b in equivalent_pairs:
+        assert _structure_key(a) == _structure_key(b), (a.name, b.name)
+        assert nparams(a) == nparams(b), (a.name, b.name)
+
+    # Pairs that build distinct models must produce distinct keys.
+    distinct_pairs = [
+        (make("resnet18", ArchFamily.RESNET), make("resnet34", ArchFamily.RESNET)),
+        (make("cnn_def", ArchFamily.CNN), make("resnet18", ArchFamily.RESNET)),
+        (make("vit_def", ArchFamily.VIT), make("mix_def", ArchFamily.MLPMIXER)),
+        (make("hyb_a", ArchFamily.HYBRID, [2, 2], [64, 128]), make("hyb_b", ArchFamily.HYBRID, [1, 3], [64, 128])),
+        (make("hyb_a", ArchFamily.HYBRID, [2, 2], [64, 128]), make("hyb_c", ArchFamily.HYBRID, [2, 2], [32, 128])),
+        (make("eq_a", ArchFamily.EQUIVARIANT, [2, 2], [64, 128]), make("eq_b", ArchFamily.EQUIVARIANT, [1, 3], [64, 128])),
+        (make("eq_a", ArchFamily.EQUIVARIANT, [2, 2], [64, 128]), make("cnn_a", ArchFamily.CNN, [2, 2], [64, 128])),
+        # Different channels, num_classes, and ViT/MLPMixer patch geometry from input_shape stay distinct.
+        (make("c1", ArchFamily.CNN, [1, 1], [8, 16], channels=1), make("c3", ArchFamily.CNN, [1, 1], [8, 16], channels=3)),
+        (make("k2", ArchFamily.CNN, [1, 1], [8, 16], num_classes=2), make("k3", ArchFamily.CNN, [1, 1], [8, 16], num_classes=3)),
+        (make("v150", ArchFamily.VIT, [2, 2], [64, 128], input_shape=(150, 150)),
+         make("v160", ArchFamily.VIT, [2, 2], [64, 128], input_shape=(160, 160))),
+    ]
+    for a, b in distinct_pairs:
+        assert _structure_key(a) != _structure_key(b), (a.name, b.name)
+
+
+def test_search_deduplicates_repeated_judge_ranking_indices(monkeypatch):
+    # Non-ascending judge ranking with duplicates, out-of-bounds indices, and omitted indices
+    # must preserve first-occurrence order and fill top_k with distinct candidates.
+    batch = [
+        _cand("c0", "cnn", [1, 1], [8, 16]),
+        _cand("c1", "cnn", [1, 2], [8, 16]),
+        _cand("c2", "cnn", [2, 1], [8, 16]),
+        _cand("c3", "cnn", [2, 2], [8, 16]),
+    ]
+    trained: list[str] = []
+
+    class RecordingTrain(_MetricTrainBackend):
+        def train(self, dataset, architecture, config):
+            trained.append(architecture.name)
+            return super().train(dataset, architecture, config)
+
+    search = ArchitectureSearch(
+        generator=ArchitectureGenerator(model=make_scripted_generator([batch])),
+        judge=ArchitectureJudge(model=make_scripted_judge([2, -1, 2, 99, 1, 1])),
+        train_backend=RecordingTrain(),
+        infer_backend=_MetricInferBackend([0.5, 0.75, 0.25]),
+        num_candidates=4, top_k=3, rounds=1, candidate_epochs=1,
+    )
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+    dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(16, 16), num_samples=4)
+
+    result = asyncio.run(search.search(task_description="judge-dup", train_ref=dataset, val_ref=dataset))
+    assert result.round_records[0].judge_ranking == [2, 1, 0, 3]
+    assert result.round_records[0].shortlist == ["c2", "c1", "c0"]
+    assert trained == ["c2", "c1", "c0"]
+    assert result.winner.name == "c1"
+
+    # All out-of-bounds ranking falls back cleanly to [0, 1, 2, 3].
+    trained.clear()
+    fallback_search = ArchitectureSearch(
+        generator=ArchitectureGenerator(model=make_scripted_generator([batch])),
+        judge=ArchitectureJudge(model=make_scripted_judge([-5, 99])),
+        train_backend=RecordingTrain(),
+        infer_backend=_MetricInferBackend([0.5, 0.75]),
+        num_candidates=4, top_k=2, rounds=1, candidate_epochs=1,
+    )
+    fallback_res = asyncio.run(fallback_search.search(task_description="oob", train_ref=dataset, val_ref=dataset))
+    assert fallback_res.round_records[0].judge_ranking == [0, 1, 2, 3]
+    assert trained == ["c0", "c1"]
+
+
+def test_search_does_not_ban_untrained_judge_rejected_candidates(monkeypatch):
+    # Round 1: cand_b (vit [2,2]/[64,128]) is rejected by the judge (top_k=1) and never trained.
+    # Round 2: re-proposing cand_b via an equivalent partition is allowed and trained
+    #          (while intra-round duplicate with depths=None is still dropped via round_seen,
+    #          and already-trained cand_a is dropped via evaluated).
+    # Round 3: once cand_b has been evaluated in Round 2, re-proposing it in Round 3 is dropped.
+    batch1 = [
+        _cand("cand_a", "cnn", [1, 1], [8, 16]),
+        _cand("cand_b", "vit", [2, 2], [64, 128]),
+    ]
+    batch2 = [
+        _cand("cand_a", "cnn", [1, 1], [8, 16]),
+        _cand("cand_b_revisited", "vit", [1, 3], [32, 128]),
+        _preset_cand("cand_b_intra_round_dup", "vit"),
+    ]
+    batch3 = [
+        _cand("cand_b_already_trained", "vit", [2, 2], [64, 128]),
+        _cand("cand_c_novel", "cnn", [2, 2], [8, 16]),
+    ]
+    trained: list[str] = []
+
+    class RecordingTrain(_MetricTrainBackend):
+        def train(self, dataset, architecture, config):
+            trained.append(architecture.name)
+            return super().train(dataset, architecture, config)
+
+    search = ArchitectureSearch(
+        generator=ArchitectureGenerator(model=make_scripted_generator([batch1, batch2, batch3])),
+        judge=ArchitectureJudge(model=make_scripted_judge([0, 1])),
+        train_backend=RecordingTrain(),
+        infer_backend=_MetricInferBackend([0.5, 0.75, 0.5]),
+        num_candidates=3, top_k=1, rounds=3, candidate_epochs=1,
+    )
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+    dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(16, 16), num_samples=4)
+
+    result = asyncio.run(search.search(task_description="revisit", train_ref=dataset, val_ref=dataset))
+    r1, r2, r3 = result.round_records
+    assert r1.dropped_duplicate == []
+    assert r1.shortlist == ["cand_a"]
+    assert r2.dropped_duplicate == ["cand_a", "cand_b_intra_round_dup"]
+    assert r2.shortlist == ["cand_b_revisited"]
+    assert r3.dropped_duplicate == ["cand_b_already_trained"]
+    assert r3.shortlist == ["cand_c_novel"]
+    assert trained == ["cand_a", "cand_b_revisited", "cand_c_novel"]
+    assert result.winner.name == "cand_b_revisited"
+    assert result.winner_eval.val_accuracy == 0.75

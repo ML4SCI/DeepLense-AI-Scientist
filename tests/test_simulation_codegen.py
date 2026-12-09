@@ -6,6 +6,7 @@ import asyncio
 import io
 import os
 import subprocess
+import sys
 import tempfile
 
 import numpy as np
@@ -15,7 +16,7 @@ from dlens.agents._scripted_codegen import make_scripted_codegen_model
 from dlens.agents._simulation_codegen import SimulationCodegenAgent, validate_output
 from dlens.data import SYNTHETIC_PROMPTS
 from dlens.schemas._codegen import CodegenResult, SimSpec
-from dlens.tools._sandbox import DockerSandbox, LocalSandbox, get_sandbox
+from dlens.tools._sandbox import DockerSandbox, ExecResult, LocalSandbox, get_sandbox
 
 _GOOD = (
     "import os\nimport numpy as np\n"
@@ -46,6 +47,23 @@ def test_validate_output_pass_and_fail():
     bad = validate_output(LocalSandbox().run(_NO_OUTPUT))
     assert not bad.passed
     assert bad.checks["produced_output"] is False
+
+
+@pytest.mark.parametrize(
+    "dtype",
+    ["U1", "S1", "bool", "datetime64[D]", "timedelta64[D]", [("value", "f8")]],
+    ids=["unicode", "bytes", "boolean", "datetime", "timedelta", "structured"],
+)
+def test_validate_output_rejects_unsupported_dtypes(dtype):
+    image = np.arange(4).reshape(2, 2).astype(dtype)
+    buffer = io.BytesIO()
+    np.save(buffer, image, allow_pickle=False)
+
+    result = validate_output(ExecResult(ok=True, output=buffer.getvalue()))
+
+    assert not result.passed
+    assert result.image_shape == (2, 2)
+    assert f"unsupported output dtype {image.dtype}" in result.message
 
 
 def test_get_sandbox():
@@ -135,6 +153,7 @@ def test_docker_job_root_defaults_under_home(monkeypatch, tmp_path):
     # $HOME is shared with the Docker VM by Colima and Docker Desktop; /var/folders isn't.
     monkeypatch.delenv("DLENS_SANDBOX_DIR", raising=False)
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     root = _docker_job_root()
     assert root == str(tmp_path / ".cache" / "dlens" / "sandbox")
     assert os.path.isdir(root)
@@ -171,3 +190,29 @@ def test_docker_sandbox_mounts_a_job_dir_under_the_job_root(monkeypatch, tmp_pat
     assert validate_output(r).passed
     assert list(tmp_path.iterdir()) == []
 
+
+def test_local_sandbox_replaces_non_utf8_output():
+    code = "import sys; sys.stderr.buffer.write(b'warning: \\xff\\n')\n"
+    r = LocalSandbox().run(code, timeout=30)
+    assert r.ok
+    assert "warning:" in r.stderr
+    assert "\ufffd" in r.stderr
+
+
+def test_docker_sandbox_replaces_non_utf8_output(monkeypatch, tmp_path):
+    from dlens.tools import _sandbox
+
+    monkeypatch.setenv("DLENS_SANDBOX_DIR", str(tmp_path))
+    real_run = subprocess.run
+
+    def fake_run(cmd, **kwargs):
+        return real_run(
+            [sys.executable, "-c", "import sys; sys.stderr.buffer.write(b'warning: \\xff\\n')"],
+            **kwargs,
+        )
+
+    monkeypatch.setattr(_sandbox.subprocess, "run", fake_run)
+    r = DockerSandbox().run("pass\n", timeout=30)
+    assert r.ok
+    assert "warning:" in r.stderr
+    assert "\ufffd" in r.stderr

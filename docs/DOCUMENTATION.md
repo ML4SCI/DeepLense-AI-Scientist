@@ -188,6 +188,19 @@ def search_images(query: str) -> dict | None:
 mcp_rest_tool(mcp=mcp, name="search_images", rest_fn=search_images)
 ```
 
+To give these tools to an agent, wrap the server in a Pydantic AI `MCPToolset` and pass it in `toolsets`. Here `config` is a `BaseAgentConfig`, as in §8.1:
+
+```python
+from pydantic_ai.mcp import MCPToolset
+
+from dlens.agents import DLensBaseAgent
+
+toolset = MCPToolset(mcp)
+agent = DLensBaseAgent(config=config, toolsets=[toolset])
+```
+
+[`example_mcp_server.py`](../src/dlens/tools/example_mcp_server.py) follows the same pattern and exports its toolset as `EXAMPLE_TOOLSET`.
+
 ### 8.3 Running Tests
 
 ```bash

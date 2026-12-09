@@ -62,8 +62,15 @@ def validate_output(
         return ValidationResult(passed=False, checks=checks, message=f"output not loadable: {exc}")
 
     checks["is_2d"] = arr.ndim == 2
-    checks["finite"] = bool(np.all(np.isfinite(arr)))
-    checks["non_trivial"] = bool(arr.size > 0 and float(np.max(arr) - np.min(arr)) > 0.0)
+    try:
+        checks["finite"] = bool(np.all(np.isfinite(arr)))
+        checks["non_trivial"] = bool(arr.size > 0 and float(np.max(arr) - np.min(arr)) > 0.0)
+    except TypeError as exc:
+        return ValidationResult(
+            passed=False, checks=checks,
+            image_shape=tuple(int(x) for x in arr.shape),
+            message=f"unsupported output dtype {arr.dtype}: {exc}",
+        )
     if expected_shape is not None:
         checks["matches_requested_size"] = tuple(arr.shape) == tuple(expected_shape)
     passed = result.ok and all(checks.values())

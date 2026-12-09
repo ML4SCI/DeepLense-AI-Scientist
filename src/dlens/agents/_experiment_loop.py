@@ -28,10 +28,12 @@ the planner react to the collapse instead of reporting success.
 
 from __future__ import annotations
 
+import math
 from typing import Any, Optional, Protocol, runtime_checkable
 
 from pydantic import ValidationError
 
+from dlens.agents._architecture_search import _structure_key
 from dlens.schemas._downstream import DatasetRef
 from dlens.schemas._experiment import (
     ExperimentRun,
@@ -178,6 +180,7 @@ class ExperimentLoop:
                 break
 
             # --- ACT: apply the typed deltas (re-validated) ---
+            prev_arch, prev_cfg = arch, cfg
             try:
                 arch, cfg = _apply(decision.updated_params, arch, cfg)
             except ValidationError as exc:
@@ -192,6 +195,23 @@ class ExperimentLoop:
                     action=PlannerAction.REPORT,
                     rationale=f"[loop guard] planner proposed invalid params "
                               f"{decision.updated_params} ({problems}).",
+                )
+                break
+
+            # A decision that changes neither the training config nor the built
+            # model (unknown keys, values already set, no params, or a new `name`
+            # on a searched spec whose explicit depths/widths win) would retrain a
+            # bit-identical run and record a change that never happened.
+            if cfg == prev_cfg and _structure_key(arch) == _structure_key(prev_arch):
+                why = _no_effect_reason(decision.updated_params, arch, prev_arch, prev_cfg)
+                print(f"    [guard] decision leaves the training config and the built "
+                      f"architecture unchanged ({why}) — not retraining.", flush=True)
+                run.planner_decision = PlannerDecision(
+                    action=PlannerAction.REPORT,
+                    rationale=f"[loop guard] planner decision {decision.updated_params} "
+                              f"leaves the training config and the built architecture "
+                              f"unchanged ({why}), so retraining would reproduce the "
+                              f"previous run.",
                 )
                 break
 
@@ -220,20 +240,28 @@ def compact_state(state: ExperimentState) -> dict[str, Any]:
 
 
 def best_run_by_val_accuracy(state: ExperimentState) -> Optional[ExperimentRun]:
-    """The iteration with the highest validation accuracy (``None`` if no runs).
+    """The iteration with the highest validation accuracy.
+
+    Returns ``None`` if there are no runs or no run has a usable validation
+    accuracy. A run is usable only when it has an inference result and that
+    result has a finite accuracy; ``0.0`` is a valid accuracy.
 
     Runners should report this rather than ``state.runs[-1]``: the last iteration
     may be a failed intervention, which must not be presented as the outcome of
     the tuning loop. Ties keep the earliest iteration (simpler config wins).
     """
-    if not state.runs:
-        return None
-
-    def _val(run: ExperimentRun) -> float:
+    best = None
+    best_acc = float("-inf")
+    for run in state.runs:
+        if run.infer_result is None:
+            continue
         acc = run.infer_result.accuracy
-        return float(acc) if acc is not None else float("-inf")
-
-    return max(state.runs, key=_val)
+        if acc is None or not math.isfinite(acc):
+            continue
+        if best is None or acc > best_acc:
+            best = run
+            best_acc = acc
+    return best
 
 
 def _apply(
@@ -244,19 +272,71 @@ def _apply(
     Accepts both flat params ({"dropout": 0.3}) and the grouped form the LLM may
     emit ({"training": {"dropout": 0.3}, "architecture": {"name": ...}}).
     """
-    flat = dict(params or {})
-    arch_updates: dict = {}
-    cfg_updates: dict = {}
-    for group_key, sink in (("architecture", arch_updates), ("training", cfg_updates)):
-        group = flat.pop(group_key, None)
-        if isinstance(group, dict):
-            sink.update(group)
-    arch_updates.update(flat)
-    cfg_updates.update(flat)
-    arch_updates = {k: v for k, v in arch_updates.items() if k in _ARCH_KEYS}
-    cfg_updates = {k: v for k, v in cfg_updates.items() if k in _CFG_KEYS}
+    arch_updates, cfg_updates, _ = _split_params(params)
     if arch_updates:
         arch = ArchitectureSpec(**{**arch.model_dump(), **arch_updates})
     if cfg_updates:
         cfg = TrainingConfig(**{**cfg.model_dump(), **cfg_updates})
     return arch, cfg
+
+
+def _split_params(params: dict) -> tuple[dict, dict, list[str]]:
+    """Sort planner params into architecture updates, config updates and ignored keys.
+
+    Grouped values are read first and flat keys override them. Ignored keys are
+    reported with their group prefix (e.g. ``training.lr``).
+    """
+    flat = dict(params or {})
+    arch_updates: dict = {}
+    cfg_updates: dict = {}
+    ignored: list[str] = []
+    for group_key, sink, allowed in (
+        ("architecture", arch_updates, _ARCH_KEYS),
+        ("training", cfg_updates, _CFG_KEYS),
+    ):
+        if group_key not in flat:
+            continue
+        group = flat.pop(group_key)
+        if not isinstance(group, dict):
+            ignored.append(group_key)
+            continue
+        for key, value in group.items():
+            if key in allowed:
+                sink[key] = value
+            else:
+                ignored.append(f"{group_key}.{key}")
+    for key, value in flat.items():
+        if key in _ARCH_KEYS:
+            arch_updates[key] = value
+        elif key in _CFG_KEYS:
+            cfg_updates[key] = value
+        else:
+            ignored.append(key)
+    return arch_updates, cfg_updates, ignored
+
+
+def _no_effect_reason(
+    params: dict, arch: ArchitectureSpec, prev_arch: ArchitectureSpec, prev_cfg: TrainingConfig
+) -> str:
+    """Say why applying ``params`` changed neither the config nor the built model."""
+    arch_updates, cfg_updates, ignored = _split_params(params)
+    reasons: list[str] = []
+    if not arch_updates and not cfg_updates and not ignored:
+        reasons.append("no params given")
+    if ignored:
+        reasons.append(f"ignored unknown params: {', '.join(ignored)}")
+    already = [f"{k}={getattr(prev_cfg, k)!r}" for k in cfg_updates]
+    already += [f"{k}={getattr(prev_arch, k)!r}" for k in arch_updates
+                if getattr(arch, k) == getattr(prev_arch, k)]
+    if already:
+        reasons.append(f"already set: {', '.join(already)}")
+    labels = [f"{k}={getattr(arch, k)!r}" for k in arch_updates
+              if getattr(arch, k) != getattr(prev_arch, k)]
+    if labels:
+        note = (
+            "; explicit depths/widths take precedence over the name"
+            if "name" in arch_updates and arch.depths is not None
+            else ""
+        )
+        reasons.append(f"only labels changed: {', '.join(labels)}{note}")
+    return "; ".join(reasons)

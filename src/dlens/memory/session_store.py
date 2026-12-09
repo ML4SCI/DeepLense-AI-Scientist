@@ -1,6 +1,20 @@
-from pydantic_ai.messages import ModelMessage
-from typing import Dict, List
+import dataclasses
 import uuid
+from typing import Dict, List
+
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    SystemPromptPart,
+    UserPromptPart,
+)
+
+
+def _starts_turn(message: ModelMessage) -> bool:
+    """True for a request that carries a new user prompt."""
+    return isinstance(message, ModelRequest) and any(
+        isinstance(part, UserPromptPart) for part in message.parts
+    )
 
 
 class InMemorySessionStore:
@@ -27,11 +41,42 @@ class InMemorySessionStore:
 
         self._sessions[session_id].extend(messages)
 
-        # Trim to max messages (keep most recent, sliding window strategy)
-        if len(self._sessions[session_id]) > self._max_messages:
-            self._sessions[session_id] = self._sessions[session_id][
-                -self._max_messages :
-            ]
+        history = self._sessions[session_id]
+        if len(history) > self._max_messages:
+            self._sessions[session_id] = self._trim(history)
+
+    def _trim(self, history: List[ModelMessage]) -> List[ModelMessage]:
+        """Keep the most recent whole turns, plus the system prompt.
+
+        A turn starts at a request with a user prompt, so a tool call is never
+        separated from its result. If the latest turn alone is longer than the
+        limit, it is kept whole. pydantic-ai only adds the system prompt when the
+        history is empty, so it is copied onto the first kept request.
+        """
+        start = len(history) - self._max_messages
+        boundaries = [i for i, m in enumerate(history) if _starts_turn(m)]
+        later = [i for i in boundaries if i >= start]
+        if later:
+            cut = later[0]
+        elif boundaries:
+            cut = boundaries[-1]
+        else:
+            return history
+        if cut == 0:
+            return history
+
+        kept = history[cut:]
+        first = history[0]
+        system_parts = (
+            [p for p in first.parts if isinstance(p, SystemPromptPart)]
+            if isinstance(first, ModelRequest)
+            else []
+        )
+        if system_parts:
+            kept[0] = dataclasses.replace(
+                kept[0], parts=[*system_parts, *kept[0].parts]
+            )
+        return kept
 
     def clear_session(self, session_id: str) -> None:
         """Clear a session's history."""

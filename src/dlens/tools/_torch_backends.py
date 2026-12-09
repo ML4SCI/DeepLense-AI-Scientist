@@ -144,7 +144,15 @@ def _load_images(ref: DatasetRef) -> tuple[np.ndarray, np.ndarray]:
     xs: list[np.ndarray] = []
     ys: list[int] = []
     for label, name in enumerate(ref.class_names):
-        for fp in sorted(glob.glob(os.path.join(ref.root, f"{name}_*.npy"))):
+        name_prefix = os.path.normcase(f"{name}_")
+        longer_prefixes = tuple(
+            os.path.normcase(f"{other}_")
+            for other in ref.class_names
+            if os.path.normcase(other).startswith(name_prefix)
+        )
+        for fp in sorted(glob.glob(os.path.join(glob.escape(ref.root), f"{glob.escape(name)}_*.npy"))):
+            if os.path.normcase(os.path.basename(fp)).startswith(longer_prefixes):
+                continue
             item = np.load(fp, allow_pickle=True)
             if item.dtype == object:  # official axion files store [image, axion_mass]
                 item = np.asarray(item[0])
@@ -180,6 +188,14 @@ class TorchTrainBackend:
     def train(
         self, dataset: DatasetRef, architecture: ArchitectureSpec, config: TrainingConfig
     ) -> TrainResult:
+        if architecture.num_classes is None:
+            architecture = architecture.model_copy(update={"num_classes": dataset.num_classes})
+        elif architecture.num_classes != dataset.num_classes:
+            raise ValueError(
+                f"architecture.num_classes ({architecture.num_classes}) does not match "
+                f"dataset.num_classes ({dataset.num_classes})"
+            )
+
         torch = _require_torch()
         from torch import nn
         from torch.utils.data import DataLoader, TensorDataset
@@ -197,9 +213,15 @@ class TorchTrainBackend:
         # architectures being compared.
         es_x = es_y = None
         if config.early_stop_patience > 0:
+            n_total = len(y)
+            n_hold = max(1, n_total // 10)
+            if n_total - n_hold < 1:
+                raise ValueError(
+                    f"Early stopping requires at least 2 training samples after the "
+                    f"10% holdout split (got {n_total} sample(s), holdout={n_hold})."
+                )
             rng = np.random.default_rng(self._seed)
-            idx = rng.permutation(len(y))
-            n_hold = max(1, len(y) // 10)
+            idx = rng.permutation(n_total)
             hold, keep = idx[:n_hold], idx[n_hold:]
             es_x, es_y = x[hold], y[hold]
             x, y = x[keep], y[keep]
@@ -226,19 +248,21 @@ class TorchTrainBackend:
                 xb = torch.flip(xb, dims=[2])
             return torch.rot90(xb, k=int(torch.randint(0, 4, (1,))), dims=[2, 3])
 
-        def _holdout_acc() -> float:
+        def _eval_acc(xs: np.ndarray, ys: np.ndarray) -> float:
+            was_training = model.training
             model.eval()
             correct = 0
             with torch.no_grad():
-                for i in range(0, len(es_x), 256):
-                    xb = torch.from_numpy(es_x[i : i + 256]).to(device)
-                    yb = torch.from_numpy(es_y[i : i + 256]).to(device)
+                for i in range(0, len(xs), 256):
+                    xb = torch.from_numpy(xs[i : i + 256]).to(device)
+                    yb = torch.from_numpy(ys[i : i + 256]).to(device)
                     correct += int((model(xb).argmax(1) == yb).sum())
-            model.train()
-            return correct / len(es_y)
+            if was_training:
+                model.train()
+            return correct / len(ys)
 
         model.train()
-        final_loss, final_acc = 0.0, 0.0
+        final_loss = 0.0
         best_acc, best_state, since_best = -1.0, None, 0
         epochs_run = 0
         for epoch in range(config.epochs):
@@ -257,11 +281,11 @@ class TorchTrainBackend:
                 tot += len(yb)
             if sched is not None:
                 sched.step()
-            final_loss, final_acc = loss_sum / tot, correct / tot
+            final_loss, epoch_train_acc = loss_sum / tot, correct / tot
             epochs_run = epoch + 1
-            line = f"    epoch {epochs_run}/{config.epochs}  loss={final_loss:.4f}  acc={final_acc:.4f}"
+            line = f"    epoch {epochs_run}/{config.epochs}  loss={final_loss:.4f}  acc={epoch_train_acc:.4f}"
             if es_x is not None:
-                hold_acc = _holdout_acc()
+                hold_acc = _eval_acc(es_x, es_y)
                 line += f"  holdout={hold_acc:.4f}"
                 if hold_acc > best_acc + 1e-4:
                     best_acc, since_best = hold_acc, 0
@@ -274,6 +298,10 @@ class TorchTrainBackend:
                 break
         if best_state is not None:
             model.load_state_dict(best_state)
+
+        # Evaluate the final/restored checkpoint on non-augmented training inputs
+        # in eval mode so train_accuracy matches validation inference semantics.
+        eval_train_acc = _eval_acc(x, y)
 
         run_id = str(uuid.uuid4())[:8]
         out_dir = Path(self._output_root) / run_id
@@ -289,7 +317,7 @@ class TorchTrainBackend:
             },
             weights_path,
         )
-        metrics = {"train_accuracy": round(final_acc, 4), "final_loss": round(final_loss, 4)}
+        metrics = {"train_accuracy": round(eval_train_acc, 4), "final_loss": round(final_loss, 4)}
         if best_acc >= 0:
             metrics["holdout_accuracy"] = round(best_acc, 4)
         return TrainResult(
@@ -315,6 +343,12 @@ class TorchInferBackend:
 
         device = torch.device(self._device_override) if self._device_override else _device(torch)
         ckpt = torch.load(weights_path, map_location=device, weights_only=False)
+        ckpt_classes = ckpt.get("class_names")
+        if ckpt_classes is not None and list(ckpt_classes) != list(dataset.class_names):
+            raise ValueError(
+                f"Dataset class_names {list(dataset.class_names)} do not match "
+                f"checkpoint class_names {list(ckpt_classes)}"
+            )
         arch = ArchitectureSpec(**ckpt["architecture"])
         model = _build_resnet(arch, dropout=ckpt.get("dropout", 0.0)).to(device)
         model.load_state_dict(ckpt["state_dict"])

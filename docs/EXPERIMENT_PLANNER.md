@@ -1,6 +1,6 @@
 # Experiment Planner — ReAct prototype (working)
 
-**Last updated: 2026-07-20** · **Status: working prototype on branch `feat/experiment-planner` — for discussion, not final design**
+**Last updated: 2026-12-06** · **Status: on `main`. `ExperimentPlanner` is in [`src/dlens/agents/_experiment_planner.py`](../src/dlens/agents/_experiment_planner.py), with tests in [`tests/test_experiment_loop.py`](../tests/test_experiment_loop.py).**
 
 The Experiment Planner is the reasoning core of the AI-Scientist loop (see
 [WORKFLOW_DESIGN.md](./WORKFLOW_DESIGN.md), agent #6). The earlier version of this
@@ -45,6 +45,22 @@ Planner-decided (`report`/`stop`) **plus** code-side guards recorded as
 `[loop guard]` decisions: gap ≤ threshold (default 0.06), no val improvement for 2
 iterations, or the iteration budget (default 4).
 
+## How `train_accuracy` is measured
+
+The gap is `train_accuracy` minus validation accuracy. `train_accuracy` is now
+measured on the saved checkpoint (the restored best-holdout weights when early
+stopping is on), in eval mode, on the training data without augmentation and
+without the early-stopping holdout (#40, #41). That is the same way validation
+accuracy is measured. `final_loss` is still the mean training loss of the last
+epoch run.
+
+Earlier code reported the accuracy accumulated during the last epoch's training
+steps, in training mode (dropout, BatchNorm batch statistics and augmentation
+active), even when early stopping had restored an earlier checkpoint. The gaps in
+the paper used that earlier definition. They are frozen in the
+[`dlens-aaai-fss-2026`](https://github.com/ML4SCI/DeepLense-AI-Scientist/releases/tag/dlens-aaai-fss-2026)
+release, so gaps from current `main` are not directly comparable with them.
+
 ## Bias control (the research point)
 
 The planner prompt contains **no domain preferences** — no lensing-specific or
@@ -81,6 +97,25 @@ See [EXPERIMENT_PLANNER_RESULTS.md](./EXPERIMENT_PLANNER_RESULTS.md) for the rea
 closed-loop run on DeepLense Model_I data (overfitting-reduction trajectory), and
 [ARCHITECTURE_SEARCH_RESULTS.md](./ARCHITECTURE_SEARCH_RESULTS.md) for the combined
 tree-search + tuning runs with the per-phase runtime breakdown.
+
+## Decisions that do not change the model
+
+An architecture-search winner carries explicit `depths`/`widths`, and
+`build_model` prefers them over the preset named by `name`. A `design_model`
+decision that only changes the name (for example `{"name": "resnet34"}`) therefore
+builds the same network. Training is seeded, so retraining would reproduce the
+previous run while the history showed a new architecture name. After applying a
+decision, the loop compares what `build_model` would build (labels such as `name`
+and `physics_informed` ignored). If the architecture is unchanged and the training
+config is unchanged, the loop ends with a `[loop guard]` decision instead of
+retraining. The same applies to any decision, whatever its action, that changes
+nothing: keys the loop does not know (such as `lr` for `learning_rate`, flat or
+grouped), values that are already set, or no params at all. The guard's rationale
+names the ignored or unchanged params. A decision that also changes the training
+config, or that changes the built model (for example preset `resnet18` ->
+`resnet34`), still trains a new run. Making a name-only change take effect on a
+searched spec is a separate design question (see the open item on routing
+`design_model` below).
 
 ## Open items (for discussion)
 

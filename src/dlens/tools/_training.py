@@ -29,7 +29,15 @@ def load_dataset(ref: DatasetRef) -> tuple[np.ndarray, np.ndarray]:
     xs: list[np.ndarray] = []
     ys: list[int] = []
     for label, name in enumerate(ref.class_names):
-        for fp in sorted(glob.glob(os.path.join(ref.root, f"{name}_*.npy"))):
+        name_prefix = os.path.normcase(f"{name}_")
+        longer_prefixes = tuple(
+            os.path.normcase(f"{other}_")
+            for other in ref.class_names
+            if os.path.normcase(other).startswith(name_prefix)
+        )
+        for fp in sorted(glob.glob(os.path.join(glob.escape(ref.root), f"{glob.escape(name)}_*.npy"))):
+            if os.path.normcase(os.path.basename(fp)).startswith(longer_prefixes):
+                continue
             xs.append(np.load(fp).astype(np.float64).ravel())
             ys.append(label)
     if not xs:
@@ -82,7 +90,13 @@ class CentroidTrainBackend:
         out_dir = Path(self._output_root) / run_id
         out_dir.mkdir(parents=True, exist_ok=True)
         weights_path = str(out_dir / "centroids.npz")
-        np.savez(weights_path, centroids=centroids, mean=mu, std=sd)
+        np.savez(
+            weights_path,
+            centroids=centroids,
+            mean=mu,
+            std=sd,
+            class_names=np.array(dataset.class_names),
+        )
 
         return TrainResult(
             run_id=run_id,
