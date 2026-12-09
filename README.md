@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/deeplense-header.png">
+    <img src="docs/assets/deeplense-header.webp" width="100%" alt="DeepLense — a simulated gravitational lens in brightness relief.">
+  </picture>
+</p>
+
 <h1 align="center">DLens</h1>
 <h3 align="center">DeepLense AI Scientist</h3>
 
