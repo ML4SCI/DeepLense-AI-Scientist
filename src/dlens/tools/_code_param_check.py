@@ -2172,8 +2172,10 @@ def extract_lenstronomy_inputs(code: str) -> _Extracted:
 def _numbers_match(expected: float, actual: Any) -> bool:
     if not isinstance(actual, (int, float)) or isinstance(actual, bool):
         return False
-    return abs(float(actual) - float(expected)) <= _REL_TOL * max(1.0, abs(float(expected)))
-
+    try:
+        return abs(float(actual) - float(expected)) <= _REL_TOL * max(1.0, abs(float(expected)))
+    except OverflowError:
+        return False
 
 def compare_code_to_params(code: str, params: LensParameterSet) -> CodeParamComparison:
     """Diff the script's lenstronomy inputs against the validated parameter set.
