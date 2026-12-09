@@ -226,20 +226,34 @@ def test_local_sandbox_timeout():
     assert not validate_output(r).passed
 
 
-@pytest.mark.parametrize("returncode", [124, 137])
-def test_docker_sandbox_reports_in_container_timeout(monkeypatch, tmp_path, returncode):
+def test_docker_sandbox_reports_in_container_timeout(monkeypatch, tmp_path):
     from dlens.tools import _sandbox
 
     monkeypatch.setenv("DLENS_SANDBOX_DIR", str(tmp_path))
 
     def fake_run(cmd, **kwargs):
-        return subprocess.CompletedProcess(cmd, returncode, stdout="", stderr="")
+        return subprocess.CompletedProcess(cmd, 124, stdout="", stderr="")
 
     monkeypatch.setattr(_sandbox.subprocess, "run", fake_run)
     r = DockerSandbox().run("import time; time.sleep(5)\n", timeout=1)
     assert not r.ok
-    assert r.returncode == returncode
+    assert r.returncode == 124
     assert r.error == "timed out after 1s"
+
+
+def test_docker_sandbox_reports_sigkill(monkeypatch, tmp_path):
+    from dlens.tools import _sandbox
+
+    monkeypatch.setenv("DLENS_SANDBOX_DIR", str(tmp_path))
+
+    def fake_run(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 137, stdout="", stderr="")
+
+    monkeypatch.setattr(_sandbox.subprocess, "run", fake_run)
+    r = DockerSandbox().run("x = [0] * 10**9\n", timeout=1)
+    assert not r.ok
+    assert r.returncode == 137
+    assert r.error == "killed (exit code 137, possibly out of memory; the container is limited to 2 GB)"
 
 
 @pytest.mark.parametrize(

@@ -25,8 +25,8 @@ from dataclasses import dataclass
 from typing import Optional, Protocol, runtime_checkable
 
 _OUTPUT_NAME = "output.npy"
-# GNU `timeout` returns 124 on timeout and 137 when a process is killed (SIGKILL).
-_TIMEOUT_RETURN_CODES = (124, 137)
+# GNU `timeout` (without `-k`) returns 124 on timeout; 137 means SIGKILL (e.g. OOM).
+_TIMEOUT_RETURN_CODES = (124,)
 
 
 def _docker_job_root() -> str:
@@ -147,6 +147,8 @@ class DockerSandbox:
             error = None
         elif proc.returncode in _TIMEOUT_RETURN_CODES:
             error = f"timed out after {container_timeout}s"
+        elif proc.returncode == 137:
+            error = "killed (exit code 137, possibly out of memory; the container is limited to 2 GB)"
         else:
             error = f"docker run exited with code {proc.returncode}"
         return ExecResult(
