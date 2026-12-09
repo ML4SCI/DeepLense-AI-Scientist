@@ -142,6 +142,31 @@ def test_validator_snr_band():
     assert any("runaway" in m for m in res.messages)
 
 
+@pytest.mark.parametrize("block,field", [
+    ("kwargs_psf", "fwhm"),
+    ("kwargs_data", "deltaPix"),
+])
+def test_validator_snr_overflow_returns_failed_result(block, field):
+    bad = copy.deepcopy(GOOD_PARAMS)
+    bad[block][field] = 1e200
+    res = validate_parameters(LensParameterSet.model_validate(bad))
+    assert res.passed is False
+    assert res.checks["snr"] is False
+    assert res.snr_estimate is None
+    assert any("SNR estimation overflowed" in msg for msg in res.messages)
+
+
+def test_validator_rejects_nonfinite_snr_from_finite_inputs():
+    bad = copy.deepcopy(GOOD_PARAMS)
+    bad["kwargs_data"].update(exposure_time=1e200, background_rms=1e200)
+    res = validate_parameters(LensParameterSet.model_validate(bad))
+    assert res.checks["finite_values"] is True
+    assert res.passed is False
+    assert res.checks["snr"] is False
+    assert res.snr_estimate is None
+    assert any("non-finite result" in msg for msg in res.messages)
+
+
 def test_validator_snr_skipped_when_noiseless():
     # No exposure/noise -> SNR not computable -> check omitted, not failed.
     res = validate_parameters(

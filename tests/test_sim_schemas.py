@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from pydantic import ValidationError
 
@@ -32,6 +34,58 @@ def test_num_images_bounds():
         SimConfig(substructure_type=SubstructureType.CDM, num_images=0)
     with pytest.raises(ValidationError):
         SimConfig(substructure_type=SubstructureType.CDM, num_images=101)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("halo_mass", 0),
+        ("halo_mass", -1),
+        ("vortex_mass", 0),
+        ("vortex_mass", -1),
+        ("axion_mass", 0),
+        ("axion_mass", -1),
+        ("halo_mass", float("inf")),
+        ("halo_mass", float("-inf")),
+        ("halo_mass", float("nan")),
+        ("vortex_mass", float("inf")),
+        ("vortex_mass", float("-inf")),
+        ("vortex_mass", float("nan")),
+        ("axion_mass", float("inf")),
+        ("axion_mass", float("-inf")),
+        ("axion_mass", float("nan")),
+    ],
+)
+def test_mass_fields_must_be_positive_and_finite(field, value):
+    with pytest.raises(ValidationError):
+        SimConfig(substructure_type=SubstructureType.CDM, **{field: value})
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("halo_mass", 0),
+        ("halo_mass", -1),
+        ("vortex_mass", 0),
+        ("vortex_mass", -1),
+        ("axion_mass", 0),
+        ("axion_mass", -1),
+        ("halo_mass", float("inf")),
+        ("halo_mass", float("-inf")),
+        ("halo_mass", float("nan")),
+        ("vortex_mass", float("inf")),
+        ("vortex_mass", float("-inf")),
+        ("vortex_mass", float("nan")),
+        ("axion_mass", float("inf")),
+        ("axion_mass", float("-inf")),
+        ("axion_mass", float("nan")),
+    ],
+)
+def test_json_validation_rejects_invalid_mass_values(field, value):
+    data = {"substructure_type": "cdm", field: value}
+
+    with pytest.raises(ValidationError):
+        SimConfig.model_validate_json(json.dumps(data))
 
 
 def test_output_serialization_and_image_paths():

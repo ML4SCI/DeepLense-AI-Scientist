@@ -362,3 +362,64 @@ def test_validate_output_rejects_complex_dtype():
     v = validate_output(ExecResult(ok=True, output=buffer.getvalue()))
     assert not v.passed
     assert f"unsupported output dtype {arr.dtype}" in v.message
+def test_local_sandbox_timeout():
+    r = LocalSandbox().run("import time; time.sleep(5)\n", timeout=0.2)
+    assert not r.ok
+    assert r.returncode == -1
+    assert r.error == "timed out after 0.2s"
+    assert not validate_output(r).passed
+
+
+def test_docker_sandbox_reports_in_container_timeout(monkeypatch, tmp_path):
+    from dlens.tools import _sandbox
+
+    monkeypatch.setenv("DLENS_SANDBOX_DIR", str(tmp_path))
+
+    def fake_run(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 124, stdout="", stderr="")
+
+    monkeypatch.setattr(_sandbox.subprocess, "run", fake_run)
+    r = DockerSandbox().run("import time; time.sleep(5)\n", timeout=1)
+    assert not r.ok
+    assert r.returncode == 124
+    assert r.error == "timed out after 1s"
+
+
+def test_docker_sandbox_reports_sigkill(monkeypatch, tmp_path):
+    from dlens.tools import _sandbox
+
+    monkeypatch.setenv("DLENS_SANDBOX_DIR", str(tmp_path))
+
+    def fake_run(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 137, stdout="", stderr="")
+
+    monkeypatch.setattr(_sandbox.subprocess, "run", fake_run)
+    r = DockerSandbox().run("x = [0] * 10**9\n", timeout=1)
+    assert not r.ok
+    assert r.returncode == 137
+    assert r.error == "killed (exit code 137, possibly out of memory; the container is limited to 2 GB)"
+
+
+@pytest.mark.parametrize(
+    ("timeout", "expected_limit"),
+    [(0.5, "1"), (1.0, "1"), (1.2, "2"), (0, "1")],
+)
+def test_docker_sandbox_rounds_container_timeout_up(
+    monkeypatch, tmp_path, timeout, expected_limit
+):
+    from dlens.tools import _sandbox
+
+    monkeypatch.setenv("DLENS_SANDBOX_DIR", str(tmp_path))
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        seen["cmd"] = cmd
+        return subprocess.CompletedProcess(cmd, 2, stdout="", stderr="boom")
+
+    monkeypatch.setattr(_sandbox.subprocess, "run", fake_run)
+    r = DockerSandbox().run("pass\n", timeout=timeout)
+    i = seen["cmd"].index("timeout")
+    assert seen["cmd"][i : i + 2] == ["timeout", expected_limit]
+    assert not r.ok
+    assert r.returncode == 2
+    assert r.error == "docker run exited with code 2"
