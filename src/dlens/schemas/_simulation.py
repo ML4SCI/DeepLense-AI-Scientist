@@ -47,9 +47,15 @@ class SimModelConfig(str, Enum):
 class CosmologyParams(BaseModel):
     """Cosmological parameters for the simulation."""
 
-    H0: float = Field(default=70.0, description="Hubble constant in km/s/Mpc")
-    Om0: float = Field(default=0.3, description="Matter density parameter")
-    Ob0: float = Field(default=0.05, description="Baryon density parameter")
+    H0: float = Field(
+        default=70.0, gt=0, allow_inf_nan=False, description="Hubble constant in km/s/Mpc"
+    )
+    Om0: float = Field(
+        default=0.3, gt=0, allow_inf_nan=False, description="Matter density parameter"
+    )
+    Ob0: float = Field(
+        default=0.05, gt=0, allow_inf_nan=False, description="Baryon density parameter"
+    )
 
 
 class SimConfig(BaseModel):
@@ -113,6 +119,11 @@ class SimConfig(BaseModel):
             )
         if self.substructure_type == SubstructureType.VORTEX and self.axion_mass is None:
             raise ValueError("axion_mass is required when substructure_type is vortex")
+        if self.cosmology.Ob0 > self.cosmology.Om0:
+            raise ValueError(
+                f"Baryon density ({self.cosmology.Ob0}) cannot exceed "
+                f"matter density ({self.cosmology.Om0})"
+            )
         return self
 
 

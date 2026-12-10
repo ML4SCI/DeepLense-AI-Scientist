@@ -64,6 +64,47 @@ def test_mass_fields_must_be_positive_and_finite(field, value):
 @pytest.mark.parametrize(
     ("field", "value"),
     [
+        ("H0", 0),
+        ("H0", -1),
+        ("Om0", 0),
+        ("Om0", -1),
+        ("Ob0", 0),
+        ("Ob0", -1),
+        ("H0", float("inf")),
+        ("H0", float("-inf")),
+        ("H0", float("nan")),
+        ("Om0", float("inf")),
+        ("Om0", float("-inf")),
+        ("Om0", float("nan")),
+        ("Ob0", float("inf")),
+        ("Ob0", float("-inf")),
+        ("Ob0", float("nan")),
+    ],
+)
+def test_cosmology_fields_must_be_positive_and_finite(field, value):
+    with pytest.raises(ValidationError):
+        SimConfig(
+            substructure_type=SubstructureType.CDM,
+            cosmology={"H0": 70.0, "Om0": 0.3, "Ob0": 0.05, field: value},
+        )
+
+
+def test_baryon_density_cannot_exceed_matter_density():
+    with pytest.raises(ValidationError, match="cannot exceed"):
+        SimConfig(
+            substructure_type=SubstructureType.CDM,
+            cosmology={"H0": 70.0, "Om0": 0.2, "Ob0": 0.3},
+        )
+    # Equal is allowed (edge case)
+    SimConfig(
+        substructure_type=SubstructureType.CDM,
+        cosmology={"H0": 70.0, "Om0": 0.3, "Ob0": 0.3},
+    )
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
         ("halo_mass", 0),
         ("halo_mass", -1),
         ("vortex_mass", 0),
