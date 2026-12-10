@@ -152,6 +152,9 @@ def characteristics_from_sim_outputs(
     """
     if not outputs:
         raise ValueError("Need at least one SimOutput to derive characteristics.")
+    shapes = sorted({o.image_shape for o in outputs})
+    if len(shapes) > 1:
+        raise ValueError(f"Inconsistent image_shape across SimOutput batches: {shapes}")
     classes = sorted({o.config.substructure_type.value for o in outputs})
     return DatasetCharacteristics(
         task=task,
