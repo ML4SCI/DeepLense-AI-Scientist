@@ -146,3 +146,119 @@ def test_data_simulation_agent_keeps_its_system_prompt_for_the_whole_session(tmp
         )
         assert isinstance(messages[0], ModelRequest)
         assert any(isinstance(p, UserPromptPart) for p in messages[0].parts)
+
+
+def test_get_history_returns_a_copy():
+    store = InMemorySessionStore()
+    sid = store.create_session()
+    store.add_messages(sid, _turn(1))
+
+    history = store.get_history(sid)
+    history.clear()
+    assert len(store.get_history(sid)) == len(_turn(1))
+
+
+def test_conversational_arun_stream_persists_and_reuses_session():
+    from pydantic_ai.models.test import TestModel
+
+    from dlens.agents._base import BaseAgentConfig, DLensConversationalAgent
+
+    async def run():
+        agent = DLensConversationalAgent(
+            config=BaseAgentConfig(name="conv", description="test", model=TestModel())
+        )
+        sid = agent.create_session()
+
+        r1 = await agent.arun_stream("first turn", session_id=sid)
+        assert r1 is not None
+        assert len(agent._session_store.get_history(sid)) > 0
+
+        first_count = len(agent._session_store.get_history(sid))
+        await agent.arun_stream("second turn", session_id=sid)
+        assert len(agent._session_store.get_history(sid)) > first_count
+
+        r_stateless = await agent.arun_stream("stateless", session_id=None)
+        assert r_stateless is not None
+
+    asyncio.run(run())
+
+
+def test_conversational_arun_stream_saves_before_yielding_result():
+    from pydantic_ai import AgentRunResultEvent
+    from pydantic_ai.models.test import TestModel
+
+    from dlens.agents._base import BaseAgentConfig, DLensConversationalAgent
+
+    async def run():
+        agent = DLensConversationalAgent(
+            config=BaseAgentConfig(name="conv", description="test", model=TestModel())
+        )
+        sid = agent.create_session()
+        async for event in agent._arun_stream_events("early stop", session_id=sid):
+            if isinstance(event, AgentRunResultEvent):
+                assert len(agent._session_store.get_history(sid)) > 0
+                break
+
+    asyncio.run(run())
+
+
+def test_conversational_message_history_validation():
+    import pytest
+    from pydantic_ai.models.test import TestModel
+
+    from dlens.agents._base import BaseAgentConfig, DLensConversationalAgent
+
+    async def run():
+        agent = DLensConversationalAgent(
+            config=BaseAgentConfig(name="conv", description="test", model=TestModel())
+        )
+        sid = agent.create_session()
+
+        res = await agent.arun("no session", message_history=_turn(1))
+        assert res is not None
+
+        with pytest.raises(ValueError, match="message_history"):
+            await agent.arun("conflict", session_id=sid, message_history=[])
+
+        with pytest.raises(ValueError, match="message_history"):
+            await agent.arun_stream("conflict", session_id=sid, message_history=[])
+
+    asyncio.run(run())
+
+
+def test_data_simulation_agent_arun_stream_respects_pending_plan(tmp_path):
+    import pytest
+    from pydantic_ai import DeferredToolRequests
+    from pydantic_ai.models.test import TestModel
+
+    async def run():
+        model = make_scripted_sim_model(
+            plan={
+                "substructure_type": "no_sub",
+                "model_config_name": "Model_I",
+                "num_images": 2,
+            },
+            clarify_after=0,
+        )
+        agent = DataSimulationAgent(
+            model=model,
+            backend=MockBackend(seed=1),
+            output_root=str(tmp_path),
+            make_preview=False,
+        )
+        r1 = await agent.arun("Smooth lens, Model_I, 2 images.")
+        assert isinstance(r1.output, DeferredToolRequests)
+
+        with pytest.raises(RuntimeError, match="awaiting approval"):
+            await agent.arun_stream("Another request")
+
+        stream_agent = DataSimulationAgent(
+            model=TestModel(),
+            backend=MockBackend(seed=1),
+            output_root=str(tmp_path),
+            make_preview=False,
+        )
+        r2 = await stream_agent.arun_stream("hello")
+        assert r2 is not None
+
+    asyncio.run(run())
