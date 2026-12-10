@@ -338,6 +338,113 @@ def test_compute_analysis_rejects_wrong_probabilities_shape(bad_probs):
         compute_analysis(result, ["a", "b"])
 
 
+def test_compute_analysis_rejects_duplicate_class_names():
+    result = InferResult(
+        run_id="dup-names",
+        num_samples=3,
+        num_classes=3,
+        predictions=[0, 1, 2],
+        true_labels=[0, 1, 2],
+        backend="test",
+    )
+
+    with pytest.raises(ValueError, match="distinct"):
+        compute_analysis(result, ["no_sub", "cdm", "cdm"])
+
+
+@pytest.mark.parametrize(
+    ("probabilities", "predictions", "expected_row", "expected_acc"),
+    [
+        (
+            [[float("nan"), float("nan"), float("nan")]] * 6,
+            [0] * 6,
+            0,
+            2 / 6,
+        ),
+        (
+            [
+                [1.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [float("nan"), 0.0, 0.0],
+            ],
+            [0, 0, 1, 1, 2, 0],
+            5,
+            5 / 6,
+        ),
+        (
+            [
+                [1.0, 0.0, 0.0],
+                [float("inf"), 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [0.0, 0.0, float("-inf")],
+            ],
+            [0, 0, 1, 1, 2, 2],
+            1,
+            1.0,
+        ),
+    ],
+)
+def test_compute_analysis_non_finite_probabilities_sets_macro_auc_none(
+    probabilities: list[list[float]],
+    predictions: list[int],
+    expected_row: int,
+    expected_acc: float,
+):
+    labels = [0, 0, 1, 1, 2, 2]
+    names = ["no_sub", "cdm", "axion"]
+    result = InferResult(
+        run_id="non-finite-probs",
+        num_samples=6,
+        num_classes=3,
+        predictions=predictions,
+        probabilities=probabilities,
+        true_labels=labels,
+        backend="test",
+    )
+
+    with pytest.warns(RuntimeWarning, match=rf"first bad row: {expected_row}"):
+        analysis = compute_analysis(result, names)
+
+    assert analysis.macro_auc is None
+    assert "macro_auc" not in analysis.summary
+    assert analysis.accuracy == pytest.approx(expected_acc)
+    assert len(analysis.confusion_matrix) == 3
+    assert list(analysis.per_class) == names
+
+
+def test_compute_analysis_valid_finite_probabilities_computes_macro_auc():
+    labels = [0, 0, 1, 1, 2, 2]
+    names = ["no_sub", "cdm", "axion"]
+    probs = [
+        [1.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0],
+    ]
+    result = InferResult(
+        run_id="valid-probs",
+        num_samples=6,
+        num_classes=3,
+        predictions=labels,
+        probabilities=probs,
+        true_labels=labels,
+        backend="test",
+    )
+
+    analysis = compute_analysis(result, names)
+
+    assert analysis.macro_auc == pytest.approx(1.0)
+    assert "macro_auc=1.000" in analysis.summary
+    assert analysis.accuracy == pytest.approx(1.0)
+
+
 def test_experiment_run_assembly(tmp_path: Path):
     ds, arch, cfg = _make_dataset(tmp_path), _arch(), _cfg()
     tr = CentroidTrainBackend(output_root=str(tmp_path / "m")).train(ds, arch, cfg)

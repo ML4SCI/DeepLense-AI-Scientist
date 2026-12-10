@@ -106,7 +106,8 @@ async def main() -> int:
     report = await analysis_agent.analyze(ir, class_names=classes)
     ar = analysis_agent.last_result
     print(f"\n[4] Analysis ({time.monotonic()-t0:.0f}s): {ar.summary}")
-    print(f"    accuracy={ar.accuracy:.4f}  macro_auc={ar.macro_auc:.4f}")
+    auc_str = f"{ar.macro_auc:.4f}" if ar.macro_auc is not None else "n/a"
+    print(f"    accuracy={ar.accuracy:.4f}  macro_auc={auc_str}")
     print(f"    confusion={ar.confusion_matrix}")
     for name, m in ar.per_class.items():
         print(f"    {name:<8} P={m['precision']:.3f} R={m['recall']:.3f} F1={m['f1']:.3f} n={int(m['support'])}")
