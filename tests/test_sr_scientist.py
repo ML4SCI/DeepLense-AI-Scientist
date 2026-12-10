@@ -672,7 +672,8 @@ class SRScientistTests(unittest.TestCase):
             state = {"state_version": 2, "metric_policy": METRIC_POLICY,
                 "baseline_pairs": 1, "baseline_name": "Iterative Auto Encoder",
                 "baseline": {"psnr_db": 30.0, "ssim": 0.8},
-                "training_sample_ids": ["one"], "config": {**settings, "families": ["scnn"], "proposal_rounds": 10,
+                "training_sample_ids": ["one"], "validation_sample_ids": ["val-one"],
+                "config": {**settings, "families": ["scnn"], "proposal_rounds": 10,
                                                      "proposals_per_round": 5},
                 "active_round": {"specs": [{"family": "scnn"}]},
                 "selection_cycles": [],
@@ -682,7 +683,7 @@ class SRScientistTests(unittest.TestCase):
             path = new / "sr_scientist_state.json"
             _write_state(path, state)
             restored = _restore_state(path, args, state["baseline"], 1,
-                                      "Iterative Auto Encoder", ["one"])
+                                      "Iterative Auto Encoder", ["one"], ["val-one"])
             self.assertEqual(restored["runs"][0]["checkpoint"],
                              str(new / "trial" / "model.pt"))
             self.assertEqual(restored["config"]["families"], ["srcnn"])
@@ -691,7 +692,7 @@ class SRScientistTests(unittest.TestCase):
             self.assertEqual(SRArchitecture("scnn").family, "srcnn")
             with self.assertRaisesRegex(ValueError, "training sample IDs"):
                 _restore_state(path, args, state["baseline"], 1,
-                               "Iterative Auto Encoder", ["different"])
+                               "Iterative Auto Encoder", ["different"], ["val-one"])
 
     def test_one_round_then_resume_uses_previous_winner_without_retraining(self) -> None:
         class Pairs:

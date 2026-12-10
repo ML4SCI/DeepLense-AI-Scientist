@@ -723,9 +723,43 @@ def _write_state(path: Path, state: dict) -> None:
     temporary.replace(path)
 
 
+def _legacy_validation_ids(root: Path, state: dict) -> list[str]:
+    """Recover validation membership without trusting a possibly overwritten CSV alone."""
+    def read_ids(path: Path) -> list[str]:
+        try:
+            with path.open(newline="") as file:
+                reader = csv.DictReader(file, strict=True)
+                if not reader.fieldnames or reader.fieldnames.count("sample_id") != 1:
+                    raise ValueError("expected a sample_id column")
+                ids = [row["sample_id"] for row in reader]
+            if (len(ids) != state["baseline_pairs"] or not all(ids)
+                    or len(set(ids)) != len(ids)):
+                raise ValueError("expected the saved number of unique, nonempty sample IDs")
+        except (OSError, UnicodeError, csv.Error, ValueError) as exc:
+            raise ValueError(
+                f"cannot verify legacy validation sample IDs from {path}: {exc}; "
+                "restore the original campaign artifacts or start a new campaign"
+            ) from exc
+        return ids
+
+    saved_ids = read_ids(root / "bicubic_val_per_image.csv")
+    candidate_csvs = {root / run["id"] / "val_per_image.csv" for run in state["runs"]}
+    # A completed trial can be recovered even if interruption prevented adding it to state.
+    for record in root.glob("*/run.json"):
+        if (record.parent / "model.pt").is_file() and (record.parent / "val_per_image.csv").is_file():
+            candidate_csvs.add(record.parent / "val_per_image.csv")
+    for path in sorted(candidate_csvs):
+        if read_ids(path) != saved_ids:
+            raise ValueError(
+                f"legacy campaign artifacts have different validation sample IDs or order: {path}; "
+                "restore the original campaign artifacts or start a new campaign"
+            )
+    return saved_ids
+
+
 def _restore_state(path: Path, args: argparse.Namespace, baseline: dict,
                    baseline_pairs: int, baseline_name: str,
-                   train_ids: list[str]) -> dict:
+                   train_ids: list[str], val_ids: list[str]) -> dict:
     state = _load_run_record(path)
     if state.get("state_version") != 2:
         raise ValueError("resume state uses the old selection workflow; start a new campaign with the LLM judge")
@@ -740,6 +774,13 @@ def _restore_state(path: Path, args: argparse.Namespace, baseline: dict,
         raise ValueError("resume state uses a different validation baseline")
     if state.get("training_sample_ids") != train_ids:
         raise ValueError("resume state uses different training sample IDs")
+    saved_val_ids = (state["validation_sample_ids"] if "validation_sample_ids" in state
+                     else _legacy_validation_ids(args.out_dir, state))
+    if saved_val_ids != val_ids:
+        raise ValueError(
+            "resume state uses different validation sample IDs or order; "
+            "use the original validation split or start a new campaign"
+        )
     for key in _RESUME_CONFIG_KEYS:
         current = list(getattr(args, key)) if key == "families" else getattr(args, key)
         saved = state["config"].get(key, False) if key == "allow_underbaseline_promotion" else state["config"][key]
@@ -757,6 +798,7 @@ def _restore_state(path: Path, args: argparse.Namespace, baseline: dict,
     state["config"]["proposal_rounds"] = args.proposal_rounds
     state["config"]["out_dir"] = str(args.out_dir)
     state["metric_policy"] = METRIC_POLICY
+    state["validation_sample_ids"] = val_ids
     return state
 
 
@@ -844,11 +886,12 @@ def main() -> None:
     val_set = SRPairDataset(_ref(args.splits_root / "val", args.lr_size))
     val_loader = DataLoader(val_set, batch_size=args.batch_size, shuffle=False, num_workers=0)
     baseline_rows, baseline_stats = _evaluate(None, val_loader, device, args.max_val_pairs)
+    val_ids = [row["sample_id"] for row in baseline_rows]
     bicubic_reference = {k: baseline_stats[k]["mean"] for k in ("psnr_db", "ssim")}
     baseline, baseline_source = load_baseline(args.baseline_dir, baseline_rows)
     if has_saved_state:
         state = _restore_state(state_path, args, baseline, len(baseline_rows),
-                               baseline_source["name"], train_ids)
+                               baseline_source["name"], train_ids, val_ids)
         if state.get("llm", {}).get("model_identity") != llm_identity:
             raise ValueError("resume model provider or model ID changed")
     else:
@@ -871,6 +914,7 @@ def main() -> None:
                  "bicubic_reference": bicubic_reference,
                  "baseline": baseline, "baseline_pairs": len(baseline_rows),
                  "training_sample_ids": train_ids,
+                 "validation_sample_ids": val_ids,
                  "prior_history": prior_runs,
                  "runs": [], "proposal_rounds": [], "selection_cycles": [],
                  "active_round": None,
@@ -895,8 +939,8 @@ def main() -> None:
 
     visuals = state.setdefault("visualizations", {})
     visual_ids = visuals.setdefault(
-        "sample_ids", fixed_sample_ids([row["sample_id"] for row in baseline_rows]))
-    if not set(visual_ids) <= {row["sample_id"] for row in baseline_rows}:
+        "sample_ids", fixed_sample_ids(val_ids))
+    if not set(visual_ids) <= set(val_ids):
         raise ValueError("saved comparison images are not in the validation set")
     visual_rounds = visuals.setdefault("rounds", {})
 

@@ -74,7 +74,12 @@ class SimConfig(BaseModel):
     num_images: int = Field(
         default=5, ge=1, le=100, description="Number of images to generate (1-100)"
     )
-    halo_mass: float = Field(default=1e12, description="Main halo mass in solar masses")
+    halo_mass: float = Field(
+        default=1e12,
+        gt=0,
+        allow_inf_nan=False,
+        description="Main halo mass in solar masses",
+    )
     z_halo: float = Field(
         default=0.5, gt=0, lt=5, description="Redshift of the dark matter halo (lens)"
     )
@@ -83,10 +88,15 @@ class SimConfig(BaseModel):
     )
     axion_mass: Optional[float] = Field(
         default=None,
+        gt=0,
+        allow_inf_nan=False,
         description="Axion mass in eV (required for vortex substructure, typically 1e-24 to 1e-22)",
     )
     vortex_mass: float = Field(
-        default=3e10, description="Vortex mass in solar masses (for vortex substructure)"
+        default=3e10,
+        gt=0,
+        allow_inf_nan=False,
+        description="Vortex mass in solar masses (for vortex substructure)",
     )
     cosmology: CosmologyParams = Field(
         default_factory=CosmologyParams, description="Cosmological parameters"

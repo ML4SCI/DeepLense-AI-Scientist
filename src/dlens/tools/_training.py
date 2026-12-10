@@ -38,7 +38,10 @@ def load_dataset(ref: DatasetRef) -> tuple[np.ndarray, np.ndarray]:
         for fp in sorted(glob.glob(os.path.join(glob.escape(ref.root), f"{glob.escape(name)}_*.npy"))):
             if os.path.normcase(os.path.basename(fp)).startswith(longer_prefixes):
                 continue
-            xs.append(np.load(fp).astype(np.float64).ravel())
+            image = np.load(fp).astype(np.float64)
+            if not np.isfinite(image).all():
+                raise ValueError(f"{fp}: image contains non-finite pixels")
+            xs.append(image.ravel())
             ys.append(label)
     if not xs:
         raise RuntimeError(f"No .npy samples found under {ref.root!r} for {ref.class_names}.")

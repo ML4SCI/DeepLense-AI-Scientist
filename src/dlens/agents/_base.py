@@ -1,13 +1,12 @@
 from pydantic import BaseModel, Field
 from pydantic_ai import Agent, AgentRunResultEvent, AgentStreamEvent
 from pydantic_ai.messages import (
-    PartDeltaEvent,
-    PartStartEvent,
-    ThinkingPartDelta,
-    TextPartDelta,
-    ToolCallPartDelta,
-    PartEndEvent,
+    BaseToolCallPart,
     FinalResultEvent,
+    PartEndEvent,
+    PartStartEvent,
+    TextPart,
+    ThinkingPart,
 )
 from typing import Optional, Any, Callable, AsyncIterator
 import textwrap
@@ -138,10 +137,6 @@ class DLensBaseAgent:
         Stream Format (From Pydantic AI Docs):
         ModelResponseStreamEvent = [PartStartEvent | PartDeltaEvent | PartEndEvent | FinalResultEvent]
         """
-        thinking_buffer = []
-        text_buffer = []
-        tool_buffer = []
-        current_tool_name = None
         last_event = None
         result = None
 
@@ -161,31 +156,22 @@ class DLensBaseAgent:
             # Stream through all events
             if isinstance(event, PartStartEvent):
                 logger.info(f"[STARTED] {event.part.__class__.__name__}\n")
-                if hasattr(event.part, "tool_name"):
-                    current_tool_name = event.part.tool_name
-
-            if isinstance(event, PartDeltaEvent):
-                if isinstance(event.delta, ThinkingPartDelta):
-                    thinking_buffer.append(event.delta.content_delta)
-                elif isinstance(event.delta, TextPartDelta):
-                    text_buffer.append(event.delta.content_delta)
-                elif isinstance(event.delta, ToolCallPartDelta):
-                    tool_buffer.append(event.delta.args_delta)
 
             if isinstance(event, PartEndEvent):
-                if thinking_buffer:
-                    logger.info(f"[THINKING]\n{''.join(thinking_buffer)}\n")
-                    thinking_buffer = []
-                if text_buffer:
-                    logger.info(f"[TEXT]\n{''.join(text_buffer)}\n")
-                    text_buffer = []
-                if tool_buffer:
-                    args_str = "".join(tool_buffer)
-                    logger.info(f"[TOOL CALL INVOKED]\nTool: {current_tool_name}\n")
+                if isinstance(event.part, ThinkingPart):
+                    if event.part.content:
+                        logger.info(f"[THINKING]\n{event.part.content}\n")
+                elif isinstance(event.part, TextPart):
+                    if event.part.content:
+                        logger.info(f"[TEXT]\n{event.part.content}\n")
+                elif isinstance(event.part, BaseToolCallPart):
+                    logger.info(
+                        f"[TOOL CALL INVOKED]\nTool: {event.part.tool_name}\n"
+                    )
                     if self.config.debug:
-                        logger.info(f"[TOOL CALL ARGUMENTS] {args_str}\n")
-                    tool_buffer = []
-                    current_tool_name = None
+                        logger.info(
+                            f"[TOOL CALL ARGUMENTS] {event.part.args_as_json_str()}\n"
+                        )
 
             # Capture the final result
             if isinstance(event, FinalResultEvent):

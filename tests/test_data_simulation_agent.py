@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 from pydantic_ai import DeferredToolRequests, ModelResponse, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.usage import UsageLimits
 
 from dlens.agents._data_simulation import (
     DataSimulationAgent,
@@ -23,6 +24,7 @@ from dlens.agents._data_simulation import (
 from dlens.agents._scripted import make_scripted_sim_model
 from dlens.schemas import SimModelConfig, SubstructureType
 from dlens.tools._sim_backends import MockBackend
+from dlens.tools._simulation import SimDeps
 
 
 def _agent(tmp_path: Path, **kw) -> DataSimulationAgent:
@@ -209,5 +211,135 @@ def test_next_plan_after_approve_can_be_approved(tmp_path: Path):
         follow_up = await agent.arun("Thanks.")
         assert isinstance(follow_up.output, SimReport)
         assert not _unanswered_tool_calls(seen[-1])
+
+    asyncio.run(run())
+
+
+# --- deps passed to arun() reach the approved run (#147) ------------------- #
+
+
+class _NamedMock(MockBackend):
+    def __init__(self, name: str):
+        super().__init__(seed=0)
+        self.name = name
+
+
+def _two_roots(tmp_path: Path) -> tuple[Path, Path]:
+    default_root, my_root = tmp_path / "agent", tmp_path / "mine"
+    default_root.mkdir()
+    my_root.mkdir()
+    return default_root, my_root
+
+
+def _agent_with_default(default_root: Path, model) -> DataSimulationAgent:
+    return DataSimulationAgent(
+        model=model, backend=_NamedMock("agent-default"), output_root=str(default_root),
+        make_preview=False,
+    )
+
+
+def test_approve_runs_with_deps_passed_to_arun(tmp_path: Path):
+    """The repro from #147: approve() used the agent's own deps, not the caller's."""
+    default_root, my_root = _two_roots(tmp_path)
+    model = make_scripted_sim_model(
+        plan={"substructure_type": "no_sub", "model_config_name": "Model_I", "num_images": 2},
+        clarify_after=0,
+    )
+
+    async def run():
+        agent = _agent_with_default(default_root, model)
+        my_deps = SimDeps(backend=_NamedMock("mine"), output_root=str(my_root), make_preview=False)
+        await agent.arun("Smooth lens, Model_I, 2 images.", deps=my_deps)
+        await agent.approve()
+
+        out = my_deps.last_output
+        assert out is not None and out.backend == "mine"
+        assert Path(out.output_dir).parent == my_root
+        assert list(default_root.iterdir()) == []
+        assert agent.last_output is out
+        assert agent._deps.last_output is None
+
+    asyncio.run(run())
+
+
+def test_revised_plan_after_reject_keeps_deps_passed_to_arun(tmp_path: Path):
+    default_root, my_root = _two_roots(tmp_path)
+
+    def revise_after_reject(messages, info):
+        returns = _sim_returns(messages)
+        if not returns:
+            return _propose("cdm", "Model_II")
+        if isinstance(returns[-1].content, str) and len(returns) == 1:  # denied
+            return _propose("cdm", "Model_I")
+        return _report(info)
+
+    async def run():
+        agent = _agent_with_default(default_root, FunctionModel(revise_after_reject))
+        my_deps = SimDeps(backend=_NamedMock("mine"), output_root=str(my_root), make_preview=False)
+        await agent.arun("CDM, 2 images.", deps=my_deps)
+
+        revised = await agent.reject("Use Model_I instead.")
+        assert isinstance(revised.output, DeferredToolRequests)
+        await agent.approve()
+
+        out = my_deps.last_output
+        assert out is not None and out.backend == "mine"
+        assert out.config.model_config_name == SimModelConfig.MODEL_I
+        assert Path(out.output_dir).parent == my_root
+        assert list(default_root.iterdir()) == []
+
+    asyncio.run(run())
+
+
+def test_resume_reuses_safe_run_options_from_arun(tmp_path: Path):
+    """usage_limits and model_settings apply after approval too; nothing else is replayed."""
+    limits = UsageLimits(request_limit=5)
+    settings = {"temperature": 0.0}
+    model = make_scripted_sim_model(
+        plan={"substructure_type": "no_sub", "model_config_name": "Model_I", "num_images": 2},
+        clarify_after=0,
+    )
+
+    async def run():
+        agent = _agent(tmp_path, model=model)
+        calls: list[dict] = []
+        real_run = agent._agent.run
+
+        async def spy_run(*args, **kwargs):
+            calls.append(kwargs)
+            return await real_run(*args, **kwargs)
+
+        agent._agent.run = spy_run
+        await agent.arun("Smooth lens, Model_I, 2 images.",
+                         usage_limits=limits, model_settings=settings, infer_name=False)
+        await agent.approve()
+
+        resumed = calls[-1]
+        assert set(resumed) == {"message_history", "deferred_tool_results", "deps",
+                                "usage_limits", "model_settings"}
+        assert resumed["usage_limits"] is limits
+        assert resumed["model_settings"] is settings
+        assert agent.last_output is not None
+
+    asyncio.run(run())
+
+
+def test_reset_clears_last_output_from_caller_deps(tmp_path: Path):
+    default_root, my_root = _two_roots(tmp_path)
+    model = make_scripted_sim_model(
+        plan={"substructure_type": "no_sub", "model_config_name": "Model_I", "num_images": 2},
+        clarify_after=0,
+    )
+
+    async def run():
+        agent = _agent_with_default(default_root, model)
+        my_deps = SimDeps(backend=_NamedMock("mine"), output_root=str(my_root), make_preview=False)
+        await agent.arun("Smooth lens, Model_I, 2 images.", deps=my_deps)
+        await agent.approve()
+        assert agent.last_output is not None
+
+        agent.reset()
+        assert agent.last_output is None
+        assert my_deps.last_output is not None  # the caller's object is left alone
 
     asyncio.run(run())

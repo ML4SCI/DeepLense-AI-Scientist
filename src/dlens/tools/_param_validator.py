@@ -501,7 +501,15 @@ def validate_parameters(
     # --- SNR in the real-data band (where computable) -----------------------------
     snr = None
     if not non_finite and _snr_inputs_valid(params, r):
-        snr = _estimate_snr(params, r.snr_noise_excess)
+        try:
+            snr = _estimate_snr(params, r.snr_noise_excess)
+        except OverflowError:
+            fail("snr", "SNR estimation overflowed; reduce extreme PSF, grid, "
+                 "source, exposure or background parameters.")
+        if snr is not None and not math.isfinite(snr):
+            fail("snr", "SNR estimation produced a non-finite result; reduce extreme "
+                 "source, exposure or background parameters.")
+            snr = None
     if snr is not None:
         if r.snr_min <= snr <= r.snr_max:
             ok("snr")

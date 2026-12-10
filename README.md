@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/assets/deeplense-header.png">
+    <img src="docs/assets/deeplense-header.webp" width="100%" alt="DeepLense — a simulated gravitational lens in brightness relief.">
+  </picture>
+</p>
+
 <h1 align="center">DLens</h1>
 <h3 align="center">DeepLense AI Scientist</h3>
 
@@ -47,6 +54,41 @@ DLens is designed to operate primarily with **locally hosted or on-premise langu
 DLens follows a **divide-and-conquer approach** to agent design. Complex tasks are decomposed into smaller, well-scoped subproblems, each handled by a dedicated agent or a single LLM call. This improves reliability, reduces cognitive load on individual models, and enables more predictable and debuggable workflows.
 
 For complex multi-tool-use agents that require larger LLMs with API access, DLens also supports a **ReAct (Reasoning + Acting) framework**, enabling iterative reasoning-action loops where agents can plan, execute tools, observe results, and adapt their strategy across multiple steps.
+
+## Configure models
+DLens has two model-configuration paths. Copy `.env.example` to `.env` and set
+the variables for the workflows you plan to run:
+```bash
+cp .env.example .env
+```
+On Windows PowerShell, use `Copy-Item .env.example .env`. The configuration
+module loads values from `.env` when `dlens.config` is imported. Do not commit
+`.env` or put real API keys in `.env.example`.
+
+### Local model path
+Agents and workflows that call `build_model_from_env()` use the local-model
+settings below. The defaults select Ollama with `qwen3:8b`.
+| Variable | Purpose |
+|---|---|
+| `DLENS_MODEL_PROVIDER` | provider: ollama (default), vllm, llamacpp, openai, or openai_compatible. |
+| `DLENS_MODEL` | Model name or tag. Defaults to qwen3:8b for the local providers. |
+| `DLENS_MODEL_PORT` | Optional server port. Defaults are 11434 for Ollama, 8000 for vLLM, and 8080 for llama.cpp. |
+| `DLENS_MODEL_BASE_URL` | Base URL for the openai_compatible provider. |
+| `DLENS_MODEL_API_KEY` | API key for openai or openai_compatible; when omitted, OPENAI_API_KEY is used if set. |
+
+These settings configure the model factory `build_model_from_env()`; they do
+not select the AI-Scientist reasoning model described below.
+
+### Hosted AI-Scientist model path
+The AI-Scientist reasoning agents use `build_llm()`, which defaults to
+`gpt-5.6-luna`. Set `OPENAI_API_KEY` for authentication and optionally set
+`DLENS_LLM` to select a different hosted model. This path is used by
+`run_ai_scientist.py`, `run_paper_experiment.py`, `run_multi_seed.py`,
+`finish_broader_search.py`, and `ArchitectureSearch`.
+
+`DLENS_LLM` is separate from `DLENS_MODEL`: changing the local model settings
+does not change the hosted AI-Scientist model, and changing `DLENS_LLM` does
+not change the local model factory.
 
 # Quick Start
 
