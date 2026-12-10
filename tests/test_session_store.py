@@ -160,6 +160,7 @@ def test_get_history_returns_a_copy():
 
 def test_conversational_arun_stream_persists_and_reuses_session():
     from pydantic_ai.models.test import TestModel
+
     from dlens.agents._base import BaseAgentConfig, DLensConversationalAgent
 
     async def run():
@@ -185,6 +186,7 @@ def test_conversational_arun_stream_persists_and_reuses_session():
 def test_conversational_arun_stream_saves_before_yielding_result():
     from pydantic_ai import AgentRunResultEvent
     from pydantic_ai.models.test import TestModel
+
     from dlens.agents._base import BaseAgentConfig, DLensConversationalAgent
 
     async def run():
@@ -203,6 +205,7 @@ def test_conversational_arun_stream_saves_before_yielding_result():
 def test_conversational_message_history_validation():
     import pytest
     from pydantic_ai.models.test import TestModel
+
     from dlens.agents._base import BaseAgentConfig, DLensConversationalAgent
 
     async def run():
