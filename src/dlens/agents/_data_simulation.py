@@ -156,7 +156,9 @@ class DataSimulationAgent(DLensConversationalAgent):
             raise RuntimeError(
                 "No plan is awaiting approval for this session; call arun() first."
             )
-        pending = self._pending.pop(session_id)
+        # Peek, don't pop: if the run below raises (e.g. network error), the plan
+        # stays pending so approve()/reject() can be retried.
+        pending = self._pending[session_id]
         results = DeferredToolResults()
         for call in pending.requests.approvals:
             results.approvals[call.tool_call_id] = True if approved else ToolDenied(reason)
@@ -168,6 +170,9 @@ class DataSimulationAgent(DLensConversationalAgent):
             deps=pending.deps,
             **pending.run_kwargs,
         )
+        # The run succeeded, so this plan is answered. Drop it before
+        # _hold_if_deferred, which may stash a new plan for this session.
+        self._pending.pop(session_id, None)
         if approved:
             self._last_deps = pending.deps
         self._session_store.add_messages(session_id, result.new_messages())

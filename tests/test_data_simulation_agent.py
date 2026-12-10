@@ -343,3 +343,63 @@ def test_reset_clears_last_output_from_caller_deps(tmp_path: Path):
         assert my_deps.last_output is not None  # the caller's object is left alone
 
     asyncio.run(run())
+
+
+# --- A failed resume keeps the plan pending ------------------------------- #
+
+
+def _fail_first_run(agent: DataSimulationAgent) -> None:
+    """Make the next agent run raise a network error once, then behave normally."""
+    real_run, calls = agent._agent.run, []
+
+    async def flaky_run(*a, **k):
+        calls.append(1)
+        if len(calls) == 1:
+            raise ConnectionError("simulated network error")
+        return await real_run(*a, **k)
+
+    agent._agent.run = flaky_run
+
+
+def _pending_plan_agent(tmp_path: Path) -> DataSimulationAgent:
+    model = make_scripted_sim_model(
+        plan={"substructure_type": "no_sub", "model_config_name": "Model_I", "num_images": 2},
+        clarify_after=0,
+    )
+    return _agent(tmp_path, model=model)
+
+
+def test_approve_can_be_retried_after_failed_resume(tmp_path: Path):
+    async def run():
+        agent = _pending_plan_agent(tmp_path)
+        turn = await agent.arun("Smooth lens, Model_I, 2 images.")
+        assert isinstance(turn.output, DeferredToolRequests)
+
+        _fail_first_run(agent)
+        with pytest.raises(ConnectionError):
+            await agent.approve()
+        assert agent.last_output is None  # nothing ran yet
+
+        final = await agent.approve()  # used to raise "No plan is awaiting approval"
+        assert isinstance(final.output, SimReport)
+        assert agent.last_output is not None and agent.last_output.num_generated == 2
+
+    asyncio.run(run())
+
+
+def test_reject_can_be_retried_after_failed_resume(tmp_path: Path):
+    async def run():
+        agent = _pending_plan_agent(tmp_path)
+        turn = await agent.arun("Smooth lens, Model_I, 2 images.")
+        assert isinstance(turn.output, DeferredToolRequests)
+
+        _fail_first_run(agent)
+        with pytest.raises(ConnectionError):
+            await agent.reject("Not now.")
+        assert agent.last_output is None
+
+        await agent.reject("Not now.")  # used to raise "No plan is awaiting approval"
+        assert agent.last_output is None  # rejected, so nothing was simulated
+        assert list(tmp_path.iterdir()) == []
+
+    asyncio.run(run())
