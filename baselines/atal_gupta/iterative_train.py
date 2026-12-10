@@ -134,6 +134,7 @@ def main() -> None:
         model.eval()
         val_total = 0.0
         val_count = 0
+        val_pixels = 0
         generator = torch.Generator(device=device).manual_seed(args.seed + 1)
         with torch.inference_mode():
             for lr, hr, _ in val_loader:
@@ -149,10 +150,11 @@ def main() -> None:
                 take = min(len(lr), args.checkpoint_val_pairs - val_count)
                 val_total += float(F.l1_loss(predicted[:take], residual[:take],
                                              reduction="sum"))
+                val_pixels += residual[:take].numel()
                 val_count += take
                 if val_count >= args.checkpoint_val_pairs:
                     break
-        val_loss = val_total / (val_count * hr[0].numel())
+        val_loss = val_total / val_pixels
         record = {"epoch": epoch, "train_l1": train_total / steps_per_epoch,
                   "val_l1": val_loss, "train_batches": steps_per_epoch}
         history.append(record)
