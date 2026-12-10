@@ -79,10 +79,10 @@ Restart your terminal, then check that `uv --version` works.
 ```bash
 git clone https://github.com/ML4SCI/DeepLense-AI-Scientist.git
 cd DeepLense-AI-Scientist
-uv sync --python 3.12
+uv sync
 ```
 
-`uv sync` creates the environment, downloads Python 3.12 if you don't have it, and installs every dependency, including PyTorch (a large download). `--python 3.12` matches CI; without it, uv may pick a newer Python that PyTorch doesn't support yet.
+`uv sync` creates the environment, downloads Python 3.12 if you don't have it, and installs every dependency, including PyTorch (a large download). The repository pins Python 3.12 in `.python-version`, the version CI and the paper runs use.
 
 **3. Run the whole pipeline offline.**
 
@@ -148,9 +148,10 @@ The code and results behind the paper are preserved in the [DLens: AAAI 2026 Fal
 
 ```bash
 git checkout dlens-aaai-fss-2026
+uv sync --python 3.12
 ```
 
-The release notes list which commit produced each result in the paper. The paper results were produced on Python 3.12, the version the quick start installs.
+The tag predates the `.python-version` pin, so `--python 3.12` keeps the environment on Python 3.12, the version the paper results were produced on. The release notes list which commit produced each result in the paper.
 
 ## Documentation
 
