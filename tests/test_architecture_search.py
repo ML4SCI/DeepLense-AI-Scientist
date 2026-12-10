@@ -603,3 +603,131 @@ def test_search_does_not_ban_untrained_judge_rejected_candidates(monkeypatch):
     assert trained == ["cand_a", "cand_b_revisited", "cand_c_novel"]
     assert result.winner.name == "cand_b_revisited"
     assert result.winner_eval.val_accuracy == 0.75
+
+
+def _clock_for_rounds(round_durations: list[tuple[float, float, list[float]]]):
+    from types import SimpleNamespace
+
+    now = 0.0
+    ticks: list[float] = []
+    for gen_s, judge_s, cand_durations in round_durations:
+        ticks.extend([now, now + gen_s])
+        now += gen_s
+        ticks.extend([now, now + judge_s])
+        now += judge_s
+        ticks.append(now)
+        for dt in cand_durations:
+            ticks.extend([now, now + dt])
+            now += dt
+        ticks.append(now)
+    it = iter(ticks)
+    return SimpleNamespace(monotonic=lambda: next(it))
+
+
+def _run_timed_search(
+    monkeypatch,
+    round_specs: list[list[dict]],
+    round_durations: list[tuple[float, float, list[float]]],
+):
+    from dlens.tools._inference import MockInferBackend
+    from dlens.tools._training import MockTrainBackend
+
+    k = max(len(batch) for batch in round_specs)
+    search = ArchitectureSearch(
+        generator=ArchitectureGenerator(model=make_scripted_generator(round_specs)),
+        judge=ArchitectureJudge(model=make_scripted_judge(list(range(k)))),
+        train_backend=MockTrainBackend(),
+        infer_backend=MockInferBackend(),
+        num_candidates=k,
+        top_k=k,
+        rounds=len(round_specs),
+        candidate_epochs=1,
+    )
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+    monkeypatch.setattr(
+        "dlens.agents._architecture_search.time", _clock_for_rounds(round_durations)
+    )
+    dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(16, 16), num_samples=8)
+    return asyncio.run(
+        search.search(task_description="timing test", train_ref=dataset, val_ref=dataset)
+    )
+
+
+def test_search_timings_preserve_duplicate_candidate_names(monkeypatch):
+    batch = [
+        _cand("same", "cnn", [1, 1], [8, 8]),
+        _cand("same", "cnn", [1, 1], [8, 16]),
+    ]
+    result = _run_timed_search(monkeypatch, [batch], [(1.0, 1.0, [3.0, 4.0])])
+
+    assert [ev.train_seconds for ev in result.round_records[0].evals] == [3.0, 4.0]
+    assert result.round_records[0].train_s == 7.0
+    assert result.timings == {
+        "round1_generate_s": 1.0,
+        "round1_judge_s": 1.0,
+        "round1_c0_same_s": 3.0,
+        "round1_c1_same_s": 4.0,
+        "search_total_s": 9.0,
+    }
+
+
+def test_search_timings_do_not_collide_with_phase_keys(monkeypatch):
+    batch = [
+        _cand("judge", "cnn", [1, 1], [8, 8]),
+        _cand("generate", "cnn", [1, 1], [8, 16]),
+    ]
+    result = _run_timed_search(monkeypatch, [batch], [(1.0, 1.0, [3.0, 4.0])])
+
+    assert result.timings == {
+        "round1_generate_s": 1.0,
+        "round1_judge_s": 1.0,
+        "round1_c0_judge_s": 3.0,
+        "round1_c1_generate_s": 4.0,
+        "search_total_s": 9.0,
+    }
+
+
+def test_search_timings_unique_names_control(monkeypatch):
+    batch = [
+        _cand("alpha", "cnn", [1, 1], [8, 8]),
+        _cand("beta", "cnn", [1, 1], [8, 16]),
+    ]
+    result = _run_timed_search(monkeypatch, [batch], [(1.0, 1.0, [3.0, 4.0])])
+
+    assert result.timings == {
+        "round1_generate_s": 1.0,
+        "round1_judge_s": 1.0,
+        "round1_c0_alpha_s": 3.0,
+        "round1_c1_beta_s": 4.0,
+        "search_total_s": 9.0,
+    }
+
+
+def test_search_timings_multi_round_with_repeated_names(monkeypatch):
+    batch1 = [
+        _cand("same", "cnn", [1, 1], [8, 8]),
+        _cand("same", "cnn", [1, 1], [8, 12]),
+    ]
+    batch2 = [
+        _cand("same", "cnn", [1, 1], [8, 16]),
+        _cand("judge", "cnn", [1, 1], [8, 20]),
+        _cand("generate", "cnn", [1, 1], [8, 24]),
+    ]
+    result = _run_timed_search(
+        monkeypatch,
+        [batch1, batch2],
+        [(1.0, 1.0, [3.0, 4.0]), (2.0, 1.5, [2.5, 3.5, 4.5])],
+    )
+
+    assert result.timings == {
+        "round1_generate_s": 1.0,
+        "round1_judge_s": 1.0,
+        "round1_c0_same_s": 3.0,
+        "round1_c1_same_s": 4.0,
+        "round2_generate_s": 2.0,
+        "round2_judge_s": 1.5,
+        "round2_c0_same_s": 2.5,
+        "round2_c1_judge_s": 3.5,
+        "round2_c2_generate_s": 4.5,
+        "search_total_s": 23.0,
+    }

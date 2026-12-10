@@ -348,7 +348,7 @@ class ArchitectureSearch:
     ) -> list[CandidateEval]:
         cfg = TrainingConfig(loss="cross_entropy", epochs=self.candidate_epochs, batch_size=32)
         evals: list[CandidateEval] = []
-        for spec in specs:
+        for idx, spec in enumerate(specs):
             t0 = time.monotonic()
             tr = self.train_backend.train(train_ref, spec, cfg)
             ir = self.infer_backend.infer(tr.weights_path, val_ref)
@@ -366,7 +366,7 @@ class ArchitectureSearch:
                 gap=round(train_acc - val_acc, 4), macro_auc=ar.macro_auc,
                 train_seconds=dt,
             ))
-            timings[f"{tag}_{spec.name}_s"] = dt
+            timings[f"{tag}_c{idx}_{spec.name}_s"] = dt
             auc = (
                 "n/a"
                 if ar.macro_auc is None
