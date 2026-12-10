@@ -178,12 +178,15 @@ def main() -> int:
         full_rank = [r["name"] for r in sorted(out["results"], key=lambda r: -r["val_accuracy"])]
         import itertools
         def tau(a, b):
-            ra = {v: i for i, v in enumerate(a)}; rb = {v: i for i, v in enumerate(b)}
+            ra = {v: i for i, v in enumerate(a)}
+            rb = {v: i for i, v in enumerate(b)}
             c = d = 0
             for x, y in itertools.combinations(a, 2):
                 s = (ra[x]-ra[y])*(rb[x]-rb[y])
-                if s > 0: c += 1
-                elif s < 0: d += 1
+                if s > 0:
+                    c += 1
+                elif s < 0:
+                    d += 1
             n = len(a)
             return (c-d)/(0.5*n*(n-1))
         out["comparison"] = {
