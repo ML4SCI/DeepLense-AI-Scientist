@@ -148,8 +148,10 @@ the AI-Scientist pipeline's training/inference backends need it, so a plain
 | 3.12.13 | 2.x | the interpreter the paper results were produced on |
 | 3.14.5 | 2.13.0 | also verified end to end; Apple-Silicon MPS detected and used |
 
-`uv` picks the newest interpreter satisfying `requires-python = ">=3.12"`. Pin one
-explicitly with `uv venv --python 3.12` if you want to match the paper runs.
+The repository's `.python-version` file pins Python 3.12, the interpreter the paper
+runs used, so `uv venv`, `uv sync` and `uv run` use 3.12 and download it if needed.
+To use another supported version, set it in your shell first, for example
+`export UV_PYTHON=3.14`, then run `uv sync`.
 
 ## 5. Run the sanity check or pytest
 
