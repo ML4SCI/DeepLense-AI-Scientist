@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 
 import numpy as np
 import pytest
+from pydantic_ai.models.function import FunctionModel
 
 from dlens.agents._experiment_loop import (
     ExperimentLoop,
@@ -14,10 +16,15 @@ from dlens.agents._experiment_loop import (
     best_run_by_val_accuracy,
 )
 from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStrategy
-from dlens.agents._scripted_planner import make_scripted_planner_model
-from dlens.schemas._downstream import DatasetRef, InferResult, TrainResult
+from dlens.agents._report import ReportAgent
+from dlens.agents._scripted_planner import (
+    make_scripted_planner_model,
+    make_scripted_report_model,
+)
+from dlens.schemas._downstream import AnalysisResult, DatasetRef, InferResult, TrainResult
 from dlens.schemas._experiment import ExperimentRun, ExperimentState, PlannerAction
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
+from dlens.schemas._simulation import SimConfig, SimOutput, SubstructureType
 from dlens.tools._inference import MockInferBackend
 from dlens.tools._training import MockTrainBackend
 
@@ -323,6 +330,108 @@ def test_best_run_by_val_accuracy_picks_best_not_last():
 
 def test_best_run_by_val_accuracy_empty_state():
     assert best_run_by_val_accuracy(ExperimentState(hypothesis="h", max_iterations=1)) is None
+
+
+def test_report_agent_uses_compact_state():
+    # Regression test: ReportAgent must strip per-sample inference arrays and
+    # sim_output (matching ExperimentPlanner) while keeping metrics and metadata.
+    n, k = 200, 3
+    rng = np.random.default_rng(0)
+    runs = []
+    for i, (arch_name, val_acc) in enumerate([("resnet18", 0.75), ("resnet34", 0.85)]):
+        probs = rng.dirichlet(np.ones(k), n)
+        sim_cfg = SimConfig(substructure_type=SubstructureType.CDM)
+        runs.append(
+            ExperimentRun(
+                iteration=i,
+                sim_config=sim_cfg,
+                sim_output=SimOutput(
+                    run_id=f"s{i}",
+                    config=sim_cfg,
+                    num_generated=500,
+                    image_shape=(8, 8),
+                    pixel_value_range=(0.0, 1.0),
+                    timestamp="2026-01-01T00:00:00Z",
+                    output_dir="/tmp/sim",
+                    filenames=[f"cdm_{j:04d}.npy" for j in range(500)],
+                ),
+                architecture=_arch(arch_name),
+                training_config=_cfg(dropout=0.0 if i == 0 else 0.3),
+                train_result=TrainResult(
+                    run_id=f"t{i}",
+                    weights_path="w",
+                    backend="mock",
+                    num_classes=k,
+                    metrics={"train_accuracy": 0.9},
+                    epochs_run=2,
+                ),
+                infer_result=InferResult(
+                    run_id=f"i{i}",
+                    num_samples=n,
+                    num_classes=k,
+                    predictions=probs.argmax(1).tolist(),
+                    probabilities=probs.tolist(),
+                    true_labels=rng.integers(0, k, n).tolist(),
+                    accuracy=val_acc,
+                    backend="mock",
+                ),
+                analysis_result=AnalysisResult(
+                    accuracy=val_acc,
+                    macro_auc=0.9,
+                    confusion_matrix=[[60, 5, 5], [5, 60, 5], [5, 5, 50]],
+                    per_class={"a": {"precision": 0.85, "recall": 0.85, "f1": 0.85, "support": 70}},
+                    summary="solid validation accuracy",
+                ),
+            )
+        )
+    state = ExperimentState(
+        hypothesis="Does dropout improve lensing classification?",
+        current_iteration=1,
+        max_iterations=2,
+        runs=runs,
+    )
+
+    def _recording(inner: FunctionModel, prompts: list[str]) -> FunctionModel:
+        def respond(messages, info):
+            for msg in messages:
+                for part in msg.parts:
+                    if getattr(part, "part_kind", "") == "user-prompt":
+                        prompts.append(part.content)
+            return inner.function(messages, info)
+
+        return FunctionModel(respond)
+
+    report_prompts: list[str] = []
+    planner_prompts: list[str] = []
+    report_result = asyncio.run(
+        ReportAgent(model=_recording(make_scripted_report_model(), report_prompts)).write(state)
+    )
+    asyncio.run(
+        ExperimentPlanner(
+            model=_recording(make_scripted_planner_model([]), planner_prompts)
+        ).decide(state)
+    )
+
+    assert len(report_prompts) == 1
+    assert len(planner_prompts) == 1
+    assert report_prompts[0] == planner_prompts[0]
+
+    payload = json.loads(report_prompts[0])
+    assert payload["hypothesis"] == state.hypothesis
+    assert len(payload["runs"]) == 2
+    for i, run_payload in enumerate(payload["runs"]):
+        assert "sim_output" not in run_payload
+        assert run_payload["train_result"]["metrics"]["train_accuracy"] == 0.9
+        assert run_payload["analysis_result"]["accuracy"] == runs[i].analysis_result.accuracy
+        infer_payload = run_payload["infer_result"]
+        assert infer_payload["accuracy"] == runs[i].infer_result.accuracy
+        assert "predictions" not in infer_payload
+        assert "probabilities" not in infer_payload
+        assert "true_labels" not in infer_payload
+
+    assert report_result.output.hypothesis == state.hypothesis
+    assert report_result.output.best_accuracy == 0.85
+    assert report_result.output.final_architecture == "resnet34"
 
 
 _MISSING_INFER_RESULT = object()

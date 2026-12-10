@@ -29,7 +29,7 @@ the planner react to the collapse instead of reporting success.
 from __future__ import annotations
 
 import math
-from typing import Optional, Protocol, runtime_checkable
+from typing import Any, Optional, Protocol, runtime_checkable
 
 from pydantic import ValidationError
 
@@ -216,6 +216,27 @@ class ExperimentLoop:
                 break
 
         return state
+
+
+def compact_state(state: ExperimentState) -> dict[str, Any]:
+    """Return a compact, JSON-serializable view of ``state``.
+
+    Prediction arrays (``predictions``, ``probabilities``, ``true_labels``) and
+    ``sim_output`` are excluded — they are far too large for the model context;
+    both the planner and report agents reason from the aggregate metrics and
+    configurations.
+    """
+    return state.model_dump(
+        mode="json",
+        exclude={
+            "runs": {
+                "__all__": {
+                    "infer_result": {"predictions", "probabilities", "true_labels"},
+                    "sim_output": True,
+                }
+            }
+        },
+    )
 
 
 def best_run_by_val_accuracy(state: ExperimentState) -> Optional[ExperimentRun]:
