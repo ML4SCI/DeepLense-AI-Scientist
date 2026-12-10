@@ -40,10 +40,22 @@ RULE = "-" * 68
 
 
 def _ref(root: str, classes: list[str]) -> DatasetRef:
-    n = sum(len(glob.glob(os.path.join(root, f"{c}_*.npy"))) for c in classes)
-    sample = np.load(sorted(glob.glob(os.path.join(root, f"{classes[0]}_*.npy")))[0])
+    files = []
+    for name in classes:
+        name_prefix = os.path.normcase(f"{name}_")
+        longer_prefixes = tuple(
+            os.path.normcase(f"{other}_")
+            for other in classes
+            if os.path.normcase(other).startswith(name_prefix)
+        )
+        files.extend(
+            fp
+            for fp in sorted(glob.glob(os.path.join(glob.escape(root), f"{glob.escape(name)}_*.npy")))
+            if not os.path.normcase(os.path.basename(fp)).startswith(longer_prefixes)
+        )
+    sample = np.load(files[0])
     return DatasetRef(
-        root=root, class_names=classes, image_shape=tuple(sample.shape), num_samples=n
+        root=root, class_names=classes, image_shape=tuple(sample.shape), num_samples=len(files)
     )
 
 
