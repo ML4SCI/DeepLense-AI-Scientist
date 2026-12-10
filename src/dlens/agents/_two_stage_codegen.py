@@ -110,6 +110,8 @@ class TwoStageSimulationAgent:
                 codegen_attempts=codegen_result.attempts,
             )
             if not codegen_result.ok:
+                # The final script did not reach L3; keep prior comparisons only in the pass log.
+                comparison = None
                 pass_log.append(record)
                 break
             comparison = compare_code_to_params(codegen_result.code, params)

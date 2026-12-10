@@ -212,7 +212,7 @@ class TwoStageResult(BaseModel):
     code_param_comparison: Optional[CodeParamComparison] = Field(
         default=None,
         description="AST diff of the final script vs the validated parameters; "
-        "None if codegen never produced a passing script.",
+        "None if code generation was not reached or the final script failed L1.",
     )
     codegen_passes: int = Field(
         default=0,

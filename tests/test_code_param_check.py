@@ -142,6 +142,52 @@ def test_two_stage_regenerates_on_divergence():
     assert res.code_param_comparison is not None and res.code_param_comparison.passed
 
 
+def test_two_stage_final_sandbox_failure_has_no_stale_comparison():
+    # Pass 1 produces an image but uses a different Einstein radius.
+    # Pass 2 fails in the sandbox, so L3 must not be reported for that script.
+    from pydantic_ai import ModelResponse, ToolCallPart
+    from pydantic_ai.models.function import FunctionModel
+
+    tampered = copy.deepcopy(GOOD_PARAMS)
+    tampered["kwargs_lens"][0]["theta_E"] = 9.9
+    first_code = render_offline_program(tampered)
+    final_code = "raise RuntimeError('intentional sandbox failure')"
+    responses = iter([first_code, final_code])
+
+    def respond(messages, info):
+        return ModelResponse(parts=[ToolCallPart(
+            info.output_tools[0].name,
+            {"reasoning": "scripted", "code": next(responses)},
+        )])
+
+    agent = TwoStageSimulationAgent(
+        extractor=ParamExtractionAgent(model=make_scripted_extraction_model()),
+        codegen=SimulationCodegenAgent(
+            model=FunctionModel(respond), sandbox=LocalSandbox(), max_retries=1,
+        ),
+        max_codegen_passes=2,
+    )
+    res = asyncio.run(agent.run(SimSpec(description="x")))
+    assert res.param_validation.passed
+    assert not res.ok
+    assert res.codegen_passes == 2
+    assert res.codegen is not None and not res.codegen.ok
+    assert res.codegen.code == final_code
+
+    first, final = res.codegen_pass_log
+    assert first.code == first_code
+    assert first.sandbox_passed is True
+    assert first.comparison is not None and not first.comparison.passed
+    assert any(d.field == "kwargs_lens[0].theta_E" and d.actual == 9.9
+               for d in first.comparison.diverged)
+    assert final.code == final_code
+    assert final.sandbox_passed is False
+    assert final.comparison is None
+    assert res.code_param_comparison is None, (
+        "Final script failed L1, but returned an earlier script's L3 comparison"
+    )
+
+
 def test_two_stage_fails_when_divergence_persists():
     tampered = copy.deepcopy(GOOD_PARAMS)
     tampered["kwargs_lens"] = [dict(tampered["kwargs_lens"][0], theta_E=9.9)]
