@@ -76,7 +76,7 @@ class SRTrainer:
     def checkpoint_extra(self) -> dict:
         if self.discriminator is None:
             return {}
-        return {"discriminator": {k: v.detach().cpu()
+        return {"discriminator": {k: v.detach().cpu().clone()
                                   for k, v in self.discriminator.state_dict().items()}}
 
     def training_state(self) -> dict:
