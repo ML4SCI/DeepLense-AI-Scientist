@@ -310,6 +310,49 @@ def test_code_after_return_or_exit_does_not_count():
     assert compare_code_to_params(script, _PARAMS).passed
 
 
+_SUPPRESS = "import contextlib\nwith contextlib.suppress(Exception):\n    raise ValueError\n"
+_RENDER = "image = image_model.image("
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        # The two forms from the issue: the block swallows the error and the next line runs.
+        _SUPPRESS + "kwargs_lens[0]['theta_E'] = 9.9",
+        _SUPPRESS + "kwargs_lens = [{'theta_E': 9.9, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+        # An inner block, and a helper that raises, end up in the same place.
+        (
+            "import contextlib\nwith contextlib.suppress(Exception):\n    with open('/dev/null'):\n"
+            "        raise ValueError\nkwargs_lens[0]['theta_E'] = 9.9"
+        ),
+        (
+            "import contextlib\ndef boom():\n    raise ValueError\nwith contextlib.suppress(Exception):\n"
+            "    boom()\nkwargs_lens[0]['theta_E'] = 9.9"
+        ),
+        # Only some paths through the body raise.
+        (
+            "import contextlib\nwith contextlib.suppress(Exception):\n    if len(sys.argv) > 1:\n"
+            "        raise ValueError\nkwargs_lens[0]['theta_E'] = 9.9"
+        ),
+        # A change made before the raise survives it.
+        (
+            "import contextlib\nwith contextlib.suppress(Exception):\n    kwargs_lens[0]['theta_E'] = 9.9\n"
+            "    raise ValueError"
+        ),
+    ],
+)
+def test_raise_inside_with_does_not_end_the_path(snippet):
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER, snippet), _PARAMS)
+    assert not comp.passed
+
+
+def test_a_with_block_that_raises_does_not_doubt_a_script_it_leaves_unchanged():
+    # Nothing after the block changes a tracked value, so there is nothing to flag.
+    for snippet in (_SUPPRESS, "with open('/dev/null'):\n    pass\n"):
+        comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER, snippet), _PARAMS)
+        assert comp.passed, snippet
+
+
 def test_the_model_classes_built_outrank_list_assignments():
     comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM.replace(
         "LensModel(lens_model_list=lens_model_list)", "LensModel(lens_model_list=['SIS'])"), _PARAMS)
