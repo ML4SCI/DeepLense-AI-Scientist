@@ -1439,3 +1439,15 @@ def test_nested_element_copies_and_ref_captures_stay_unresolved(snippet, expecte
     assert comp.diverged == [] and comp.missing == []
     assert expected_field in comp.unresolved, (snippet, comp.unresolved)
 
+def test_a_theta_e_too_large_for_a_float_is_diverged_not_a_crash():
+    program = _IMAGE_MODEL_PROGRAM.replace("'theta_E': 1.0", "'theta_E': 10**400", 1)
+    comp = compare_code_to_params(program, _PARAMS)
+    assert not comp.passed
+    assert "kwargs_lens[0].theta_E" in {d.field for d in comp.diverged}
+
+
+def test_a_num_pix_too_large_for_a_float_is_diverged_not_a_crash():
+    program = _IMAGE_MODEL_PROGRAM.replace("numPix = 64", "numPix = 10**400", 1)
+    comp = compare_code_to_params(program, _PARAMS)
+    assert not comp.passed
+    assert "numPix" in {d.field for d in comp.diverged}
