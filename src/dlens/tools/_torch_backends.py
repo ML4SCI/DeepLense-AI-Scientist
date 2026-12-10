@@ -347,7 +347,7 @@ class TorchInferBackend:
         torch = _require_torch()
 
         device = torch.device(self._device_override) if self._device_override else _device(torch)
-        ckpt = torch.load(weights_path, map_location=device, weights_only=False)
+        ckpt = torch.load(weights_path, map_location=device, weights_only=True)
         ckpt_classes = ckpt.get("class_names")
         if ckpt_classes is not None and list(ckpt_classes) != list(dataset.class_names):
             raise ValueError(
