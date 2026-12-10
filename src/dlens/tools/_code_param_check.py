@@ -879,6 +879,8 @@ class _Walker:
         self._flat_dict_ids: set[int] = set()
         self._flat_list_ids: set[int] = set()
         self._comp_value_ids: dict[int, set[int]] = {}
+        self._escaped: dict[int, ast.FunctionDef | ast.AsyncFunctionDef] = {}  # module-level, may run anywhere
+        self._escaping = False
 
     def _alloc(self) -> int:
         self._next_obj_id += 1
@@ -1281,16 +1283,22 @@ class _Walker:
 
     def statement(self, node: ast.stmt, state: _State) -> bool:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            a = node.args
+            for expr in (*a.defaults, *(d for d in a.kw_defaults if d is not None)):
+                if self.calls(expr, state):  # default values run when the def does
+                    return True
             self.functions[node.name] = node  # the body runs only where it is called
+            for deco in reversed(node.decorator_list):
+                # A decorator is called with the function: the function escapes into it.
+                apply = ast.Call(func=deco, args=[ast.Name(id=node.name, ctx=ast.Load())], keywords=[])
+                if self.calls(apply, state):
+                    return True
             state.symbols[node.name] = UNRESOLVED
             state.aliases.pop(node.name, None)
             state.value_aliases.pop(node.name, None)
             return False
         if isinstance(node, ast.ClassDef):
-            state.symbols[node.name] = UNRESOLVED
-            state.aliases.pop(node.name, None)
-            state.value_aliases.pop(node.name, None)
-            return False
+            return self.class_def(node, state)
         if isinstance(node, ast.If):
             if self.calls(node.test, state):
                 return True
@@ -1416,6 +1424,62 @@ class _Walker:
                 self.loop_exits[-1].append(state.copy())
             return True
         return False
+
+    def class_def(self, node: ast.ClassDef, state: _State) -> bool:
+        """A class body runs when the class is defined; its methods may run anywhere afterwards."""
+        for expr in (*node.bases, *(k.value for k in node.keywords)):
+            if self.calls(expr, state):
+                return True
+        saved = dict(self.functions)
+        body = state.copy()
+        self.block(node.body, body)  # class scope: what it binds is not visible outside
+        self.functions = saved
+        self.invalidate(body.mutated, state)
+        state.found = _merge([state, body]).found
+        for stmt in node.body:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                self.escape_function(stmt, state)
+        state.symbols[node.name] = UNRESOLVED
+        state.aliases.pop(node.name, None)
+        state.value_aliases.pop(node.name, None)
+        for deco in reversed(node.decorator_list):
+            if self.calls(ast.Call(func=deco, args=[ast.Name(id=node.name, ctx=ast.Load())], keywords=[]), state):
+                return True
+        return False
+
+    def escape_function(self, fn: ast.FunctionDef | ast.AsyncFunctionDef, state: _State) -> None:
+        """Walk a function that is used other than as a direct call by name (decorated, aliased,
+        passed along, or a method): it may run anywhere, with arguments the check cannot see.
+
+        What its body changes in tracked objects is invalidated, as if it had run here, and it
+        runs again at each later call the check cannot follow, since the objects it reaches
+        by name may have been rebound by then.
+        """
+        if not self.active:
+            self._escaped[id(fn)] = fn
+        if fn.name in self.active:
+            return
+        trial = state.copy()
+        was, self._escaping = self._escaping, True
+        try:
+            self.run(fn, ast.Call(func=ast.Name(id=fn.name, ctx=ast.Load()), args=[], keywords=[]), trial)
+        finally:
+            self._escaping = was
+        self.invalidate(trial.mutated, state)
+        state.found = _merge([state, trial]).found
+        shared = {n for node in ast.walk(fn) if isinstance(node, ast.Global) for n in node.names}
+        shared |= _propagated_nonlocals(fn)
+        for name in shared:
+            state.symbols[name] = UNRESOLVED
+            state.aliases.pop(name, None)
+            state.value_aliases.pop(name, None)
+
+    def run_escaped(self, state: _State) -> None:
+        """A call the check cannot follow may run any function that escaped earlier."""
+        if self._escaping:
+            return
+        for fn in list(self._escaped.values()):
+            self.escape_function(fn, state)
 
     def branches(self, paths: list[tuple[list[ast.stmt], _State]], state: _State) -> bool:
         """Run alternative blocks, each from its own copy of the state; join the ones that fall through."""
@@ -1579,7 +1643,24 @@ class _Walker:
     ) -> bool:
         """Follow the calls in an expression or simple statement; True if one never returns."""
         if isinstance(node, ast.Lambda):
-            return False  # its body runs only when called
+            a = node.args
+            for expr in (*a.defaults, *(d for d in a.kw_defaults if d is not None)):
+                if self.calls(expr, state, built, walrus_state=walrus_state):
+                    return True
+            # The body runs only when called, perhaps later or elsewhere: what it changes counts now.
+            trial = state.copy()
+            for p in (*a.posonlyargs, *a.args, *a.kwonlyargs, a.vararg, a.kwarg):
+                if p is not None:
+                    trial.symbols[p.arg] = UNRESOLVED
+                    trial.aliases.pop(p.arg, None)
+                    trial.value_aliases.pop(p.arg, None)
+            self.calls(node.body, trial)
+            self.invalidate(trial.mutated, state)
+            state.found = _merge([state, trial]).found
+            return False
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in self.functions:
+            self.escape_function(self.functions[node.id], state)  # used other than as a direct call
+            return False
         if isinstance(node, ast.NamedExpr):
             if self.calls(node.value, state, built, walrus_state=walrus_state):
                 return True
@@ -1668,7 +1749,8 @@ class _Walker:
                     if self.calls(kw.value, state, built, walrus_state=walrus_state):
                         return True
             else:
-                if self.calls(node.func, state, built, walrus_state=walrus_state):
+                direct = isinstance(node.func, ast.Name) and node.func.id in self.functions
+                if not direct and self.calls(node.func, state, built, walrus_state=walrus_state):
                     return True
                 arg_iter = in_loop_iter and (
                     _is_modeled_loop_iter_call(node, self.bound_names)
@@ -1922,6 +2004,7 @@ class _Walker:
                         )):
                     return False
             self._escape_call_args(call, state, built, include_receiver=True)
+            self.run_escaped(state)
         return False
 
     def run(
