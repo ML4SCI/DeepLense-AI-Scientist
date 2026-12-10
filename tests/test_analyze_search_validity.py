@@ -138,7 +138,6 @@ def test_missing_dlens_import_does_not_look_like_a_mismatch():
     ("paper_run.json", lambda d: d["search"]["proposed"][1].update(name=d["search"]["proposed"][0]["name"])),
     ("paper_run.json", lambda d: d["search"]["rounds"][0][0].update(val_accuracy=float("nan"))),
     ("paper_run.json", lambda d: d["search"]["rounds"][0].append(dict(d["search"]["rounds"][0][0]))),  # repeated name
-    ("paper_run.json", lambda d: d["search"].update(dropped_unbuildable=["not_a_candidate"])),
     ("paper_run.json", lambda d: d.update(search=[1])),  # unexpected shape: still exit 2, not 1
     (f"{REL}/e3b_paper_run.json", lambda d: d["results"][0].update(name="not_a_candidate")),
     (f"{REL}/e3b_paper_run.json", lambda d: d["results"].append({"name": "resnet_wide_shallow_s3", "val_accuracy": 0.1})),

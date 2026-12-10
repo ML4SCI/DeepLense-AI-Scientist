@@ -21,8 +21,8 @@ Sources
 
 Assumptions (the records do not state them; the check shows they hold)
     1. ``judge_ranking`` holds indexes into the ``proposed`` list after removing
-       ``dropped_unbuildable`` names. For expB it holds indexes into the e2
-       ``candidates`` list. The original expB metrics.json is outside the repo, so
+       ``dropped_unbuildable`` names (dlens.tools._rank_validity.judge_ranks does the
+       mapping). For expB it holds indexes into the e2 ``candidates`` list. The original expB metrics.json is outside the repo, so
        expB is rebuilt from e2_judge.json and e4_expB_pilot.json only.
     2. rank = position + 1 and judge_score = len(ranking) - position.
     3. An E3 row exists only for a ranked candidate that was trained in round 0. E3b
@@ -51,7 +51,7 @@ import sys
 from pathlib import Path
 
 try:
-    from dlens.tools._rank_validity import spearman_rho
+    from dlens.tools._rank_validity import judge_ranks, spearman_rho
 except ImportError as e:  # exit 2 like any other check that cannot complete
     print(f"error: cannot import dlens ({e}); run with `uv run` or PYTHONPATH=src", file=sys.stderr)
     sys.exit(2)
@@ -82,14 +82,6 @@ def _search(path: Path) -> dict:
     return d.get("search", d)
 
 
-def _names(search: dict) -> list[str]:
-    drop = set(search.get("dropped_unbuildable", []))
-    names = [c["name"] for c in search["proposed"]]
-    if not drop <= set(names):
-        raise ValueError(f"dropped_unbuildable names not in proposed: {sorted(drop - set(names))}")
-    return [n for n in names if n not in drop]
-
-
 def _by_name(entries: list[dict]) -> dict:
     """Index recorded results by candidate name; a repeated name is ambiguous."""
     out = {e["name"]: e for e in entries}
@@ -98,21 +90,18 @@ def _by_name(entries: list[dict]) -> dict:
     return out
 
 
-def _ranked(names: list[str], ranking: list[int]) -> list[str]:
-    """Candidate names in judge order. Rejects duplicates and indexes outside the list."""
-    if len(set(names)) != len(names):
-        raise ValueError("candidate names are not unique")
-    if len(set(ranking)) != len(ranking) or any(type(i) is not int or not 0 <= i < len(names) for i in ranking):
-        raise ValueError(f"judge_ranking {ranking} has a repeated or out-of-range index (candidates: {len(names)})")
-    return [names[i] for i in ranking]
+def _scores(ranks: dict) -> dict[str, int]:
+    """judge_score = len(ranking) - position, for the candidates the judge ranked."""
+    n = sum(r is not None for r in ranks.values())
+    return {name: n - r + 1 for name, r in ranks.items() if r is not None}
 
 
-def _e3_rows(names: list[str], ranking: list[int], stats: dict) -> list[dict]:
-    """Rows for ranked candidates that have a recorded result."""
-    order = _ranked(names, ranking)
-    return [{"name": n, "judge_rank": pos + 1, "judge_score": len(order) - pos,
+def _e3_rows(ranks: dict, stats: dict) -> list[dict]:
+    """Rows for ranked candidates that have a recorded result, in judge order."""
+    score = _scores(ranks)
+    return [{"name": n, "judge_rank": ranks[n], "judge_score": score[n],
              "val_accuracy": stats[n]["val_accuracy"], "params_m": stats[n]["params_m"]}
-            for pos, n in enumerate(order) if n in stats]
+            for n in sorted(score, key=ranks.get) if n in stats]
 
 
 def _stats(rows: list[dict], x: str, y: str) -> dict:
@@ -135,21 +124,24 @@ def rebuild(docs: Path) -> dict:
     e3: dict = {}
     for key in ("paper_run", "ai_scientist_run"):
         s = _search(docs / f"{key}.json")
-        e3[key] = _summary(_e3_rows(_names(s), s["judge_ranking"], _by_name(s["rounds"][0])))
+        e3[key] = _summary(_e3_rows(judge_ranks(s), _by_name(s["rounds"][0])))
     e2, e4 = _load(rel / "e2_judge.json"), _load(rel / "e4_expB_pilot.json")
-    e3["expB_pilot"] = _summary(_e3_rows([c["name"] for c in e2["candidates"]], e4["judge_ranking"],
-                                         _by_name(e4["shortlist_recorded"])))
+    ranks = judge_ranks({"proposed": e2["candidates"], "judge_ranking": e4["judge_ranking"]})
+    e3["expB_pilot"] = _summary(_e3_rows(ranks, _by_name(e4["shortlist_recorded"])))
     pooled = [r for k in ("paper_run", "ai_scientist_run", "expB_pilot") for r in e3[k]["rows"]]
     e3["_pooled"] = {"n": len(pooled), **_stats(pooled, "judge_score", "val_accuracy")}
 
     s = _search(docs / "paper_run.json")
-    names, ranking = _names(s), s["judge_ranking"]
+    ranks = judge_ranks(s)
+    names = list(ranks)  # judged candidates, in proposed order
+    if None in ranks.values():
+        raise ValueError("E3b needs every judged candidate ranked")
     val = {n: e["val_accuracy"] for n, e in _by_name(s["rounds"][0]).items()}
     extra = {n: e["val_accuracy"] for n, e in _by_name(_load(rel / "e3b_paper_run.json")["results"]).items()}
     if set(extra) & set(val) or not set(extra) <= set(names):
         raise ValueError("e3b results must be new candidates from the proposed list")
     val.update(extra)
-    score = {n: len(ranking) - pos for pos, n in enumerate(_ranked(names, ranking))}
+    score = _scores(ranks)
     rows = [{"name": n, "judge_score": score[n], "val": val[n]} for n in names]
     s3b = _stats(rows, "judge_score", "val")
     return {E3: e3, E3B: {"rows": rows, "full_kendall_tau": s3b["kendall_tau"], "full_spearman": s3b["spearman"]}}
@@ -180,9 +172,9 @@ def check(docs: Path) -> int:
     stored = {name: _load(docs / REL / name) for name in rebuilt}
     for key in ("paper_run", "ai_scientist_run"):
         s = _search(docs / f"{key}.json")
-        order = _ranked(_names(s), s["judge_ranking"])
-        left = [n for n in _names(s) if n not in order]
-        print(f"info {key}: ranks {len(order)} of {len(_names(s))} candidates" + (f"; unranked: {', '.join(left)}" if left else ""))
+        ranks = judge_ranks(s)
+        left = [n for n, r in ranks.items() if r is None]
+        print(f"info {key}: ranks {len(ranks) - len(left)} of {len(ranks)} candidates" + (f"; unranked: {', '.join(left)}" if left else ""))
     diffs = 0
     for name, new in rebuilt.items():
         found = compare(stored[name], new)
