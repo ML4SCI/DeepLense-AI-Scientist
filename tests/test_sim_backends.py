@@ -76,7 +76,7 @@ def test_runner_writes_expected_layout(tmp_path: Path):
     assert out.num_generated == 4
     assert out.image_shape == (150, 150)
     assert out.backend == "mock"
-    assert out.filenames == [f"vortex_{i:04d}.npy" for i in range(4)]
+    assert out.filenames == [f"vortex_{out.run_id}_{i:04d}.npy" for i in range(4)]
 
     run_dir = Path(out.output_dir)
     assert run_dir.parent == tmp_path
@@ -165,3 +165,103 @@ def test_runner_run_id_collision_is_explicit(tmp_path: Path, monkeypatch):
     out = execute_simulation(_cfg(), backend=MockBackend(seed=0), output_root=tmp_path,
                              make_preview=False)
     assert out.run_id != "deadbeef" and (tmp_path / out.run_id).is_dir()
+
+
+class _FixedBackend:
+    """Backend that returns whatever it was constructed with."""
+
+    name = "fixed"
+
+    def __init__(self, images):
+        self._images = images
+
+    def generate(self, config):
+        return self._images
+
+
+@pytest.mark.parametrize(
+    ("images", "match"),
+    [
+        ([np.zeros(4), np.zeros(4), np.zeros(4)], "must be 2-D"),
+        ([np.zeros((4, 4, 3))] * 3, "must be 2-D"),
+        ([np.zeros((4, 4)), np.zeros((4, 4)), np.zeros((5, 5))], "same shape"),
+        ([np.zeros((4, 4))] * 2, "returned 2 images; config requested 3"),
+        ([np.zeros((4, 4)), np.full((4, 4), np.nan), np.zeros((4, 4))], "NaN or infinite"),
+        ([np.zeros((4, 4)), np.zeros((4, 4)), np.full((4, 4), np.inf)], "NaN or infinite"),
+        ([np.array([["a"]])] * 3, "dtype"),
+        (np.zeros((3, 4)), "single array"),
+    ],
+)
+def test_runner_rejects_invalid_backend_output(tmp_path: Path, images, match):
+    # Regression: images were saved without checks, so 1-D images crashed with an
+    # IndexError, 3-D or mixed shapes gave wrong metadata, short batches went
+    # unnoticed, and NaN pixels produced an invalid metadata.json.
+    with pytest.raises(RuntimeError, match=match):
+        execute_simulation(_cfg(num_images=3), backend=_FixedBackend(images),
+                           output_root=tmp_path, make_preview=False)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_runner_accepts_stacked_array_from_backend(tmp_path: Path):
+    # Regression: a stacked (N, H, W) array made `if not images` raise
+    # "truth value of an array is ambiguous".
+    stack = np.arange(3 * 4 * 5, dtype=np.float64).reshape(3, 4, 5)
+    out = execute_simulation(_cfg(num_images=3), backend=_FixedBackend(stack),
+                             output_root=tmp_path, make_preview=False)
+    assert out.num_generated == 3
+    assert out.image_shape == (4, 5)
+    assert out.pixel_value_range == (0.0, float(stack.max()))
+    first = np.load(Path(out.output_dir) / out.filenames[0])
+    assert np.array_equal(first, stack[0])
+
+
+def test_runner_metadata_is_strict_json(tmp_path: Path):
+    out = execute_simulation(_cfg(), backend=MockBackend(seed=0), output_root=tmp_path,
+                             make_preview=False)
+    text = (Path(out.output_dir) / "metadata.json").read_text()
+
+    def _reject(token):
+        raise ValueError(f"non-standard JSON constant {token}")
+
+    meta = json.loads(text, parse_constant=_reject)
+    assert meta["pixel_value_range"] == list(out.pixel_value_range)
+    assert not list(Path(out.output_dir).glob(".*.tmp"))
+
+
+def test_runner_filenames_do_not_collide_across_runs(tmp_path: Path):
+    # Regression: every run named its files `<class>_0000.npy`, so copying two
+    # runs of the same class into one dataset folder overwrote images.
+    a = execute_simulation(_cfg(), backend=MockBackend(seed=0), output_root=tmp_path,
+                           make_preview=False)
+    b = execute_simulation(_cfg(), backend=MockBackend(seed=1), output_root=tmp_path,
+                           make_preview=False)
+    assert not set(a.filenames) & set(b.filenames)
+    # Names still match the `<class>_*.npy` glob the training loaders use.
+    assert all(name.startswith("cdm_") and name.endswith(".npy")
+               for name in a.filenames + b.filenames)
+
+
+def test_preview_does_not_change_global_matplotlib_backend(tmp_path: Path):
+    # Regression: the preview called matplotlib.use("Agg"), switching the
+    # backend for the whole process (breaking notebook / GUI plotting).
+    matplotlib = pytest.importorskip("matplotlib")
+    before = matplotlib.get_backend()
+    out = execute_simulation(_cfg(), backend=MockBackend(seed=0), output_root=tmp_path,
+                             make_preview=True)
+    assert matplotlib.get_backend() == before
+    assert (Path(out.output_dir) / "preview.png").exists()
+
+
+def test_preview_failure_does_not_fail_run(tmp_path: Path, monkeypatch):
+    pytest.importorskip("matplotlib")
+    from matplotlib.figure import Figure
+
+    def boom(self, *args, **kwargs):
+        raise RuntimeError("savefig failed")
+
+    monkeypatch.setattr(Figure, "savefig", boom)
+    out = execute_simulation(_cfg(), backend=MockBackend(seed=0), output_root=tmp_path,
+                             make_preview=True)
+    run_dir = Path(out.output_dir)
+    assert (run_dir / "metadata.json").exists()
+    assert not (run_dir / "preview.png").exists()
