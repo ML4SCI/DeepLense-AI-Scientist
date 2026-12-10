@@ -1,0 +1,22 @@
+=== E3B — REJECTED by the judge (never trained in the recorded run) ===
+  source docs/paper_run.json
+  train 12 from train_small | val 12 from val | epochs 1 | seed 0
+    judge#8  resnet_tiny_s3
+    judge#9  cnn_tiny_s3
+    judge#6  resnet_deep_narrow_s4
+    judge#5  resnet_mediumplus_s4
+    judge#7  cnn_wide_s4
+    judge#10 resnet_large_s4
+    resnet_tiny_s3           judge#8  val=0.6200 gap=+0.0200 auc=0.8125 (0.0s)
+    cnn_tiny_s3              judge#9  val=0.5700 gap=+0.0400 auc=0.8125 (0.0s)
+    resnet_deep_narrow_s4    judge#6  val=0.4500 gap=+0.2600 auc=0.8125 (0.0s)
+    resnet_mediumplus_s4     judge#5  val=0.7500 gap=-0.0500 auc=0.8125 (0.0s)
+    cnn_wide_s4              judge#7  val=0.6800 gap=-0.0700 auc=0.8125 (0.0s)
+    resnet_large_s4          judge#10 val=0.6000 gap=+0.0500 auc=0.8125 (0.0s)
+
+=== comparison ===
+  best SHORTLISTED (recorded): cnn_medium_s4 val 0.7733
+  rejected candidates beating the BEST shortlisted: none
+  rejected candidates beating the WORST shortlisted (resnet_wide_shallow_s3 0.5211): ['resnet_tiny_s3', 'cnn_tiny_s3', 'resnet_mediumplus_s4', 'cnn_wide_s4', 'resnet_large_s4']
+
+artifacts -> <tmp>/e3b.json

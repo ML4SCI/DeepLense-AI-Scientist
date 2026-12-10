@@ -1,0 +1,159 @@
+"""Offline checks for scripts/run_search_validity.py (E3b / E4).
+
+Training and inference are replaced by deterministic stubs, so the script runs end to
+end without torch training, a GPU or the real dataset. The ``paper_run`` goldens under
+``tests/data/search_validity/`` were written by the script as it was before #188, with
+these same stubs: the published E3b/E4 runs must keep selecting, ranking and writing
+exactly what they did.
+"""
+
+from __future__ import annotations
+
+import json
+import types
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from dlens.tools._inference import MockInferBackend
+from dlens.tools._training import MockTrainBackend
+
+REPO = Path(__file__).resolve().parents[1]
+GOLDEN = REPO / "tests" / "data" / "search_validity"
+CLASSES = ("no_sub", "cdm", "axion")
+
+
+class _StubTrain:
+    """Mock training whose train accuracy depends on the candidate, so rows differ."""
+
+    def __init__(self, output_root=None, seed=0):
+        pass
+
+    def train(self, dataset, architecture, config):
+        result = MockTrainBackend().train(dataset, architecture, config)
+        return result.model_copy(update={
+            "weights_path": architecture.name,
+            "metrics": {"train_accuracy": round(0.5 + len(architecture.name) / 100, 4)},
+        })
+
+
+class _StubInfer:
+    """Mock inference whose accuracy depends on the candidate (its name is the weights path)."""
+
+    def infer(self, weights_path, dataset):
+        result = MockInferBackend().infer(weights_path, dataset)
+        accuracy = round(0.4 + sum(map(ord, weights_path)) % 37 / 100, 4)
+        return result.model_copy(update={"accuracy": accuracy})
+
+
+def _run(mode, source, tmp_path, monkeypatch, capsys):
+    """Run the script's ``main()`` on ``source``; return (exit code, stdout, output JSON text)."""
+    import dlens.tools._torch_backends as torch_backends
+    from scripts import run_search_validity as script
+
+    for split in ("train_small", "val"):
+        (tmp_path / split).mkdir(exist_ok=True)
+        for c in CLASSES:
+            for i in range(4):
+                np.save(tmp_path / split / f"{c}_{i}.npy", np.zeros((150, 150), dtype="float32"))
+    monkeypatch.setattr(torch_backends, "TorchTrainBackend", _StubTrain)
+    monkeypatch.setattr(torch_backends, "TorchInferBackend", _StubInfer)
+    monkeypatch.setattr(script, "time", types.SimpleNamespace(monotonic=lambda: 0.0))
+    monkeypatch.chdir(REPO)
+    out = tmp_path / f"{mode}.json"
+    monkeypatch.setattr("sys.argv", [
+        "run_search_validity.py", "--mode", mode, "--source", str(source),
+        "--data-root", str(tmp_path), "--epochs", "1", "--out", str(out),
+    ])
+    code = script.main()
+    stdout = capsys.readouterr().out.replace(str(tmp_path), "<tmp>")
+    return code, stdout, out.read_text()
+
+
+def _rows(out):
+    return [(r["name"], r["judge_rank"]) for r in json.loads(out)["results"]]
+
+
+@pytest.mark.parametrize("mode", ["e3b", "e4"])
+def test_paper_run_output_is_byte_identical(mode, tmp_path, monkeypatch, capsys):
+    """The published E3b/E4 source must give exactly the pre-#188 stdout and JSON."""
+    code, stdout, out = _run(mode, "docs/paper_run.json", tmp_path, monkeypatch, capsys)
+    assert code == 0
+    assert stdout == (GOLDEN / f"{mode}_paper_run.stdout.txt").read_text()
+    assert out == (GOLDEN / f"{mode}_paper_run.json").read_text()
+
+
+@pytest.mark.parametrize("mode", ["e3b", "e4"])
+def test_paper_run_selection_matches_published_artifacts(mode, tmp_path, monkeypatch, capsys):
+    """Same candidates, order and judge ranks as the committed docs/agent_reliability runs."""
+    _, _, out = _run(mode, "docs/paper_run.json", tmp_path, monkeypatch, capsys)
+    published = json.loads((REPO / "docs" / "agent_reliability" / f"{mode}_paper_run.json").read_text())
+    assert _rows(out) == [(r["name"], r["judge_rank"]) for r in published["results"]]
+
+
+def test_unranked_candidate_is_labelled_not_skipped(tmp_path, monkeypatch, capsys):
+    """ai_scientist_run's judge ranked 9 of 10; the missing one is trained as "unranked"."""
+    code, stdout, out = _run("e3b", "docs/ai_scientist_run.json", tmp_path, monkeypatch, capsys)
+    assert code == 0
+    assert _rows(out) == [
+        ("cnn_tiny_balanced", 6), ("cnn_small_deep", None), ("cnn_large_morphology", 7),
+        ("resnet_shallow_wide", 5), ("resnet_medium_wide", 8), ("resnet_high_capacity", 9),
+    ]
+    assert "    unranked cnn_small_deep" in stdout
+    assert "left_out" not in json.loads(out)
+
+
+def _two_round_record(tmp_path):
+    """A current-format 2-round search; round 1 holds one structural duplicate (a_dup)."""
+    import asyncio
+
+    from dlens.agents._architecture_search import (
+        ArchitectureGenerator,
+        ArchitectureJudge,
+        ArchitectureSearch,
+    )
+    from dlens.agents._scripted_search import make_scripted_generator, make_scripted_judge
+    from dlens.schemas._downstream import DatasetRef
+
+    def spec(name, d, w):
+        return {"name": name, "family": "cnn", "input_shape": (150, 150), "channels": 1,
+                "num_classes": 3, "depths": d, "widths": w, "rationale": "x"}
+
+    round1 = [spec("a", [1, 1], [8, 16]), spec("a_dup", [1, 1], [8, 16]),
+              spec("b", [2, 2], [8, 16]), spec("c", [1, 1], [16, 32]), spec("d", [2, 2], [16, 32])]
+    round2 = [spec("e", [3, 3], [8, 16]), spec("f", [3, 3], [16, 32]), spec("g", [1, 2], [8, 16])]
+    ref = DatasetRef(root=str(tmp_path), class_names=list(CLASSES), image_shape=(150, 150),
+                     num_samples=3)
+    result = asyncio.run(ArchitectureSearch(
+        generator=ArchitectureGenerator(model=make_scripted_generator([round1, round2])),
+        judge=ArchitectureJudge(model=make_scripted_judge([3, 2, 1, 0])),
+        train_backend=MockTrainBackend(), infer_backend=MockInferBackend(),
+        num_candidates=5, top_k=2, rounds=2, candidate_epochs=1,
+    ).search(task_description="t", train_ref=ref, val_ref=ref))
+    # Round 1 judged [a, b, c, d] with ranking [3, 2, 1, 0]: d 1st, c 2nd, b 3rd, a 4th.
+    assert result.round_records[0].dropped_duplicate == ["a_dup"]
+    assert result.round_records[0].shortlist == ["d", "c"]
+    source = tmp_path / "search.json"
+    source.write_text(json.dumps({"search": result.model_dump(mode="json")}))
+    return source
+
+
+def test_two_round_record_e3b_uses_round_one_judged_candidates(tmp_path, monkeypatch, capsys):
+    source = _two_round_record(tmp_path)
+    code, stdout, out = _run("e3b", source, tmp_path, monkeypatch, capsys)
+    assert code == 0
+    assert _rows(out) == [("a", 4), ("b", 3)]
+    assert json.loads(out)["left_out"] == {
+        "dropped_before_judging": ["a_dup"], "later_rounds": ["e", "f", "g"],
+    }
+    assert "left out (later rounds): ['e', 'f', 'g']" in stdout
+
+
+def test_two_round_record_e4_retrains_round_one_shortlist(tmp_path, monkeypatch, capsys):
+    source = _two_round_record(tmp_path)
+    code, _, out = _run("e4", source, tmp_path, monkeypatch, capsys)
+    assert code == 0
+    assert _rows(out) == [("c", 2), ("d", 1)]
+    comparison = json.loads(out)["comparison"]
+    assert sorted(comparison["short_epoch_ranking"]) == ["c", "d"]
