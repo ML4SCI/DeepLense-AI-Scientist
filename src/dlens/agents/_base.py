@@ -230,6 +230,18 @@ class DLensConversationalAgent(DLensBaseAgent):
         """Create a new conversation session."""
         return self._session_store.create_session()
 
+    def _resolve_message_history(
+        self, session_id: Optional[str], kwargs: dict[str, Any]
+    ) -> Any:
+        if session_id:
+            if "message_history" in kwargs:
+                raise ValueError(
+                    "Cannot pass 'message_history' together with 'session_id'; "
+                    "the session supplies the history."
+                )
+            return self._session_store.get_history(session_id)
+        return kwargs.pop("message_history", None)
+
     async def arun(
         self,
         query: str | InputSchema,
@@ -251,21 +263,41 @@ class DLensConversationalAgent(DLensBaseAgent):
         else:
             query = str(query)
 
-        # Get conversation history if session provided
-        message_history = []
-        if session_id:
-            message_history = self._session_store.get_history(session_id)
+        message_history = self._resolve_message_history(session_id, kwargs)
 
-        # Run with history
         result = await self._agent.run(
             query, deps=deps, message_history=message_history, **kwargs
         )
 
-        # Store new messages if session provided
         if session_id:
             self._session_store.add_messages(session_id, result.new_messages())
 
         return result
+
+    async def _arun_stream_events(
+        self,
+        query: str | InputSchema,
+        *,
+        session_id: Optional[str] = None,
+        deps: Any | None = None,
+        **kwargs: Any,
+    ) -> AsyncIterator[AgentStreamEvent | AgentRunResultEvent]:
+        if isinstance(query, InputSchema):
+            query = query.model_dump_json()
+        else:
+            query = str(query)
+
+        message_history = self._resolve_message_history(session_id, kwargs)
+
+        async with self._agent.run_stream_events(
+            query, deps=deps, message_history=message_history, **kwargs
+        ) as events:
+            async for event in events:
+                if session_id and isinstance(event, AgentRunResultEvent):
+                    self._session_store.add_messages(
+                        session_id, event.result.new_messages()
+                    )
+                yield event
 
     def clear_session(self, session_id: str) -> None:
         """Clear conversation history for a session."""

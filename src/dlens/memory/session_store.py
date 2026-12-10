@@ -32,7 +32,7 @@ class InMemorySessionStore:
 
     def get_history(self, session_id: str) -> List[ModelMessage]:
         """Get conversation history for a session."""
-        return self._sessions.get(session_id, [])
+        return list(self._sessions.get(session_id, []))
 
     def add_messages(self, session_id: str, messages: List[ModelMessage]) -> None:
         """Add messages to session history."""
