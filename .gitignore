@@ -221,6 +221,9 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 
+# Files written by the offline demos (scripts/data_simulation_demo.py)
+/outputs/
+
 # Super-resolution datasets, checkpoints, and local runs
 *.npy
 *.pt

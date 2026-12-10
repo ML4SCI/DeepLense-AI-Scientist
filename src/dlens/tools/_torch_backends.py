@@ -156,7 +156,12 @@ def _load_images(ref: DatasetRef) -> tuple[np.ndarray, np.ndarray]:
             item = np.load(fp, allow_pickle=True)
             if item.dtype == object:  # official axion files store [image, axion_mass]
                 item = np.asarray(item[0])
-            xs.append(item.astype(np.float32))
+            # A finite float64 pixel can overflow when converted to float32.
+            with np.errstate(over="ignore"):
+                image = item.astype(np.float32)
+            if not np.isfinite(image).all():
+                raise ValueError(f"{fp}: image contains non-finite pixels")
+            xs.append(image)
             ys.append(label)
     if not xs:
         raise RuntimeError(f"No .npy samples under {ref.root!r} for {ref.class_names}.")
@@ -342,7 +347,7 @@ class TorchInferBackend:
         torch = _require_torch()
 
         device = torch.device(self._device_override) if self._device_override else _device(torch)
-        ckpt = torch.load(weights_path, map_location=device, weights_only=False)
+        ckpt = torch.load(weights_path, map_location=device, weights_only=True)
         ckpt_classes = ckpt.get("class_names")
         if ckpt_classes is not None and list(ckpt_classes) != list(dataset.class_names):
             raise ValueError(

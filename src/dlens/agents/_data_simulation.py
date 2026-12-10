@@ -118,6 +118,19 @@ class DataSimulationAgent(DLensConversationalAgent):
 
     # -- HITL conversation API --------------------------------------------- #
 
+    def _prepare_turn(
+        self, session_id: str | None, deps: Any, kwargs: dict[str, Any]
+    ) -> tuple[str, SimDeps, dict[str, Any]]:
+        sid = session_id or self._session
+        if sid in self._pending:
+            raise RuntimeError(
+                "A plan is awaiting approval for this session; call approve() or "
+                "reject() before sending a new message."
+            )
+        run_deps = deps if deps is not None else self._deps
+        run_kwargs = {k: kwargs[k] for k in _RESUMABLE_KWARGS if k in kwargs}
+        return sid, run_deps, run_kwargs
+
     async def arun(self, query: str, *, session_id: str | None = None, deps: Any = None, **kwargs) -> Any:
         """Send a user message. Returns the raw pydantic-ai result; inspect
         ``result.output`` (``SimClarification`` | ``SimReport`` | ``DeferredToolRequests``).
@@ -126,17 +139,21 @@ class DataSimulationAgent(DLensConversationalAgent):
         for the plan it proposes, so approve() runs the simulation with them. The
         ``usage_limits`` and ``model_settings`` keyword arguments carry over to
         approve()/reject() in the same way."""
-        sid = session_id or self._session
-        if sid in self._pending:
-            raise RuntimeError(
-                "A plan is awaiting approval for this session; call approve() or "
-                "reject() before sending a new message."
-            )
-        run_deps = deps if deps is not None else self._deps
+        sid, run_deps, run_kwargs = self._prepare_turn(session_id, deps, kwargs)
         result = await super().arun(query, session_id=sid, deps=run_deps, **kwargs)
-        run_kwargs = {k: kwargs[k] for k in _RESUMABLE_KWARGS if k in kwargs}
         self._hold_if_deferred(sid, result, run_deps, run_kwargs)
         return result
+
+    async def _arun_stream_events(
+        self, query: str, *, session_id: str | None = None, deps: Any = None, **kwargs
+    ):
+        sid, run_deps, run_kwargs = self._prepare_turn(session_id, deps, kwargs)
+        async for event in super()._arun_stream_events(
+            query, session_id=sid, deps=run_deps, **kwargs
+        ):
+            if hasattr(event, "result"):
+                self._hold_if_deferred(sid, event.result, run_deps, run_kwargs)
+            yield event
 
     async def approve(self, *, session_id: str | None = None) -> Any:
         """Approve the pending plan and resume; the simulation runs."""
@@ -156,7 +173,9 @@ class DataSimulationAgent(DLensConversationalAgent):
             raise RuntimeError(
                 "No plan is awaiting approval for this session; call arun() first."
             )
-        pending = self._pending.pop(session_id)
+        # Peek, don't pop: if the run below raises (e.g. network error), the plan
+        # stays pending so approve()/reject() can be retried.
+        pending = self._pending[session_id]
         results = DeferredToolResults()
         for call in pending.requests.approvals:
             results.approvals[call.tool_call_id] = True if approved else ToolDenied(reason)
@@ -168,6 +187,9 @@ class DataSimulationAgent(DLensConversationalAgent):
             deps=pending.deps,
             **pending.run_kwargs,
         )
+        # The run succeeded, so this plan is answered. Drop it before
+        # _hold_if_deferred, which may stash a new plan for this session.
+        self._pending.pop(session_id, None)
         if approved:
             self._last_deps = pending.deps
         self._session_store.add_messages(session_id, result.new_messages())

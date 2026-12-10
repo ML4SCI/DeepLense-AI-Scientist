@@ -65,6 +65,26 @@ def test_creates_missing_output_dir(gen, tmp_path):
     ]
 
 
+def test_zero_elapsed_time_omits_rate(gen, tmp_path, monkeypatch, capsys):
+    def frozen_clock():
+        return 100.0
+
+    monkeypatch.setattr(
+        gen.module, "time", types.SimpleNamespace(time=frozen_clock, perf_counter=frozen_clock)
+    )
+
+    gen("no_sub", 2, tmp_path, 0)
+
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "no_sub_00000.npy",
+        "no_sub_00001.npy",
+    ]
+    assert capsys.readouterr().out.splitlines() == [
+        "[no_sub] 2/2",
+        "[no_sub] DONE 2/2 in 0s (2 attempts)",
+    ]
+
+
 def test_failed_save_is_an_error_not_a_skipped_draw(gen, tmp_path, monkeypatch):
     def broken_save(*_args, **_kwargs):
         raise OSError("disk full")

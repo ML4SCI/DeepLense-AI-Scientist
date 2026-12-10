@@ -812,6 +812,42 @@ class SRScientistTests(unittest.TestCase):
             for name, tensor in checkpoint["model"].items():
                 self.assertTrue(torch.equal(tensor, direct["model"][name]), name)
 
+    def test_checkpoint_extra_does_not_move_discriminator(self) -> None:
+        spec = SRArchitecture("realesrgan", width=8, depth=1, image_size=15)
+        devices = [torch.device("cpu")]
+        if torch.cuda.is_available():
+            devices.append(torch.device("cuda"))
+        for device in devices:
+            with self.subTest(device=device.type):
+                torch.manual_seed(42)
+                trainer = SRTrainer(build_sr_model(spec).to(device), spec, 3e-4, device)
+                disc = trainer.discriminator
+                before = next(disc.parameters()).device
+
+                def fail():
+                    raise AssertionError("discriminator.cpu() moves the live model")
+                disc.cpu = fail  # the old code path; state must be copied per-tensor
+                extra = trainer.checkpoint_extra()["discriminator"]
+
+                self.assertEqual(next(disc.parameters()).device, before)
+                for key, value in disc.state_dict().items():
+                    self.assertEqual(extra[key].device.type, "cpu")
+                    self.assertTrue(torch.equal(extra[key], value.cpu()))
+
+                expected = {key: tensor.clone() for key, tensor in extra.items()}
+                lr = torch.rand(1, 1, 15, 15, device=device)
+                hr = torch.rand(1, 1, 30, 30, device=device)
+                trainer.step(lr, hr, 1.0)
+
+                self.assertEqual(next(disc.parameters()).device, before)
+                self.assertTrue(
+                    any(not torch.equal(expected[key], value.cpu())
+                        for key, value in disc.state_dict().items())
+                )
+                for key, tensor in extra.items():
+                    self.assertEqual(tensor.device.type, "cpu")
+                    self.assertTrue(torch.equal(tensor, expected[key]))
+
 
 if __name__ == "__main__":
     unittest.main()

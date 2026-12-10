@@ -80,7 +80,7 @@ def test_train_seed_is_configurable_and_reproducible(tmp_path: Path):
         be = TorchTrainBackend(output_root=str(tmp_path / tag), device="cpu", seed=seed)
         assert be.seed == seed
         tr = be.train(ds, arch, cfg)
-        sd = torch.load(tr.weights_path, map_location="cpu", weights_only=False)
+        sd = torch.load(tr.weights_path, map_location="cpu", weights_only=True)
         sd = sd.get("state_dict", sd) if isinstance(sd, dict) else sd
         return torch.cat([v.flatten() for v in sd.values() if hasattr(v, "flatten")])
 
@@ -166,7 +166,7 @@ def test_train_resolves_none_num_classes_from_dataset(tmp_path: Path):
 
     tr = TorchTrainBackend(output_root=str(tmp_path / "models"), device="cpu").train(ds, arch, cfg)
     assert tr.num_classes == 3
-    ckpt = torch.load(tr.weights_path, map_location="cpu", weights_only=False)
+    ckpt = torch.load(tr.weights_path, map_location="cpu", weights_only=True)
     assert ckpt["architecture"]["num_classes"] == 3
 
     ir = TorchInferBackend(device="cpu").infer(tr.weights_path, ds)
@@ -232,7 +232,7 @@ def test_train_accuracy_reflects_restored_checkpoint_with_early_stopping(tmp_pat
 
     tr = TorchTrainBackend(output_root=str(tmp_path / "m"), device="cpu", seed=0).train(ds, arch, cfg)
 
-    ckpt = torch.load(tr.weights_path, map_location="cpu", weights_only=False)
+    ckpt = torch.load(tr.weights_path, map_location="cpu", weights_only=True)
     model = build_model(arch, dropout=ckpt["dropout"])
     model.load_state_dict(ckpt["state_dict"])
     model.eval()
@@ -245,4 +245,53 @@ def test_train_accuracy_reflects_restored_checkpoint_with_early_stopping(tmp_pat
         preds = model(torch.from_numpy(x[keep])).argmax(1).numpy()
     expected_acc = round(float((preds == y[keep]).mean()), 4)
     assert tr.metrics["train_accuracy"] == pytest.approx(expected_acc)
+
+
+def _write_marker(path: str) -> None:
+    Path(path).write_text("executed", encoding="utf-8")
+
+
+class _ForeignCheckpointPayload:
+    """Pickle reduction: loading the object calls ``_write_marker``."""
+
+    def __init__(self, path: str) -> None:
+        self.path = path
+
+    def __reduce__(self) -> tuple[object, tuple[str]]:
+        return (_write_marker, (self.path,))
+
+
+def test_foreign_checkpoint_payload_does_not_execute(tmp_path: Path):
+    ref = _tiny_dataset(tmp_path)
+    arch = ArchitectureSpec(
+        name="resnet18", family=ArchFamily.RESNET, input_shape=(16, 16), channels=1, num_classes=2
+    )
+    from dlens.tools._torch_backends import build_model
+
+    model = build_model(arch, dropout=0.0)
+    marker = tmp_path / "payload-marker"
+    evil = tmp_path / "evil.pt"
+    torch.save(
+        {
+            "state_dict": model.state_dict(),
+            "architecture": arch.model_dump(mode="json"),
+            "dropout": 0.0,
+            "mean": 0.0,
+            "std": 1.0,
+            "class_names": ref.class_names,
+            "payload": _ForeignCheckpointPayload(str(marker)),
+        },
+        evil,
+    )
+
+    caught: Exception | None = None
+    try:
+        TorchInferBackend(device="cpu").infer(str(evil), ref)
+    except Exception as exc:
+        caught = exc
+
+    # The marker exists only if the reduced callable ran inside torch.load.
+    assert not marker.exists(), caught
+    # infer must reject the foreign object instead of returning scores.
+    assert caught is not None
 

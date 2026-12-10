@@ -9,29 +9,138 @@
 <h3 align="center">DeepLense AI Scientist</h3>
 
 <p align="center">
-Agentic AI for autonomous scientific workflows in gravitational lensing research
+Closed loop AI agents that discover compact models for dark matter gravitational lensing
 </p>
-
-<div align="center">
-  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white" alt="Python"></a>
-  <a href="https://ai.pydantic.dev/"><img src="https://img.shields.io/badge/Pydantic-AI-E92063?logo=pydantic&logoColor=white" alt="Pydantic AI"></a>
-  <a href="https://deeplense.org/"><img src="https://img.shields.io/badge/DeepLense-ML4SCI-blueviolet?logo=telescope&logoColor=white" alt="DeepLense"></a>
-  <a href="https://ojs.aaai.org/index.php/AAAI-SS/article/view/43459"><img src="https://img.shields.io/badge/AAAI%202026-Spotlight-7C3AED" alt="AAAI 2026 Spotlight"></a>
-</div>
 
 <p align="center">
-  <a href="https://deeplense.org/"><strong>DeepLense Website</strong></a> ·
-  <a href="./docs/DOCUMENTATION.md"><strong>Technical Documentation</strong></a> ·
-  <a href="./docs/AGENT_TRACKER.md"><strong>Agent Tracker</strong></a>
+  <a href="https://github.com/ML4SCI/DeepLense-AI-Scientist/actions/workflows/ci.yml"><img src="https://github.com/ML4SCI/DeepLense-AI-Scientist/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white" alt="Python 3.12+"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/ML4SCI/DeepLense-AI-Scientist" alt="MIT license"></a>
+  <a href="https://github.com/ML4SCI/DeepLense-AI-Scientist/releases"><img src="https://img.shields.io/github/v/release/ML4SCI/DeepLense-AI-Scientist?label=release" alt="Latest release"></a>
+  <a href="https://ojs.aaai.org/index.php/AAAI-SS/article/view/43459"><img src="https://img.shields.io/badge/AAAI%202026-Spotlight-7C3AED" alt="AAAI 2026 Spotlight"></a>
+  <a href="https://github.com/ML4SCI/DeepLense-AI-Scientist/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22%20no%3Aassignee"><img src="https://img.shields.io/github/issues-search?query=repo%3AML4SCI%2FDeepLense-AI-Scientist%20is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22%20no%3Aassignee&label=good%20first%20issues&color=7057ff" alt="Good first issues"></a>
 </p>
 
-## Overview
+<p align="center">
+  <a href="https://ojs.aaai.org/index.php/AAAI-SS/article/view/43459"><strong>Paper</strong></a> ·
+  <a href="./docs/DOCUMENTATION.md"><strong>Documentation</strong></a> ·
+  <a href="./docs/AGENT_TRACKER.md"><strong>Agent Tracker</strong></a> ·
+  <a href="https://deeplense.org/"><strong>DeepLense</strong></a>
+</p>
 
-DLens is a multi-agent framework for autonomously orchestrating scientific workflows in gravitational lensing research. It provides agentic capabilities for reasoning, decision-making, and workflow automation, enabling LLM-powered agents to coordinate complex multi-step processes with minimal human supervision.
+## What it does
 
-## Publication
+DLens is a multi-agent framework, built on [Pydantic AI](https://ai.pydantic.dev/), that runs machine learning experiments on simulated strong gravitational lenses. Language-model agents make the decisions; Python tools do the work and compute every metric.
+
+- **Simulates lenses.** It generates labelled lensing images with [DeepLenseSim](https://github.com/mwt5345/DeepLenseSim) (lenstronomy and pyHalo), or writes its own lenstronomy script, runs it in a sandbox and checks the image.
+- **Searches for compact architectures.** An LLM proposes candidate networks, a judge shortlists them and PyTorch trains each one. Measured validation accuracy picks the winner.
+- **Tunes in a closed loop.** A ReAct planner reads compact training and validation metrics and proposes one change at a time, such as data augmentation, until a stopping rule is met.
+- **Keeps reasoning and data apart.** Agents pass typed Pydantic schemas to each other, never raw image arrays, so prompts stay small.
+
+<p align="center"><b>Simulate lenses</b> → <b>Search architectures</b> → <b>Train and score</b> ⇄ <b>Planner</b> → <b>Test once and report</b></p>
+
+The planner either proposes a change, and the model is trained and scored again, or stops the loop. The [workflow design](docs/WORKFLOW_DESIGN.md) has the full diagram of the paper run.
+
+## Results
 
 DLens was presented as a **spotlight talk at the AAAI 2026 Fall Symposium on Parsimonious Scientific Machine Learning** and published in the *Proceedings of the AAAI Symposium Series*. [Read the paper](https://ojs.aaai.org/index.php/AAAI-SS/article/view/43459) · [Symposium program](https://sites.google.com/view/parsciml-fss26/)
+
+On a three-class dark matter substructure benchmark (no substructure, cold dark matter and ultralight axion dark matter) with 1,800 training images, the search found a compact CNN, `cnn_medium_s4`, that beats a ResNet-34 baseline with 8.4× fewer parameters (Table 2 of the paper):
+
+| Model | Test accuracy | Test ROC-AUC |
+|---|---:|---:|
+| DLens CNN, 2.54M parameters | **87.06%** | **0.9700** |
+| ResNet-34, 21.28M parameters | 81.00% | 0.9293 |
+
+Both models were scored once on a separate 1,800-image test set. The complete search and tuning pipeline ran in 21.0 minutes on a single workstation. [Protocol and per-class results](docs/PAPER_RUN_RESULTS.md)
+
+## Quick start
+
+After the two install steps, everything in this section runs offline, with no API key, GPU or network.
+
+**1. Install [uv](https://docs.astral.sh/uv/)**, the package manager this project uses.
+
+macOS and Linux:
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+Windows (PowerShell):
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+```
+
+Restart your terminal, then check that `uv --version` works.
+
+**2. Clone the repository and install it.** You need git and a C/C++ compiler, because `llama-cpp-python` is built from source: the Xcode Command Line Tools on macOS, gcc or clang on Linux (for example the `build-essential` package), or Visual Studio on Windows.
+
+```bash
+git clone https://github.com/ML4SCI/DeepLense-AI-Scientist.git
+cd DeepLense-AI-Scientist
+uv sync
+```
+
+`uv sync` creates the environment, downloads Python 3.12 if you don't have it, and installs every dependency, including PyTorch (a large download). The repository pins Python 3.12 in `.python-version`, the version CI and the paper runs use.
+
+**3. Run the whole pipeline offline.**
+
+```bash
+uv run python scripts/run_pipeline.py
+```
+
+It simulates three classes with a mock backend, trains and scores a model with mock backends, lets a scripted planner make one change, then prints a report and `PASSED`. It takes a few seconds.
+
+**4. Run the test suite.**
+
+```bash
+uv run pytest
+```
+
+`uv run` uses the project environment automatically. To activate it yourself, run `source .venv/bin/activate` on macOS or Linux, or `.venv\Scripts\Activate.ps1` in Windows PowerShell.
+
+Two more offline demos show single agents:
+
+- `scripts/data_simulation_demo.py`: the simulation agent clarifies a request, waits for plan approval and runs a mock simulation.
+- `scripts/simulation_codegen_demo.py`: the code-generation agent writes a simulation script, runs it in a local sandbox and validates the image.
+
+Each of the three scripts takes `--live` to use a real model instead; its `--help` says which model and services it needs.
+
+## Agents
+
+| Stage | Agents |
+|---|---|
+| Simulation | `DataSimulationAgent`, plus code generation with `SimulationCodegenAgent`, `ParamExtractionAgent` and `TwoStageSimulationAgent` |
+| Model design | `ModelDesignAgent`, plus architecture search with `ArchitectureGenerator`, `ArchitectureJudge` and `ArchitectureSearch` |
+| Training, inference and analysis | `TrainAgent`, `InferAgent` and `AnalysisAgent` |
+| Experiment planning | `ExperimentPlanner`, run by `ExperimentLoop` |
+| Reporting | `ReportAgent` |
+| Super-resolution | `SRGenerator`, `SREpochPlanner`, `SRPlanner` and `SRJudge` |
+
+The [Agent Tracker](docs/AGENT_TRACKER.md) links each agent to its source code and tests.
+
+**Design principles**
+
+- **Local first.** DLens is designed to run with locally hosted models, with no dependency on third-party model services. Hosted APIs are supported where a larger model is needed.
+- **Small, focused agents.** Each task is split into well-scoped steps, handled by a dedicated agent or a single LLM call with a short, information-dense prompt. Agents that need several tool calls use a ReAct loop.
+- **Measured results.** Metrics come from the tools, and measured validation accuracy, not the LLM, decides which model wins.
+
+## Configure models
+
+DLens works with local models (Ollama with `qwen3:8b` by default, or vLLM and llama.cpp) and with OpenAI or OpenAI-compatible APIs. The AI-Scientist reasoning agents use a hosted model, `gpt-5.6-luna` by default, and need `OPENAI_API_KEY`. Copy the example settings and fill in what you need:
+
+```bash
+cp .env.example .env
+```
+
+[Model configuration](docs/CONFIGURATION.md) lists every variable and links the guides for serving a local model.
+
+## Running real experiments
+
+- **Classification experiments:** [paper run results](docs/PAPER_RUN_RESULTS.md) describes the protocol, and [dataset generation](scripts/gen_model1_dataset.py) builds the DeepLense Model I images it uses. The live runners need `OPENAI_API_KEY`.
+- **Super-resolution:** the [super-resolution workflow guide](docs/SR_WORKFLOW.md) covers x2 grayscale experiments. Train and evaluate the compact iterative autoencoder baseline for 50 epochs on the same paired dataset before running the SR scientist.
+- **Live simulation code generation:** the [sandbox guide](sandbox/README.md) builds the Docker image the code-generation agent runs its scripts in.
 
 ## Reproducing the paper
 
@@ -39,141 +148,38 @@ The code and results behind the paper are preserved in the [DLens: AAAI 2026 Fal
 
 ```bash
 git checkout dlens-aaai-fss-2026
+uv sync --python 3.12
 ```
 
-The release notes list which commit produced each result in the paper.
+The tag predates the `.python-version` pin, so `--python 3.12` keeps the environment on Python 3.12, the version the paper results were produced on. The release notes list which commit produced each result in the paper.
 
-## Technical Foundation
+## Documentation
 
-DLens is built as an abstraction layer over [Pydantic AI](https://ai.pydantic.dev/), leveraging its type-safe agent framework to create robust, composable agentic workflows. This foundation provides structured data validation, seamless integration with language models, and a clean API for building complex multi-agent systems.
-
-## Design Guidelines
-
-DLens is designed to operate primarily with **locally hosted or on-premise language models**, avoiding dependencies on third-party model services. System prompts are **constrained, focused, and information-dense**, minimizing context usage to reduce both computational overhead and the risk of hallucination.
-
-DLens follows a **divide-and-conquer approach** to agent design. Complex tasks are decomposed into smaller, well-scoped subproblems, each handled by a dedicated agent or a single LLM call. This improves reliability, reduces cognitive load on individual models, and enables more predictable and debuggable workflows.
-
-For complex multi-tool-use agents that require larger LLMs with API access, DLens also supports a **ReAct (Reasoning + Acting) framework**, enabling iterative reasoning-action loops where agents can plan, execute tools, observe results, and adapt their strategy across multiple steps.
-
-## Configure models
-DLens has two model-configuration paths. Copy `.env.example` to `.env` and set
-the variables for the workflows you plan to run:
-```bash
-cp .env.example .env
-```
-On Windows PowerShell, use `Copy-Item .env.example .env`. The configuration
-module loads values from `.env` when `dlens.config` is imported. Do not commit
-`.env` or put real API keys in `.env.example`.
-
-### Local model path
-Agents and workflows that call `build_model_from_env()` use the local-model
-settings below. The defaults select Ollama with `qwen3:8b`.
-| Variable | Purpose |
+| Guide | What it covers |
 |---|---|
-| `DLENS_MODEL_PROVIDER` | provider: ollama (default), vllm, llamacpp, openai, or openai_compatible. |
-| `DLENS_MODEL` | Model name or tag. Defaults to qwen3:8b for the local providers. |
-| `DLENS_MODEL_PORT` | Optional server port. Defaults are 11434 for Ollama, 8000 for vLLM, and 8080 for llama.cpp. |
-| `DLENS_MODEL_BASE_URL` | Base URL for the openai_compatible provider. |
-| `DLENS_MODEL_API_KEY` | API key for openai or openai_compatible; when omitted, OPENAI_API_KEY is used if set. |
+| [Technical documentation](docs/DOCUMENTATION.md) | Architecture, core classes, tools and the developer guide |
+| [Workflow design](docs/WORKFLOW_DESIGN.md) | The paper pipeline, step by step |
+| [Agent Tracker](docs/AGENT_TRACKER.md) | Every agent, with its source code and tests |
+| [Model configuration](docs/CONFIGURATION.md) | Settings for local and hosted models |
+| [Paper run results](docs/PAPER_RUN_RESULTS.md) | Protocol, tuning trajectories and per-class metrics |
+| [Agent reliability](docs/AGENT_RELIABILITY.md) | What the agents' decisions are actually worth |
+| [Super-resolution workflow](docs/SR_WORKFLOW.md) | Data contract, baseline and scientist commands |
 
-These settings configure the model factory `build_model_from_env()`; they do
-not select the AI-Scientist reasoning model described below.
+The [docs folder](docs/) holds the other experiment write-ups.
 
-### Hosted AI-Scientist model path
-The AI-Scientist reasoning agents use `build_llm()`, which defaults to
-`gpt-5.6-luna`. Set `OPENAI_API_KEY` for authentication and optionally set
-`DLENS_LLM` to select a different hosted model. This path is used by
-`run_ai_scientist.py`, `run_paper_experiment.py`, `run_multi_seed.py`,
-`finish_broader_search.py`, and `ArchitectureSearch`.
+## Contributing
 
-`DLENS_LLM` is separate from `DLENS_MODEL`: changing the local model settings
-does not change the hosted AI-Scientist model, and changing `DLENS_LLM` does
-not change the local model factory.
+Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first. In short:
 
-# Quick Start
+- Comment on an issue and wait to be assigned before you start. One assigned issue per person at a time.
+- Bug fixes need a regression test that fails without the fix.
+- Before opening a pull request, run `uv run pytest` and `uv run ruff check` on the files you changed.
 
-This guide walks you through setting up the `dlens` library.
-
-## 1. Install `uv`
-
-`uv` is a fast Python package and environment manager used by this project.
-
-### macOS / Linux
-
-```bash
-curl -LsSf https://astral.sh/uv/install.sh | sh
-```
-
-### Windows
-
-Do yourself a favor and switch to Linux or macOS.
-
-_(But if you insist: `powershell -c "irm https://astral.sh/uv/install.ps1 | iex"`)_
-
-Restart your terminal, then verify:
-
-```bash
-uv --version
-```
-
-## 2. Clone the repository
-
-```bash
-git clone https://github.com/ML4SCI/DeepLense-AI-Scientist.git
-cd DeepLense-AI-Scientist
-```
-
-## 3. Create a virtual environment
-
-```bash
-uv venv
-source .venv/bin/activate  # macOS/Linux
-# .venv\Scripts\activate   # Windows
-```
-
-## 4. Install the package and dependencies
-
-```bash
-uv sync            # installs everything, including torch
-```
-
-`uv pip install -e .` works too. `torch` is a **main** dependency, not an extra:
-the AI-Scientist pipeline's training/inference backends need it, so a plain
-`uv sync` is all a fresh clone requires.
-
-**Verified environments** (offline suite + both live pipelines):
-
-| Python | torch | Notes |
-|---|---|---|
-| 3.12.13 | 2.x | the interpreter the paper results were produced on |
-| 3.14.5 | 2.13.0 | also verified end to end; Apple-Silicon MPS detected and used |
-
-`uv` picks the newest interpreter satisfying `requires-python = ">=3.12"`. Pin one
-explicitly with `uv venv --python 3.12` if you want to match the paper runs.
-
-## 5. Run the sanity check or pytest
-
-```bash
-uv run python scripts/sanity_check.py
-```
-
-Or run the test suite:
-
-```bash
-uv run pytest
-```
-
-## Super-resolution workflow
-
-DLens also supports x2 grayscale super-resolution experiments. Train and evaluate
-the compact iterative autoencoder baseline for 50 epochs on the same paired dataset before
-running the SR scientist. See the [super-resolution workflow guide](docs/SR_WORKFLOW.md)
-for the data contract, baseline and scientist commands, validation checks,
-and report generation.
+New here? Pick one of the [unassigned good first issues](https://github.com/ML4SCI/DeepLense-AI-Scientist/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22%20no%3Aassignee).
 
 ## Citation
 
-If you use DLens in your research, please cite the paper. [AAAI publication record](https://doi.org/10.1609/aaaiss.v10i1.43459)
+If you use DLens in your research, please cite the paper. GitHub's **Cite this repository** button gives the same reference from [CITATION.cff](CITATION.cff). [AAAI publication record](https://doi.org/10.1609/aaaiss.v10i1.43459)
 
 ```bibtex
 @article{salunke2026dlens,
@@ -190,3 +196,11 @@ If you use DLens in your research, please cite the paper. [AAAI publication reco
   url     = {https://ojs.aaai.org/index.php/AAAI-SS/article/view/43459}
 }
 ```
+
+## License
+
+DLens is released under the [MIT License](LICENSE).
+
+## Acknowledgements
+
+DLens is developed within the [DeepLense](https://deeplense.org/) project of [ML4SCI](https://ml4sci.org/), through [Google Summer of Code](https://summerofcode.withgoogle.com/). Thanks to our mentors, Mywish Anand, Pranath Reddy Kumbam, Michael W. Toomey and Sergei V. Gleyzer, and to [everyone who has contributed](https://github.com/ML4SCI/DeepLense-AI-Scientist/graphs/contributors) code, reviews and issues.

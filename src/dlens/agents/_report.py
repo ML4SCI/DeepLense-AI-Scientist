@@ -8,9 +8,11 @@ conclusion. A thin LLM agent with structured output; no tools.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from dlens.agents._base import BaseAgentConfig, DLensBaseAgent
+from dlens.agents._experiment_loop import compact_state
 from dlens.config import build_model_from_env
 from dlens.prompts._planner import REPORT_SYSTEM_PROMPT
 from dlens.schemas._experiment import ExperimentState
@@ -42,5 +44,5 @@ class ReportAgent(DLensBaseAgent):
         super().__init__(config=config, output_type=ReportDocument, retries=retries)
 
     async def write(self, state: ExperimentState):
-        """Convenience: run the report agent on the final experiment state."""
-        return await self.arun(state.model_dump_json())
+        """Convenience: run the report agent on the compact final experiment state."""
+        return await self.arun(json.dumps(compact_state(state)))

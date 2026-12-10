@@ -13,6 +13,7 @@ from torch.utils.data import DataLoader
 
 from dlens.data.sr_dataset import SRPairDataset
 from dlens.schemas._super_resolution import SRDatasetRef
+from dlens.sr_models import SRArchitecture, build_sr_model
 
 
 class SRDatasetTests(unittest.TestCase):
@@ -99,6 +100,76 @@ class SRDatasetTests(unittest.TestCase):
             low, high, _ = ds[0]
             down = high.reshape(1, 2, 2, 2, 2).mean(dim=(2, 4))
             torch.testing.assert_close(low, down)
+
+    def test_rejects_unsupported_scale_factor_and_channels(self) -> None:
+        with self.assertRaisesRegex((ValueError, ValidationError), "scale_factor"):
+            SRDatasetRef(
+                root=str(self.root),
+                lr_shape=(2, 2),
+                hr_shape=(8, 8),
+                scale_factor=4,
+                channels=1,
+            )
+        with self.assertRaisesRegex((ValueError, ValidationError), "channels"):
+            SRDatasetRef(
+                root=str(self.root),
+                lr_shape=(2, 2),
+                hr_shape=(4, 4),
+                scale_factor=2,
+                channels=2,
+            )
+
+    def test_non_square_rotation_batches_without_shape_mismatch(self) -> None:
+        for idx in range(8):
+            self.write_pair(np.zeros((1, 2, 4), dtype=np.float32), f"ns_{idx}")
+        ref = SRDatasetRef(
+            root=str(self.root),
+            lr_shape=(2, 4),
+            hr_shape=(4, 8),
+            scale_factor=2,
+            channels=1,
+            num_samples=8,
+        )
+        torch.manual_seed(1)
+        ds = SRPairDataset(ref, augment=True)
+        low, high, _ = next(iter(DataLoader(ds, batch_size=8)))
+        self.assertEqual(low.shape, (8, 1, 2, 4))
+        self.assertEqual(high.shape, (8, 1, 4, 8))
+
+    def test_square_only_families_reject_non_square_input(self) -> None:
+        non_square = torch.zeros((1, 1, 12, 9), dtype=torch.float32)
+        for family in ("vit", "mlpmixer", "hybrid"):
+            model = build_sr_model(
+                SRArchitecture(family=family, width=16, depth=1, patch=4, image_size=16)
+            ).eval()
+            with self.subTest(family=family):
+                with self.assertRaisesRegex(ValueError, "square"):
+                    with torch.no_grad():
+                        model(non_square)
+
+    def test_supported_square_x2_single_channel_unchanged(self) -> None:
+        for idx in range(4):
+            self.write_pair(np.zeros((1, 16, 16), dtype=np.float32), f"sq_{idx}")
+        ref = SRDatasetRef(
+            root=str(self.root),
+            lr_shape=(16, 16),
+            hr_shape=(32, 32),
+            scale_factor=2,
+            channels=1,
+            num_samples=4,
+        )
+        torch.manual_seed(1)
+        ds = SRPairDataset(ref, augment=True)
+        low, high, _ = next(iter(DataLoader(ds, batch_size=4)))
+        self.assertEqual(low.shape, (4, 1, 16, 16))
+        self.assertEqual(high.shape, (4, 1, 32, 32))
+
+        model = build_sr_model(
+            SRArchitecture(family="edsr", width=8, depth=1, image_size=16)
+        ).eval()
+        with torch.no_grad():
+            out = model(torch.rand((1, 1, 16, 16), dtype=torch.float32))
+        self.assertEqual(out.shape, (1, 1, 32, 32))
 
 
 if __name__ == "__main__":

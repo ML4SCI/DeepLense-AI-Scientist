@@ -871,6 +871,7 @@ class _Walker:
         self.returns: list[list[_State]] = []  # one list per running function
         self.loop_exits: list[list[_State]] = []  # one list per running loop
         self.program_exits: list[_State] = []
+        self._raises = 0  # raise statements walked so far; a with body that raises may be swallowed
         self._next_obj_id = 0
         self._lenstronomy_ids: set[int] = set()
         self._image_model_ids: set[int] = set()
@@ -1305,7 +1306,15 @@ class _Walker:
                     return True
                 if item.optional_vars is not None:
                     self.bind(item.optional_vars, UNRESOLVED, state)
-            return self.block(node.body, state)
+            before, raises = state.copy(), self._raises
+            ended = self.block(node.body, state)
+            if ended and self._raises != raises:
+                # A body that raises does not end the path: a context manager such as
+                # contextlib.suppress may swallow the exception, so the code after the block can run
+                # from any point in the body, as with an except handler (see attempt()).
+                state.take(_merge([before, state]))
+                return False
+            return ended
         if isinstance(node, ast.Try) or type(node).__name__ == "TryStar":
             return self.attempt(node, state)
         if isinstance(node, ast.Match):
@@ -1400,6 +1409,7 @@ class _Walker:
                 self.returns[-1].append(state.copy())
             return True
         elif isinstance(node, ast.Raise):
+            self._raises += 1
             return True
         elif isinstance(node, (ast.Break, ast.Continue)):
             if self.loop_exits:
@@ -2172,8 +2182,10 @@ def extract_lenstronomy_inputs(code: str) -> _Extracted:
 def _numbers_match(expected: float, actual: Any) -> bool:
     if not isinstance(actual, (int, float)) or isinstance(actual, bool):
         return False
-    return abs(float(actual) - float(expected)) <= _REL_TOL * max(1.0, abs(float(expected)))
-
+    try:
+        return abs(float(actual) - float(expected)) <= _REL_TOL * max(1.0, abs(float(expected)))
+    except OverflowError:
+        return False
 
 def compare_code_to_params(code: str, params: LensParameterSet) -> CodeParamComparison:
     """Diff the script's lenstronomy inputs against the validated parameter set.
