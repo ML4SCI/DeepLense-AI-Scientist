@@ -37,7 +37,7 @@ def main() -> None:
         np.random.seed(int(sys.argv[4]))
     setup = CLASS_SETUP[cls]
     os.makedirs(outdir, exist_ok=True)
-    t0 = time.time()
+    t0 = time.perf_counter()
     done = 0
     attempts = 0
     while done < count and attempts < count * 3:
@@ -58,9 +58,13 @@ def main() -> None:
         np.save(f"{outdir}/{cls}_{done:05d}.npy", img)
         done += 1
         if done % 50 == 0 or done == count:
-            rate = done / (time.time() - t0)
-            print(f"[{cls}] {done}/{count}  ({rate:.2f} img/s)", flush=True)
-    print(f"[{cls}] DONE {done}/{count} in {time.time()-t0:.0f}s ({attempts} attempts)", flush=True)
+            elapsed = time.perf_counter() - t0
+            progress = f"[{cls}] {done}/{count}"
+            if elapsed > 0:
+                progress += f"  ({done / elapsed:.2f} img/s)"
+            print(progress, flush=True)
+    elapsed = time.perf_counter() - t0
+    print(f"[{cls}] DONE {done}/{count} in {elapsed:.0f}s ({attempts} attempts)", flush=True)
     if done < count:
         sys.exit(1)
 
