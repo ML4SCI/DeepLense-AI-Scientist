@@ -26,11 +26,15 @@ lenstronomy object, writes reaching inside ``kwargs_data`` values, or tracked
 objects escaping into unmodeled calls/expressions/non-call method reads) are not
 evaluated symbolically; the mutated or escaped object and any aliases become
 UNRESOLVED so stale pre-mutation values cannot silently pass.
-Similarly, any script that mentions dynamic execution or namespace/frame access
+Similarly, any script that mentions dynamic execution or namespace/module access
 (``exec``, ``eval``, ``globals``, ``locals``, ``vars``, ``__import__``,
-``sys._getframe``, ``__main__``, ``f_globals``, ``f_locals``) anywhere as a
-name, attribute, import, keyword, or string leaves every checked parameter
-UNRESOLVED (outside an unmodified ``if __name__ == "__main__":`` guard).
+``sys._getframe``, ``sys.modules``, ``builtins``, ``importlib``, ``inspect``,
+``gc``, ``__main__``, ``__globals__``, ``__builtins__``, ``f_globals``,
+``f_locals``) leaves every checked parameter UNRESOLVED. Calls to
+``getattr``, ``setattr`` or ``delattr`` with a non-constant attribute name do
+the same; constant-name ``getattr`` calls remain analyzable. String constants
+inside an unmodified ``if __name__ == "__main__":`` guard are excluded from
+these checks.
 A None the script passes, explicitly or as lenstronomy's default, is compared
 like any other value; a field is missing only when nothing in the script sets it.
 
@@ -115,9 +119,11 @@ _MUTATING_FUNCS = frozenset({
 })
 _DYNAMIC_ESCAPE_UNAMBIGUOUS = frozenset({
     "__import__", "_getframe", "__main__", "f_globals", "f_locals",
+    "__globals__", "__builtins__",
 })
 _DYNAMIC_ESCAPE_NAMES = frozenset({
-    "exec", "eval", "globals", "locals", "vars",
+    "exec", "eval", "globals", "locals", "vars", "builtins", "importlib",
+    "inspect", "gc",
 }) | _DYNAMIC_ESCAPE_UNAMBIGUOUS
 _IDENT_RE = re.compile(r"[A-Za-z_]\w*")
 _ALL_EXTRACTED_FIELDS = (
@@ -512,38 +518,120 @@ def _main_guard_constant(node: ast.AST) -> ast.Constant | None:
 
 def _has_dynamic_escape(tree: ast.Module) -> bool:
     """True when the script mentions dynamic execution or namespace/frame access anywhere."""
+
+    dynamic_attribute_accessors = {"getattr", "setattr", "delattr"}
+    direct_accessor_calls = {
+        id(node.func)
+        for node in ast.walk(tree)
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id in dynamic_attribute_accessors
+        )
+    }
+
+    # Track aliases for ``from sys import modules``.
+    modules_names = set()
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "sys":
+            for alias in node.names:
+                if alias.name == "modules":
+                    modules_names.add(alias.asname or "modules")
+
     rebinds_name = any(
-        isinstance(node, ast.Name) and node.id == "__name__"
+        isinstance(node, ast.Name)
+        and node.id == "__name__"
         and isinstance(node.ctx, (ast.Store, ast.Del))
         for node in ast.walk(tree)
     )
+
     main_guard_consts = set() if rebinds_name else {
-        id(const) for node in ast.walk(tree)
+        id(const)
+        for node in ast.walk(tree)
         if (const := _main_guard_constant(node)) is not None
     }
+
     for node in ast.walk(tree):
+
+        # Existing dynamic escape name checks.
         if isinstance(node, ast.Name) and node.id in _DYNAMIC_ESCAPE_NAMES:
             return True
+
         if isinstance(node, ast.Attribute) and node.attr in _DYNAMIC_ESCAPE_NAMES:
             return True
+
         if isinstance(node, ast.keyword) and node.arg in _DYNAMIC_ESCAPE_NAMES:
             return True
+
+        # A reference to an accessor outside its direct call can be saved as an alias.
+        if (
+            isinstance(node, ast.Name)
+            and node.id in dynamic_attribute_accessors
+            and id(node) not in direct_accessor_calls
+        ):
+            return True
+
+        # ``modules`` can be reached through an aliased sys import.
+        if isinstance(node, ast.Attribute) and node.attr == "modules":
+            return True
+
+        # Detect: from sys import modules
+        if isinstance(node, ast.Name) and node.id in modules_names:
+            return True
+
+        # Detect dynamic getattr(), setattr(), and delattr().
+        if isinstance(node, ast.Call):
+            if _call_name(node) in dynamic_attribute_accessors:
+                if (
+                    len(node.args) < 2
+                    or not isinstance(node.args[1], ast.Constant)
+                    or not isinstance(node.args[1].value, str)
+                ):
+                    return True
+
+        # Existing import checks.
         if isinstance(node, ast.ImportFrom) and node.module:
-            if any(part in _DYNAMIC_ESCAPE_NAMES for part in node.module.split(".")):
+            if any(
+                part in _DYNAMIC_ESCAPE_NAMES
+                for part in node.module.split(".")
+            ):
                 return True
+
         if isinstance(node, ast.alias):
-            if any(part in _DYNAMIC_ESCAPE_NAMES for part in node.name.split(".")):
+            if any(
+                part in _DYNAMIC_ESCAPE_NAMES
+                for part in node.name.split(".")
+            ):
                 return True
+
             if node.asname in _DYNAMIC_ESCAPE_NAMES:
                 return True
-        if (isinstance(node, ast.Constant) and isinstance(node.value, str)
-                and id(node) not in main_guard_consts):
-            if any(tok in _DYNAMIC_ESCAPE_UNAMBIGUOUS for tok in _IDENT_RE.findall(node.value)):
+
+            if node.name.rsplit(".", 1)[-1] in dynamic_attribute_accessors:
                 return True
+
+        # Existing string constant checks.
+        if (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and id(node) not in main_guard_consts
+        ):
+            if any(
+                tok in _DYNAMIC_ESCAPE_UNAMBIGUOUS
+                for tok in _IDENT_RE.findall(node.value)
+            ):
+                return True
+
             stripped = node.value.strip()
             parts = stripped.split(".")
-            if all(part.isidentifier() for part in parts) and parts[-1] in _DYNAMIC_ESCAPE_NAMES:
+
+            if (
+                all(part.isidentifier() for part in parts)
+                and parts[-1] in _DYNAMIC_ESCAPE_NAMES
+            ):
                 return True
+
     return False
 
 
