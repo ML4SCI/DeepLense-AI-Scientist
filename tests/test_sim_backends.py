@@ -108,6 +108,7 @@ def test_runner_removes_run_directory_when_backend_fails(tmp_path: Path):
 
 
 def test_runner_removes_run_directory_when_backend_returns_no_images(tmp_path: Path):
+  
     class EmptyBackend:
         name = "empty"
 
@@ -117,6 +118,49 @@ def test_runner_removes_run_directory_when_backend_returns_no_images(tmp_path: P
     with pytest.raises(RuntimeError, match="^Backend returned no images\\.$"):
         execute_simulation(_cfg(), backend=EmptyBackend(), output_root=tmp_path,
                            make_preview=False)
+
+    assert list(tmp_path.iterdir()) == []
+
+    
+def _images_with_nan_pixel():
+    bad = np.ones((64, 64))
+    bad[0, 0] = np.nan
+    return [np.ones((64, 64)), bad]
+
+
+@pytest.mark.parametrize(
+    ("images", "message"),
+    [
+        pytest.param(_images_with_nan_pixel(), "image 1 .*non-finite", id="nan-pixel"),
+        pytest.param(
+            [np.ones((64, 64)), np.full((64, 64), np.inf)],
+            "image 1 .*non-finite",
+            id="inf-pixels",
+        ),
+        pytest.param(
+            [np.ones((64, 64)), np.ones((150, 150))],
+            "image 1 with shape \\(150, 150\\)",
+            id="mixed-shapes",
+        ),
+        pytest.param(
+            [np.ones((64, 64, 3))] * 2,
+            "image 0 with 3 dimensions",
+            id="3d-images",
+        ),
+    ],
+)
+def test_runner_rejects_invalid_images_and_removes_run_directory(
+    tmp_path: Path, images, message
+):
+    class StubBackend:
+        name = "stub"
+
+        def generate(self, config):
+            return images
+
+    with pytest.raises(ValueError, match=message):
+        execute_simulation(_cfg(num_images=2), backend=StubBackend(),
+                           output_root=tmp_path, make_preview=False)
 
     assert list(tmp_path.iterdir()) == []
 
