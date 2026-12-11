@@ -219,6 +219,64 @@ def test_docker_sandbox_replaces_non_utf8_output(monkeypatch, tmp_path):
     assert "\ufffd" in r.stderr
 
 
+# Generated programs often carry non-ASCII comments ("θ_E", "—"; the codegen prompt
+# itself uses em dashes). "θ" is not in cp1252, so writing it raises; "—" is, as
+# byte 0x97, which Python then rejects when it reads the file back as UTF-8 source.
+_NON_ASCII_PROGRAMS = [
+    pytest.param("# Einstein radius θ_E = 1.2 arcsec\n" + _GOOD, id="theta-not-in-cp1252"),
+    pytest.param("# SIE lens — main deflector\n" + _GOOD, id="em-dash-in-cp1252"),
+]
+
+
+def _cp1252_default_open(monkeypatch):
+    """Make ``open()`` in the sandbox module default to cp1252, as it does on Windows.
+
+    Linux and macOS default to UTF-8, which would hide the bug; patching only the
+    module's name keeps pytest and the child interpreter unaffected.
+    """
+    import builtins
+
+    from dlens.tools import _sandbox
+
+    def cp1252_open(file, mode="r", *args, encoding=None, **kwargs):
+        if "b" not in mode and encoding is None:
+            encoding = "cp1252"
+        return builtins.open(file, mode, *args, encoding=encoding, **kwargs)
+
+    monkeypatch.setattr(_sandbox, "open", cp1252_open, raising=False)
+
+
+@pytest.mark.parametrize("code", _NON_ASCII_PROGRAMS)
+def test_local_sandbox_writes_the_program_as_utf8(monkeypatch, code):
+    _cp1252_default_open(monkeypatch)
+    r = LocalSandbox().run(code, timeout=30)
+    assert r.ok, r.stderr
+    assert validate_output(r).passed
+
+
+@pytest.mark.parametrize("code", _NON_ASCII_PROGRAMS)
+def test_docker_sandbox_writes_the_program_as_utf8(monkeypatch, tmp_path, code):
+    from dlens.tools import _sandbox
+
+    _cp1252_default_open(monkeypatch)
+    monkeypatch.setenv("DLENS_SANDBOX_DIR", str(tmp_path))
+    real_run = subprocess.run
+
+    def fake_run(cmd, **kwargs):
+        # Run the bind-mounted prog.py with a host Python, which, like the
+        # container's, reads source as UTF-8.
+        job_dir = cmd[cmd.index("-v") + 1].removesuffix(":/work")
+        env = {**os.environ, "DLENS_OUTPUT": os.path.join(job_dir, "output.npy")}
+        return real_run(
+            [sys.executable, os.path.join(job_dir, "prog.py")], env=env, cwd=job_dir, **kwargs
+        )
+
+    monkeypatch.setattr(_sandbox.subprocess, "run", fake_run)
+    r = DockerSandbox().run(code, timeout=30)
+    assert r.ok, r.stderr
+    assert validate_output(r).passed
+
+
 def _require_symlink_support(tmp_path):
     probe_target = tmp_path / "probe_target"
     probe_target.write_text("ok")
