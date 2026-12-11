@@ -26,6 +26,12 @@ from dataclasses import dataclass
 from typing import Optional, Protocol, runtime_checkable
 
 _OUTPUT_NAME = "output.npy"
+# Upper bound on sandbox output bytes read back onto the host. Legitimate
+# outputs are 2-D lensing images: the param validator allows numPix up to
+# 1024 (a 1024x1024 float64 array is 8 MiB), and the pinned eval grids top
+# out at 200x200. 64 MiB sits well above both while bounding host memory
+# for untrusted generated code.
+_MAX_OUTPUT_BYTES = 64 * 1024 * 1024
 # GNU `timeout` (without `-k`) returns 124 on timeout; 137 means SIGKILL (e.g. OOM).
 _TIMEOUT_RETURN_CODES = (124,)
 
@@ -74,7 +80,10 @@ def _read_output(path: str) -> Optional[bytes]:
         return None
 
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        fstat_info = os.fstat(fd)
+        if not stat.S_ISREG(fstat_info.st_mode):
+            return None
+        if fstat_info.st_size > _MAX_OUTPUT_BYTES:
             return None
         fh = os.fdopen(fd, "rb")
         fd = -1
@@ -85,7 +94,19 @@ def _read_output(path: str) -> Optional[bytes]:
             os.close(fd)
 
     with fh:
-        return fh.read()
+        # Bounded read as well as the size pre-check: a file that grows after
+        # the fstat check still loads at most cap+1 bytes into host memory.
+        data = fh.read(_MAX_OUTPUT_BYTES + 1)
+        return data if len(data) <= _MAX_OUTPUT_BYTES else None
+
+
+def _output_over_limit(path: str) -> bool:
+    """True when a regular output file exceeds the cap (for the error message)."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and st.st_size > _MAX_OUTPUT_BYTES
 
 
 @dataclass
@@ -129,13 +150,20 @@ class LocalSandbox:
             except subprocess.TimeoutExpired:
                 return ExecResult(ok=False, error=f"timed out after {timeout}s")
             output = _read_output(out)
+            over_limit = _output_over_limit(out)
         # `ok` means the process exited successfully; whether it produced output is
         # reported separately via `output` (validation checks both).
         ok = proc.returncode == 0
+        if ok and output is None and over_limit:
+            error = f"sandbox output exceeds {_MAX_OUTPUT_BYTES}-byte limit"
+        elif ok:
+            error = None
+        else:
+            error = f"process exited with code {proc.returncode}"
         return ExecResult(
             ok=ok, returncode=proc.returncode, stdout=proc.stdout, stderr=proc.stderr,
             output=output,
-            error=None if ok else f"process exited with code {proc.returncode}",
+            error=error,
         )
 
 
@@ -169,10 +197,13 @@ class DockerSandbox:
             except subprocess.TimeoutExpired:
                 return ExecResult(ok=False, error=f"timed out after {timeout}s")
             output = _read_output(host_out)
+            over_limit = _output_over_limit(host_out)
         # `ok` means the container process exited successfully; output existence is
         # reported separately via `output` (validation checks both).
         ok = proc.returncode == 0
-        if ok:
+        if ok and output is None and over_limit:
+            error = f"sandbox output exceeds {_MAX_OUTPUT_BYTES}-byte limit"
+        elif ok:
             error = None
         elif proc.returncode in _TIMEOUT_RETURN_CODES:
             error = f"timed out after {container_timeout}s"

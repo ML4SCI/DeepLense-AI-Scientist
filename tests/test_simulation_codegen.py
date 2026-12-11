@@ -17,7 +17,14 @@ from dlens.agents._scripted_codegen import make_scripted_codegen_model
 from dlens.agents._simulation_codegen import SimulationCodegenAgent, validate_output
 from dlens.data import SYNTHETIC_PROMPTS
 from dlens.schemas._codegen import CodegenResult, SimSpec
-from dlens.tools._sandbox import DockerSandbox, ExecResult, LocalSandbox, get_sandbox
+from dlens.tools._sandbox import (
+    _MAX_OUTPUT_BYTES,
+    DockerSandbox,
+    ExecResult,
+    LocalSandbox,
+    _read_output,
+    get_sandbox,
+)
 
 _GOOD = (
     "import os\nimport numpy as np\n"
@@ -289,6 +296,48 @@ def test_local_sandbox_ignores_fifo_output():
     r = LocalSandbox().run("import os\nos.mkfifo(os.environ['DLENS_OUTPUT'])\n", timeout=5)
     assert r.ok
     assert r.output is None
+
+
+def test_read_output_returns_small_file_bytes(tmp_path, monkeypatch):
+    from dlens.tools._sandbox import _read_output
+
+    monkeypatch.setattr("dlens.tools._sandbox._MAX_OUTPUT_BYTES", 16)
+    path = tmp_path / "output.npy"
+    path.write_bytes(b"x" * 16)
+    assert _read_output(str(path)) == b"x" * 16
+
+
+def test_read_output_rejects_file_over_cap(tmp_path, monkeypatch):
+    from dlens.tools._sandbox import _read_output
+
+    monkeypatch.setattr("dlens.tools._sandbox._MAX_OUTPUT_BYTES", 16)
+    path = tmp_path / "output.npy"
+    path.write_bytes(b"x" * 17)
+    assert _read_output(str(path)) is None
+
+
+def test_local_sandbox_treats_oversized_output_as_missing(monkeypatch):
+    monkeypatch.setattr("dlens.tools._sandbox._MAX_OUTPUT_BYTES", 1024)
+    code = (
+        "import os\n"
+        "with open(os.environ['DLENS_OUTPUT'], 'wb') as f:\n"
+        "    f.write(b'x' * 2048)\n"
+    )
+    r = LocalSandbox().run(code)
+    assert r.ok
+    assert r.output is None
+
+    v = validate_output(r)
+    assert not v.passed
+    assert v.checks["produced_output"] is False
+    assert "exceeds" in v.message and "limit" in v.message
+
+
+def test_read_output_rejects_sparse_file_over_limit(tmp_path):
+    path = tmp_path / "out.npy"
+    with path.open("wb") as fh:
+        fh.truncate(_MAX_OUTPUT_BYTES + 1)  # sparse: instantly over the real cap
+    assert _read_output(str(path)) is None
 
 
 def test_validate_output_rejects_npz_archive():

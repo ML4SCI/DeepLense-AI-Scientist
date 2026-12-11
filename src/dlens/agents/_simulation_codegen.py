@@ -52,7 +52,7 @@ def validate_output(
         checks["matches_requested_size"] = False
     if result.output is None:
         if result.ok:
-            msg = "script ran (exit 0) but wrote no output to the DLENS_OUTPUT path"
+            msg = result.error or "script ran (exit 0) but wrote no output to the DLENS_OUTPUT path"
         else:
             msg = result.error or "process failed before producing output"
         return ValidationResult(passed=False, checks=checks, message=msg)
