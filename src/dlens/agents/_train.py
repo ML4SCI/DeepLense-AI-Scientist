@@ -65,6 +65,7 @@ class TrainAgent(DLensBaseAgent):
         self, dataset: DatasetRef, architecture: ArchitectureSpec, training_config: TrainingConfig
     ):
         """Convenience: run the agent on typed inputs."""
+        self._deps.last_result = None
         query = json.dumps(
             {
                 "dataset": dataset.model_dump(mode="json"),

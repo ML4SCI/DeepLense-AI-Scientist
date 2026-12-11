@@ -67,6 +67,7 @@ class InferAgent(DLensBaseAgent):
 
     async def infer(self, weights_path: str, dataset: DatasetRef):
         """Convenience: run the agent on typed inputs."""
+        self._deps.last_result = None
         query = json.dumps(
             {"weights_path": weights_path, "dataset": dataset.model_dump(mode="json")}
         )
