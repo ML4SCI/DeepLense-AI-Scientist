@@ -141,6 +141,22 @@ def test_loaders_assign_each_file_to_longest_class_prefix(
     assert images.dtype == (np.float64 if loader is load_dataset else np.float32)
 
 
+def test_dataset_ref_rejects_repeated_class_names():
+    import pytest
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="cdm"):
+        DatasetRef(root="/tmp/ds", class_names=["no_sub", "cdm", "cdm"], image_shape=(8, 8))
+
+    payload = '{"root": "/tmp/ds", "class_names": ["no_sub", "cdm", "cdm"], "image_shape": [8, 8]}'
+    with pytest.raises(ValidationError, match="cdm"):
+        DatasetRef.model_validate_json(payload)
+
+    # Distinct names, including prefix-sharing ones, are accepted.
+    ref = DatasetRef(root="/tmp/ds", class_names=["a", "a_b", "no_sub"], image_shape=(8, 8))
+    assert ref.num_classes == 3
+
+
 def test_real_backends_chain(tmp_path: Path):
     ds = _make_dataset(tmp_path)
     tr = CentroidTrainBackend(output_root=str(tmp_path / "models")).train(ds, _arch(), _cfg())
