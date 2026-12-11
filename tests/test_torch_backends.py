@@ -63,6 +63,36 @@ def test_load_images_root_with_glob_metacharacters(tmp_path: Path):
     assert sorted(set(y.tolist())) == [0, 1]
 
 
+def test_load_images_rejects_pickle_payload_without_execution(tmp_path: Path):
+    marker = tmp_path / "pickle_executed.txt"
+
+    class MaliciousPayload:
+        def __reduce__(self):
+            expression = (
+                f"(__import__('pathlib').Path({str(marker)!r}).write_text('executed'), "
+                "__import__('numpy').ones((2, 2)))[1]"
+            )
+            return (eval, (expression,))
+
+    dataset_dir = tmp_path / "dataset"
+    dataset_dir.mkdir()
+
+    np.save(
+        dataset_dir / "a_0000.npy",
+        np.array([MaliciousPayload()], dtype=object),
+    )
+
+    ref = DatasetRef(
+        root=str(dataset_dir),
+        class_names=["a"],
+        image_shape=(2, 2),
+    )
+
+    with pytest.raises(ValueError):
+        _load_images(ref)
+
+    assert not marker.exists()
+
 def test_factories_expose_torch():
     assert get_train_backend("torch").name == "torch"
     assert get_infer_backend("torch").name == "torch"
