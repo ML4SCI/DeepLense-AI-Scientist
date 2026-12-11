@@ -175,11 +175,29 @@ def test_prefix_only_match_does_not_satisfy_shorter_class(tmp_path):
     assert "No files for class 'a'" in result.stderr
     assert not out.exists()
 
-
 @pytest.mark.parametrize(
     ("literal_name", "sibling_name"),
-    [("raw[1]", "raw1"), ("raw*set", "rawXset"), ("raw?set", "rawXset")],
+    [
+        ("raw[1]", "raw1"),
+        pytest.param(
+            "raw*set",
+            "rawXset",
+            marks=pytest.mark.skipif(
+                os.name == "nt",
+                reason="Windows does not allow '*' in directory names",
+            ),
+        ),
+        pytest.param(
+            "raw?set",
+            "rawXset",
+            marks=pytest.mark.skipif(
+                os.name == "nt",
+                reason="Windows does not allow '?' in directory names",
+            ),
+        ),
+    ],
 )
+
 def test_src_with_glob_metacharacters_does_not_read_sibling(
     tmp_path, literal_name, sibling_name
 ):

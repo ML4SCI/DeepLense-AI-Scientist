@@ -21,6 +21,7 @@ import numpy as np
 
 from dlens.schemas._downstream import DatasetRef, InferResult, TrainResult
 from dlens.schemas._model_design import ArchitectureSpec, TrainingConfig
+from dlens.tools._npy_loader import load_npy_image
 
 _BLOCKS_BY_NAME = {"resnet18": (2, 2, 2, 2), "resnet34": (3, 4, 6, 3)}
 
@@ -153,16 +154,7 @@ def _load_images(ref: DatasetRef) -> tuple[np.ndarray, np.ndarray]:
         for fp in sorted(glob.glob(os.path.join(glob.escape(ref.root), f"{glob.escape(name)}_*.npy"))):
             if os.path.normcase(os.path.basename(fp)).startswith(longer_prefixes):
                 continue
-
-            try:
-                item = np.load(fp, allow_pickle=False)
-            except ValueError as exc:
-                if "Object arrays cannot be loaded" not in str(exc):
-                    raise
-                raise ValueError(
-                    f"Object-array dataset file {fp!r} is not supported. "
-                    "Pickle loading is disabled for security reasons."
-                ) from exc
+            item = load_npy_image(fp)
 
             # A finite float64 pixel can overflow when converted to float32.
             with np.errstate(over="ignore"):

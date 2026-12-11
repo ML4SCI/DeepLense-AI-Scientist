@@ -22,7 +22,7 @@ from pydantic_ai import Agent, RunContext
 
 from dlens.schemas._downstream import DatasetRef, TrainResult
 from dlens.schemas._model_design import ArchitectureSpec, TrainingConfig
-
+from dlens.tools._npy_loader import load_npy_image
 
 def load_dataset(ref: DatasetRef) -> tuple[np.ndarray, np.ndarray]:
     """Load ``<class>_*.npy`` arrays under ``ref.root`` into (X[N, D], y[N])."""
@@ -38,7 +38,7 @@ def load_dataset(ref: DatasetRef) -> tuple[np.ndarray, np.ndarray]:
         for fp in sorted(glob.glob(os.path.join(glob.escape(ref.root), f"{glob.escape(name)}_*.npy"))):
             if os.path.normcase(os.path.basename(fp)).startswith(longer_prefixes):
                 continue
-            image = np.load(fp).astype(np.float64)
+            image = load_npy_image(fp).astype(np.float64)
             if not np.isfinite(image).all():
                 raise ValueError(f"{fp}: image contains non-finite pixels")
             xs.append(image.ravel())

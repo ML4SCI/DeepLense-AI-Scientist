@@ -94,7 +94,25 @@ def test_load_dataset_does_not_read_a_sibling_matching_the_root_as_a_pattern(tmp
     x, _ = load_dataset(DatasetRef(root=str(wanted), class_names=["a"], image_shape=(4, 4)))
     assert x.shape[0] == 1
     assert np.all(x == 1.0)
+def test_load_dataset_supports_legacy_axion_object_array(tmp_path: Path):
+    image = np.random.default_rng(42).random((4, 4)).astype(np.float64)
 
+    payload = np.empty(2, dtype=object)
+    payload[:] = [image, 1e-23]
+
+    np.save(tmp_path / "a_0000.npy", payload)
+
+    ref = DatasetRef(
+        root=str(tmp_path),
+        class_names=["a"],
+        image_shape=(4, 4),
+    )
+
+    x, y = load_dataset(ref)
+
+    assert x.shape == (1, 16)
+    np.testing.assert_array_equal(x[0], image.ravel())
+    np.testing.assert_array_equal(y, np.array([0]))
 
 @pytest.mark.parametrize("loader", [load_dataset, _load_images])
 @pytest.mark.parametrize(

@@ -62,6 +62,25 @@ def test_load_images_root_with_glob_metacharacters(tmp_path: Path):
     assert x.shape == (16, 1, 16, 16)
     assert sorted(set(y.tolist())) == [0, 1]
 
+def test_load_images_supports_legacy_axion_object_array(tmp_path: Path):
+    image = np.random.default_rng(42).random((16, 16)).astype(np.float64)
+
+    payload = np.empty(2, dtype=object)
+    payload[:] = [image, 1e-23]
+
+    np.save(tmp_path / "a_0000.npy", payload)
+
+    ref = DatasetRef(
+        root=str(tmp_path),
+        class_names=["a"],
+        image_shape=(16, 16),
+    )
+
+    x, y = _load_images(ref)
+
+    assert x.shape == (1, 1, 16, 16)
+    np.testing.assert_array_equal(x[0, 0], image.astype(np.float32))
+    np.testing.assert_array_equal(y, np.array([0]))
 
 def test_load_images_rejects_pickle_payload_without_execution(tmp_path: Path):
     marker = tmp_path / "pickle_executed.txt"
