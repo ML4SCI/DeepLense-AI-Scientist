@@ -26,11 +26,15 @@ lenstronomy object, writes reaching inside ``kwargs_data`` values, or tracked
 objects escaping into unmodeled calls/expressions/non-call method reads) are not
 evaluated symbolically; the mutated or escaped object and any aliases become
 UNRESOLVED so stale pre-mutation values cannot silently pass.
-Similarly, any script that mentions dynamic execution or namespace/frame access
+Similarly, any script that mentions dynamic execution or namespace/module access
 (``exec``, ``eval``, ``globals``, ``locals``, ``vars``, ``__import__``,
-``sys._getframe``, ``__main__``, ``f_globals``, ``f_locals``) anywhere as a
-name, attribute, import, keyword, or string leaves every checked parameter
-UNRESOLVED (outside an unmodified ``if __name__ == "__main__":`` guard).
+``sys._getframe``, ``sys.modules``, ``builtins``, ``importlib``, ``inspect``,
+``gc``, ``__main__``, ``__globals__``, ``__builtins__``, ``f_globals``,
+``f_locals``) leaves every checked parameter UNRESOLVED. Calls to
+``getattr``, ``setattr`` or ``delattr`` with a non-constant attribute name do
+the same; constant-name ``getattr`` calls remain analyzable. String constants
+inside an unmodified ``if __name__ == "__main__":`` guard are excluded from
+these checks.
 A None the script passes, explicitly or as lenstronomy's default, is compared
 like any other value; a field is missing only when nothing in the script sets it.
 
