@@ -869,8 +869,10 @@ class _Walker:
         self.functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
         self.active: list[str] = []
         self.returns: list[list[_State]] = []  # one list per running function
-        self.loop_exits: list[list[_State]] = []  # one list per running loop
-        self.program_exits: list[_State] = []
+        self.loop_breaks: list[list[_State]] = []  # break exits per running loop
+        self.loop_continues: list[list[_State]] = []  # continue edges per running loop
+        self.program_exits: list[_State] = []  # sys.exit/exit/quit (run enclosing finally)
+        self.hard_exits: list[_State] = []  # os._exit (skips enclosing finally)
         self._raises = 0  # raise statements walked so far; a with body that raises may be swallowed
         self._next_obj_id = 0
         self._lenstronomy_ids: set[int] = set()
@@ -1411,9 +1413,13 @@ class _Walker:
         elif isinstance(node, ast.Raise):
             self._raises += 1
             return True
-        elif isinstance(node, (ast.Break, ast.Continue)):
-            if self.loop_exits:
-                self.loop_exits[-1].append(state.copy())
+        elif isinstance(node, ast.Break):
+            if self.loop_breaks:
+                self.loop_breaks[-1].append(state.copy())
+            return True
+        elif isinstance(node, ast.Continue):
+            if self.loop_continues:
+                self.loop_continues[-1].append(state.copy())
             return True
         return False
 
@@ -1435,16 +1441,21 @@ class _Walker:
         elif self.calls(node.iter, state, in_loop_iter=True):
             return True
         entry = state.copy()
+        all_breaks: list[_State] = []
         for _ in range(3):
             body = entry.copy()
-            self.loop_exits.append([])
+            self.loop_breaks.append([])
+            self.loop_continues.append([])
             if isinstance(node, ast.While):
                 ended = self.calls(node.test, body) or self.block(node.body, body)
             else:
                 self._bind_loop_target(node.target, node.iter, body)
                 ended = self.block(node.body, body)
-            exits = self.loop_exits.pop()
-            joined = _merge([state, *([] if ended else [body]), *exits])
+            breaks = self.loop_breaks.pop()
+            continues = self.loop_continues.pop()
+            all_breaks.extend(breaks)
+            next_iters = ([body] if not ended else []) + continues
+            joined = _merge([state, *next_iters])
             if isinstance(node, ast.While):
                 self.invalidate(body.mutated, joined)
             if (joined.symbols == entry.symbols and joined.found == entry.found
@@ -1452,25 +1463,103 @@ class _Walker:
                     and joined.value_aliases == entry.value_aliases):
                 break
             entry = joined
-        state.take(entry)
-        return self.block(node.orelse, state)
+        # A break exits the loop directly and skips orelse; normal completion runs orelse.
+        post: list[_State] = list(all_breaks)
+        always_true = (
+            isinstance(node, ast.While)
+            and _truth(node.test, entry.symbols, self.bound_names) is True
+        )
+        if not always_true:
+            normal = entry.copy()
+            if not self.block(node.orelse, normal):
+                post.append(normal)
+        if not post:
+            return True
+        state.take(_merge(post))
+        return False
 
     def attempt(self, node: ast.AST, state: _State) -> bool:
-        """try/except: a handler may start from any point in the body."""
+        """try/except/else/finally: handlers see any point in body; finally runs on non-hard exits."""
         before = state.copy()
-        ended = self.block(node.body, state) or self.block(node.orelse, state)
-        paths = [] if ended else [state.copy()]
+        ret_start = len(self.returns[-1]) if self.returns else 0
+        brk_start = len(self.loop_breaks[-1]) if self.loop_breaks else 0
+        cont_start = len(self.loop_continues[-1]) if self.loop_continues else 0
+        exit_start = len(self.program_exits)
+        raises_before = self._raises
+
+        body_state = state.copy()
+        body_ended = self.block(node.body, body_state)
+        paths: list[_State] = []
+        exc_states: list[_State] = [before, body_state]
+        if not body_ended:
+            else_state = body_state.copy()
+            else_raises = self._raises
+            if not self.block(node.orelse, else_state):
+                paths.append(else_state)
+            elif self._raises != else_raises:
+                exc_states.append(else_state)
         for handler in node.handlers:
-            path = _merge([before, state])
+            path = _merge([before, body_state])
             if handler.name:
                 path.symbols[handler.name] = UNRESOLVED
                 path.aliases.pop(handler.name, None)
                 path.value_aliases.pop(handler.name, None)
+            h_raises = self._raises
             if not self.block(handler.body, path):
                 paths.append(path)
+            elif self._raises != h_raises:
+                exc_states.append(path)
+
+        body_raised = self._raises != raises_before
+        if not node.finalbody:
+            if paths:
+                state.take(_merge(paths))
+                return False
+            if body_raised:
+                state.take(_merge(exc_states))
+            return True
+
+        # Slice all abrupt exits queued inside try/else/except before running finalbody so
+        # exits produced by finalbody itself are not re-processed.
+        queued: list[tuple[list[_State], list[_State]]] = []
+        for queue, start in (
+            (self.returns[-1] if self.returns else None, ret_start),
+            (self.loop_breaks[-1] if self.loop_breaks else None, brk_start),
+            (self.loop_continues[-1] if self.loop_continues else None, cont_start),
+            (self.program_exits, exit_start),
+        ):
+            if queue is not None and len(queue) > start:
+                queued.append((queue, queue[start:]))
+                del queue[start:]
+
+        raised_in_finally: list[_State] = []
+        for queue, snaps in queued:
+            snap = _merge(snaps)
+            f_raises = self._raises
+            if not self.block(node.finalbody, snap):
+                queue.append(snap)
+            elif self._raises != f_raises:
+                raised_in_finally.append(snap)
+
+        if body_raised:
+            # An unhandled raise from try/else/except still runs finally; if finally
+            # returns/breaks/continues/exits, self.block() records that overriding exit.
+            exc_snap = _merge(exc_states)
+            self.block(node.finalbody, exc_snap)
+            raised_in_finally.append(exc_snap)
+
         if paths:
-            state.take(_merge(paths))
-        return self.block(node.finalbody, state) or not paths
+            fallthrough = _merge(paths)
+            f_raises = self._raises
+            if not self.block(node.finalbody, fallthrough):
+                state.take(fallthrough)
+                return False
+            if self._raises != f_raises:
+                raised_in_finally.append(fallthrough)
+
+        if raised_in_finally:
+            state.take(_merge(raised_in_finally))
+        return True
 
     def bind(
         self,
@@ -1866,8 +1955,12 @@ class _Walker:
                 out_ids = self._mutable_target_ids(kw.value, state, built) & self._data_value_ids
                 if out_ids:
                     self.invalidate(out_ids, state)
-        if _is_exit_call(call):
+        exit_kind = _exit_kind(call)
+        if exit_kind == "soft":
             self.program_exits.append(state.copy())
+            return True
+        if exit_kind == "hard":
+            self.hard_exits.append(state.copy())
             return True
         if isinstance(call.func, ast.Name) and call.func.id in self.functions:
             return self.run(self.functions[call.func.id], call, state, built)
@@ -2072,13 +2165,17 @@ class _Walker:
         return False
 
 
-def _is_exit_call(call: ast.Call) -> bool:
-    """sys.exit(), os._exit(), exit() or quit(): the program ends here."""
+def _exit_kind(call: ast.Call) -> str | None:
+    """'soft' for sys.exit/exit/quit (runs finally); 'hard' for os._exit (skips finally)."""
     func = call.func
-    if isinstance(func, ast.Name):
-        return func.id in ("exit", "quit")
-    return (isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)
-            and (func.value.id, func.attr) in (("sys", "exit"), ("os", "_exit")))
+    if isinstance(func, ast.Name) and func.id in ("exit", "quit"):
+        return "soft"
+    if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+        if (func.value.id, func.attr) == ("sys", "exit"):
+            return "soft"
+        if (func.value.id, func.attr) == ("os", "_exit"):
+            return "hard"
+    return None
 
 
 def _only(built: Any) -> Any:
@@ -2122,7 +2219,7 @@ def extract_lenstronomy_inputs(code: str) -> _Extracted:
     ended = walker.block(tree.body, state)
     # The script ends where it falls off the end or calls sys.exit(); if every path
     # raises, there is no successful run, so the state as walked is kept.
-    paths = walker.program_exits + ([] if ended else [state])
+    paths = walker.program_exits + walker.hard_exits + ([] if ended else [state])
     if paths:
         state = _merge(paths)
     symbols, f = state.symbols, state.found
