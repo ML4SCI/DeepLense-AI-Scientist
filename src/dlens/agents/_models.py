@@ -51,7 +51,13 @@ class OutlinesLlamaCppModel:
                 "OutlinesLlamaCppModel is unavailable: pydantic-ai v2 removed the built-in "
                 "Outlines integration (pydantic_ai.models.outlines)."
             ) from exc
-        from llama_cpp import Llama
+        try:
+            from llama_cpp import Llama
+        except ModuleNotFoundError as exc:
+            raise RuntimeError(
+                "OutlinesLlamaCppModel requires the optional 'llamacpp' dependency. "
+                "Install it with `uv sync --extra llamacpp`."
+            ) from exc
 
         self.model = OutlinesModel.from_llamacpp(
             Llama.from_pretrained(

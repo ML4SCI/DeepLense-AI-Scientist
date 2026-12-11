@@ -30,9 +30,12 @@ make
 
 ## Python Bindings
 
+`llama-cpp-python` is an optional dependency (`llamacpp` extra) and requires CMake and a C/C++ compiler to build from source (the `llamacpp` server provider in `dlens.config` does not need it).
+
 ```bash
-pip install llama-cpp-python
-pip install outlines
+uv sync --extra llamacpp
+# or, with pip:
+pip install -e ".[llamacpp]"
 ```
 
 ## Running a Server

@@ -9,7 +9,6 @@ authors = [
 requires-python = ">=3.12"
 dependencies = [
     "dotenv>=0.9.9",
-    "llama-cpp-python>=0.3.16",
     "loguru>=0.7.3",
     "mcp>=1.26.0",
     "numba>=0.63.1",
@@ -35,6 +34,9 @@ dependencies = [
 # dependency now, so this extra adds nothing.
 training = [
     "torch>=2.2",
+]
+llamacpp = [
+    "llama-cpp-python>=0.3.16",
 ]
 
 [build-system]
