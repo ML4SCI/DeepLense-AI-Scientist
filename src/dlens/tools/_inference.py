@@ -70,11 +70,15 @@ class MockInferBackend:
 
     def infer(self, weights_path: str, dataset: DatasetRef) -> InferResult:
         k = dataset.num_classes
-        n = dataset.num_samples or (k * 4)
+        n = dataset.num_samples if dataset.num_samples is not None else (k * 4)
         true = [i % k for i in range(n)]
         # mostly-correct deterministic predictions (every 4th sample wrong)
         preds = [(t if i % 4 else (t + 1) % k) for i, t in enumerate(true)]
         probs = [[(0.7 if c == p else 0.3 / max(k - 1, 1)) for c in range(k)] for p in preds]
+        accuracy = (
+            float(sum(int(p == t) for p, t in zip(preds, true)) / n)
+            if n > 0 else None
+        )
         return InferResult(
             run_id="mockinfer",
             num_samples=n,
@@ -82,7 +86,7 @@ class MockInferBackend:
             predictions=preds,
             probabilities=probs,
             true_labels=true,
-            accuracy=float(sum(int(p == t) for p, t in zip(preds, true)) / n),
+            accuracy=accuracy,
             backend=self.name,
         )
 

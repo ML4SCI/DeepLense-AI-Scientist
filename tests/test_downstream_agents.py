@@ -171,6 +171,19 @@ def test_mock_backends_are_deterministic():
     assert i1.true_labels is not None and len(i1.predictions) == 8
 
 
+def test_mock_infer_handles_zero_samples():
+    """Explicit num_samples=0 should be respected (not treated as missing)."""
+    ds = _ref(num_samples=0)
+    result = MockInferBackend().infer("w", ds)
+
+    assert result.num_samples == 0
+    assert result.predictions == []
+    assert result.true_labels == []
+    assert result.probabilities == []
+    # accuracy is None when there are no samples (division by zero avoided)
+    assert result.accuracy is None
+
+
 def test_train_agent_offline(tmp_path: Path):
     ds, arch, cfg = _ref(), _arch(), _cfg()
     model = make_scripted_train_model(
