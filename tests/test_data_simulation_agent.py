@@ -403,3 +403,131 @@ def test_reject_can_be_retried_after_failed_resume(tmp_path: Path):
         assert list(tmp_path.iterdir()) == []
 
     asyncio.run(run())
+
+
+# --- approve() runs only the plan that was shown ---------------------------- #
+
+
+def _propose_many(*substructures: str) -> ModelResponse:
+    """One model turn with several run_simulation calls, as parallel tool calls produce."""
+    return ModelResponse(parts=[
+        ToolCallPart("run_simulation", {"config": {
+            "substructure_type": s, "model_config_name": "Model_II", "num_images": 2,
+        }})
+        for s in substructures
+    ])
+
+
+def _sim_dirs(root: Path) -> list[Path]:
+    return [d for d in root.iterdir() if d.is_dir()]
+
+
+def test_approve_runs_only_the_plan_that_was_shown(tmp_path: Path):
+    """Two run_simulation calls in one turn: extract_plan() shows the first, so
+    approve() must run only that one. The other used to run unseen, and its
+    output replaced the approved run's in last_output."""
+
+    def two_at_once(messages, info):
+        if not _sim_returns(messages):
+            return _propose_many("cdm", "no_sub")
+        return _report(info)
+
+    seen: list = []
+
+    async def run():
+        agent = _agent(tmp_path, model=_recording(two_at_once, seen))
+        turn = await agent.arun("2 CDM and 2 no_sub images, Euclid.")
+        assert isinstance(turn.output, DeferredToolRequests)
+        assert len(turn.output.approvals) == 2
+        assert extract_plan(turn.output).substructure_type == SubstructureType.CDM
+
+        final = await agent.approve()
+        assert isinstance(final.output, SimReport)
+        assert len(_sim_dirs(tmp_path)) == 1
+        assert agent.last_output.config.substructure_type == SubstructureType.CDM
+
+        # The unshown call is answered with a denial that tells the model why.
+        returns = _sim_returns(seen[-1])
+        denied = [r for r in returns if isinstance(r.content, str)]
+        assert len(returns) == 2 and len(denied) == 1
+        assert "single run_simulation call" in denied[0].content
+        assert not _unanswered_tool_calls(seen[-1])
+
+    asyncio.run(run())
+
+
+def test_unshown_plan_can_be_proposed_again_and_approved(tmp_path: Path):
+    """The denied plan is not lost: the model proposes it again on its own, and
+    it runs only after its own approval."""
+
+    def two_then_resubmit(messages, info):
+        returns = _sim_returns(messages)
+        if not returns:
+            return _propose_many("cdm", "no_sub")
+        if len(returns) == 2:  # cdm ran, no_sub was denied: propose it alone
+            return _propose_many("no_sub")
+        return _report(info)
+
+    async def run():
+        agent = _agent(tmp_path, model=FunctionModel(two_then_resubmit))
+        await agent.arun("2 CDM and 2 no_sub images, Euclid.")
+
+        second = await agent.approve()
+        assert isinstance(second.output, DeferredToolRequests)
+        assert extract_plan(second.output).substructure_type == SubstructureType.NO_SUBSTRUCTURE
+        assert len(_sim_dirs(tmp_path)) == 1
+        assert agent.last_output.config.substructure_type == SubstructureType.CDM
+
+        final = await agent.approve()
+        assert isinstance(final.output, SimReport)
+        assert len(_sim_dirs(tmp_path)) == 2
+        assert agent.last_output.config.substructure_type == SubstructureType.NO_SUBSTRUCTURE
+
+    asyncio.run(run())
+
+
+def test_reject_denies_every_proposed_plan(tmp_path: Path):
+    def two_at_once(messages, info):
+        if not _sim_returns(messages):
+            return _propose_many("cdm", "no_sub")
+        return _report(info)
+
+    async def run():
+        agent = _agent(tmp_path, model=FunctionModel(two_at_once))
+        await agent.arun("2 CDM and 2 no_sub images, Euclid.")
+        await agent.reject("Not now.")
+        assert agent.last_output is None
+        assert _sim_dirs(tmp_path) == []
+
+    asyncio.run(run())
+
+
+def test_invalid_call_is_never_held_for_approval(tmp_path: Path):
+    """_plan_call() relies on every pending call having valid arguments: Pydantic AI
+    validates them before deferring and sends a retry prompt for an invalid call.
+    So an invalid first call can't become the plan that is shown and run."""
+
+    def invalid_then_valid(messages, info):
+        if not any(p.part_kind in ("tool-return", "retry-prompt")
+                   for m in messages for p in m.parts):
+            return ModelResponse(parts=[
+                ToolCallPart("run_simulation", {"config": {
+                    "substructure_type": "cdm", "model_config_name": "Model_II",
+                    "num_images": 500,  # above SimConfig's limit of 100
+                }}),
+                *_propose_many("no_sub").parts,
+            ])
+        return _report(info)
+
+    async def run():
+        agent = _agent(tmp_path, model=FunctionModel(invalid_then_valid))
+        turn = await agent.arun("500 CDM and 2 no_sub images, Euclid.")
+        assert isinstance(turn.output, DeferredToolRequests)
+        assert len(turn.output.approvals) == 1
+        assert extract_plan(turn.output).substructure_type == SubstructureType.NO_SUBSTRUCTURE
+
+        await agent.approve()
+        assert len(_sim_dirs(tmp_path)) == 1
+        assert agent.last_output.config.substructure_type == SubstructureType.NO_SUBSTRUCTURE
+
+    asyncio.run(run())

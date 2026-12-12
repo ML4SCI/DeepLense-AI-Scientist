@@ -62,7 +62,7 @@ The required fields are `name`, `description`, and `model`. Optional fields incl
 
 ### 3.1 Simulation
 
-`DataSimulationAgent` turns a request into a typed `SimConfig`, asks for clarification when needed, and presents a plan for approval. The approved tool call writes NumPy images and a `metadata.json` file and returns a `SimOutput`. Select `deeplense` for the installed DeepLenseSim backend or `mock` for synthetic demo data. In `auto` mode the backend depends on whether DeepLenseSim is importable. [Simulation demo](../scripts/data_simulation_demo.py) · [Backends](../src/dlens/tools/_sim_backends.py)
+`DataSimulationAgent` turns a request into a typed `SimConfig`, asks for clarification when needed, and presents a plan for approval. If the model proposes several runs in one turn, `approve()` runs only the plan that was shown; the others are denied, and the model proposes them again one at a time. The approved tool call writes NumPy images and a `metadata.json` file and returns a `SimOutput`. Select `deeplense` for the installed DeepLenseSim backend or `mock` for synthetic demo data. In `auto` mode the backend depends on whether DeepLenseSim is importable. [Simulation demo](../scripts/data_simulation_demo.py) · [Backends](../src/dlens/tools/_sim_backends.py)
 
 A separate path generates a lenstronomy script from a physics description and validates its output image. The live code-generation demo runs the script in Docker. Its optional `--two-stage` mode first extracts and validates lens parameters, then checks whether the generated code uses those values. [Code-generation demo](../scripts/simulation_codegen_demo.py) · [Sandbox setup](../sandbox/README.md) · [Parameter validation](PARAMETER_EXTRACTION.md)
 
