@@ -220,8 +220,6 @@ class TorchTrainBackend:
                 f"No samples found under {dataset.root!r} "
                 f"for class(es) {missing}."
             )
-        mean, std = float(x.mean()), float(x.std() or 1.0)
-        x = (x - mean) / std
 
         # Early stopping: hold out a seeded 10% slice of TRAIN (never touches val/).
         # Tied to the same seed, so a given seed pairs identical splits across the
@@ -250,6 +248,11 @@ class TorchTrainBackend:
                     "No training samples remain after the holdout split "
                     f"for class(es) {missing}."
                 )
+
+        mean, std = float(x.mean()), float(x.std() or 1.0)
+        x = (x - mean) / std
+        if es_x is not None:
+            es_x = (es_x - mean) / std
 
         model = _build_resnet(architecture, dropout=config.dropout).to(device)
         opt = torch.optim.AdamW(
