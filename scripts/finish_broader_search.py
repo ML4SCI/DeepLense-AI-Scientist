@@ -116,8 +116,9 @@ async def main() -> int:
                 "macro_auc": ar.macro_auc, "train_seconds": dt,
                 "weights_path": tr.weights_path,
             })
+            auc_str = f"{ar.macro_auc:.4f}" if ar.macro_auc is not None else "n/a"
             print(f"  {name:<22}{fam:<8}{_params_m(spec):>7}M  val={va:.4f} "
-                  f"gap={ta-va:+.4f} auc={ar.macro_auc:.4f}  {dt}s", flush=True)
+                  f"gap={ta-va:+.4f} auc={auc_str}  {dt}s", flush=True)
             with open(args.out, "w") as fh:
                 json.dump(out, fh, indent=2)
         best = max(out["results"], key=lambda r: r["val_accuracy"])
@@ -206,7 +207,8 @@ async def main() -> int:
               f"val={r['val_accuracy']:.4f} gap={r['gap']:+.4f} -> {r['planner_action']}")
     print(f"\n  best iteration : it{out['best_iteration']} "
           f"val={out['best_val_accuracy']:.4f}")
-    print(f"  HELD-OUT TEST  : acc={ir.accuracy:.4f} auc={ar.macro_auc:.4f} "
+    test_auc_str = f"{ar.macro_auc:.4f}" if ar.macro_auc is not None else "n/a"
+    print(f"  HELD-OUT TEST  : acc={ir.accuracy:.4f} auc={test_auc_str} "
           f"(n={test_ref.num_samples}, evaluated once)")
     print(f"\nartifacts -> {args.out}")
     return 0

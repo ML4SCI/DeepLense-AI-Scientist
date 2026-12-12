@@ -58,8 +58,13 @@ def _print_state(tag: str, state: ExperimentState) -> None:
         tr = r.train_result.metrics.get("train_accuracy", float("nan"))
         va = r.infer_result.accuracy or float("nan")
         d = r.planner_decision
+        auc_str = (
+            f"{r.analysis_result.macro_auc:.4f}"
+            if r.analysis_result.macro_auc is not None
+            else "n/a"
+        )
         print(f"    [{tag}] it{r.iteration}: train={tr:.4f} val={va:.4f} gap={tr - va:+.4f} "
-              f"auc={r.analysis_result.macro_auc:.4f} -> {d.action.value if d else '-'} "
+              f"auc={auc_str} -> {d.action.value if d else '-'} "
               f"{d.updated_params if d else ''}", flush=True)
 
 
@@ -75,8 +80,9 @@ def final_test_evaluation(test_root: str, classes: list[str], arms: dict[str, di
         ar = compute_analysis(ir, classes)
         out[arm] = {"test_accuracy": ir.accuracy, "test_macro_auc": ar.macro_auc,
                     "per_class": ar.per_class, "confusion": ar.confusion_matrix}
+        test_auc_str = f"{ar.macro_auc:.4f}" if ar.macro_auc is not None else "n/a"
         print(f"  {arm:<16} val={info['val_accuracy']:.4f}  TEST acc={ir.accuracy:.4f}  "
-              f"TEST auc={ar.macro_auc:.4f}", flush=True)
+              f"TEST auc={test_auc_str}", flush=True)
     return out
 
 
@@ -194,8 +200,14 @@ async def main() -> int:
     print(f"  {'arm':<16} {'val acc':>8} {'test acc':>9} {'val auc':>8} {'test auc':>9}")
     for arm, info in arms_final.items():
         t = test_results[arm]
+        val_auc_str = (
+            f"{info['val_macro_auc']:.4f}" if info['val_macro_auc'] is not None else "n/a"
+        )
+        test_auc_str = (
+            f"{t['test_macro_auc']:.4f}" if t['test_macro_auc'] is not None else "n/a"
+        )
         print(f"  {arm:<16} {info['val_accuracy']:>8.4f} {t['test_accuracy']:>9.4f} "
-              f"{info['val_macro_auc']:>8.4f} {t['test_macro_auc']:>9.4f}")
+              f"{val_auc_str:>8} {test_auc_str:>9}")
     print(f"  timings: {timings}")
 
     out = args.out_json or os.path.join(args.data_root, "paper_run.json")

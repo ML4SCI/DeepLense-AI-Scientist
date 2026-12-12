@@ -9,6 +9,7 @@ so no separate mock backend is needed.
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
 from typing import Optional
 
@@ -71,10 +72,15 @@ def compute_analysis(infer: InferResult, class_names: Optional[list[str]] = None
     k = infer.num_classes
     if k < 1:
         raise ValueError(f"InferResult.num_classes must be >= 1, got {k}.")
-    if class_names is not None and len(class_names) != k:
-        raise ValueError(
-            f"class_names length ({len(class_names)}) must match InferResult.num_classes ({k})."
-        )
+    if class_names is not None:
+        if len(class_names) != k:
+            raise ValueError(
+                f"class_names length ({len(class_names)}) must match InferResult.num_classes ({k})."
+            )
+        if len(set(class_names)) != len(class_names):
+            raise ValueError(
+                f"class_names must be distinct, got duplicates in {class_names!r}."
+            )
     names = class_names if class_names is not None else [str(i) for i in range(k)]
     y = np.asarray(infer.true_labels)
     pred = np.asarray(infer.predictions)
@@ -101,8 +107,8 @@ def compute_analysis(infer: InferResult, class_names: Optional[list[str]] = None
     probs: Optional[np.ndarray] = None
     if infer.probabilities is not None:
         try:
-            probs = np.asarray(infer.probabilities)
-        except ValueError as exc:
+            probs = np.asarray(infer.probabilities, dtype=np.float64)
+        except (ValueError, TypeError) as exc:
             raise ValueError(
                 f"InferResult.probabilities must have shape ({y.size}, {k})."
             ) from exc
@@ -111,6 +117,16 @@ def compute_analysis(infer: InferResult, class_names: Optional[list[str]] = None
                 f"InferResult.probabilities shape {probs.shape} must match "
                 f"({y.size}, {k})."
             )
+        finite_mask = np.isfinite(probs)
+        if not finite_mask.all():
+            bad_row = int(np.flatnonzero(~finite_mask.all(axis=1))[0])
+            warnings.warn(
+                f"InferResult.probabilities contains non-finite values "
+                f"(first bad row: {bad_row}); setting macro_auc to None.",
+                RuntimeWarning,
+                stacklevel=2,
+            )
+            probs = None
 
     cm = np.zeros((k, k), dtype=int)
     for t, p in zip(y, pred):

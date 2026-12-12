@@ -125,8 +125,9 @@ def main() -> int:
                "train_seconds": dt,
                "recorded_short_val": (shortlist.get(spec.name) or {}).get("val_accuracy")}
         out["results"].append(row)
+        auc_str = f"{ar.macro_auc:.4f}" if ar.macro_auc is not None else "n/a"
         print(f"    {spec.name:<24} judge#{pos+1:<2} val={val_acc:.4f} "
-              f"gap={row['gap']:+.4f} auc={ar.macro_auc:.4f} ({dt}s)", flush=True)
+              f"gap={row['gap']:+.4f} auc={auc_str} ({dt}s)", flush=True)
         with open(args.out, "w") as fh:
             json.dump(out, fh, indent=2)
 

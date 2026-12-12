@@ -152,8 +152,9 @@ def evaluate_on_test(run_id: str, weights_path: str, test_root: str,
     test_ref = dataset_ref(test_root, classes)
     ir = TorchInferBackend().infer(weights_path, test_ref)
     ar = compute_analysis(ir, classes)
+    auc_str = f"{ar.macro_auc:.4f}" if ar.macro_auc is not None else "n/a"
     print(f"    TEST (once, n={test_ref.num_samples}): acc={ir.accuracy:.4f} "
-          f"auc={ar.macro_auc:.4f}", flush=True)
+          f"auc={auc_str}", flush=True)
     return {
         "n_test": test_ref.num_samples,
         "test_accuracy": ir.accuracy,
