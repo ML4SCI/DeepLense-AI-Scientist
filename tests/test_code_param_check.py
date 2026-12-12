@@ -1540,3 +1540,158 @@ def test_a_num_pix_too_large_for_a_float_is_diverged_not_a_crash():
     comp = compare_code_to_params(program, _PARAMS)
     assert not comp.passed
     assert "numPix" in {d.field for d in comp.diverged}
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        # return / break / continue inside try, except, else, or nested try/finally.
+        "def tweak():\n    try:\n        return\n    finally:\n        kwargs_lens[0]['theta_E'] = 9.9\ntweak()",
+        (
+            "def tweak():\n    global kwargs_lens\n    try:\n        return\n    finally:\n"
+            "        kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]\n"
+            "tweak()"
+        ),
+        (
+            "def tweak():\n    try:\n        raise ValueError\n    except ValueError:\n        return\n"
+            "    finally:\n        kwargs_lens[0]['theta_E'] = 9.9\ntweak()"
+        ),
+        (
+            "def tweak():\n    try:\n        pass\n    except ValueError:\n        pass\n    else:\n"
+            "        return\n    finally:\n        kwargs_lens[0]['theta_E'] = 9.9\ntweak()"
+        ),
+        "for _ in [1]:\n    try:\n        break\n    finally:\n        kwargs_lens[0]['theta_E'] = 9.9",
+        "for _ in [1]:\n    try:\n        continue\n    finally:\n        kwargs_lens[0]['theta_E'] = 9.9",
+        (
+            "def tweak():\n    try:\n        try:\n            return\n        finally:\n            pass\n"
+            "    finally:\n        kwargs_lens[0]['theta_E'] = 9.9\ntweak()"
+        ),
+        (
+            "def tweak():\n    try:\n        for _ in [1]:\n            return\n"
+            "    finally:\n        kwargs_lens[0]['theta_E'] = 9.9\ntweak()"
+        ),
+        # finally cancelling sys.exit or overriding break with continue.
+        "def f():\n    try:\n        sys.exit(0)\n    finally:\n        return\nf()\nkwargs_lens[0]['theta_E'] = 9.9",
+        "for _ in [1]:\n    try:\n        sys.exit(0)\n    finally:\n        break\nkwargs_lens[0]['theta_E'] = 9.9",
+        "for _ in [1]:\n    try:\n        break\n    finally:\n        continue\nelse:\n    kwargs_lens[0]['theta_E'] = 9.9",
+        # finally running on an exception later caught by an outer try or contextlib.suppress.
+        "try:\n    try:\n        raise ValueError\n    finally:\n        kwargs_lens[0]['theta_E'] = 9.9\nexcept ValueError:\n    pass",
+        "import contextlib\nwith contextlib.suppress(ValueError):\n    try:\n        raise ValueError\n    finally:\n        kwargs_lens[0]['theta_E'] = 9.9",
+        # Combined try/finally break + loop else raise.
+        "for _ in [1]:\n    try:\n        break\n    finally:\n        kwargs_lens[0]['theta_E'] = 9.9\nelse:\n    raise ValueError",
+    ],
+)
+def test_try_finally_runs_on_abrupt_exits(snippet):
+    comp = compare_code_to_params(
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
+    )
+    assert not comp.passed, snippet
+
+
+def test_try_finally_nonlocal_and_soft_vs_hard_exit():
+    bad_kl = "[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+
+    # nonlocal rebinding in finally after return.
+    head, body = _IMAGE_MODEL_PROGRAM.split("numPix = 64")
+    indented = "".join(f"    {line}\n" if line.strip() else "\n" for line in ("numPix = 64" + body).splitlines())
+    nonlocal_prog = head + "def main():\n" + indented.replace(
+        "    image = image_model.image(",
+        "    def swap():\n"
+        "        nonlocal kwargs_lens\n"
+        "        try:\n"
+        "            return\n"
+        "        finally:\n"
+        f"            kwargs_lens = {bad_kl}\n"
+        "    swap()\n"
+        "    image = image_model.image(",
+    ) + "\nmain()\n"
+    assert _diverged(compare_code_to_params(nonlocal_prog, _PARAMS)) == {"kwargs_lens[0].theta_E": 2.5}
+
+    # sys.exit, exit, and quit run enclosing finally blocks (including across helper calls).
+    for exit_call in ("sys.exit(0)", "exit(0)", "quit(0)"):
+        for wrap in (
+            f"try:\n    image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+            f"    {exit_call}\n"
+            f"finally:\n    image = image_model.image(kwargs_lens={bad_kl}, kwargs_source=kwargs_source)",
+            f"def stop():\n    {exit_call}\n"
+            f"try:\n    image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+            f"    stop()\n"
+            f"finally:\n    image = image_model.image(kwargs_lens={bad_kl}, kwargs_source=kwargs_source)",
+        ):
+            prog = _IMAGE_MODEL_PROGRAM.replace(
+                "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)", wrap
+            )
+            assert _diverged(compare_code_to_params(prog, _PARAMS)) == {"kwargs_lens[0].theta_E": 2.5}
+
+    # os._exit terminates the process immediately and skips finally blocks.
+    for wrap in (
+        f"import os\n"
+        f"try:\n    image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+        f"    os._exit(0)\n"
+        f"finally:\n    image = image_model.image(kwargs_lens={bad_kl}, kwargs_source=kwargs_source)",
+        f"import os\n"
+        f"def stop():\n    os._exit(0)\n"
+        f"try:\n    image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+        f"    stop()\n"
+        f"finally:\n    image = image_model.image(kwargs_lens={bad_kl}, kwargs_source=kwargs_source)",
+    ):
+        prog = _IMAGE_MODEL_PROGRAM.replace(
+            "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)", wrap
+        )
+        assert compare_code_to_params(prog, _PARAMS).passed
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "for _ in [1]:\n    break\nelse:\n    raise ValueError\nkwargs_lens[0]['theta_E'] = 9.9",
+        (
+            "for _ in [1]:\n"
+            "    kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]\n"
+            "    break\nelse:\n"
+            "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+        ),
+        "while True:\n    break\nelse:\n    raise ValueError\nkwargs_lens[0]['theta_E'] = 9.9",
+        (
+            "while True:\n"
+            "    kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]\n"
+            "    break\nelse:\n"
+            "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+        ),
+        "i = 0\nfor _ in range(3):\n    if i == 1:\n        break\n    i = 1\nelse:\n    raise ValueError\nkwargs_lens[0]['theta_E'] = 9.9",
+        "for _ in [1]:\n    with open('/dev/null'):\n        break\nelse:\n    raise ValueError\nkwargs_lens[0]['theta_E'] = 9.9",
+        # while True with no break exiting via an exception inside try or with.
+        "try:\n    while True:\n        kwargs_lens[0]['theta_E'] = 9.9\n        int('boom')\nexcept ValueError:\n    pass",
+        "import contextlib\nwith contextlib.suppress(ValueError):\n    while True:\n        int('boom')\nkwargs_lens[0]['theta_E'] = 9.9",
+        "it = iter([1])\ntry:\n    while True:\n        kwargs_lens[0]['theta_E'] = 9.9\n        next(it)\nexcept StopIteration:\n    pass",
+        "try:\n    while True:\n        kwargs_lens[0]['theta_E'] = 9.9\n        raise KeyboardInterrupt\nexcept KeyboardInterrupt:\n    pass",
+    ],
+)
+def test_loop_else_is_skipped_on_break(snippet):
+    comp = compare_code_to_params(
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
+    )
+    assert not comp.passed, snippet
+
+
+def test_try_finally_and_loop_else_non_regressions():
+    for snippet in (
+        "def f():\n    try:\n        return\n    finally:\n        _ = kwargs_lens[0]['theta_E']\nf()",
+        "if len(sys.argv) > 5:\n    try:\n        kwargs_lens[0]['theta_E'] = 9.9\n        raise ValueError\n    finally:\n        print('bye')",
+        "try:\n    pass\nexcept Exception:\n    kwargs_lens[0]['theta_E'] = 9.9\n    raise\nfinally:\n    pass",
+        "while True:\n    break\nelse:\n    kwargs_lens[0]['theta_E'] = 9.9",
+        "for kw in kwargs_lens:\n    _ = kw['theta_E']\nelse:\n    _ = len(kwargs_lens)",
+        "for _ in [1]:\n    continue\n    kwargs_lens[0]['theta_E'] = 9.9",
+        "for _ in [1]:\n    break\n    kwargs_lens[0]['theta_E'] = 9.9",
+        (
+            "def f():\n    global kwargs_lens\n    try:\n"
+            "        kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]\n"
+            "        return\n    finally:\n"
+            "        kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]\n"
+            "f()"
+        ),
+    ):
+        comp = compare_code_to_params(
+            _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
+        )
+        assert comp.passed, (snippet, comp.messages)
