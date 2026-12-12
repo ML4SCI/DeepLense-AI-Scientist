@@ -125,10 +125,14 @@ class TrainingConfig(BaseModel):
 
     loss: str = Field(description="Loss function, e.g. 'cross_entropy' or 'mse'.")
     optimizer: str = Field(default="adamw", description="Optimizer.")
-    learning_rate: float = Field(default=3e-4, gt=0, description="Learning rate.")
+    learning_rate: float = Field(
+        default=3e-4, gt=0, allow_inf_nan=False, description="Learning rate."
+    )
     batch_size: int = Field(default=64, ge=1, description="Batch size.")
     epochs: int = Field(default=30, ge=1, description="Number of epochs.")
-    weight_decay: float = Field(default=1e-4, ge=0, description="Weight decay.")
+    weight_decay: float = Field(
+        default=1e-4, ge=0, allow_inf_nan=False, description="Weight decay."
+    )
     lr_scheduler: str = Field(default="cosine", description="LR schedule.")
     # Regularization knobs (available to the experiment planner):
     dropout: float = Field(default=0.0, ge=0, lt=1, description="Dropout before the classifier head.")
