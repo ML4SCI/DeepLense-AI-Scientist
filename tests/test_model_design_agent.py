@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+
 from dlens.agents._model_design import ModelDesignAgent, ModelDesignReport
 from dlens.agents._scripted_model_design import make_scripted_model_design_model
 from dlens.schemas._model_design import (
@@ -16,13 +18,13 @@ from dlens.schemas._simulation import SimConfig, SimOutput, SubstructureType
 from dlens.tools._model_design import recommend_baseline
 
 
-def _sim_output(sub: SubstructureType, n: int = 10) -> SimOutput:
+def _sim_output(sub: SubstructureType, n: int = 10, image_shape: tuple[int, int] = (64, 64)) -> SimOutput:
     return SimOutput(
         run_id=f"r_{sub.value}",
         config=SimConfig(substructure_type=sub, axion_mass=1e-23 if sub == SubstructureType.VORTEX else None,
                          z_source=1.5),
         num_generated=n,
-        image_shape=(64, 64),
+        image_shape=image_shape,
         pixel_value_range=(0.0, 4.0),
         timestamp="2026-06-06T00:00:00+00:00",
         output_dir=f"sim/{sub.value}",
@@ -55,6 +57,40 @@ def test_characteristics_bridge_from_sim_outputs():
     assert ch.image_shape == (64, 64)
     assert ch.num_classes == 3
     assert ch.num_samples == 30
+
+
+def test_characteristics_from_sim_outputs_equal_shapes() -> None:
+    b1 = _sim_output(SubstructureType.NO_SUBSTRUCTURE, n=4, image_shape=(150, 150))
+    b2 = _sim_output(SubstructureType.CDM, n=6, image_shape=(150, 150))
+
+    ch = characteristics_from_sim_outputs([b1, b2])
+
+    assert ch.image_shape == (150, 150)
+    assert ch.num_classes == 2
+    assert ch.num_samples == 10
+    assert "classes=['cdm', 'no_sub']" in ch.notes
+
+
+@pytest.mark.parametrize(
+    "first_shape, second_shape",
+    [
+        ((64, 64), (150, 150)),
+        ((150, 150), (64, 64)),
+    ],
+)
+def test_characteristics_from_sim_outputs_mismatched_shapes_both_orders(
+    first_shape: tuple[int, int],
+    second_shape: tuple[int, int],
+) -> None:
+    b1 = _sim_output(SubstructureType.NO_SUBSTRUCTURE, n=2, image_shape=first_shape)
+    b2 = _sim_output(SubstructureType.CDM, n=2, image_shape=second_shape)
+
+    with pytest.raises(ValueError) as exc_info:
+        characteristics_from_sim_outputs([b1, b2])
+
+    msg = str(exc_info.value)
+    assert "(64, 64)" in msg
+    assert "(150, 150)" in msg
 
 
 def test_agent_designs_model_offline():
