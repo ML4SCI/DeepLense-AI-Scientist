@@ -109,12 +109,16 @@ def execute_simulation(
 
 
 def _write_preview(images: list[np.ndarray], output: SimOutput, path: Path) -> None:
-    """Write a sqrt-scaled grid preview. Best-effort: never fails the run."""
-    try:
-        import matplotlib
+    """Write a sqrt-scaled grid preview. Best-effort: never fails the run.
 
-        matplotlib.use("Agg")  # headless / no display
-        import matplotlib.pyplot as plt
+    Builds a ``matplotlib.figure.Figure`` directly instead of using ``pyplot``.
+    Such a figure renders with its own Agg canvas, so the process-wide backend
+    (which a notebook or GUI session may rely on) is left untouched, and it is
+    never registered with pyplot's figure manager, so nothing is left open if
+    drawing or saving fails.
+    """
+    try:
+        from matplotlib.figure import Figure
     except Exception:
         return
 
@@ -122,8 +126,8 @@ def _write_preview(images: list[np.ndarray], output: SimOutput, path: Path) -> N
         n = min(len(images), 8)
         cols = min(n, 4)
         rows = (n + cols - 1) // cols
-        fig, axes = plt.subplots(rows, cols, figsize=(4 * cols, 4 * rows))
-        axes = np.atleast_2d(axes)
+        fig = Figure(figsize=(4 * cols, 4 * rows))
+        axes = fig.subplots(rows, cols, squeeze=False)
         for idx in range(rows * cols):
             r, c = divmod(idx, cols)
             ax = axes[r, c]
@@ -144,6 +148,5 @@ def _write_preview(images: list[np.ndarray], output: SimOutput, path: Path) -> N
         )
         fig.tight_layout()
         fig.savefig(path, dpi=120, bbox_inches="tight")
-        plt.close(fig)
     except Exception:
         return
