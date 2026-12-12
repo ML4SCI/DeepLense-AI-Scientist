@@ -1543,3 +1543,52 @@ def test_a_direct_call_by_name_stays_as_precise_as_before():
     comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
     assert not comp.passed
     assert "kwargs_lens[0]" in comp.unresolved
+
+
+_FRESH = "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        # Rebinding the object after the code escaped does not undo it: the code runs again later.
+        f"f = lambda: kwargs_lens[0].update(theta_E=9.9)\n{_FRESH}\nf()",
+        f"def make():\n    def inner():\n        {_CHANGE}\n    return inner\nf = make()\n{_FRESH}\nf()",
+        f"def deco(fn):\n    def wrapper():\n        {_CHANGE}\n    return wrapper\n@deco\ndef g():\n    pass\n{_FRESH}\ng()",
+        f"class T:\n    f = lambda: kwargs_lens[0].update(theta_E=9.9)\n{_FRESH}\nT.f()",
+        f"def tweak():\n    {_CHANGE}\ndef reg():\n    return [tweak]\nfs = reg()\n{_FRESH}\nfs[0]()",
+        # A default is not what an unknown caller passes.
+        f"def tweak(x=0):\n    if x:\n        {_CHANGE}\nlist(map(tweak, [1]))",
+        # A callback that changes the value and then raises still changed it.
+        f"def cb():\n    {_CHANGE}\n    raise ValueError\ntry:\n    cb()\nexcept ValueError:\n    pass",
+        # Rows the issue lists that need their own test.
+        f"def mk():\n    {_CHANGE}\n    return object\nclass C(mk()):\n    pass",
+        "f = lambda x=kwargs_lens[0].update(theta_E=9.9): x",
+        f"import threading\ndef w():\n    {_CHANGE}\nthreading.Thread(target=w).start()",
+        "d = {'a': lambda: kwargs_lens[0].update(theta_E=9.9)}\nd['a']()",
+        f"@(lambda fn: fn())\ndef g():\n    {_CHANGE}",
+    ],
+)
+def test_escaped_code_runs_again_where_it_can_matter(snippet):
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+    assert not comp.passed
+
+
+def test_a_def_name_that_is_rebound_is_not_walked_as_the_old_body():
+    snippet = f"def tweak():\n    {_CHANGE}\ndef mut():\n    pass\ntweak = mut\ntweak()"
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+    assert comp.passed
+
+
+def test_many_escaped_functions_and_calls_stay_fast():
+    import time
+
+    methods = "class T:\n" + "".join(f"    def m{i}(self):\n        return {i}\n" for i in range(20))
+    calls = methods + "t = T()\n" + "unknown_call(1)\n" * 300
+    names = ", ".join(f"f{j}" for j in range(8))
+    mutual = "".join(f"def f{i}():\n    return [{names}]\n" for i in range(8)) + "fs = [f0]\n"
+    for snippet in (calls, mutual):
+        start = time.perf_counter()
+        comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+        assert comp.passed
+        assert time.perf_counter() - start < 2.0
