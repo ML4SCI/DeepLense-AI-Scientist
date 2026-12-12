@@ -74,7 +74,7 @@ powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | ie
 
 Restart your terminal, then check that `uv --version` works.
 
-**2. Clone the repository and install it.** You need git and a C/C++ compiler, because `llama-cpp-python` is built from source: the Xcode Command Line Tools on macOS, gcc or clang on Linux (for example the `build-essential` package), or Visual Studio on Windows.
+**2. Clone the repository and install it.** You only need git (no C/C++ compiler is required for the default install; a compiler is only needed if you install the optional `llamacpp` bindings with `uv sync --extra llamacpp`).
 
 ```bash
 git clone https://github.com/ML4SCI/DeepLense-AI-Scientist.git

@@ -228,7 +228,7 @@ uv run pytest
 | `pydantic-ai` | Agent framework |
 | `pydantic` | Data validation |
 | `mcp` | Model Context Protocol |
-| `llama-cpp-python` | Local LLM inference |
+| `llama-cpp-python` | Optional local LLM bindings (`uv sync --extra llamacpp`) |
 | `outlines` | Constrained decoding |
 | `loguru` | Logging |
 | `requests` | HTTP client |

@@ -449,7 +449,6 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "dotenv" },
-    { name = "llama-cpp-python" },
     { name = "loguru" },
     { name = "mcp" },
     { name = "numba" },
@@ -466,6 +465,9 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+llamacpp = [
+    { name = "llama-cpp-python" },
+]
 training = [
     { name = "torch" },
 ]
@@ -479,7 +481,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "dotenv", specifier = ">=0.9.9" },
-    { name = "llama-cpp-python", specifier = ">=0.3.16" },
+    { name = "llama-cpp-python", marker = "extra == 'llamacpp'", specifier = ">=0.3.16" },
     { name = "loguru", specifier = ">=0.7.3" },
     { name = "mcp", specifier = ">=1.26.0" },
     { name = "numba", specifier = ">=0.63.1" },
@@ -495,7 +497,7 @@ requires-dist = [
     { name = "torch", marker = "extra == 'training'", specifier = ">=2.2" },
     { name = "xmltodict", specifier = ">=1.0.2" },
 ]
-provides-extras = ["training"]
+provides-extras = ["training", "llamacpp"]
 
 [package.metadata.requires-dev]
 dev = [
