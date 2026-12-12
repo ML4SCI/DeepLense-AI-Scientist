@@ -39,6 +39,14 @@ python baselines/atal_gupta/iterative_evaluate.py \
 
 Keep the checkpoint and metrics together outside Git. Resume interrupted training with `--resume /path/to/iterative_baseline/last.pt` and the same settings. This model is adapted from the project's earlier `iterative-auto-encoder-kaggle.ipynb`.
 
+On resume, the trainer re-scores the saved best model on the same validation subset
+using the current pixel-weighted L1 before comparing it with new epochs. This also
+supports checkpoints predating the mixed-size loss fix, without changing their config.
+Training continues from the last checkpoint's weights and optimizer, with its RNG state
+restored. New checkpoints record `best_epoch` so later resumes do not select a best
+model by comparing historical losses computed on different scales. Historical per-epoch
+losses remain as originally recorded; the best-model loss and `best_val_l1` are refreshed.
+
 Validation caps per-image PSNR at 150 dB so exact matches have finite values in CSV summaries and rankings. The standalone bicubic command accepts `--lr-size N` for square inputs other than 75×75. The iterative comparison script reads image sizes from the split and uses the inference steps recorded in the baseline summary.
 
 ## 2. Run the scientist

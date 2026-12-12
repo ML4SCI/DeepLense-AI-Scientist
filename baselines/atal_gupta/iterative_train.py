@@ -28,6 +28,32 @@ def _write_history(path: Path, history: list[dict]) -> None:
     temporary.replace(path)
 
 
+def _validation_l1(model: torch.nn.Module, loader: DataLoader, alpha_bar: torch.Tensor,
+                   *, device: torch.device, timesteps: int, pair_limit: int, seed: int) -> float:
+    """Score the fixed validation subset with a pixel-weighted absolute error."""
+    model.eval()
+    total = 0.0
+    count = pixels = 0
+    generator = torch.Generator(device=device).manual_seed(seed + 1)
+    with torch.inference_mode():
+        for lr, hr, _ in loader:
+            lr, hr = lr.to(device), hr.to(device)
+            lr_up = F.interpolate(lr, size=hr.shape[-2:], mode="bilinear",
+                                  align_corners=False)
+            residual = hr - lr_up
+            time = torch.randint(timesteps, (len(lr),), device=device, generator=generator)
+            noise = torch.randn(residual.shape, device=device, generator=generator)
+            noisy = diffuse(residual, time, alpha_bar, noise)
+            predicted = model(torch.cat((lr_up, noisy), dim=1), time)
+            take = min(len(lr), pair_limit - count)
+            total += float(F.l1_loss(predicted[:take], residual[:take], reduction="sum"))
+            pixels += residual[:take].numel()
+            count += take
+            if count >= pair_limit:
+                break
+    return total / pixels
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--splits-root", required=True, type=Path)
@@ -86,20 +112,41 @@ def main() -> None:
         model.load_state_dict(saved["model"])
         optimizer.load_state_dict(saved["optimizer"])
         start_epoch = saved["epoch"] + 1
-        best_val = saved["best_val_l1"]
         history = saved.get("history")
         if history is None:
             lines = history_path.read_text().splitlines()[:saved["epoch"]]
             history = [json.loads(line) for line in lines]
         if [record["epoch"] for record in history] != list(range(1, start_epoch)):
             parser.error("history does not match the checkpoint's committed epochs")
-        best_epoch = min(history, key=lambda record: record["val_l1"])["epoch"]
+        # Old history may mix pre-#183 and pixel-weighted losses. Remember the
+        # selected epoch explicitly after migration instead of ranking it again.
+        best_epoch = saved.get("best_epoch")
+        if best_epoch is None:
+            best_epoch = min(history, key=lambda record: record["val_l1"])["epoch"]
+        if best_epoch not in [record["epoch"] for record in history]:
+            parser.error("best epoch does not match the checkpoint's committed training history")
         if best_epoch == saved["epoch"]:
-            _save_checkpoint(best_path, {key: saved[key] for key in ("model", "config", "epoch", "val_l1")})
+            best = {key: saved[key] for key in ("model", "config", "epoch", "val_l1")}
         else:
             best = torch.load(best_path, map_location="cpu", weights_only=True)
             if best["epoch"] != best_epoch or best["config"] != config:
                 parser.error("best checkpoint does not match the committed training history")
+        # DataLoader iteration also consumes the global CPU RNG. Rescoring must
+        # not change the next training batch/noise, even without saved RNG state.
+        devices = list(range(torch.cuda.device_count())) if device.type == "cuda" else []
+        with torch.random.fork_rng(devices=devices):
+            try:
+                model.load_state_dict(best["model"])
+                best_val = _validation_l1(
+                    model, val_loader, alpha_bar, device=device, timesteps=args.timesteps,
+                    pair_limit=args.checkpoint_val_pairs, seed=args.seed)
+            finally:
+                model.load_state_dict(saved["model"])
+        best["val_l1"] = best_val
+        saved.update(best_val_l1=best_val, best_epoch=best_epoch, history=history)
+        # Commit the corrected selection, even when no more epochs are requested.
+        _save_checkpoint(last_path, saved)
+        _save_checkpoint(best_path, best)
         _write_history(history_path, history)
         if "rng_state" in saved:
             torch.set_rng_state(saved["rng_state"].cpu())
@@ -131,30 +178,9 @@ def main() -> None:
             if batch_index >= steps_per_epoch:
                 break
 
-        model.eval()
-        val_total = 0.0
-        val_count = 0
-        val_pixels = 0
-        generator = torch.Generator(device=device).manual_seed(args.seed + 1)
-        with torch.inference_mode():
-            for lr, hr, _ in val_loader:
-                lr, hr = lr.to(device), hr.to(device)
-                lr_up = F.interpolate(lr, size=hr.shape[-2:], mode="bilinear",
-                                      align_corners=False)
-                residual = hr - lr_up
-                time = torch.randint(args.timesteps, (len(lr),), device=device,
-                                     generator=generator)
-                noise = torch.randn(residual.shape, device=device, generator=generator)
-                noisy = diffuse(residual, time, alpha_bar, noise)
-                predicted = model(torch.cat((lr_up, noisy), dim=1), time)
-                take = min(len(lr), args.checkpoint_val_pairs - val_count)
-                val_total += float(F.l1_loss(predicted[:take], residual[:take],
-                                             reduction="sum"))
-                val_pixels += residual[:take].numel()
-                val_count += take
-                if val_count >= args.checkpoint_val_pairs:
-                    break
-        val_loss = val_total / val_pixels
+        val_loss = _validation_l1(
+            model, val_loader, alpha_bar, device=device, timesteps=args.timesteps,
+            pair_limit=args.checkpoint_val_pairs, seed=args.seed)
         record = {"epoch": epoch, "train_l1": train_total / steps_per_epoch,
                   "val_l1": val_loss, "train_batches": steps_per_epoch}
         history.append(record)
@@ -164,7 +190,7 @@ def main() -> None:
             best_val = val_loss
             best_epoch = epoch
         state = {**checkpoint, "optimizer": optimizer.state_dict(),
-                 "best_val_l1": best_val, "history": history,
+                 "best_val_l1": best_val, "best_epoch": best_epoch, "history": history,
                  "rng_state": torch.get_rng_state()}
         if device.type == "cuda":
             state["cuda_rng_state"] = torch.cuda.get_rng_state_all()
