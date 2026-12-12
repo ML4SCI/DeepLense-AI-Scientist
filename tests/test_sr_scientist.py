@@ -588,6 +588,25 @@ class SRScientistTests(unittest.TestCase):
                 "sample_id,psnr_db,ssim\none,28.0,0.6\n",
             )
 
+    def test_invalid_learning_rate_is_rejected_before_data_loading(self) -> None:
+        for rate in ("nan", "inf", "-inf", "0", "-0.001"):
+            with self.subTest(rate=rate), TemporaryDirectory() as directory:
+                command = ["run_sr_scientist.py", "--splits-root", directory,
+                           "--out-dir", str(Path(directory) / "out"),
+                           "--baseline-dir", directory, f"--learning-rate={rate}"]
+                with (patch.object(sys, "argv", command),
+                      patch("scripts.run_sr_scientist.SRPairDataset") as dataset,
+                      patch("scripts.run_sr_scientist.ModelSettings.from_env") as settings,
+                      patch("sys.stderr") as stderr,
+                      self.assertRaises(SystemExit) as raised):
+                    main()
+                self.assertEqual(raised.exception.code, 2)
+                dataset.assert_not_called()
+                settings.assert_not_called()
+                self.assertFalse((Path(directory) / "out").exists())
+                message = "".join(call.args[0] for call in stderr.write.call_args_list)
+                self.assertIn("--learning-rate must be a finite positive number", message)
+
     def test_rejected_non_resume_run_preserves_existing_bicubic_csv(self) -> None:
         class Pairs:
             _pairs = [(None, None, "train")]
