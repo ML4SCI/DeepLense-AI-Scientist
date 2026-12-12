@@ -47,9 +47,26 @@ class SimModelConfig(str, Enum):
 class CosmologyParams(BaseModel):
     """Cosmological parameters for the simulation."""
 
-    H0: float = Field(default=70.0, description="Hubble constant in km/s/Mpc")
-    Om0: float = Field(default=0.3, description="Matter density parameter")
-    Ob0: float = Field(default=0.05, description="Baryon density parameter")
+    H0: float = Field(
+        default=70.0, gt=0, allow_inf_nan=False, description="Hubble constant in km/s/Mpc"
+    )
+    Om0: float = Field(
+        default=0.3, gt=0, allow_inf_nan=False, description="Matter density parameter"
+    )
+    Ob0: float = Field(
+        default=0.05, gt=0, allow_inf_nan=False, description="Baryon density parameter"
+    )
+
+    @model_validator(mode="after")
+    def _check_baryon_density(self) -> "CosmologyParams":
+        # Baryons are part of the total matter budget, so a standalone
+        # CosmologyParams must obey the same ordering as one nested in SimConfig.
+        if self.Ob0 > self.Om0:
+            raise ValueError(
+                f"Baryon density ({self.Ob0}) cannot exceed "
+                f"matter density ({self.Om0})"
+            )
+        return self
 
 
 class SimConfig(BaseModel):
