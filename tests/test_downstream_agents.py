@@ -194,6 +194,67 @@ def test_infer_agent_offline():
     assert len(agent.last_result.predictions) == 8  # authoritative full result
 
 
+def test_train_agent_clears_last_result_when_next_call_skips_tool():
+    from pydantic_ai import ModelResponse, ToolCallPart
+    from pydantic_ai.models.function import FunctionModel
+
+    runs = 0
+    first = _ref(root="first")
+    second = _ref(root="second", num_samples=40)
+
+    def respond(messages, info):
+        nonlocal runs
+        if len(messages) == 1:
+            runs += 1
+            if runs == 1:
+                return ModelResponse(parts=[ToolCallPart("train_model", {
+                    "dataset": first.model_dump(mode="json"),
+                    "architecture": _arch().model_dump(mode="json"),
+                    "training_config": _cfg().model_dump(mode="json"),
+                })])
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {
+            "reasoning": "r",
+            "message": "m",
+            "result": {"run_id": "x", "weights_path": "-", "backend": "-", "num_classes": 2},
+        })])
+
+    agent = TrainAgent(model=FunctionModel(respond), backend=MockTrainBackend())
+    asyncio.run(agent.train(first, _arch(), _cfg()))
+    assert agent.last_result is not None
+
+    asyncio.run(agent.train(second, _arch(), _cfg().model_copy(update={"epochs": 5})))
+    assert agent.last_result is None
+
+
+def test_infer_agent_clears_last_result_when_next_call_skips_tool():
+    from pydantic_ai import ModelResponse, ToolCallPart
+    from pydantic_ai.models.function import FunctionModel
+
+    runs = 0
+    first = _ref(root="first")
+    second = _ref(root="second", num_samples=40)
+
+    def respond(messages, info):
+        nonlocal runs
+        if len(messages) == 1:
+            runs += 1
+            if runs == 1:
+                return ModelResponse(parts=[ToolCallPart("run_inference", {
+                    "weights_path": "w.npz",
+                    "dataset": first.model_dump(mode="json"),
+                })])
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {
+            "reasoning": "r", "message": "m", "run_id": "x", "num_samples": 0,
+        })])
+
+    agent = InferAgent(model=FunctionModel(respond), backend=MockInferBackend())
+    asyncio.run(agent.infer("w.npz", first))
+    assert agent.last_result is not None
+
+    asyncio.run(agent.infer("w.npz", second))
+    assert agent.last_result is None
+
+
 def test_analysis_agent_offline():
     ir = MockInferBackend().infer("w", _ref())
     model = make_scripted_analysis_model()
