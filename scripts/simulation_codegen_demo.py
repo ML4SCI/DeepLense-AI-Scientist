@@ -74,7 +74,7 @@ async def run_two_stage(args) -> int:
     cmp_ = res.code_param_comparison
     print("--- code vs validated parameters (AST) ---")
     if cmp_ is None:
-        print("  (not reached — codegen never produced a passing script)")
+        print("  (not reached — no final script passed L1)")
     else:
         print(f"  passed: {cmp_.passed} | matched: {len(cmp_.matched)} "
               f"diverged: {len(cmp_.diverged)} missing: {len(cmp_.missing)} "
