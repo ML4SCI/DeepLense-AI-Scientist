@@ -95,6 +95,8 @@ class ExperimentLoop:
         min_val_above_chance: float = 0.05,
         max_val_regression: float = 0.10,
     ) -> ExperimentState:
+        if isinstance(patience, bool) or patience < 1:
+            raise ValueError(f"patience must be >= 1, got {patience!r}")
         state = ExperimentState(hypothesis=hypothesis, max_iterations=max_iterations)
         arch, cfg = architecture, training_config
         best_val, no_improve = -1.0, 0

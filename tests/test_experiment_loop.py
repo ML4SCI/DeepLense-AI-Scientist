@@ -669,3 +669,57 @@ def test_loop_still_trains_when_an_unknown_key_comes_with_a_real_change():
     state, train = _run_decision({"lr": 1e-4, "dropout": 0.3})
     assert len(train.calls) >= 2
     assert state.runs[1].training_config.dropout == 0.3
+
+
+@pytest.mark.parametrize("patience", [0, -1, False, True])
+def test_loop_rejects_invalid_patience_before_calling_backends(patience):
+    train = _CountingTrain()
+
+    class _CountingInfer(MockInferBackend):
+        def __init__(self):
+            self.calls = 0
+
+        def infer(self, weights_path, dataset):
+            self.calls += 1
+            return super().infer(weights_path, dataset)
+
+    infer = _CountingInfer()
+
+    class _RaisingStrategy:
+        name = "should-not-run"
+
+        async def decide(self, state):
+            raise AssertionError("strategy.decide should not be called")
+
+    loop = ExperimentLoop(
+        strategy=_RaisingStrategy(),
+        train_backend=train,
+        infer_backend=infer,
+    )
+    with pytest.raises(ValueError, match="patience"):
+        asyncio.run(loop.run(
+            hypothesis="h", train_ref=_ref(), val_ref=_ref(),
+            architecture=_arch(), training_config=_cfg(),
+            max_iterations=4, gap_threshold=0.06, patience=patience,
+        ))
+    assert train.calls == []
+    assert infer.calls == 0
+
+
+def test_loop_allows_patience_one():
+    decisions = [{"action": "train", "rationale": "r", "updated_params": {"dropout": 0.2}}]
+    train_one = _CountingTrain()
+    loop = ExperimentLoop(
+        strategy=_scripted_strategy(decisions),
+        train_backend=train_one,
+        infer_backend=MockInferBackend(),
+    )
+    state_one = asyncio.run(loop.run(
+        hypothesis="h", train_ref=_ref(), val_ref=_ref(),
+        architecture=_arch(), training_config=_cfg(),
+        max_iterations=4, gap_threshold=0.06, patience=1,
+    ))
+    assert len(train_one.calls) == 2
+    assert len(state_one.runs) == 2
+    assert "[loop guard]" in state_one.runs[-1].planner_decision.rationale
+
