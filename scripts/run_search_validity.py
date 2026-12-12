@@ -13,6 +13,12 @@ E4 (low-fidelity ranking bias). The shortlist is ranked on a short training run.
 This retrains those same candidates to the full tuning budget and asks whether
 the short-run winner is the full-run winner.
 
+Only round 1 is used: its judge ranking (mapped onto the candidates it actually
+judged by dlens.tools._rank_validity.judge_ranks) and its shortlist. Candidates
+dropped before judging and candidates from later rounds are left out and listed
+under "left_out". A candidate the judge left out of its ranking is still trained,
+labelled "unranked", with judge_rank null.
+
 Protocol is copied from ArchitectureSearch._evaluate so the numbers are
 comparable to the recorded ones: TrainingConfig(cross_entropy, batch_size=32),
 epochs from --epochs, torch backend, seed 0, val accuracy from a fresh inference
@@ -45,6 +51,10 @@ def _ref(root: str, classes: list[str]):
                       num_samples=n)
 
 
+def _rank_label(rank: int | None) -> str:
+    return "unranked" if rank is None else f"judge#{rank:<2}"
+
+
 def load_search(path: str) -> dict:
     d = json.load(open(os.path.expanduser(path)))
     return d["search"] if "search" in d else d
@@ -66,6 +76,7 @@ def main() -> int:
     from dlens.agents._architecture_search import _params_m
     from dlens.schemas._model_design import ArchitectureSpec, TrainingConfig
     from dlens.tools._analysis import compute_analysis
+    from dlens.tools._rank_validity import judge_ranks
     from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
 
     sec = load_search(args.source)
@@ -73,13 +84,19 @@ def main() -> int:
     ranking = sec["judge_ranking"]
     rounds = sec.get("rounds") or sec.get("shortlist_rounds")
     shortlist = {e["name"]: e for e in rounds[0]}
-    names = [c["name"] for c in proposed]
+    ranks = judge_ranks(sec)
+    records = sec.get("round_records")
+    round1 = {c["name"]: c for c in (records[0]["proposed"] if records else proposed)}
+    left_out = {
+        "dropped_before_judging": [n for n in round1 if n not in ranks],
+        "later_rounds": [c["name"] for c in proposed if c["name"] not in round1],
+    }
 
     if args.mode == "e3b":
-        pick = [c for c in proposed if c["name"] not in shortlist]
+        pick = [round1[n] for n in ranks if n not in shortlist]
         label = "REJECTED by the judge (never trained in the recorded run)"
     else:
-        pick = [c for c in proposed if c["name"] in shortlist]
+        pick = [round1[n] for n in ranks if n in shortlist]
         label = "the recorded shortlist, retrained to full budget"
 
     root = os.path.expanduser(args.data_root)
@@ -92,8 +109,10 @@ def main() -> int:
     print(f"  train {train_ref.num_samples} from {args.train_dir} | "
           f"val {val_ref.num_samples} from {args.val_dir} | epochs {args.epochs} | seed {args.seed}")
     for c in pick:
-        pos = ranking.index(names.index(c["name"]))
-        print(f"    judge#{pos+1:<2} {c['name']}")
+        print(f"    {_rank_label(ranks[c['name']])} {c['name']}")
+    for why, left in left_out.items():
+        if left:
+            print(f"  left out ({why.replace('_', ' ')}): {left}")
 
     train_backend = TorchTrainBackend(output_root=os.path.join(root, "e_runs"), seed=args.seed)
     infer_backend = TorchInferBackend()
@@ -103,6 +122,8 @@ def main() -> int:
            "train_dir": args.train_dir, "val_dir": args.val_dir,
            "n_train": train_ref.num_samples, "n_val": val_ref.num_samples,
            "judge_ranking": ranking, "shortlist_recorded": rounds[0], "results": []}
+    if any(left_out.values()):
+        out["left_out"] = left_out
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
 
     for c in pick:
@@ -111,7 +132,7 @@ def main() -> int:
             "channels": 1, "num_classes": 3, "depths": c["depths"], "widths": c["widths"],
             "physics_informed": False, "rationale": "",
         })
-        pos = ranking.index(names.index(c["name"]))
+        rank = ranks[spec.name]
         t0 = time.monotonic()
         tr = train_backend.train(train_ref, spec, cfg)
         ir = infer_backend.infer(tr.weights_path, val_ref)
@@ -119,14 +140,14 @@ def main() -> int:
         dt = round(time.monotonic() - t0, 1)
         train_acc = float(tr.metrics.get("train_accuracy", float("nan")))
         val_acc = float(ir.accuracy or float("nan"))
-        row = {"name": spec.name, "judge_rank": pos + 1, "params_m": _params_m(spec),
+        row = {"name": spec.name, "judge_rank": rank, "params_m": _params_m(spec),
                "train_accuracy": train_acc, "val_accuracy": val_acc,
                "gap": round(train_acc - val_acc, 4), "macro_auc": ar.macro_auc,
                "train_seconds": dt,
                "recorded_short_val": (shortlist.get(spec.name) or {}).get("val_accuracy")}
         out["results"].append(row)
         auc_str = f"{ar.macro_auc:.4f}" if ar.macro_auc is not None else "n/a"
-        print(f"    {spec.name:<24} judge#{pos+1:<2} val={val_acc:.4f} "
+        print(f"    {spec.name:<24} {_rank_label(rank)} val={val_acc:.4f} "
               f"gap={row['gap']:+.4f} auc={auc_str} ({dt}s)", flush=True)
         with open(args.out, "w") as fh:
             json.dump(out, fh, indent=2)
@@ -157,12 +178,15 @@ def main() -> int:
         full_rank = [r["name"] for r in sorted(out["results"], key=lambda r: -r["val_accuracy"])]
         import itertools
         def tau(a, b):
-            ra = {v: i for i, v in enumerate(a)}; rb = {v: i for i, v in enumerate(b)}
+            ra = {v: i for i, v in enumerate(a)}
+            rb = {v: i for i, v in enumerate(b)}
             c = d = 0
             for x, y in itertools.combinations(a, 2):
                 s = (ra[x]-ra[y])*(rb[x]-rb[y])
-                if s > 0: c += 1
-                elif s < 0: d += 1
+                if s > 0:
+                    c += 1
+                elif s < 0:
+                    d += 1
             n = len(a)
             return (c-d)/(0.5*n*(n-1))
         out["comparison"] = {

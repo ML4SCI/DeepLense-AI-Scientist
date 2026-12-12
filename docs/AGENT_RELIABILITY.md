@@ -356,5 +356,10 @@ set -a; . ./.env; set +a          # OPENAI_API_KEY, DLENS_LLM=gpt-5.2
     --out docs/agent_reliability/e4_paper_run.json
 ```
 
+`run_search_validity.py` uses round 1 of the source search only. Candidates
+dropped before judging and candidates from later rounds are listed under
+`left_out`, and a candidate the judge did not rank is still trained, with
+`judge_rank: null`. On `paper_run.json` neither case occurs.
+
 E3 is pure analysis of recorded runs (`e3_judge_predictiveness.json`); no
 re-running required.

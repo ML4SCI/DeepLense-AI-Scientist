@@ -1,0 +1,124 @@
+{
+  "mode": "e4",
+  "source": "docs/paper_run.json",
+  "epochs": 1,
+  "seed": 0,
+  "train_dir": "train_small",
+  "val_dir": "val",
+  "n_train": 12,
+  "n_val": 12,
+  "judge_ranking": [
+    4,
+    2,
+    3,
+    6,
+    7,
+    5,
+    8,
+    0,
+    1,
+    9
+  ],
+  "shortlist_recorded": [
+    {
+      "name": "resnet_wide_shallow_s3",
+      "params_m": 1.227,
+      "train_accuracy": 0.8922,
+      "val_accuracy": 0.5211111111111111,
+      "gap": 0.3711,
+      "macro_auc": 0.7117518518518519,
+      "train_seconds": 25.6
+    },
+    {
+      "name": "resnet_small_s4",
+      "params_m": 2.797,
+      "train_accuracy": 0.9628,
+      "val_accuracy": 0.7188888888888889,
+      "gap": 0.2439,
+      "macro_auc": 0.8773638888888889,
+      "train_seconds": 21.0
+    },
+    {
+      "name": "cnn_small_deep_s4",
+      "params_m": 1.911,
+      "train_accuracy": 0.7306,
+      "val_accuracy": 0.7022222222222222,
+      "gap": 0.0284,
+      "macro_auc": 0.8663273148148148,
+      "train_seconds": 65.5
+    },
+    {
+      "name": "cnn_medium_s4",
+      "params_m": 2.539,
+      "train_accuracy": 0.8394,
+      "val_accuracy": 0.7733333333333333,
+      "gap": 0.0661,
+      "macro_auc": 0.9153759259259259,
+      "train_seconds": 75.3
+    }
+  ],
+  "results": [
+    {
+      "name": "resnet_small_s4",
+      "judge_rank": 2,
+      "params_m": 2.797,
+      "train_accuracy": 0.65,
+      "val_accuracy": 0.74,
+      "gap": -0.09,
+      "macro_auc": 0.8125,
+      "train_seconds": 0.0,
+      "recorded_short_val": 0.7188888888888889
+    },
+    {
+      "name": "cnn_small_deep_s4",
+      "judge_rank": 3,
+      "params_m": 1.911,
+      "train_accuracy": 0.67,
+      "val_accuracy": 0.6,
+      "gap": 0.07,
+      "macro_auc": 0.8125,
+      "train_seconds": 0.0,
+      "recorded_short_val": 0.7022222222222222
+    },
+    {
+      "name": "resnet_wide_shallow_s3",
+      "judge_rank": 1,
+      "params_m": 1.227,
+      "train_accuracy": 0.72,
+      "val_accuracy": 0.41,
+      "gap": 0.31,
+      "macro_auc": 0.8125,
+      "train_seconds": 0.0,
+      "recorded_short_val": 0.5211111111111111
+    },
+    {
+      "name": "cnn_medium_s4",
+      "judge_rank": 4,
+      "params_m": 2.539,
+      "train_accuracy": 0.63,
+      "val_accuracy": 0.62,
+      "gap": 0.01,
+      "macro_auc": 0.8125,
+      "train_seconds": 0.0,
+      "recorded_short_val": 0.7733333333333333
+    }
+  ],
+  "comparison": {
+    "short_epoch_ranking": [
+      "cnn_medium_s4",
+      "resnet_small_s4",
+      "cnn_small_deep_s4",
+      "resnet_wide_shallow_s3"
+    ],
+    "full_epoch_ranking": [
+      "resnet_small_s4",
+      "cnn_medium_s4",
+      "cnn_small_deep_s4",
+      "resnet_wide_shallow_s3"
+    ],
+    "kendall_tau": 0.6667,
+    "short_winner": "cnn_medium_s4",
+    "full_winner": "resnet_small_s4",
+    "winner_preserved": false
+  }
+}
