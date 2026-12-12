@@ -531,3 +531,149 @@ def test_invalid_call_is_never_held_for_approval(tmp_path: Path):
         assert agent.last_output.config.substructure_type == SubstructureType.NO_SUBSTRUCTURE
 
     asyncio.run(run())
+
+
+def test_approve_retry_reuses_completed_simulation(tmp_path: Path):
+    """A retry after a post-tool model failure must not execute the simulation twice."""
+    failure_state = {"raised": False}
+
+    def fail_after_simulation_once(messages, info):
+        returns = _sim_returns(messages)
+
+        if not returns:
+            return _propose("no_sub", "Model_I")
+
+        if not failure_state["raised"]:
+            failure_state["raised"] = True
+            raise RuntimeError("Simulated LLM failure after simulation execution")
+
+        return _report(info)
+
+    async def run():
+        agent = _agent(
+            tmp_path,
+            model=FunctionModel(fail_after_simulation_once),
+        )
+
+        turn = await agent.arun("Generate 2 smooth lensing images.")
+
+        assert isinstance(turn.output, DeferredToolRequests)
+
+        with pytest.raises(
+            RuntimeError,
+            match="after simulation execution",
+        ):
+            await agent.approve()
+
+        # The first approval successfully executed the simulation.
+        assert len(_sim_dirs(tmp_path)) == 1
+
+        # Retrying should reuse the completed result.
+        final = await agent.approve()
+
+        assert isinstance(final.output, SimReport)
+        assert len(_sim_dirs(tmp_path)) == 1, (
+            "Retrying approve() executed the completed simulation again"
+        )
+        assert agent.last_output is not None
+        assert agent.last_output.num_generated == 2
+
+    asyncio.run(run())
+
+def test_approve_retry_preserves_cached_result_across_repeated_failures(
+    tmp_path: Path,
+):
+    """A cached result must survive multiple failed resume attempts."""
+    failure_state = {"remaining": 2}
+
+    def fail_twice_after_simulation(messages, info):
+        returns = _sim_returns(messages)
+
+        if not returns:
+            return _propose("no_sub", "Model_I")
+
+        if failure_state["remaining"] > 0:
+            failure_state["remaining"] -= 1
+            raise RuntimeError("Simulated LLM failure after simulation execution")
+
+        return _report(info)
+
+    async def run():
+        agent = _agent(
+            tmp_path,
+            model=FunctionModel(fail_twice_after_simulation),
+        )
+
+        turn = await agent.arun("Generate 2 smooth lensing images.")
+        assert isinstance(turn.output, DeferredToolRequests)
+
+        # First approval executes the simulation, then the LLM fails.
+        with pytest.raises(RuntimeError, match="after simulation execution"):
+            await agent.approve()
+
+        assert len(_sim_dirs(tmp_path)) == 1
+
+        # Second approval reuses the cached result, but the LLM fails again.
+        with pytest.raises(RuntimeError, match="after simulation execution"):
+            await agent.approve()
+
+        assert len(_sim_dirs(tmp_path)) == 1
+
+        # Third approval must still reuse that same cached result.
+        final = await agent.approve()
+
+        assert isinstance(final.output, SimReport)
+        assert len(_sim_dirs(tmp_path)) == 1
+        assert agent.last_output is not None
+        assert agent.last_output.num_generated == 2
+
+    asyncio.run(run())
+
+def test_reset_default_session_preserves_other_session_retry_cache(
+    tmp_path: Path,
+):
+    """Resetting the default session must not clear another session's cache."""
+    failure_state = {"raised": False}
+
+    def fail_after_simulation_once(messages, info):
+        returns = _sim_returns(messages)
+
+        if not returns:
+            return _propose("no_sub", "Model_I")
+
+        if not failure_state["raised"]:
+            failure_state["raised"] = True
+            raise RuntimeError("Simulated failure after simulation execution")
+
+        return _report(info)
+
+    async def run():
+        agent = _agent(
+            tmp_path,
+            model=FunctionModel(fail_after_simulation_once),
+        )
+
+        other_session = agent.create_session()
+
+        turn = await agent.arun(
+            "Generate 2 smooth lensing images.",
+            session_id=other_session,
+        )
+        assert isinstance(turn.output, DeferredToolRequests)
+
+        with pytest.raises(RuntimeError, match="after simulation execution"):
+            await agent.approve(session_id=other_session)
+
+        assert len(_sim_dirs(tmp_path)) == 1
+
+        # Reset the default session, not the session with the pending retry.
+        agent.reset()
+
+        final = await agent.approve(session_id=other_session)
+
+        assert isinstance(final.output, SimReport)
+        assert len(_sim_dirs(tmp_path)) == 1, (
+            "Resetting another session cleared the completed tool result"
+        )
+
+    asyncio.run(run())

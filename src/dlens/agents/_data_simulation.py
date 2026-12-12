@@ -195,7 +195,12 @@ class DataSimulationAgent(DLensConversationalAgent):
         shown = _plan_call(pending.requests)
         results = DeferredToolResults()
         for call in pending.requests.approvals:
-            if not approved:
+            # Reuse a successfully completed tool call after a failed resume.
+            if call.tool_call_id in pending.deps.completed_tool_calls:
+                results.calls[call.tool_call_id] = (
+                    pending.deps.completed_tool_calls[call.tool_call_id]
+                )
+            elif not approved:
                 results.approvals[call.tool_call_id] = ToolDenied(reason)
             elif shown is not None and call.tool_call_id == shown.tool_call_id:
                 results.approvals[call.tool_call_id] = True
@@ -209,6 +214,11 @@ class DataSimulationAgent(DLensConversationalAgent):
             deps=pending.deps,
             **pending.run_kwargs,
         )
+
+        # Clear cached results only after a successful resume.
+        for call in pending.requests.approvals:
+            pending.deps.completed_tool_calls.pop(call.tool_call_id, None)
+
         # The run succeeded, so this plan is answered. Drop it before
         # _hold_if_deferred, which may stash a new plan for this session.
         self._pending.pop(session_id, None)
@@ -235,7 +245,10 @@ class DataSimulationAgent(DLensConversationalAgent):
     def reset(self) -> None:
         """Clear the default session, pending plan, and last output (handy in tests)."""
         self.clear_session(self._session)
-        self._pending.pop(self._session, None)
+        pending = self._pending.pop(self._session, None)
+        if pending is not None:
+            for call in pending.requests.approvals:
+                pending.deps.completed_tool_calls.pop(call.tool_call_id, None)
         self._deps.last_output = None
         self._last_deps = self._deps
         self._session = self.create_session()
