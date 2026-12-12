@@ -70,6 +70,7 @@ def execute_simulation(
         images = backend.generate(config)
         if not images:
             raise RuntimeError("Backend returned no images.")
+            validate_images(images)
 
         filenames: list[str] = []
         for i, img in enumerate(images):
@@ -107,7 +108,34 @@ def execute_simulation(
 
     return output
 
+def _validate_images(images: list[np.ndarray]) -> None:
+    """Check every image is 2-D, matches the first image's shape, and is finite.
 
+    Raises:
+        ValueError: naming the index of the first offending image and the problem.
+    """
+    first_shape: tuple[int, ...] | None = None
+    for i, img in enumerate(images):
+        arr = np.asarray(img)
+        if arr.ndim != 2:
+            raise ValueError(
+                f"Backend returned image {i} with {arr.ndim} dimensions "
+                f"(shape {arr.shape}); expected a 2-D array."
+            )
+        if first_shape is None:
+            first_shape = arr.shape
+        elif arr.shape != first_shape:
+            raise ValueError(
+                f"Backend returned image {i} with shape {arr.shape}; "
+                f"expected {first_shape} to match image 0."
+            )
+        if not np.isfinite(arr).all():
+            bad = int(arr.size - np.count_nonzero(np.isfinite(arr)))
+            raise ValueError(
+                f"Backend returned image {i} with {bad} non-finite "
+                f"(NaN or inf) pixel(s)."
+            )
+        
 def _write_preview(images: list[np.ndarray], output: SimOutput, path: Path) -> None:
     """Write a sqrt-scaled grid preview. Best-effort: never fails the run."""
     try:
