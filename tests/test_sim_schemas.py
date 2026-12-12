@@ -7,7 +7,13 @@ import json
 import pytest
 from pydantic import ValidationError
 
-from dlens.schemas import SimConfig, SimModelConfig, SimOutput, SubstructureType
+from dlens.schemas import (
+    CosmologyParams,
+    SimConfig,
+    SimModelConfig,
+    SimOutput,
+    SubstructureType,
+)
 
 
 def test_defaults_are_sensible():
@@ -102,6 +108,13 @@ def test_baryon_density_cannot_exceed_matter_density():
     )
 
 
+def test_cosmology_params_reject_baryon_density_above_matter_density():
+    # CosmologyParams is exported, so the constraint must hold without SimConfig.
+    with pytest.raises(ValidationError, match="cannot exceed"):
+        CosmologyParams(Om0=0.2, Ob0=0.3)
+    CosmologyParams(Om0=0.3, Ob0=0.3)
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [
@@ -124,6 +137,36 @@ def test_baryon_density_cannot_exceed_matter_density():
 )
 def test_json_validation_rejects_invalid_mass_values(field, value):
     data = {"substructure_type": "cdm", field: value}
+
+    with pytest.raises(ValidationError):
+        SimConfig.model_validate_json(json.dumps(data))
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("H0", 0),
+        ("H0", -1),
+        ("Om0", 0),
+        ("Om0", -1),
+        ("Ob0", 0),
+        ("Ob0", -1),
+        ("H0", float("inf")),
+        ("H0", float("-inf")),
+        ("H0", float("nan")),
+        ("Om0", float("inf")),
+        ("Om0", float("-inf")),
+        ("Om0", float("nan")),
+        ("Ob0", float("inf")),
+        ("Ob0", float("-inf")),
+        ("Ob0", float("nan")),
+    ],
+)
+def test_json_validation_rejects_invalid_cosmology_values(field, value):
+    data = {
+        "substructure_type": "cdm",
+        "cosmology": {"H0": 70.0, "Om0": 0.3, "Ob0": 0.05, field: value},
+    }
 
     with pytest.raises(ValidationError):
         SimConfig.model_validate_json(json.dumps(data))

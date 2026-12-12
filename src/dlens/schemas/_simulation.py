@@ -57,6 +57,17 @@ class CosmologyParams(BaseModel):
         default=0.05, gt=0, allow_inf_nan=False, description="Baryon density parameter"
     )
 
+    @model_validator(mode="after")
+    def _check_baryon_density(self) -> "CosmologyParams":
+        # Baryons are part of the total matter budget, so a standalone
+        # CosmologyParams must obey the same ordering as one nested in SimConfig.
+        if self.Ob0 > self.Om0:
+            raise ValueError(
+                f"Baryon density ({self.Ob0}) cannot exceed "
+                f"matter density ({self.Om0})"
+            )
+        return self
+
 
 class SimConfig(BaseModel):
     """Complete specification for a DeepLenseSim run (the ``sim_config``).
@@ -119,11 +130,6 @@ class SimConfig(BaseModel):
             )
         if self.substructure_type == SubstructureType.VORTEX and self.axion_mass is None:
             raise ValueError("axion_mass is required when substructure_type is vortex")
-        if self.cosmology.Ob0 > self.cosmology.Om0:
-            raise ValueError(
-                f"Baryon density ({self.cosmology.Ob0}) cannot exceed "
-                f"matter density ({self.cosmology.Om0})"
-            )
         return self
 
 
