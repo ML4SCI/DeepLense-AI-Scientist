@@ -347,3 +347,52 @@ def test_torch_train_rejects_missing_classes(
 
     assert str(missing_classes) in str(exc_info.value)
     assert not output_root.exists()
+
+
+
+def test_train_rejects_missing_class_after_holdout(tmp_path: Path):
+    rng = np.random.default_rng(0)
+
+    for name in ("a_0000", "a_0001", "b_0000"):
+        np.save(
+            tmp_path / f"{name}.npy",
+            rng.random((16, 16)).astype(np.float32),
+        )
+
+    ds = DatasetRef(
+        root=str(tmp_path),
+        class_names=["a", "b"],
+        image_shape=(16, 16),
+        num_samples=3,
+    )
+
+    arch = ArchitectureSpec(
+        name="cnn_tiny",
+        family=ArchFamily.CNN,
+        input_shape=(16, 16),
+        channels=1,
+        num_classes=2,
+        depths=[1, 1],
+        widths=[8, 8],
+    )
+
+    cfg = TrainingConfig(
+        loss="cross_entropy",
+        epochs=1,
+        batch_size=2,
+        learning_rate=1e-3,
+        early_stop_patience=1,
+    )
+
+    output_root = tmp_path / "models"
+
+    backend = TorchTrainBackend(
+        output_root=str(output_root),
+        device="cpu",
+        seed=0,
+    )
+
+    with pytest.raises(RuntimeError, match=r"holdout.*\['b'\]"):
+        backend.train(ds, arch, cfg)
+
+    assert not output_root.exists()
