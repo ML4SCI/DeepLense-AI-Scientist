@@ -101,7 +101,9 @@ def _per_class_from_confusion(
 def _summary_from_metrics(
     val_acc: float, auc: float | None, per_class: dict[str, dict[str, float]]
 ) -> str:
-    worst = min(per_class.items(), key=lambda kv: kv[1]["recall"])[0] if per_class else "-"
+    # Matches tools/_analysis.py: a class with no samples can't be the weakest.
+    evaluated = [(name, m) for name, m in per_class.items() if m["support"] > 0]
+    worst = min(evaluated, key=lambda kv: kv[1]["recall"])[0] if evaluated else "-"
     return (
         f"accuracy={val_acc:.3f}"
         + (f", macro_auc={auc:.3f}" if auc is not None else "")
