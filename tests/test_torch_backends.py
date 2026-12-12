@@ -396,3 +396,54 @@ def test_train_rejects_missing_class_after_holdout(tmp_path: Path):
         backend.train(ds, arch, cfg)
 
     assert not output_root.exists()
+
+def test_train_drops_single_sample_last_batch(tmp_path: Path):
+    # 9 samples with batch_size=4 give batches of 4, 4 and 1. 16x16 inputs reach 1x1
+    # in resnet18, so the one-sample batch used to crash BatchNorm (#227).
+    ds = _tiny_dataset(tmp_path, n_per=3, classes=("a", "b", "c"))
+    arch = ArchitectureSpec(
+        name="resnet18", family=ArchFamily.RESNET, input_shape=(16, 16), channels=1, num_classes=3
+    )
+    cfg = TrainingConfig(
+        loss="cross_entropy",
+        epochs=1,
+        batch_size=4,
+        learning_rate=1e-3,
+        early_stop_patience=0,
+    )
+    tr = TorchTrainBackend(output_root=str(tmp_path / "models"), device="cpu").train(ds, arch, cfg)
+    assert tr.epochs_run == 1
+
+
+def test_train_drops_single_sample_last_batch_after_holdout(tmp_path: Path):
+    # 10 samples minus the 10% early-stopping holdout leave 9: batches of 4, 4 and 1 (#227).
+    ds = _tiny_dataset(tmp_path, n_per=5)
+    arch = ArchitectureSpec(
+        name="resnet18", family=ArchFamily.RESNET, input_shape=(16, 16), channels=1, num_classes=2
+    )
+    cfg = TrainingConfig(
+        loss="cross_entropy",
+        epochs=1,
+        batch_size=4,
+        learning_rate=1e-3,
+        early_stop_patience=1,
+    )
+    tr = TorchTrainBackend(output_root=str(tmp_path / "models"), device="cpu").train(ds, arch, cfg)
+    assert tr.epochs_run == 1
+
+
+def test_train_rejects_single_training_sample_with_larger_batch(tmp_path: Path):
+    # Dropping the only batch would leave nothing to train on, so this must fail clearly (#227).
+    ds = _tiny_dataset(tmp_path, n_per=1, classes=("a",))
+    arch = ArchitectureSpec(
+        name="resnet18", family=ArchFamily.RESNET, input_shape=(16, 16), channels=1, num_classes=1
+    )
+    cfg = TrainingConfig(
+        loss="cross_entropy",
+        epochs=1,
+        batch_size=4,
+        learning_rate=1e-3,
+        early_stop_patience=0,
+    )
+    with pytest.raises(ValueError, match="at least 2 samples"):
+        TorchTrainBackend(output_root=str(tmp_path / "models"), device="cpu").train(ds, arch, cfg)
