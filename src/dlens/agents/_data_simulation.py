@@ -57,8 +57,10 @@ _RESUMABLE_KWARGS = ("usage_limits", "model_settings")
 # Sent to the model for a run_simulation call that approve() did not run because
 # the human was not shown it. The model can propose it again on its own.
 _NOT_SHOWN_REASON = (
-    "Not run: only one plan is approved at a time, and the human was shown a "
-    "different plan. Propose this run again on its own if it is still needed."
+    "Not run: this simulation was not shown to the human and was not approved, "
+    "so do not report it as executed. If it is still needed, propose it again "
+    "as a single run_simulation call with the same parameters; the human will "
+    "review it before it runs."
 )
 
 
