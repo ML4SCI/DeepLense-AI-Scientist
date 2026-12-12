@@ -118,7 +118,10 @@ class LocalSandbox:
         with _job_dir("dlens_local_sandbox_") as workdir:
             prog = os.path.join(workdir, "prog.py")
             out = os.path.join(workdir, _OUTPUT_NAME)
-            with open(prog, "w") as fh:
+            # UTF-8, not the locale default: Python reads source files as UTF-8
+            # (PEP 3120), and the locale default on Windows is a code page such as
+            # cp1252, which can't encode e.g. "θ" and mis-encodes e.g. "—".
+            with open(prog, "w", encoding="utf-8") as fh:
                 fh.write(code)
             env = {**os.environ, "DLENS_OUTPUT": out}
             try:
@@ -150,7 +153,8 @@ class DockerSandbox:
     def run(self, code: str, *, timeout: float = 120.0) -> ExecResult:
         container_timeout = max(1, math.ceil(timeout))
         with _job_dir("dlens_docker_sandbox_", _docker_job_root()) as workdir:
-            with open(os.path.join(workdir, "prog.py"), "w") as fh:
+            # UTF-8 for the container's Python; see LocalSandbox.run.
+            with open(os.path.join(workdir, "prog.py"), "w", encoding="utf-8") as fh:
                 fh.write(code)
             host_out = os.path.join(workdir, _OUTPUT_NAME)
             cmd = [
