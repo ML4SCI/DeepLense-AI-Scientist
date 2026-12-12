@@ -2,6 +2,7 @@
 wrap_exceptions=False, and the tool's name and description."""
 
 import asyncio
+import functools
 import json
 
 import pytest
@@ -9,6 +10,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 
 from dlens.tools import mcp_rest_tool
+from dlens.tools._rest_client import make_api_request
 
 
 def get_planet(name: str, moons: bool = False) -> dict:
@@ -80,3 +82,16 @@ def test_description_falls_back_to_the_docstring():
     mcp_rest_tool(mcp=mcp, name="get_planet", rest_fn=get_planet)
 
     assert _only_tool(mcp).description == "Look up a planet."
+
+
+def test_partial_rest_fn_resolves_string_annotations():
+    mcp = FastMCP("test")
+    bound = functools.partial(make_api_request, timeout=5)
+    mcp_rest_tool(mcp=mcp, name="api_call", rest_fn=bound)
+
+    schema = _only_tool(mcp).inputSchema
+
+    assert set(schema["properties"]) == {"url", "params", "timeout"}
+    assert schema["properties"]["url"]["type"] == "string"
+    assert schema["properties"]["timeout"]["default"] == 5
+    assert schema["required"] == ["url", "params"]

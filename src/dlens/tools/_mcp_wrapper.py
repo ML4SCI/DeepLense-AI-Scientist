@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import inspect
 import asyncio
-from typing import Any, Callable, Optional, Dict
+from typing import Any, Callable, Optional
 from mcp.server.fastmcp import FastMCP
 from loguru import logger
 
@@ -73,16 +73,9 @@ def mcp_rest_tool(
 
     # Signature copying to make the generic wrapper look like the original function to the Pydantic AI model.
     try:
-        sig = inspect.signature(rest_fn)
-        # Resolve string annotations to actual types so Pydantic can build its model
-        type_hints = inspect.get_annotations(rest_fn, eval_str=True)
-        new_params = []
-        for p in sig.parameters.values():
-            if p.name in type_hints:
-                new_params.append(p.replace(annotation=type_hints[p.name]))
-            else:
-                new_params.append(p)
-        sig = sig.replace(parameters=new_params, return_annotation=Any)
+        # eval_str=True also unwraps functools.partial / __wrapped__ and resolves
+        # string annotations against the underlying callable's globals.
+        sig = inspect.signature(rest_fn, eval_str=True).replace(return_annotation=Any)
         _handler.__signature__ = sig
     except Exception as e:
         logger.exception(f"Error resolving signature for tool {name}: {e}")
