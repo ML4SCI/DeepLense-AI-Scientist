@@ -814,14 +814,20 @@ class _State:
         self.mutated: set[int] = set(mutated or ())
         self.aliases: dict[str, set[int]] = {k: set(v) for k, v in (aliases or {}).items()}
         self.value_aliases: dict[str, set[int]] = {k: set(v) for k, v in (value_aliases or {}).items()}
+        # For each escaped function walked on this path, the values of the names it reads at that
+        # time: it is walked again only once one of them has been rebound (see run_escaped).
+        self.walked: dict[int, tuple[Any, ...]] = {}
 
     def copy(self) -> _State:
-        return _State(self.symbols, self.found, self.mutated, self.aliases, self.value_aliases)
+        out = _State(self.symbols, self.found, self.mutated, self.aliases, self.value_aliases)
+        out.walked = dict(self.walked)
+        return out
 
     def take(self, other: _State) -> None:
         self.symbols, self.found = other.symbols, other.found
         self.mutated, self.aliases = other.mutated, other.aliases
         self.value_aliases = other.value_aliases
+        self.walked = other.walked
 
 
 def _merge(paths: list[_State]) -> _State:
@@ -879,6 +885,12 @@ class _Walker:
         self._flat_dict_ids: set[int] = set()
         self._flat_list_ids: set[int] = set()
         self._comp_value_ids: dict[int, set[int]] = {}
+        self._escaped: dict[int, ast.FunctionDef | ast.AsyncFunctionDef] = {}  # may run anywhere
+        self._escaping = False
+        self._escape_seen: set[int] = set()  # walked during the escape in progress
+        self._lambdas: dict[int, ast.FunctionDef] = {}
+        self._defs = 0  # function definitions seen, to refresh the cached reads
+        self._reads: dict[int, tuple[int, frozenset[str]]] = {}
 
     def _alloc(self) -> int:
         self._next_obj_id += 1
@@ -1281,16 +1293,25 @@ class _Walker:
 
     def statement(self, node: ast.stmt, state: _State) -> bool:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            a = node.args
+            for expr in (*a.defaults, *(d for d in a.kw_defaults if d is not None)):
+                if self.calls(expr, state):  # default values run when the def does
+                    return True
             self.functions[node.name] = node  # the body runs only where it is called
+            self._defs += 1
+            for deco in reversed(node.decorator_list):
+                # A decorator is called with the function: the function escapes into it.
+                apply = ast.Call(func=deco, args=[ast.Name(id=node.name, ctx=ast.Load())], keywords=[])
+                if self.calls(apply, state):
+                    return True
+            if node.decorator_list:
+                self.functions.pop(node.name, None)  # the name now holds what the decorators returned
             state.symbols[node.name] = UNRESOLVED
             state.aliases.pop(node.name, None)
             state.value_aliases.pop(node.name, None)
             return False
         if isinstance(node, ast.ClassDef):
-            state.symbols[node.name] = UNRESOLVED
-            state.aliases.pop(node.name, None)
-            state.value_aliases.pop(node.name, None)
-            return False
+            return self.class_def(node, state)
         if isinstance(node, ast.If):
             if self.calls(node.test, state):
                 return True
@@ -1417,6 +1438,113 @@ class _Walker:
             return True
         return False
 
+    def class_def(self, node: ast.ClassDef, state: _State) -> bool:
+        """A class body runs when the class is defined; its methods may run anywhere afterwards."""
+        for expr in (*node.bases, *(k.value for k in node.keywords)):
+            if self.calls(expr, state):
+                return True
+        saved = dict(self.functions)
+        body = state.copy()
+        self.block(node.body, body)  # class scope: what it binds is not visible outside
+        self.functions = saved
+        self.invalidate(body.mutated, state)
+        state.found = _merge([state, body]).found
+        for stmt in node.body:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                self.escape_function(stmt, state)
+        self.functions.pop(node.name, None)
+        state.symbols[node.name] = UNRESOLVED
+        state.aliases.pop(node.name, None)
+        state.value_aliases.pop(node.name, None)
+        for deco in reversed(node.decorator_list):
+            if self.calls(ast.Call(func=deco, args=[ast.Name(id=node.name, ctx=ast.Load())], keywords=[]), state):
+                return True
+        return False
+
+    def escape_function(self, fn: ast.FunctionDef | ast.AsyncFunctionDef, state: _State) -> None:
+        """Walk a function that is used other than as a direct call by name (decorated, aliased,
+        passed along, a lambda, a method, a nested def): it may run anywhere, with arguments the
+        check cannot see.
+
+        What its body changes in tracked objects is invalidated, as if it had run here, and it
+        runs again at each later call the check cannot follow once a name it reads has been
+        rebound (see run_escaped).
+        """
+        self._escaped[id(fn)] = fn
+        if not self._escaping:
+            self._escape_seen = set()  # a new walk, not one inside another
+        if fn.name in self.active or id(fn) in self._escape_seen:
+            return
+        self._escape_seen.add(id(fn))
+        trial = state.copy()
+        was, self._escaping = self._escaping, True
+        try:
+            self.run(fn, ast.Call(func=ast.Name(id=fn.name, ctx=ast.Load()), args=[], keywords=[]), trial,
+                     escaped=True)
+        finally:
+            self._escaping = was
+        self.invalidate(trial.mutated, state)
+        state.found = _merge([state, trial]).found
+        shared = {n for node in ast.walk(fn) if isinstance(node, ast.Global) for n in node.names}
+        shared |= _propagated_nonlocals(fn)
+        for name in shared:
+            state.symbols[name] = UNRESOLVED
+            state.aliases.pop(name, None)
+            state.value_aliases.pop(name, None)
+        state.walked[id(fn)] = self._read_values(fn, state)
+
+    def lambda_def(self, node: ast.Lambda) -> ast.FunctionDef:
+        """A lambda as a function, so that it can be walked and re-run like a def."""
+        fn = self._lambdas.get(id(node))
+        if fn is None:
+            fn = ast.FunctionDef(
+                name=f"<lambda@{getattr(node, 'lineno', 0)}:{getattr(node, 'col_offset', 0)}:{id(node)}>",
+                args=node.args, body=[ast.Return(value=node.body)], decorator_list=[], returns=None,
+                type_comment=None, type_params=[],
+            )
+            self._lambdas[id(node)] = ast.fix_missing_locations(ast.copy_location(fn, node))
+            fn = self._lambdas[id(node)]
+        return fn
+
+    def read_names(self, fn: ast.FunctionDef | ast.AsyncFunctionDef) -> frozenset[str]:
+        """Every name the function's body reads, and those read by the functions it names."""
+        cached = self._reads.get(id(fn))
+        if cached and cached[0] == self._defs:
+            return cached[1]
+        names: set[str] = set()
+        todo, seen = [fn], {id(fn)}
+        while todo:
+            for node in ast.walk(todo.pop()):
+                if isinstance(node, ast.Name):
+                    names.add(node.id)
+                    other = self.functions.get(node.id)
+                    if other is not None and id(other) not in seen:
+                        seen.add(id(other))
+                        todo.append(other)
+                elif isinstance(node, (ast.Global, ast.Nonlocal)):
+                    names.update(node.names)
+        out = frozenset(names)
+        self._reads[id(fn)] = (self._defs, out)
+        return out
+
+    def _read_values(self, fn: ast.FunctionDef | ast.AsyncFunctionDef, state: _State) -> tuple[Any, ...]:
+        return tuple(state.symbols.get(n, _ABSENT) for n in sorted(self.read_names(fn)))
+
+    def run_escaped(self, state: _State) -> None:
+        """A call the check cannot follow may run any function that escaped earlier.
+
+        An escaped function is walked again only if a name it reads has been rebound since its
+        last walk on this path: otherwise the walk would find what it found before.
+        """
+        if self._escaping:
+            return
+        for fn in list(self._escaped.values()):
+            before = state.walked.get(id(fn))
+            now = self._read_values(fn, state)
+            if before is not None and len(before) == len(now) and all(a is b for a, b in zip(before, now)):
+                continue
+            self.escape_function(fn, state)
+
     def branches(self, paths: list[tuple[list[ast.stmt], _State]], state: _State) -> bool:
         """Run alternative blocks, each from its own copy of the state; join the ones that fall through."""
         through = [path for body, path in paths if not self.block(body, path)]
@@ -1483,6 +1611,7 @@ class _Walker:
     ) -> None:
         self._record_built(value)
         if isinstance(target, ast.Name):
+            self.functions.pop(target.id, None)  # no longer the def that was bound to this name
             state.symbols[target.id] = value
             if alias_ids:
                 state.aliases[target.id] = set(alias_ids)
@@ -1579,7 +1708,16 @@ class _Walker:
     ) -> bool:
         """Follow the calls in an expression or simple statement; True if one never returns."""
         if isinstance(node, ast.Lambda):
-            return False  # its body runs only when called
+            a = node.args
+            for expr in (*a.defaults, *(d for d in a.kw_defaults if d is not None)):
+                if self.calls(expr, state, built, walrus_state=walrus_state):
+                    return True
+            # The body runs only when called, perhaps later or elsewhere: what it changes counts now.
+            self.escape_function(self.lambda_def(node), state)
+            return False
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in self.functions:
+            self.escape_function(self.functions[node.id], state)  # used other than as a direct call
+            return False
         if isinstance(node, ast.NamedExpr):
             if self.calls(node.value, state, built, walrus_state=walrus_state):
                 return True
@@ -1668,7 +1806,8 @@ class _Walker:
                     if self.calls(kw.value, state, built, walrus_state=walrus_state):
                         return True
             else:
-                if self.calls(node.func, state, built, walrus_state=walrus_state):
+                direct = isinstance(node.func, ast.Name) and node.func.id in self.functions
+                if not direct and self.calls(node.func, state, built, walrus_state=walrus_state):
                     return True
                 arg_iter = in_loop_iter and (
                     _is_modeled_loop_iter_call(node, self.bound_names)
@@ -1922,6 +2061,7 @@ class _Walker:
                         )):
                     return False
             self._escape_call_args(call, state, built, include_receiver=True)
+            self.run_escaped(state)
         return False
 
     def run(
@@ -1930,8 +2070,12 @@ class _Walker:
         call: ast.Call,
         state: _State,
         built: dict[int, Any] | None = None,
+        *,
+        escaped: bool = False,
     ) -> bool:
         """Run a called function's body in its own scope; what it builds still counts.
+
+        ``escaped`` means the caller is unknown, so every parameter is unresolved, defaults included.
 
         Returns True when the function never returns (every path raises or exits).
         """
@@ -1993,7 +2137,7 @@ class _Walker:
                 p_vids = set(arg_value_aliases.get(p, ())) - _all_tracked_ids(given[p])
                 if p_vids:
                     local.value_aliases[p] = p_vids
-            elif p in defaults:
+            elif p in defaults and not escaped:
                 default_val = _resolve(
                     defaults[p], state.symbols, self._alloc, built, state.mutated, self.bound_names
                 )
@@ -2046,6 +2190,7 @@ class _Walker:
         self.active.pop()
         self.functions = saved_functions
         if not paths:
+            self.invalidate(local.mutated, state)  # it never returns, but what it changed first stays changed
             return True
         final = _merge(paths)
         state.found = final.found
