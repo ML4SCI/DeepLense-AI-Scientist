@@ -144,7 +144,7 @@ class TokenFeatures(nn.Module):
             tokens = self.blocks(tokens + self.position)
         else:
             for block in self.blocks:
-                tokens = tokens + block(tokens)
+                tokens = block(tokens)
         grid = tokens.transpose(1, 2).reshape(batch, channels, gh, gw)
         return self.decode(grid)[..., :height, :width]
 
