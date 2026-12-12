@@ -40,6 +40,25 @@ class SRMetricsTests(unittest.TestCase):
         score = ssim_per_image(shifted, image)
         self.assertLess(float(score[0]), 1.0)
 
+    def test_rejects_non_finite_or_non_positive_data_range(self) -> None:
+        image = torch.zeros((1, 1, 16, 16))
+        prediction = image + 0.5
+
+        invalid_values = (
+            float("nan"),
+            float("inf"),
+            float("-inf"),
+            0.0,
+            -1.0,
+        )
+        metrics = (psnr_per_image, ssim_per_image)
+
+        for metric in metrics:
+            for data_range in invalid_values:
+                with self.subTest(metric=metric.__name__, data_range=data_range):
+                    with self.assertRaisesRegex(ValueError, "data_range"):
+                        metric(prediction, image, data_range=data_range)
+
     def test_rejects_mismatch_and_small_images(self) -> None:
         image = torch.zeros((1, 1, 16, 16))
         with self.assertRaisesRegex(ValueError, "same NCHW shape"):

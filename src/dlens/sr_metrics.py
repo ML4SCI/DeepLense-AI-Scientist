@@ -21,8 +21,8 @@ def matches_metric_policy(policy: object) -> bool:
 def _check_images(prediction: torch.Tensor, target: torch.Tensor, data_range: float) -> None:
     if prediction.shape != target.shape or prediction.ndim != 4:
         raise ValueError("prediction and target must have the same NCHW shape")
-    if data_range <= 0:
-        raise ValueError("data_range must be positive")
+    if not np.isfinite(data_range) or data_range <= 0:
+        raise ValueError("data_range must be finite and positive")
     if not torch.isfinite(prediction).all() or not torch.isfinite(target).all():
         raise ValueError("prediction and target must contain only finite values")
 
