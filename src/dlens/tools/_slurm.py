@@ -117,9 +117,9 @@ def write_job(workdir: str, code: str, config: SlurmJobConfig) -> tuple[str, str
     os.makedirs(log_dir, exist_ok=True)
     program_path = os.path.join(abs_workdir, _PROGRAM_NAME)
     script_path = os.path.join(abs_workdir, _SCRIPT_NAME)
-    with open(program_path, "w") as fh:
+    with open(program_path, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(code)
-    with open(script_path, "w") as fh:
+    with open(script_path, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(render_sbatch(config, chdir=abs_workdir))
     return program_path, script_path
 

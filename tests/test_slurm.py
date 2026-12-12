@@ -89,3 +89,18 @@ def test_check_sbatch_passes_timeout(tmp_path: Path, monkeypatch):
     assert ok and detail == ["ok"]
     assert seen["timeout"] == 12.5
 
+
+def test_write_job_uses_lf_and_utf8_for_script(tmp_path: Path):
+    _, script = write_job(str(tmp_path), "print('hi')\n", SlurmJobConfig(job_name="αβ"))
+    raw = Path(script).read_bytes()
+    assert b"\r\n" not in raw
+    assert "αβ".encode() in raw
+
+
+def test_write_job_uses_lf_and_utf8_for_program(tmp_path: Path):
+    prog, _ = write_job(str(tmp_path), "print('αβ')\nprint('ok')\n", SlurmJobConfig())
+    raw = Path(prog).read_bytes()
+    assert b"\r\n" not in raw
+    assert "αβ".encode() in raw
+
+
