@@ -153,7 +153,7 @@ class WindowAttentionBlock(nn.Module):
             y = y + self.channel(residual)
         if self.cross is not None:
             y = y + self.cross(y)
-        return residual + y
+        return y
 
 
 class AdvancedSR(nn.Module):
