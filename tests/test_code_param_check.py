@@ -1530,7 +1530,7 @@ def test_a_num_pix_too_large_for_a_float_is_diverged_not_a_crash():
         "for _ in [1]:\n    try:\n        break\n    finally:\n        continue\nelse:\n    kwargs_lens[0]['theta_E'] = 9.9",
         # finally running on an exception later caught by an outer try or contextlib.suppress.
         "try:\n    try:\n        raise ValueError\n    finally:\n        kwargs_lens[0]['theta_E'] = 9.9\nexcept ValueError:\n    pass",
-        "with contextlib.suppress(ValueError):\n    try:\n        raise ValueError\n    finally:\n        kwargs_lens[0]['theta_E'] = 9.9",
+        "import contextlib\nwith contextlib.suppress(ValueError):\n    try:\n        raise ValueError\n    finally:\n        kwargs_lens[0]['theta_E'] = 9.9",
         # Combined try/finally break + loop else raise.
         "for _ in [1]:\n    try:\n        break\n    finally:\n        kwargs_lens[0]['theta_E'] = 9.9\nelse:\n    raise ValueError",
     ],
@@ -1579,9 +1579,11 @@ def test_try_finally_nonlocal_and_soft_vs_hard_exit():
 
     # os._exit terminates the process immediately and skips finally blocks.
     for wrap in (
+        f"import os\n"
         f"try:\n    image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
         f"    os._exit(0)\n"
         f"finally:\n    image = image_model.image(kwargs_lens={bad_kl}, kwargs_source=kwargs_source)",
+        f"import os\n"
         f"def stop():\n    os._exit(0)\n"
         f"try:\n    image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
         f"    stop()\n"
@@ -1612,6 +1614,11 @@ def test_try_finally_nonlocal_and_soft_vs_hard_exit():
         ),
         "i = 0\nfor _ in range(3):\n    if i == 1:\n        break\n    i = 1\nelse:\n    raise ValueError\nkwargs_lens[0]['theta_E'] = 9.9",
         "for _ in [1]:\n    with open('/dev/null'):\n        break\nelse:\n    raise ValueError\nkwargs_lens[0]['theta_E'] = 9.9",
+        # while True with no break exiting via an exception inside try or with.
+        "try:\n    while True:\n        kwargs_lens[0]['theta_E'] = 9.9\n        int('boom')\nexcept ValueError:\n    pass",
+        "import contextlib\nwith contextlib.suppress(ValueError):\n    while True:\n        int('boom')\nkwargs_lens[0]['theta_E'] = 9.9",
+        "it = iter([1])\ntry:\n    while True:\n        kwargs_lens[0]['theta_E'] = 9.9\n        next(it)\nexcept StopIteration:\n    pass",
+        "try:\n    while True:\n        kwargs_lens[0]['theta_E'] = 9.9\n        raise KeyboardInterrupt\nexcept KeyboardInterrupt:\n    pass",
     ],
 )
 def test_loop_else_is_skipped_on_break(snippet):

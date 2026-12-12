@@ -859,9 +859,9 @@ class _Walker:
 
     ``block`` and ``statement`` return True when control cannot fall through: after a
     return, raise, break or continue, or a call that never returns. A return keeps
-    its path's state for the function's caller, a break or continue for the loop's
-    exit, and sys.exit() for the end of the program. A raise drops its path: a script
-    that raises renders nothing.
+    its path's state for the function's caller, a break for the loop's exit (skipping
+    ``else``), a continue for the next iteration, and sys.exit()/os._exit() for the
+    end of the program. A raise drops its path: a script that raises renders nothing.
     """
 
     def __init__(self, bound_names: frozenset[str] = frozenset()) -> None:
@@ -1474,6 +1474,8 @@ class _Walker:
             if not self.block(node.orelse, normal):
                 post.append(normal)
         if not post:
+            state.take(entry)
+            self._raises += 1
             return True
         state.take(_merge(post))
         return False
