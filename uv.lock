@@ -481,7 +481,7 @@ requires-dist = [
     { name = "dotenv", specifier = ">=0.9.9" },
     { name = "llama-cpp-python", specifier = ">=0.3.16" },
     { name = "loguru", specifier = ">=0.7.3" },
-    { name = "mcp", specifier = ">=1.26.0" },
+    { name = "mcp", specifier = ">=1.26.0,<2" },
     { name = "numba", specifier = ">=0.63.1" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "outlines", specifier = ">=1.2.9" },
