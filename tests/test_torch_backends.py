@@ -99,9 +99,9 @@ def test_train_early_stopping_rejects_insufficient_samples(tmp_path: Path):
         tmp_path / "a_0000.npy",
         np.random.default_rng(0).random((16, 16)).astype(np.float32),
     )
-    ds = DatasetRef(root=str(tmp_path), class_names=["a", "b"], image_shape=(16, 16), num_samples=1)
+    ds = DatasetRef(root=str(tmp_path), class_names=["a"], image_shape=(16, 16), num_samples=1)
     arch = ArchitectureSpec(
-        name="resnet18", family=ArchFamily.RESNET, input_shape=(16, 16), channels=1, num_classes=2
+        name="resnet18", family=ArchFamily.RESNET, input_shape=(16, 16), channels=1, num_classes=1
     )
     cfg = TrainingConfig(
         loss="cross_entropy",
@@ -295,3 +295,104 @@ def test_foreign_checkpoint_payload_does_not_execute(tmp_path: Path):
     # infer must reject the foreign object instead of returning scores.
     assert caught is not None
 
+
+@pytest.mark.parametrize(
+    "missing_classes",
+    [
+        ["c"],
+        ["c", "d"],
+    ],
+)
+def test_torch_train_rejects_missing_classes(
+    tmp_path, missing_classes
+):
+    ds = _tiny_dataset(
+        tmp_path,
+        n_per=2,
+        classes=("a", "b"),
+    )
+
+    ds = ds.model_copy(
+        update={
+            "class_names": ["a", "b"] + missing_classes
+        }
+    )
+
+    arch = ArchitectureSpec(
+        name="cnn_tiny",
+        family=ArchFamily.CNN,
+        input_shape=(16, 16),
+        channels=1,
+        num_classes=ds.num_classes,
+        depths=[1, 1],
+        widths=[8, 8],
+    )
+
+    cfg = TrainingConfig(
+        loss="cross_entropy",
+        epochs=1,
+        batch_size=2,
+        learning_rate=1e-3,
+    )
+
+    output_root = tmp_path / "models"
+
+    backend = TorchTrainBackend(
+        output_root=str(output_root),
+        device="cpu",
+    )
+
+    with pytest.raises(RuntimeError) as exc_info:
+        backend.train(ds, arch, cfg)
+
+    assert str(missing_classes) in str(exc_info.value)
+    assert not output_root.exists()
+
+
+
+def test_train_rejects_missing_class_after_holdout(tmp_path: Path):
+    rng = np.random.default_rng(0)
+
+    for name in ("a_0000", "a_0001", "b_0000"):
+        np.save(
+            tmp_path / f"{name}.npy",
+            rng.random((16, 16)).astype(np.float32),
+        )
+
+    ds = DatasetRef(
+        root=str(tmp_path),
+        class_names=["a", "b"],
+        image_shape=(16, 16),
+        num_samples=3,
+    )
+
+    arch = ArchitectureSpec(
+        name="cnn_tiny",
+        family=ArchFamily.CNN,
+        input_shape=(16, 16),
+        channels=1,
+        num_classes=2,
+        depths=[1, 1],
+        widths=[8, 8],
+    )
+
+    cfg = TrainingConfig(
+        loss="cross_entropy",
+        epochs=1,
+        batch_size=2,
+        learning_rate=1e-3,
+        early_stop_patience=1,
+    )
+
+    output_root = tmp_path / "models"
+
+    backend = TorchTrainBackend(
+        output_root=str(output_root),
+        device="cpu",
+        seed=0,
+    )
+
+    with pytest.raises(RuntimeError, match=r"holdout.*\['b'\]"):
+        backend.train(ds, arch, cfg)
+
+    assert not output_root.exists()

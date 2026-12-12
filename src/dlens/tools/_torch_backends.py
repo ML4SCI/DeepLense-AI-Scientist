@@ -210,6 +210,16 @@ class TorchTrainBackend:
         # not by initialization/shuffling noise.
         torch.manual_seed(self._seed)
         x, y = _load_images(dataset)
+        counts = np.bincount(y, minlength=dataset.num_classes)
+        missing = [
+            name for name, count in zip(dataset.class_names, counts)
+            if count == 0
+        ]
+        if missing:
+            raise RuntimeError(
+                f"No samples found under {dataset.root!r} "
+                f"for class(es) {missing}."
+            )
         mean, std = float(x.mean()), float(x.std() or 1.0)
         x = (x - mean) / std
 
@@ -230,6 +240,16 @@ class TorchTrainBackend:
             hold, keep = idx[:n_hold], idx[n_hold:]
             es_x, es_y = x[hold], y[hold]
             x, y = x[keep], y[keep]
+            counts = np.bincount(y, minlength=dataset.num_classes)
+            missing = [
+                name for name, count in zip(dataset.class_names, counts)
+                if count == 0
+            ]
+            if missing:
+                raise RuntimeError(
+                    "No training samples remain after the holdout split "
+                    f"for class(es) {missing}."
+                )
 
         model = _build_resnet(architecture, dropout=config.dropout).to(device)
         opt = torch.optim.AdamW(
