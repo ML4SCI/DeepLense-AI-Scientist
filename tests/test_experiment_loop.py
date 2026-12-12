@@ -17,6 +17,8 @@ from dlens.agents._experiment_loop import (
 )
 from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStrategy
 from dlens.agents._report import ReportAgent
+from pydantic import ValidationError
+from dlens.schemas._model_design import TrainingConfig
 from dlens.agents._scripted_planner import (
     make_scripted_planner_model,
     make_scripted_report_model,
@@ -143,6 +145,28 @@ def test_apply_validates_and_ignores_unknown_keys():
     assert cfg.dropout == 0.3
     with pytest.raises(Exception):
         _apply({"dropout": 1.5}, _arch(), _cfg())  # re-validation enforces bounds
+
+
+def test_training_config_rejects_infinite_rates():
+    cfg = TrainingConfig(loss="cross_entropy")
+    for field in ("learning_rate", "weight_decay"):
+        with pytest.raises(ValidationError, match=field):
+            TrainingConfig(loss="cross_entropy", **{field: float("inf")})
+        with pytest.raises(ValidationError, match=field):
+            TrainingConfig.model_validate_json(
+                json.dumps({"loss": "cross_entropy", field: "Infinity"})
+            )
+        # NaN stays rejected too, and the defaults are unchanged.
+        with pytest.raises(ValidationError, match=field):
+            TrainingConfig(loss="cross_entropy", **{field: float("nan")})
+    assert cfg.learning_rate == 3e-4
+    assert cfg.weight_decay == 1e-4
+
+
+def test_apply_rejects_infinite_learning_rate():
+    for field in ("learning_rate", "weight_decay"):
+        with pytest.raises(ValidationError):
+            _apply({field: float("inf")}, _arch(), _cfg())
 
 
 def test_apply_accepts_grouped_params():
