@@ -188,8 +188,15 @@ def _proposal_batch(history: list[dict], winner: dict | None, baseline: dict,
                     families: list[str], round_number: int, image_size: int,
                     width: int, depth: int, use_llm: bool,
                     judge_feedback: dict | None = None,
-                    screening_epoch_bounds: tuple[int, int] = (1, 10)) -> tuple[list[SRArchitecture], dict]:
-    """Plan all 5 unique architectures before any model in the batch is trained."""
+                    screening_epoch_bounds: tuple[int, int] = (1, 10), *,
+                    leader: dict | None = None,
+                    current_best: dict | None = None) -> tuple[list[SRArchitecture], dict]:
+    """Plan all 5 unique architectures before any model in the batch is trained.
+
+    ``winner`` is the previous round's selected run. The LLM generator also gets
+    ``leader`` (the selected run, or the round's best finite run when none was
+    selected) and ``current_best`` (the best round winner so far).
+    """
     count = PROPOSALS_PER_ROUND
     measured = {(run["architecture"]["family"], run["architecture"]["width"],
                  run["architecture"]["depth"],
@@ -215,11 +222,13 @@ def _proposal_batch(history: list[dict], winner: dict | None, baseline: dict,
         from dlens.agents._sr_scientist import SRGenerator
 
         proposal = asyncio.run(SRGenerator().propose_batch(
-            history, winner, baseline, families, round_number,
+            history, winner if winner is not None else leader, baseline, families,
+            round_number,
             winner_selected=winner is not None and
             passes_baseline(winner, baseline),
             judge_feedback=judge_feedback,
-            screening_epoch_bounds=screening_epoch_bounds))
+            screening_epoch_bounds=screening_epoch_bounds,
+            current_best=current_best))
         log["source"] = "llm"
         log["reasoning"] = proposal.reasoning
         for candidate in proposal.candidates:
@@ -528,6 +537,7 @@ def _complete_selection_cycle(
     args: argparse.Namespace, baseline: dict, prior_runs: list[dict], llm_log: dict,
     run_trial=None, decision_store: dict | None = None, persist=None,
     final_judge=None, epoch_decisions: dict | None = None,
+    screened: list[dict] | None = None,
 ) -> dict:
     """Promote and tune the selected screened models before choosing a round winner."""
     promoted_ids = []
@@ -689,6 +699,12 @@ def _complete_selection_cycle(
             not set(verdict["selected_ids"]) <= eligible_final_ids):
         raise ValueError("round judge selected an invalid or below-baseline winner")
     selected_id = verdict["selected_ids"][0] if verdict["selected_ids"] else None
+    # The leader is the selected run or, when none passed the baseline, the round's
+    # best finite run (screened or trained further), so the next generator call
+    # still has feedback.
+    round_runs = list({run["id"]: run for run in [*(screened or []), *candidate_best]}.values())
+    fallback = rank_with_fallback(round_runs, baseline)
+    leader_id = selected_id or (fallback[0]["id"] if fallback else None)
     return {"cycle": cycle_number,
             "promotion_source_ids": [source["id"] for source in promotion_sources],
             "promoted_ids": promoted_ids, "tuning_ids": tuning_ids,
@@ -698,12 +714,20 @@ def _complete_selection_cycle(
             "judge_final": _judge_table(candidate_best, baseline,
                                         verdict["selected_ids"],
                                         verdict["candidate_reasons"]),
-            "leader_id": selected_id,
+            "leader_id": leader_id,
             "selected_id": selected_id,
             "winner_psnr_db": next((run["psnr_db"] for run in candidate_best
                                     if run["id"] == selected_id), None),
             "winner_ssim": next((run["ssim"] for run in candidate_best
                                  if run["id"] == selected_id), None)}
+
+
+def _best_round_winner(selection_cycles: list[dict], run_lookup: dict[str, dict],
+                       baseline: dict) -> dict | None:
+    """The best selected run over the completed rounds, ranked like the final selection."""
+    ranked = rank_runs([run_lookup[cycle["selected_id"]] for cycle in selection_cycles
+                        if cycle["selected_id"]], baseline)
+    return ranked[0] if ranked else None
 
 
 _RESUME_CONFIG_KEYS = (
@@ -1059,6 +1083,7 @@ def main() -> None:
         previous_selection = selection_cycles[-1] if selection_cycles else None
         winner_id = previous_selection["selected_id"] if previous_selection else None
         winner = run_lookup.get(winner_id)
+        leader = run_lookup.get(previous_selection["leader_id"]) if previous_selection else None
         active = state["active_round"]
         if active is None:
             feedback = ({"screening": previous_selection["judge_screening_decision"],
@@ -1067,7 +1092,8 @@ def main() -> None:
             specs, batch_plan = _proposal_batch(
                 prior_runs + runs, winner, baseline, allowed_families, round_number,
                 args.lr_size, args.width, args.depth, args.use_llm, feedback,
-                (args.min_search_epochs, args.search_epochs))
+                (args.min_search_epochs, args.search_epochs), leader=leader,
+                current_best=_best_round_winner(selection_cycles, run_lookup, baseline))
             active = {"round": round_number, "specs": [asdict(spec) for spec in specs],
                       "batch_plan": batch_plan, "winner_before_id": (
                           previous_selection["selected_id"] if previous_selection else None),
@@ -1134,7 +1160,8 @@ def main() -> None:
             prior_runs=prior_runs, llm_log=llm_log, run_trial=run_trial,
             decision_store=active["tuning_decisions"], persist=persist,
             final_judge=final_judge,
-            epoch_decisions=active.setdefault("epoch_decisions", {}))
+            epoch_decisions=active.setdefault("epoch_decisions", {}),
+            screened=screened)
         selection["screened_ids"] = [run["id"] for run in screened]
         selection["judge_screening"] = active["judge_screening"]
         selection["judge_screening_decision"] = active["judge_screening_decision"]
