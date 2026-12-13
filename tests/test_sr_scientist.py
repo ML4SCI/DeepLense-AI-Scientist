@@ -1,9 +1,11 @@
 """SR candidate buildability and two-metric selection rules."""
 
+import io
 import json
 import os
 import sys
 import unittest
+from contextlib import redirect_stderr
 from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -618,6 +620,41 @@ class SRScientistTests(unittest.TestCase):
 
             self.assertEqual(raised.exception.code, 2)
             self.assertEqual(csv_path.read_bytes(), original_csv)
+
+    def test_non_finite_or_non_positive_learning_rate_exits_before_loading_data(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            out = root / "results"
+            for rate in ("nan", "inf", "-inf", "0", "-0.001"):
+                with self.subTest(learning_rate=rate):
+                    command = [
+                        "run_sr_scientist.py",
+                        "--splits-root",
+                        str(root),
+                        "--out-dir",
+                        str(out),
+                        "--baseline-dir",
+                        str(root),
+                        f"--learning-rate={rate}",
+                    ]
+                    stderr = io.StringIO()
+                    with (
+                        patch(
+                            "scripts.run_sr_scientist.SRPairDataset",
+                            side_effect=AssertionError("dataset should not be read"),
+                        ),
+                        patch.object(sys, "argv", command),
+                        redirect_stderr(stderr),
+                        self.assertRaises(SystemExit) as raised,
+                    ):
+                        main()
+                    self.assertEqual(raised.exception.code, 2)
+                    self.assertIn(
+                        "--learning-rate must be a finite positive number",
+                        stderr.getvalue(),
+                    )
 
     def test_rejected_resume_preserves_existing_bicubic_csv(self) -> None:
         class Pairs:

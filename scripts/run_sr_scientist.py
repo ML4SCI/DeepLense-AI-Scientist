@@ -9,6 +9,7 @@ import argparse
 import asyncio
 import csv
 import json
+import math
 import time
 from dataclasses import asdict
 from pathlib import Path
@@ -851,8 +852,10 @@ def main() -> None:
                                   args.promotion_epochs, args.promotion_top_k,
                                   args.special_promotion_multiplier,
                                   args.tune_epochs, args.max_tuning_runs, args.patience,
-                                  args.batch_size)) or args.learning_rate <= 0:
+                                  args.batch_size)):
         parser.error("sizes, epochs, run limits, patience and batch size must be positive")
+    if not math.isfinite(args.learning_rate) or args.learning_rate <= 0:
+        parser.error("--learning-rate must be a finite positive number")
     if any(x is not None and x < 1 for x in (args.max_train_batches, args.max_val_pairs)):
         parser.error("optional batch/pair limits must be positive")
     if args.proposal_rounds < 1:
