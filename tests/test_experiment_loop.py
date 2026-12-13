@@ -23,7 +23,12 @@ from dlens.agents._scripted_planner import (
     make_scripted_report_model,
 )
 from dlens.schemas._downstream import AnalysisResult, DatasetRef, InferResult, TrainResult
-from dlens.schemas._experiment import ExperimentRun, ExperimentState, PlannerAction
+from dlens.schemas._experiment import (
+    ExperimentRun,
+    ExperimentState,
+    PlannerAction,
+    PlannerDecision,
+)
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.schemas._simulation import SimConfig, SimOutput, SubstructureType
 from dlens.tools._inference import MockInferBackend
@@ -78,9 +83,14 @@ def test_loop_applies_decisions_then_guard_stops():
     assert state.runs[2].training_config.weight_decay == 0.001
     # the last run was stopped by the code-side guard
     assert state.runs[-1].planner_decision.action == PlannerAction.REPORT
+    assert state.runs[-1].planner_decision.source == "loop_guard"
+    assert state.runs[-1].planner_decision.planner_decision is None
     assert "[loop guard]" in state.runs[-1].planner_decision.rationale
     # planner reasoning captured on the LLM-decided runs
     assert "dropout" in state.runs[0].planner_decision.rationale
+    assert state.runs[0].planner_decision.source == "planner"
+    assert state.runs[0].planner_decision.planner_decision is None
+    assert state.runs[0].planner_decision.updated_params == {"dropout": 0.5}
 
 
 def test_loop_gap_closed_guard_skips_planner():
@@ -107,6 +117,9 @@ def test_loop_gap_closed_guard_skips_planner():
     ))
     # mock infer accuracy is 0.75 -> gap 0.05 <= 0.06 -> stop immediately
     assert len(state.runs) == 1
+    assert state.runs[0].planner_decision.source == "loop_guard"
+    assert state.runs[0].planner_decision.action == PlannerAction.REPORT
+    assert state.runs[0].planner_decision.planner_decision is None
     assert "gap closed" in state.runs[0].planner_decision.rationale
 
 
@@ -132,8 +145,65 @@ def test_loop_stops_cleanly_on_invalid_planner_params():
     assert len(state.runs) == 1  # the completed run is kept
     last = state.runs[-1].planner_decision
     assert last.action == PlannerAction.REPORT
+    assert last.source == "loop_guard"
+    assert last.planner_decision is not None
+    assert last.planner_decision.source == "planner"
+    assert last.planner_decision.action == PlannerAction.TRAIN
+    assert last.planner_decision.rationale == "Large train/val gap -> maximum dropout."
+    assert last.planner_decision.updated_params == {"dropout": 1.0}
     assert "[loop guard]" in last.rationale
     assert "dropout" in last.rationale
+
+
+def test_loop_normalization_preserves_nested_planner_decision():
+    original = PlannerDecision(
+        action=PlannerAction.DESIGN_MODEL,
+        rationale="Propose a smaller architecture.",
+        updated_params={"dropout": 0.2},
+        source="planner",
+    )
+    strategy_decision = PlannerDecision(
+        action=PlannerAction.TRAIN,
+        rationale="Apply augmentation.",
+        updated_params={"augment": True},
+        source="loop_guard",
+        planner_decision=original,
+    )
+
+    class NestedDecisionStrategy:
+        name = "nested-decision"
+
+        async def decide(self, state):
+            return strategy_decision
+
+    loop = ExperimentLoop(
+        strategy=NestedDecisionStrategy(),
+        train_backend=MockTrainBackend(),
+        infer_backend=MockInferBackend(),
+    )
+    state = asyncio.run(
+        loop.run(
+            hypothesis="preserve nested planner metadata",
+            train_ref=_ref(),
+            val_ref=_ref(),
+            architecture=_arch(),
+            training_config=_cfg(),
+            max_iterations=2,
+            gap_threshold=0.06,
+            patience=3,
+        )
+    )
+
+    effective = state.runs[0].planner_decision
+    assert effective.source == "planner"
+    assert effective.action == PlannerAction.TRAIN
+    assert effective.rationale == "Apply augmentation."
+    assert effective.updated_params == {"augment": True}
+    assert effective.planner_decision == original
+    assert effective.planner_decision.action == PlannerAction.DESIGN_MODEL
+    assert effective.planner_decision.rationale == "Propose a smaller architecture."
+    assert effective.planner_decision.updated_params == {"dropout": 0.2}
+    assert state.runs[1].training_config.augment is True
 
 
 def test_apply_validates_and_ignores_unknown_keys():
@@ -591,6 +661,11 @@ def test_loop_stops_on_name_only_change_of_searched_architecture(family):
     assert len(state.runs) == 1
     last = state.runs[-1].planner_decision
     assert last.action == PlannerAction.REPORT
+    assert last.source == "loop_guard"
+    assert last.planner_decision is not None
+    assert last.planner_decision.source == "planner"
+    assert last.planner_decision.action == PlannerAction.DESIGN_MODEL
+    assert last.planner_decision.updated_params == {"name": "resnet34"}
     assert "[loop guard]" in last.rationale
     assert "resnet34" in last.rationale
     assert "unchanged" in last.rationale
@@ -704,6 +779,12 @@ def test_loop_stops_when_decision_changes_nothing(params, reason):
     assert len(state.runs) == 1
     last = state.runs[-1].planner_decision
     assert last.action == PlannerAction.REPORT
+    assert last.source == "loop_guard"
+    assert last.planner_decision is not None
+    assert last.planner_decision.source == "planner"
+    assert last.planner_decision.action == PlannerAction.TRAIN
+    assert last.planner_decision.rationale == "lower the learning rate"
+    assert last.planner_decision.updated_params == params
     assert "[loop guard]" in last.rationale
     assert "unchanged" in last.rationale
     assert reason in last.rationale
@@ -713,7 +794,11 @@ def test_loop_stops_when_decision_changes_nothing(params, reason):
 def test_no_change_guard_applies_whatever_the_action(action):
     state, train = _run_decision({"lr": 1e-4}, action=action)
     assert len(train.calls) == 1
-    assert "[loop guard]" in state.runs[-1].planner_decision.rationale
+    last = state.runs[-1].planner_decision
+    assert last.source == "loop_guard"
+    assert last.planner_decision.source == "planner"
+    assert last.planner_decision.action == PlannerAction(action)
+    assert "[loop guard]" in last.rationale
 
 
 def test_loop_still_trains_when_config_really_changes():
