@@ -37,6 +37,8 @@ import subprocess
 import sys
 import time
 
+from dlens.config import _env
+
 
 def _prompt_table() -> dict[str, dict]:
     """All known prompts by name: the 9 canonical + the 28-prompt expanded suite."""
@@ -88,7 +90,7 @@ async def main() -> int:
     p.add_argument("--out-dir", required=True)
     p.add_argument("--prompts", required=True,
                    help="Comma list of prompt names (see dlens.data.sim_prompts / eval_prompts)")
-    p.add_argument("--model", default=os.environ.get("DLENS_LLM", "gpt-5.2"))
+    p.add_argument("--model", default=_env("DLENS_LLM") or "gpt-5.2")
     p.add_argument("--max-extraction-retries", type=int, default=3)
     p.add_argument("--max-codegen-passes", type=int, default=2)
     p.add_argument("--max-codegen-retries", type=int, default=3)

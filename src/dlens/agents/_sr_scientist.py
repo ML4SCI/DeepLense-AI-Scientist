@@ -6,13 +6,12 @@ Suggestions never override code-side buildability, metric ranking, or budgets.
 from __future__ import annotations
 
 import json
-import os
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from dlens.agents._base import BaseAgentConfig, DLensBaseAgent, OutputSchema
-from dlens.config import build_model_from_env
+from dlens.config import _env, build_model_from_env
 from dlens.sr_losses import ALL_LOSSES, allowed_losses, default_loss
 from dlens.sr_models import FAMILIES
 
@@ -24,7 +23,7 @@ LossID = Literal[*ALL_LOSSES]
 
 def _sr_model_settings() -> dict[str, int] | None:
     """Apply an optional output cap to every SR LLM call."""
-    raw = os.getenv("DLENS_MODEL_MAX_TOKENS")
+    raw = _env("DLENS_MODEL_MAX_TOKENS")
     if raw is None:
         return None
     try:

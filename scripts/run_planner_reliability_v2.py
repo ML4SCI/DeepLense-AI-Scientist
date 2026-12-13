@@ -59,10 +59,11 @@ import asyncio
 import copy
 import json
 import math
-import os
 import time
 from collections import Counter
 from pathlib import Path
+
+from dlens.config import _env
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BASE_STATE = REPO_ROOT / "docs" / "paper_run.json"
@@ -292,7 +293,7 @@ async def main() -> int:
     p = argparse.ArgumentParser(description="E1 v2 planner decision reliability harness")
     p.add_argument("--out", default=str(DEFAULT_OUT))
     p.add_argument("--trials", type=int, default=20)
-    p.add_argument("--model", default=os.environ.get("DLENS_LLM", "gpt-5.2"))
+    p.add_argument("--model", default=_env("DLENS_LLM") or "gpt-5.2")
     p.add_argument("--states", default="overfit,healthy,underfit,collapsed")
     args = p.parse_args()
 

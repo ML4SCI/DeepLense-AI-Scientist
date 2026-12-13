@@ -28,7 +28,7 @@ import time
 from dlens.agents._architecture_search import ArchitectureGenerator, ArchitectureJudge, ArchitectureSearch
 from dlens.agents._experiment_loop import ExperimentLoop
 from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStrategy
-from dlens.config import DEFAULT_LLM, build_llm
+from dlens.config import _llm_model_id, build_llm
 from dlens.schemas._experiment import ExperimentState
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.tools._analysis import compute_analysis
@@ -104,7 +104,7 @@ async def main() -> int:
     val_ref = _ref(os.path.join(args.data_root, args.val_dir), classes)
 
     llm = build_llm()  # from DLENS_LLM
-    llm_id = os.getenv("DLENS_LLM") or DEFAULT_LLM
+    llm_id = _llm_model_id()
     import torch
     print(RULE)
     print("  DEFINITIVE PAPER RUN — gpt-5.2 end to end, held-out test evaluated once")
