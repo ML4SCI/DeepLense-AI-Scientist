@@ -96,6 +96,8 @@ def score_images(prediction: torch.Tensor, target: torch.Tensor, ids: Sequence[s
                  *, include_mse: bool = False) -> list[dict]:
     """Score unclipped pixels and cap reported PSNR for finite aggregation."""
     psnr = psnr_per_image(prediction, target, data_range=METRIC_POLICY["data_range"])
+    if len(ids) != psnr.shape[0]:
+        raise ValueError(f"Received {len(ids)} sample IDs for {psnr.shape[0]} images")
     values = {
         "psnr_db": psnr.clamp(max=METRIC_POLICY["psnr_cap_db"]),
         "ssim": ssim_per_image(prediction, target, data_range=METRIC_POLICY["data_range"],
