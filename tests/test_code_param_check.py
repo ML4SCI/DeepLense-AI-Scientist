@@ -568,14 +568,12 @@ def test_inplace_mutation_isolates_affected_profile_only():
         ("image = image_model.image(", "kwargs_lens.pop()", "kwargs_lens"),
         ("image = image_model.image(", "kwargs_lens.clear()", "kwargs_lens"),
         ("image = image_model.image(", "dict.update(kwargs_lens[0], {'theta_E': 9.9})", "kwargs_lens[0]"),
-        ("image = image_model.image(", "builtins.dict.update(kwargs_lens[0], {'theta_E': 9.9})", "kwargs_lens[0]"),
         ("image = image_model.image(", "operator.setitem(kwargs_lens[0], 'theta_E', 9.9)", "kwargs_lens[0]"),
         ("image = image_model.image(", "operator.delitem(kwargs_lens[0], 'theta_E')", "kwargs_lens[0]"),
         ("image = image_model.image(", "operator.ior(kwargs_lens[0], {'theta_E': 9.9})", "kwargs_lens[0]"),
         ("image = image_model.image(", "kwargs_lens[0].__setitem__('theta_E', 9.9)", "kwargs_lens[0]"),
         ("image = image_model.image(", "kwargs_lens[0].__init__(theta_E=2.5)", "kwargs_lens[0]"),
         ("image = image_model.image(", "dict.__init__(kwargs_lens[0], theta_E=2.5)", "kwargs_lens[0]"),
-        ("image = image_model.image(", "builtins.dict.__init__(kwargs_lens[0], theta_E=2.5)", "kwargs_lens[0]"),
         ("image = image_model.image(", "kwargs_lens.__init__([{'theta_E': 2.5}])", "kwargs_lens"),
         ("image = image_model.image(", "list.__init__(kwargs_lens, [{'theta_E': 2.5}])", "kwargs_lens"),
         ("image_model = ImageModel(", "lens_model_list.append('SHEAR')", "lens_model_list"),
@@ -1033,6 +1031,94 @@ def test_copy_shortcuts_disabled_when_builtin_name_is_bound(snippet, expected_fi
     )
     assert not comp.passed, snippet
     assert expected_field in comp.unresolved, (snippet, comp.unresolved)
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "sys.modules[__name__].kwargs_lens[0]['theta_E'] = 9.9",
+        "getattr(__builtins__, 'ex' + 'ec')(\"kwargs_lens[0]['theta_E'] = 9.9\")",
+        "sys.modules['__ma' + 'in__'].kwargs_lens[0]['theta_E'] = 9.9",
+        (
+            "getattr(importlib.import_module('built' + 'ins'), 'ev' + 'al')"
+            "(\"kwargs_lens[0].update(theta_E=9.9)\")"
+        ),
+        (
+            "def f():\n"
+            "    pass\n"
+            "f.__globals__['kwargs_lens'][0]['theta_E'] = 9.9"
+        ),
+        (
+            "def f():\n"
+            "    pass\n"
+            "f.__globals__.update(kwargs_lens=[{'theta_E': 9.9, 'e1': 0.1, "
+            "'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}])"
+        ),
+        "import gc\n[o.update(theta_E=9.9) for o in gc.get_referents(kwargs_lens)]",
+        "builtins.dict.update(kwargs_lens[0], {'theta_E': 9.9})",
+        "builtins.dict.__init__(kwargs_lens[0], theta_E=2.5)",
+        "import sys as s\ns.modules[__name__].kwargs_lens[0]['theta_E'] = 9.9",
+        "from sys import modules\nmodules[__name__].kwargs_lens[0]['theta_E'] = 9.9",
+        "g = getattr\ng(__builtins__, 'ex' + 'ec')(\"kwargs_lens[0]['theta_E'] = 9.9\")",
+        "name = 'ex' + 'ec'\nsetattr(kwargs_lens[0], name, 9.9)",
+        "name = 'theta_E'\ndelattr(kwargs_lens[0], name)",
+        "args = (kwargs_lens[0], 'theta_E')\ngetattr(*args)",
+        "name = 'theta_E'\ngetattr(kwargs_lens[0], name=name)",
+    ],
+)
+def test_dynamic_namespace_access_makes_all_parameters_unresolved(snippet):
+    comp = compare_code_to_params(
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
+    )
+    assert not comp.passed, snippet
+    assert comp.matched == [] and comp.diverged == [] and comp.missing == []
+    assert set(comp.unresolved) == _ALL_CHECKED_PARAMS, (snippet, comp.unresolved)
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "getattr(sys, 'modules')[__name__].kwargs_lens[0]['theta_E'] = 9.9",
+        "sys.__dict__['modules'][__name__].kwargs_lens[0]['theta_E'] = 9.9",
+        "sys.__dict__.get('modules')[__name__].kwargs_lens[0]['theta_E'] = 9.9",
+        "object.__getattribute__(sys, 'mod' + 'ules')[__name__].kwargs_lens[0]['theta_E'] = 9.9",
+        "from sys import *\nmodules[__name__].kwargs_lens[0]['theta_E'] = 9.9",
+        "def f():\n    pass\nf.__getattribute__('__glo' + 'bals__')['kwargs_lens'][0]['theta_E'] = 9.9",
+        "def f():\n    pass\noperator.attrgetter('__glo' + 'bals__')(f)['kwargs_lens'][0]['theta_E'] = 9.9",
+        "print.__self__.__dict__['ex' + 'ec'](\"kwargs_lens[0]['theta_E'] = 9.9\")",
+        "len.__self__.__dict__.get('ex' + 'ec')(\"kwargs_lens[0]['theta_E'] = 9.9\")",
+        (
+            "try:\n    raise ValueError\nexcept ValueError as e:\n"
+            "    e.__traceback__.tb_frame.__getattribute__('f_glo' + 'bals')"
+            "['kwargs_lens'][0]['theta_E'] = 9.9"
+        ),
+        "ctypes.cast(id(kwargs_lens), ctypes.py_object).value[0]['theta_E'] = 9.9",
+    ],
+)
+def test_further_namespace_routes_make_all_parameters_unresolved(snippet):
+    comp = compare_code_to_params(
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
+    )
+    assert not comp.passed, snippet
+    assert comp.matched == [] and comp.diverged == [] and comp.missing == []
+    assert set(comp.unresolved) == _ALL_CHECKED_PARAMS, (snippet, comp.unresolved)
+
+
+def test_prose_mentioning_modules_still_passes():
+    snippet = "note = 'uses python modules'"
+    comp = compare_code_to_params(
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
+    )
+    assert comp.passed, comp.messages
+
+
+def test_constant_name_getattr_remains_resolvable():
+    snippet = "getattr(kwargs_lens[0], 'get')('theta_E')"
+    comp = compare_code_to_params(
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
+    )
+    assert comp.passed, comp.messages
+    assert "kwargs_lens[0].theta_E" in comp.matched
 
 
 def test_copy_shortcuts_and_init_non_regressions():
