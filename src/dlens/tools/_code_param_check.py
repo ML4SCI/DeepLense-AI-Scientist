@@ -379,27 +379,36 @@ def _shadowed_exit_names(tree: ast.Module) -> frozenset[str]:
     ``import os as os``, ``from sys import exit``) do not shadow the target. Any other
     binding, ``import *``, attribute mutation on ``.exit``/``.quit``/``._exit``, any
     ``__dict__``/``__setattr__``/``__delattr__``/``__class__``/``__call__`` access, any
-    bare ``sys``/``os`` reference, or ``exit``/``quit`` used other than as the callee
-    marks the target shadowed so calls are treated as possible (not guaranteed) exits.
+    string constant whose last dotted part names one of those attributes, any bare
+    ``sys``/``os`` reference, or ``exit``/``quit`` used other than as the callee marks
+    the target shadowed so calls are treated as possible (not guaranteed) exits.
     """
     shadowed: set[str] = set()
     attr_bases: set[int] = set()
     call_funcs: set[int] = set()
     has_from_sys_exit = False
+
+    def _mark_attr(attr: str) -> None:
+        if attr in _EXIT_META_ATTRS:
+            shadowed.update(_EXIT_TARGETS)
+        elif attr == "exit":
+            shadowed.update(("sys", "exit"))
+        elif attr == "quit":
+            shadowed.add("quit")
+        elif attr == "_exit":
+            shadowed.add("os")
+
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             call_funcs.add(id(node.func))
         elif isinstance(node, ast.Attribute):
             attr_bases.add(id(node.value))
-            if node.attr in _EXIT_META_ATTRS:
-                shadowed.update(_EXIT_TARGETS)
-            elif isinstance(node.ctx, (ast.Store, ast.Del)):
-                if node.attr == "exit":
-                    shadowed.update(("sys", "exit"))
-                elif node.attr == "quit":
-                    shadowed.add("quit")
-                elif node.attr == "_exit":
-                    shadowed.add("os")
+            if node.attr in _EXIT_META_ATTRS or isinstance(node.ctx, (ast.Store, ast.Del)):
+                _mark_attr(node.attr)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            parts = node.value.strip().split(".")
+            if all(part.isidentifier() for part in parts):
+                _mark_attr(parts[-1])
     for node in ast.walk(tree):
         if isinstance(node, ast.Name):
             if isinstance(node.ctx, ast.Store) and node.id in _EXIT_TARGETS:
@@ -1054,6 +1063,7 @@ class _Walker:
         self.loop_continues: list[list[_State]] = []  # continue edges per running loop
         self.program_exits: list[_State] = []  # sys.exit/exit/quit (run enclosing finally)
         self.hard_exits: list[_State] = []  # os._exit (skips enclosing finally)
+        self.maybe_exited = False  # True once a shadowed possible exit has been recorded
         self._raises = 0  # raise statements walked so far; a with body that raises may be swallowed
         self._next_obj_id = 0
         self._lenstronomy_ids: set[int] = set()
@@ -2288,6 +2298,7 @@ class _Walker:
             return True
         maybe_exit = _exit_kind(call)
         if maybe_exit is not None:
+            self.maybe_exited = True
             (self.program_exits if maybe_exit == "soft" else self.hard_exits).append(state.copy())
         if isinstance(call.func, ast.Name) and call.func.id in self.functions:
             return self.run(self.functions[call.func.id], call, state, built)
@@ -2553,8 +2564,8 @@ def extract_lenstronomy_inputs(code: str) -> _Extracted:
     walker = _Walker(_bound_names(tree), _shadowed_exit_names(tree))
     ended = walker.block(tree.body, state)
     # The script ends where it falls off the end or calls sys.exit(); if every path
-    # raises, there is no successful run, so the state as walked is kept.
-    paths = walker.program_exits + walker.hard_exits + ([] if ended else [state])
+    # raises (or a shadowed possible exit preceded a raise), keep the walked state too.
+    paths = walker.program_exits + walker.hard_exits + ([] if ended and not walker.maybe_exited else [state])
     if paths:
         state = _merge(paths)
     symbols, f = state.symbols, state.found
