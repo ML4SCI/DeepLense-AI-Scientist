@@ -72,7 +72,8 @@ def show_outputs(out) -> None:
     run_dir = Path(out.output_dir)
     if run_dir.exists():
         print(f"  files ......... {sorted(p.name for p in run_dir.iterdir())}")
-        assert (run_dir / "metadata.json").exists(), "metadata.json missing"
+        if not (run_dir / "metadata.json").exists():
+            raise RuntimeError("metadata.json missing")
 
 
 async def main() -> int:

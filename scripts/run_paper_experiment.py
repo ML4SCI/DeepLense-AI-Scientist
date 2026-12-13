@@ -60,8 +60,9 @@ def _print_state(tag: str, state: ExperimentState) -> None:
 
 
 def final_test_evaluation(test_root: str, classes: list[str], arms: dict[str, dict]) -> dict:
-    """THE ONLY place the test set is loaded. Asserts both arms are complete."""
-    assert _ARMS_COMPLETE["done"], "test evaluation attempted before both arms completed"
+    """THE ONLY place the test set is loaded. Requires both arms to be complete."""
+    if not _ARMS_COMPLETE["done"]:
+        raise RuntimeError("test evaluation attempted before both arms completed")
     test_ref = _ref(test_root, classes)
     print(f"\n{RULE}\n  PHASE C — FINAL TEST (single evaluation; {test_ref.num_samples} images)\n{RULE}")
     infer = TorchInferBackend()
@@ -113,7 +114,8 @@ async def main() -> int:
     print(f"  data: {train_ref.num_samples} train / {val_ref.num_samples} val "
           f"(test loaded only in Phase C) | {train_ref.image_shape}px")
     print(RULE, flush=True)
-    assert getattr(llm, "model_name", "") == "gpt-5.2", "this run requires DLENS_LLM=gpt-5.2"
+    if getattr(llm, "model_name", "") != "gpt-5.2":
+        raise RuntimeError("this run requires DLENS_LLM=gpt-5.2")
 
     train_backend = TorchTrainBackend(output_root=os.path.join(args.data_root, "paper_runs"))
     infer_backend = TorchInferBackend()
