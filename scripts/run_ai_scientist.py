@@ -50,6 +50,9 @@ async def main() -> int:
     if args.top_k < 1:
         p.error("--top-k must be >= 1")
 
+    out = args.out_json or os.path.join(args.data_root, "ai_scientist_run.json")
+    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+
     classes = args.classes.split(",")
     train_ref = _ref(os.path.join(args.data_root, args.train_dir), classes)
     val_ref = _ref(os.path.join(args.data_root, args.val_dir), classes)
