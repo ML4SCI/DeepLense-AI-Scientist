@@ -928,7 +928,8 @@ def test_dynamic_escape_rule_preserves_main_guard_and_benign_strings():
         ("try:\n    pass\nexcept Exception as dict:\n    pass\nkwargs_lens = [dict(kwargs_lens[0])]", "kwargs_lens[0]"),
         ("if (list := fn):\n    kwargs_lens = list(kwargs_lens)", "kwargs_lens"),
         ("match x:\n    case list:\n        pass\nkwargs_lens = list(kwargs_lens)", "kwargs_lens"),
-        ("def list(x):\n    return []\n"
+        (
+            "def list(x):\n    return []\n"
             "if list([1]):\n    pass\nelse:\n"
             "    kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
             "kwargs_lens",
@@ -1020,6 +1021,7 @@ def test_prose_mentioning_modules_still_passes():
         _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
     )
     assert comp.passed, comp.messages
+
 
 def test_constant_name_getattr_remains_resolvable():
     snippet = "getattr(kwargs_lens[0], 'get')('theta_E')"
