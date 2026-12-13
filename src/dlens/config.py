@@ -52,6 +52,16 @@ _DEFAULT_MODEL_BY_PROVIDER = {
 }
 
 
+def _env(name: str) -> str | None:
+    """Read an environment variable, treating a missing or blank value as unset.
+
+    ``os.getenv(name, default)`` only falls back when the variable is absent, so a
+    ``DLENS_MODEL_PROVIDER=`` line in a ``.env`` file would otherwise produce an
+    empty provider instead of the default.
+    """
+    return (os.getenv(name) or "").strip() or None
+
+
 @dataclass(frozen=True)
 class ModelSettings:
     """Resolved local-model configuration."""
@@ -64,15 +74,15 @@ class ModelSettings:
 
     @classmethod
     def from_env(cls) -> "ModelSettings":
-        provider = os.getenv("DLENS_MODEL_PROVIDER", DEFAULT_PROVIDER).strip().lower()
+        provider = (_env("DLENS_MODEL_PROVIDER") or DEFAULT_PROVIDER).lower()
         # Model default is provider-specific (e.g. gpt-4o-mini for openai), unless set.
-        model = (os.getenv("DLENS_MODEL") or "").strip() or _DEFAULT_MODEL_BY_PROVIDER.get(provider, DEFAULT_MODEL)
+        model = _env("DLENS_MODEL") or _DEFAULT_MODEL_BY_PROVIDER.get(provider, DEFAULT_MODEL)
         return cls(
             provider=provider,
             model=model,
-            port=os.getenv("DLENS_MODEL_PORT") or None,
-            base_url=os.getenv("DLENS_MODEL_BASE_URL") or None,
-            api_key=os.getenv("DLENS_MODEL_API_KEY") or os.getenv("OPENAI_API_KEY") or None,
+            port=_env("DLENS_MODEL_PORT"),
+            base_url=_env("DLENS_MODEL_BASE_URL"),
+            api_key=_env("DLENS_MODEL_API_KEY") or _env("OPENAI_API_KEY"),
         )
 
     def build(self) -> Model:
@@ -136,7 +146,7 @@ def build_llm(model_id: str | None = None) -> Model:
     on chat completions when reasoning is enabled (HTTP 400), which breaks
     pydantic-ai structured output. Other ids use chat completions.
     """
-    mid = (model_id or os.getenv("DLENS_LLM") or DEFAULT_LLM).strip()
+    mid = (model_id or "").strip() or _env("DLENS_LLM") or DEFAULT_LLM
     if mid.startswith("gpt-5.6"):
         from pydantic_ai.models.openai import OpenAIResponsesModel
 
