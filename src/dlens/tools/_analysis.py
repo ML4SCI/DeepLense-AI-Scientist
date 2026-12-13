@@ -150,7 +150,9 @@ def compute_analysis(infer: InferResult, class_names: Optional[list[str]] = None
     accuracy = float((y == pred).mean())
     macro_auc = _macro_auc(probs, y, k) if probs is not None else None
 
-    worst = min(per_class.items(), key=lambda kv: kv[1]["recall"])[0] if per_class else "-"
+    # Recall is undefined for a class with no samples, so it can't be the weakest.
+    evaluated = [(name, m) for name, m in per_class.items() if m["support"] > 0]
+    worst = min(evaluated, key=lambda kv: kv[1]["recall"])[0] if evaluated else "-"
     summary = (
         f"accuracy={accuracy:.3f}"
         + (f", macro_auc={macro_auc:.3f}" if macro_auc is not None else "")

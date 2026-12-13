@@ -341,6 +341,36 @@ def test_compute_analysis_accepts_valid_class_indices():
 
 
 @pytest.mark.parametrize(
+    ("true_labels", "predictions", "expected"),
+    [
+        # "c" has no samples and comes last.
+        ([0, 0, 1, 1], [0, 0, 1, 0], "b"),
+        # "a" has no samples, comes first and ties at recall 0 with "b".
+        ([1, 1, 2, 2], [2, 2, 2, 2], "b"),
+        # Every class has samples: the first lowest recall is named, as before.
+        ([0, 1, 2], [1, 0, 2], "a"),
+    ],
+    ids=["empty-class-last", "empty-class-first-tied-at-zero", "full-support"],
+)
+def test_compute_analysis_weakest_class_ignores_classes_without_samples(
+    true_labels: list[int], predictions: list[int], expected: str
+):
+    result = InferResult(
+        run_id="weakest-class",
+        num_samples=len(true_labels),
+        num_classes=3,
+        predictions=predictions,
+        true_labels=true_labels,
+        backend="test",
+    )
+
+    analysis = compute_analysis(result, ["a", "b", "c"])
+
+    assert list(analysis.per_class) == ["a", "b", "c"]
+    assert analysis.summary.endswith(f"weakest recall on class '{expected}'.")
+
+
+@pytest.mark.parametrize(
     ("predictions", "true_labels"),
     [
         ([], []),
