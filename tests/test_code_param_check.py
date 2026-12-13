@@ -985,6 +985,42 @@ def test_dynamic_namespace_access_makes_all_parameters_unresolved(snippet):
     assert set(comp.unresolved) == _ALL_CHECKED_PARAMS, (snippet, comp.unresolved)
 
 
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "getattr(sys, 'modules')[__name__].kwargs_lens[0]['theta_E'] = 9.9",
+        "sys.__dict__['modules'][__name__].kwargs_lens[0]['theta_E'] = 9.9",
+        "sys.__dict__.get('modules')[__name__].kwargs_lens[0]['theta_E'] = 9.9",
+        "object.__getattribute__(sys, 'mod' + 'ules')[__name__].kwargs_lens[0]['theta_E'] = 9.9",
+        "from sys import *\nmodules[__name__].kwargs_lens[0]['theta_E'] = 9.9",
+        "def f():\n    pass\nf.__getattribute__('__glo' + 'bals__')['kwargs_lens'][0]['theta_E'] = 9.9",
+        "def f():\n    pass\noperator.attrgetter('__glo' + 'bals__')(f)['kwargs_lens'][0]['theta_E'] = 9.9",
+        "print.__self__.__dict__['ex' + 'ec'](\"kwargs_lens[0]['theta_E'] = 9.9\")",
+        "len.__self__.__dict__.get('ex' + 'ec')(\"kwargs_lens[0]['theta_E'] = 9.9\")",
+        (
+            "try:\n    raise ValueError\nexcept ValueError as e:\n"
+            "    e.__traceback__.tb_frame.__getattribute__('f_glo' + 'bals')"
+            "['kwargs_lens'][0]['theta_E'] = 9.9"
+        ),
+        "ctypes.cast(id(kwargs_lens), ctypes.py_object).value[0]['theta_E'] = 9.9",
+    ],
+)
+def test_further_namespace_routes_make_all_parameters_unresolved(snippet):
+    comp = compare_code_to_params(
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
+    )
+    assert not comp.passed, snippet
+    assert comp.matched == [] and comp.diverged == [] and comp.missing == []
+    assert set(comp.unresolved) == _ALL_CHECKED_PARAMS, (snippet, comp.unresolved)
+
+
+def test_prose_mentioning_modules_still_passes():
+    snippet = "note = 'uses python modules'"
+    comp = compare_code_to_params(
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
+    )
+    assert comp.passed, comp.messages
+
 def test_constant_name_getattr_remains_resolvable():
     snippet = "getattr(kwargs_lens[0], 'get')('theta_E')"
     comp = compare_code_to_params(

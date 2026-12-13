@@ -28,9 +28,11 @@ evaluated symbolically; the mutated or escaped object and any aliases become
 UNRESOLVED so stale pre-mutation values cannot silently pass.
 Similarly, any script that mentions dynamic execution or namespace/module access
 (``exec``, ``eval``, ``globals``, ``locals``, ``vars``, ``__import__``,
-``sys._getframe``, ``sys.modules``, ``builtins``, ``importlib``, ``inspect``,
+``sys._getframe``, ``modules``, ``builtins``, ``importlib``, ``inspect``,
 ``gc``, ``__main__``, ``__globals__``, ``__builtins__``, ``f_globals``,
-``f_locals``) leaves every checked parameter UNRESOLVED. Calls to
+``f_locals``, ``attrgetter``, ``ctypes``, ``__getattribute__``, ``__self__``,
+``__subclasses__``) leaves every checked parameter UNRESOLVED. This is a
+best-effort denylist, not a sandbox. Calls to
 ``getattr``, ``setattr`` or ``delattr`` with a non-constant attribute name do
 the same; constant-name ``getattr`` calls remain analyzable. String constants
 inside an unmodified ``if __name__ == "__main__":`` guard are excluded from
@@ -119,11 +121,11 @@ _MUTATING_FUNCS = frozenset({
 })
 _DYNAMIC_ESCAPE_UNAMBIGUOUS = frozenset({
     "__import__", "_getframe", "__main__", "f_globals", "f_locals",
-    "__globals__", "__builtins__",
+    "__globals__", "__builtins__", "__getattribute__", "__self__", "__subclasses__",
 })
 _DYNAMIC_ESCAPE_NAMES = frozenset({
     "exec", "eval", "globals", "locals", "vars", "builtins", "importlib",
-    "inspect", "gc",
+    "inspect", "gc", "modules", "attrgetter", "ctypes",
 }) | _DYNAMIC_ESCAPE_UNAMBIGUOUS
 _IDENT_RE = re.compile(r"[A-Za-z_]\w*")
 _ALL_EXTRACTED_FIELDS = (
@@ -517,7 +519,12 @@ def _main_guard_constant(node: ast.AST) -> ast.Constant | None:
 
 
 def _has_dynamic_escape(tree: ast.Module) -> bool:
-    """True when the script mentions dynamic execution or namespace/frame access anywhere."""
+    """True when the script mentions dynamic execution or namespace/frame access anywhere.
+
+    This is a best-effort denylist, not a sandbox: a script can still reach module
+    state through a route that is not listed here. When a script mentions any listed
+    name, every checked parameter is reported UNRESOLVED rather than matched.
+    """
 
     dynamic_attribute_accessors = {"getattr", "setattr", "delattr"}
     direct_accessor_calls = {
@@ -529,15 +536,6 @@ def _has_dynamic_escape(tree: ast.Module) -> bool:
             and node.func.id in dynamic_attribute_accessors
         )
     }
-
-    # Track aliases for ``from sys import modules``.
-    modules_names = set()
-
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module == "sys":
-            for alias in node.names:
-                if alias.name == "modules":
-                    modules_names.add(alias.asname or "modules")
 
     rebinds_name = any(
         isinstance(node, ast.Name)
@@ -570,14 +568,6 @@ def _has_dynamic_escape(tree: ast.Module) -> bool:
             and node.id in dynamic_attribute_accessors
             and id(node) not in direct_accessor_calls
         ):
-            return True
-
-        # ``modules`` can be reached through an aliased sys import.
-        if isinstance(node, ast.Attribute) and node.attr == "modules":
-            return True
-
-        # Detect: from sys import modules
-        if isinstance(node, ast.Name) and node.id in modules_names:
             return True
 
         # Detect dynamic getattr(), setattr(), and delattr().
