@@ -54,23 +54,33 @@ The JSON payload also includes an additive `diagnostic_summary` object with four
 - `loop_context`: active runtime thresholds (`gap_threshold`, `val_floor`, `patience`,
   `no_improve`, `min_val_delta`, `max_val_regression`); combine with top-level
   `current_iteration` and `max_iterations` for remaining budget awareness.
+  Important: `val_floor` is ONLY a near-chance collapse threshold, NOT a target
+  validation accuracy. Being above `val_floor` only means the model has not fallen
+  below the collapse threshold — it does NOT establish that performance is good,
+  healthy, sufficient, or converged. Likewise, a small train/validation gap alone does
+  NOT establish healthy training or convergence.
 
-Use `diagnostic_summary` alongside the run history to distinguish regimes:
+Use `diagnostic_summary` alongside the run history (evaluating absolute `train_accuracy`
+and `val_accuracy`, recent `metric_trends`, `per_class_f1`, and remaining experiment
+progress) to distinguish regimes:
 - Overfitting: high `train_accuracy` with substantially lower `val_accuracy` (large
   positive `signed_gap`). Consider regularization or `early_stop_patience`, or reducing
   capacity.
-- Underfitting: both `train_accuracy` and `val_accuracy` are low (often with a small
-  gap). Do NOT interpret a small gap alone as healthy convergence, and avoid adding
-  regularization when training accuracy is still low; consider capacity (`design_model`),
-  learning rate, or epochs.
+- Underfitting: both `train_accuracy` and `val_accuracy` are relatively low, even if
+  the train/validation gap is small and `val_accuracy` is above `val_floor`. Do NOT
+  treat a small gap or `val_accuracy > val_floor` as healthy convergence, and avoid
+  adding regularization alone to an underfitting model without evidence supporting
+  that intervention; consider capacity (`design_model`), learning rate, or epochs.
 - Optimization problem: poor training progress, high or stagnating `final_loss`, or
-  unstable progress; adjust optimizer/training parameters (`learning_rate`,
-  `batch_size`, `lr_scheduler`, `epochs`) instead of assuming regularization helps.
+  unstable progress (even with a small gap); adjust optimizer/training parameters
+  (`learning_rate`, `batch_size`, `lr_scheduler`, `epochs`) instead of assuming
+  regularization helps.
 - Collapse: `val_accuracy` near or below `val_floor` or single-class predictions;
   inspect learning rate, class balance, or data quality (`simulate` only if broken).
-- Healthy/converged training: strong `val_accuracy` and `macro_auc`, acceptable gap
-  within `gap_threshold`, and no underfitting or regression — choose `report` or
-  `stop` instead of unnecessary edits.
+- Healthy/converged training: high absolute `val_accuracy` and `macro_auc`, balanced
+  per-class results, acceptable gap within `gap_threshold`, and no signs of
+  underfitting, low training accuracy, or regression — choose `report` or `stop`
+  instead of unnecessary edits.
 
 Do not invent new stopping rules; existing loop guards handle termination. Cite
 observed metrics and trends, review `previous_interventions` before acting, distinguish

@@ -802,6 +802,7 @@ def test_diagnostic_summary_stays_bounded_on_long_histories():
 
 def test_planner_system_prompt_unchanged_and_diagnostic_guidance_covers_regimes():
     assert "diagnostic_summary" not in PLANNER_SYSTEM_PROMPT
+    assert "val_floor" not in PLANNER_SYSTEM_PROMPT
     for token in (
         "diagnostic_summary",
         "current_state",
@@ -816,3 +817,36 @@ def test_planner_system_prompt_unchanged_and_diagnostic_guidance_covers_regimes(
     ):
         assert token in PLANNER_DIAGNOSTIC_SYSTEM_PROMPT
     assert not math.isnan(build_diagnostic_summary(ExperimentState(hypothesis="x"))["current_state"]["train_accuracy"] or 0.0)
+
+
+def test_val_floor_and_small_gap_guidance_prevents_false_healthy_framing():
+    """Confirm val_floor is documented strictly as a collapse floor, not a target."""
+    from scripts.run_planner_reliability_v2 import build_states
+
+    lower = " ".join(DIAGNOSTIC_PLANNER_INSTRUCTIONS.lower().split())
+    assert "near-chance collapse threshold" in lower
+    assert "not a target validation accuracy" in lower
+    assert "does not establish that performance is good, healthy, sufficient, or converged" in lower
+    assert "small train/validation gap alone does not establish healthy training or convergence" in lower
+    assert "both `train_accuracy` and `val_accuracy` are relatively low" in lower
+    assert "avoid adding regularization alone to an underfitting model" in lower
+    assert "val_floor" not in PLANNER_SYSTEM_PROMPT
+
+    underfit_state = ExperimentState.model_validate(build_states()["underfit"]["state"])
+    summary = build_diagnostic_summary(
+        underfit_state,
+        loop_context={
+            "gap_threshold": 0.06,
+            "val_floor": 0.383333,
+            "patience": 2,
+            "no_improve": 0,
+            "min_val_delta": 0.005,
+            "max_val_regression": 0.10,
+        },
+    )
+    rendered = json.dumps(summary, allow_nan=False).lower()
+    assert summary["current_state"]["val_accuracy"] == pytest.approx(0.629444, abs=1e-4)
+    assert summary["current_state"]["signed_gap"] == pytest.approx(0.020556, abs=1e-4)
+    assert summary["loop_context"]["val_floor"] == pytest.approx(0.383333, abs=1e-5)
+    assert "healthy" not in rendered
+    assert "converged" not in rendered
