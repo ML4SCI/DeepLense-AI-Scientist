@@ -2141,6 +2141,7 @@ class _Walker:
         self.active.pop()
         self.functions = saved_functions
         if not paths:
+            self.invalidate(local.mutated, state)
             return True
         final = _merge(paths)
         state.found = final.found

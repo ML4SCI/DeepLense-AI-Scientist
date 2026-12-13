@@ -1619,6 +1619,11 @@ def test_try_finally_nonlocal_and_soft_vs_hard_exit():
         "import contextlib\nwith contextlib.suppress(ValueError):\n    while True:\n        int('boom')\nkwargs_lens[0]['theta_E'] = 9.9",
         "it = iter([1])\ntry:\n    while True:\n        kwargs_lens[0]['theta_E'] = 9.9\n        next(it)\nexcept StopIteration:\n    pass",
         "try:\n    while True:\n        kwargs_lens[0]['theta_E'] = 9.9\n        raise KeyboardInterrupt\nexcept KeyboardInterrupt:\n    pass",
+        # while True with no break inside a helper function exiting via an exception.
+        "def spin():\n    while True:\n        kwargs_lens[0]['theta_E'] = 9.9\n        int('boom')\ntry:\n    spin()\nexcept ValueError:\n    pass",
+        "import contextlib\ndef spin():\n    while True:\n        kwargs_lens[0]['theta_E'] = 9.9\n        int('boom')\nwith contextlib.suppress(ValueError):\n    spin()",
+        "it = iter([1])\ndef spin():\n    while True:\n        kwargs_lens[0]['theta_E'] = 9.9\n        next(it)\ntry:\n    spin()\nexcept StopIteration:\n    pass",
+        "def spin():\n    while True:\n        kwargs_lens[0]['theta_E'] = 9.9\n        raise KeyboardInterrupt\ntry:\n    spin()\nexcept KeyboardInterrupt:\n    pass",
     ],
 )
 def test_loop_else_is_skipped_on_break(snippet):
