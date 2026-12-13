@@ -318,6 +318,17 @@ async def main() -> int:
     )
     args = p.parse_args()
 
+    if args.trials < 1:
+        p.error(f"argument --trials: must be at least 1 (got {args.trials})")
+    states = build_states()
+    wanted = [s.strip() for s in args.states.split(",") if s.strip()]
+    unknown = [s for s in wanted if s not in states]
+    if unknown:
+        p.error(
+            f"argument --states: unknown state(s) {', '.join(unknown)}; "
+            f"valid states: {', '.join(states)}"
+        )
+
     out_path = _resolve_out_path(
         args.out,
         include_diagnostics=args.planner_diagnostics,
@@ -328,8 +339,6 @@ async def main() -> int:
     from dlens.schemas._experiment import ExperimentState
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    states = build_states()
-    wanted = [s.strip() for s in args.states.split(",") if s.strip()]
     planner = ExperimentPlanner(
         model=OpenAIModel(model_name=args.model),
         include_diagnostics=args.planner_diagnostics,
