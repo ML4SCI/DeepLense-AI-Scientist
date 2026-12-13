@@ -287,7 +287,7 @@ def main() -> None:
     args = parser.parse_args()
     report = render(json.loads(args.run_json.read_text()))
     out = args.out or args.run_json.with_name("SR_EXPERIMENT_REPORT.md")
-    out.write_text(report)
+    out.write_text(report, encoding="utf-8")
     print(out)
 
 
