@@ -4,6 +4,7 @@ import importlib.util
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/run_classification.py"
 SPEC = importlib.util.spec_from_file_location("run_classification", SCRIPT)
@@ -41,6 +42,5 @@ def test_ref_literal_bracketed_root_and_class_ignores_sibling(tmp_path):
 
 def test_ref_skips_prefix_only_match_for_first_class_shape(tmp_path):
     image(tmp_path / "a_b_0.npy", 20, (4, 5))
-    ref = MODULE._ref(str(tmp_path), ["a", "a_b"])
-    assert ref.num_samples == 1
-    assert ref.image_shape == (4, 5)
+    with pytest.raises(ValueError, match="a"):
+        MODULE._ref(str(tmp_path), ["a", "a_b"])

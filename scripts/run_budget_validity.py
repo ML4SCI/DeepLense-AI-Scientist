@@ -22,13 +22,10 @@ supports any claim about which architecture the search "converged on".
 from __future__ import annotations
 
 import argparse
-import glob
 import itertools
 import json
 import os
 import time
-
-import numpy as np
 
 # The round-1 shortlist of the 2026-08-15 broadened search, with the validation
 # accuracy each reached at the 10-epoch budget. Specs are transcribed from the
@@ -57,11 +54,8 @@ REJECTED_NONCONV = [
 
 
 def _ref(root: str, classes: list[str]):
-    from dlens.schemas._downstream import DatasetRef
-    n = sum(len(glob.glob(os.path.join(root, f"{c}_*.npy"))) for c in classes)
-    sample = np.load(sorted(glob.glob(os.path.join(root, f"{classes[0]}_*.npy")))[0])
-    return DatasetRef(root=root, class_names=classes, image_shape=tuple(sample.shape),
-                      num_samples=n)
+    from dlens.tools._training import build_dataset_ref
+    return build_dataset_ref(root, classes)
 
 
 def kendall_tau(a: list[float], b: list[float]) -> float:
