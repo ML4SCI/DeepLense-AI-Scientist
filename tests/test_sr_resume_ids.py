@@ -150,7 +150,9 @@ class SRResumeIDsTests(unittest.TestCase):
         out = self.root / "with-prior"
         self._run_with_prior_history(prior, out)
         state = json.loads((out / "sr_scientist_state.json").read_text())
-        self.assertEqual(state["prior_history"], json.loads(prior.read_text())["runs"])
+        self.assertEqual(state["prior_history"],
+                         [{**run, "id": "prior:" + run["id"]}
+                          for run in json.loads(prior.read_text())["runs"]])
 
     def test_prior_history_warns_and_imports_when_legacy_ids_are_missing(self) -> None:
         record = json.loads((self.out / "sr_scientist_run.json").read_text())
@@ -163,7 +165,50 @@ class SRResumeIDsTests(unittest.TestCase):
             self._run_with_prior_history(prior, out)
 
         state = json.loads((out / "sr_scientist_state.json").read_text())
-        self.assertEqual(state["prior_history"], record["runs"])
+        self.assertEqual(state["prior_history"],
+                         [{**run, "id": "prior:" + run["id"]} for run in record["runs"]])
+
+    def _prior_with_resume_link(self) -> Path:
+        record = json.loads((self.out / "sr_scientist_run.json").read_text())
+        record["runs"][1]["resumed_from"] = record["runs"][0]["id"]
+        prior = self.root / "prior-with-link.json"
+        prior.write_text(json.dumps(record))
+        return prior
+
+    def _assert_prior_ids_are_separate(self, state: dict) -> None:
+        prior_ids = [run["id"] for run in state["prior_history"]]
+        self.assertTrue(all(run_id.startswith("prior:") for run_id in prior_ids))
+        self.assertEqual(len(set(prior_ids)), len(prior_ids))
+        self.assertFalse(set(prior_ids) & {run["id"] for run in state["runs"]})
+        links = [run["resumed_from"] for run in state["prior_history"] if run.get("resumed_from")]
+        self.assertEqual(links, ["prior:round_01_screen_01"])
+        self.assertTrue(set(links) <= set(prior_ids))
+
+    def test_prior_runs_get_ids_of_their_own(self) -> None:
+        out = self.root / "with-prior"
+        self._run_with_prior_history(self._prior_with_resume_link(), out)
+        state = json.loads((out / "sr_scientist_state.json").read_text())
+        self.assertEqual({run["id"] for run in state["runs"]},
+                         {run["id"].removeprefix("prior:") for run in state["prior_history"]})
+        self._assert_prior_ids_are_separate(state)
+
+    def test_campaign_saved_before_prior_prefix_is_prefixed_on_resume(self) -> None:
+        out = self.root / "with-prior"
+        self._run_with_prior_history(self._prior_with_resume_link(), out)
+        state_path = out / "sr_scientist_state.json"
+        state = json.loads(state_path.read_text())
+        for run in state["prior_history"]:
+            run["id"] = run["id"].removeprefix("prior:")
+            if run.get("resumed_from"):
+                run["resumed_from"] = run["resumed_from"].removeprefix("prior:")
+        state_path.write_text(json.dumps(state))
+        self.trainer.reset_mock()
+        command = self.command.copy()
+        command[command.index("--out-dir") + 1] = str(out)
+        with patch.object(sys, "argv", command + ["--resume"]):
+            runner.main()
+        self._assert_prior_ids_are_separate(json.loads(state_path.read_text()))
+        self.trainer.assert_not_called()
 
     def test_legacy_matching_artifacts_are_migrated(self) -> None:
         self._legacy_state()

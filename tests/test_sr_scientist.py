@@ -37,7 +37,7 @@ from dlens.sr_losses import (
     validate_loss,
 )
 from dlens.sr_models import FAMILIES, SRArchitecture, build_sr_model
-from dlens.sr_selection import rank_runs, ranking_details
+from dlens.sr_selection import rank_runs, rank_with_fallback, ranking_details
 from dlens.sr_training import SRTrainer
 from scripts.report_sr_scientist import render
 from scripts.run_sr_scientist import (
@@ -190,6 +190,33 @@ class SRScientistTests(unittest.TestCase):
         ]
         best = _best_per_family(runs, {"psnr_db": 30.0, "ssim": 0.8})
         self.assertEqual([run["id"] for run in best], ["cnn_2", "vit_1"])
+
+    def test_runs_sharing_an_id_keep_their_own_ranks(self) -> None:
+        """A prior run with this campaign's ID must not take over its rank (#290)."""
+        def run(run_id, width, depth, psnr, ssim, params, family="cnn"):
+            return {"id": run_id, "parameters": params, "psnr_db": psnr, "ssim": ssim,
+                    "loss_id": "l1", "architecture": {"family": family, "width": width,
+                                                      "depth": depth, "patch": 5,
+                                                      "image_size": 15}}
+
+        baseline = {"psnr_db": 30.0, "ssim": 0.80}
+        prior = [run("round_01_screen_01", 16, 1, 30.5, 0.81, 100)]
+        current = [run("round_01_screen_01", 64, 3, 33.0, 0.86, 300),
+                   run("round_01_screen_02", 32, 2, 31.0, 0.82, 200),
+                   run("round_01_screen_03", 32, 2, 34.0, 0.87, 200, family="resnet")]
+        history = prior + current
+        cnn = [run for run in history if run["architecture"]["family"] == "cnn"]
+
+        self.assertEqual([r["architecture"]["width"] for r in rank_with_fallback(cnn, baseline)],
+                         [64, 32, 16])
+        self.assertEqual([detail["rank_sum"] for detail in ranking_details(cnn, baseline)],
+                         [6, 2, 4])
+        best = {r["architecture"]["family"]: r for r in _best_per_family(history, baseline)}
+        self.assertIs(best["cnn"], current[0])
+        specs, _ = _proposal_batch(history, current[2], baseline, ["resnet", "cnn"],
+                                   2, 15, 32, 2, False)
+        self.assertEqual([(s.width, s.depth) for s in specs if s.family == "cnn"],
+                         [(64, 4), (128, 4)])
 
     def test_failed_tuning_change_does_not_accumulate_on_next_attempt(self) -> None:
         winner = {"architecture": {"family": "cnn", "width": 32, "depth": 2},
