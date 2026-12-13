@@ -258,9 +258,17 @@ class TorchTrainBackend:
         opt = torch.optim.AdamW(
             model.parameters(), lr=config.learning_rate, weight_decay=config.weight_decay
         )
+        # BatchNorm can't train on a one-sample batch (#227): drop a single-sample
+        # last batch, but only when at least one full batch remains.
+        single_last = len(y) % config.batch_size == 1
+        if single_last and len(y) < config.batch_size:
+            raise ValueError(
+                f"Training needs at least 2 samples when batch_size > 1 "
+                f"(got {len(y)} training sample)."
+            )
         loader = DataLoader(
             TensorDataset(torch.from_numpy(x), torch.from_numpy(y)),
-            batch_size=config.batch_size, shuffle=True,
+            batch_size=config.batch_size, shuffle=True, drop_last=single_last,
         )
         sched = (
             torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=config.epochs)
