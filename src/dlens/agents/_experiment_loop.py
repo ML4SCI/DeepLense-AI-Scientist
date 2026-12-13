@@ -178,7 +178,21 @@ class ExperimentLoop:
                 break
 
             # --- REASON: one concrete change from the strategy ---
-            decision = await self.strategy.decide(state)
+            decide_with_context = getattr(self.strategy, "decide_with_context", None)
+            if callable(decide_with_context) and bool(
+                getattr(self.strategy, "include_diagnostics", False)
+            ):
+                loop_context = {
+                    "gap_threshold": gap_threshold,
+                    "val_floor": val_floor,
+                    "patience": patience,
+                    "no_improve": no_improve,
+                    "min_val_delta": min_val_delta,
+                    "max_val_regression": max_val_regression,
+                }
+                decision = await decide_with_context(state, loop_context)
+            else:
+                decision = await self.strategy.decide(state)
             run.planner_decision = decision
             print(f"    planner[{self.strategy.name}]: {decision.action.value} "
                   f"{decision.updated_params}\n    reasoning: {decision.rationale[:300]}",
