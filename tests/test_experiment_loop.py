@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from pydantic import ValidationError
 from pydantic_ai.models.function import FunctionModel
 
 from dlens.agents._experiment_loop import (
@@ -143,6 +144,28 @@ def test_apply_validates_and_ignores_unknown_keys():
     assert cfg.dropout == 0.3
     with pytest.raises(Exception):
         _apply({"dropout": 1.5}, _arch(), _cfg())  # re-validation enforces bounds
+
+
+@pytest.mark.parametrize("field", ["learning_rate", "weight_decay"])
+def test_training_config_rejects_infinite_values(field):
+    with pytest.raises(ValidationError):
+        TrainingConfig(loss="cross_entropy", **{field: float("inf")})
+
+
+
+@pytest.mark.parametrize("field", ["learning_rate", "weight_decay"])
+@pytest.mark.parametrize("value", [float("inf"), "Infinity", "inf"])
+def test_training_config_json_rejects_infinite_values(field, value):
+    data = {"loss": "cross_entropy", field: value}
+
+    with pytest.raises(ValidationError):
+        TrainingConfig.model_validate_json(json.dumps(data))
+
+
+
+def test_apply_rejects_infinite_learning_rate():
+    with pytest.raises(ValidationError):
+        _apply({"learning_rate": float("inf")}, _arch(), _cfg())
 
 
 def test_apply_accepts_grouped_params():
