@@ -1733,6 +1733,10 @@ def test_try_finally_and_loop_else_non_regressions():
         "sys.__dict__['exit'] = lambda *a: None\nsys.exit(0)\nkwargs_lens[0]['theta_E'] = 9.9",
         "setattr(sys, 'exit', lambda *a: None)\nsys.exit(0)\nkwargs_lens[0]['theta_E'] = 9.9",
         "s = sys\ns.exit = lambda *a: None\nsys.exit(0)\nkwargs_lens[0]['theta_E'] = 9.9",
+        "import sys as s\ns.__setattr__('exit', lambda *a: None)\nsys.exit(0)\nkwargs_lens[0]['theta_E'] = 9.9",
+        "import sys as s\ns.__dict__['exit'] = lambda *a: None\nsys.exit(0)\nkwargs_lens[0]['theta_E'] = 9.9",
+        "type(exit).__call__ = lambda self, *a: None\nexit(0)\nkwargs_lens[0]['theta_E'] = 9.9",
+        "quit.__class__.__call__ = lambda self, *a: None\nquit(0)\nkwargs_lens[0]['theta_E'] = 9.9",
         "sys.exit = lambda *a: None\nfrom sys import exit\nexit(0)\nkwargs_lens[0]['theta_E'] = 9.9",
     ],
 )
@@ -1752,7 +1756,22 @@ def test_shadowed_os_exit_runs_finally_and_real_exits_still_terminate():
         "    os._exit(0)\n"
         f"finally:\n    image = image_model.image(kwargs_lens={bad_kl}, kwargs_source=kwargs_source)",
     )
-    assert _diverged(compare_code_to_params(prog, _PARAMS)) == {"kwargs_lens[0].theta_E": 2.5}
+    assert not compare_code_to_params(prog, _PARAMS).passed
+
+    # A shadowed/bare-referenced module still records a possible exit so an earlier bad render is caught.
+    for prefix, exit_call in (
+        ("print(sys)\n", "sys.exit(0)"),
+        ("args.exit = 0\n", "sys.exit(0)"),
+        ("import os\nprint(os)\n", "os._exit(0)"),
+    ):
+        prog = _IMAGE_MODEL_PROGRAM.replace(
+            "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+            f"{prefix}"
+            f"image = image_model.image(kwargs_lens={bad_kl}, kwargs_source=kwargs_source)\n"
+            f"{exit_call}\n"
+            "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+        )
+        assert not compare_code_to_params(prog, _PARAMS).passed, (prefix, exit_call)
 
     # Real imports (import sys / os / os.path / from sys import exit) and unshadowed exit/quit still exit,
     # so a diverged render after the exit call is unreachable.

@@ -135,6 +135,7 @@ _SAFE_PURE_BUILTINS = frozenset({
 })
 _SPECIAL_BUILTINS = _COPY_BUILTINS | _LOOP_ITER_BUILTINS | _SAFE_PURE_BUILTINS | frozenset({"getattr"})
 _EXIT_TARGETS = frozenset({"exit", "quit", "sys", "os"})
+_EXIT_META_ATTRS = frozenset({"__dict__", "__setattr__", "__delattr__", "__class__", "__call__"})
 _READONLY_SCALAR_ATTRS = frozenset({"shape", "dtype", "ndim", "size", "itemsize", "nbytes", "strides"})
 _CONTAINER_AUG_OPS = (ast.Add, ast.Mult, ast.BitOr)
 _CONTAINER_BIN_OPS = (ast.Add, ast.Mult, ast.BitOr, ast.BitAnd, ast.Sub, ast.BitXor)
@@ -364,37 +365,42 @@ def _bound_names(tree: ast.Module) -> frozenset[str]:
 
 
 def _shadowed_exit_names(tree: ast.Module) -> frozenset[str]:
-    """Exit/module names in ``{"exit", "quit", "sys", "os"}`` bound to something other than the real target.
+    """Exit/module names in ``{"exit", "quit", "sys", "os"}`` that may be shadowed or mutated.
 
     Real imports (``import sys``, ``import os``, ``import os.path``, ``import sys as sys``,
     ``import os as os``, ``from sys import exit``) do not shadow the target. Any other
-    binding, ``import *``, attribute mutation on ``.exit``/``._exit``, ``__dict__``/
-    ``__setattr__``/``__delattr__`` access on ``sys``/``os``, or bare module reference
-    (e.g. ``s = sys`` or ``setattr(sys, ...)``) marks that target shadowed so
-    ``_exit_kind`` does not treat calls to it as program termination.
+    binding, ``import *``, attribute mutation on ``.exit``/``.quit``/``._exit``, any
+    ``__dict__``/``__setattr__``/``__delattr__``/``__class__``/``__call__`` access, any
+    bare ``sys``/``os`` reference, or ``exit``/``quit`` used other than as the callee
+    marks the target shadowed so calls are treated as possible (not guaranteed) exits.
     """
     shadowed: set[str] = set()
     attr_bases: set[int] = set()
+    call_funcs: set[int] = set()
     has_from_sys_exit = False
     for node in ast.walk(tree):
-        if isinstance(node, ast.Attribute):
+        if isinstance(node, ast.Call):
+            call_funcs.add(id(node.func))
+        elif isinstance(node, ast.Attribute):
             attr_bases.add(id(node.value))
-            if isinstance(node.ctx, (ast.Store, ast.Del)):
+            if node.attr in _EXIT_META_ATTRS:
+                shadowed.update(_EXIT_TARGETS)
+            elif isinstance(node.ctx, (ast.Store, ast.Del)):
                 if node.attr == "exit":
-                    shadowed.add("sys")
+                    shadowed.update(("sys", "exit"))
+                elif node.attr == "quit":
+                    shadowed.add("quit")
                 elif node.attr == "_exit":
                     shadowed.add("os")
-            elif (node.attr in ("__dict__", "__setattr__", "__delattr__")
-                    and isinstance(node.value, ast.Name)
-                    and node.value.id in ("sys", "os")):
-                shadowed.add(node.value.id)
     for node in ast.walk(tree):
         if isinstance(node, ast.Name):
             if isinstance(node.ctx, ast.Store) and node.id in _EXIT_TARGETS:
                 shadowed.add(node.id)
-            elif (isinstance(node.ctx, ast.Load) and node.id in ("sys", "os")
-                    and id(node) not in attr_bases):
-                shadowed.add(node.id)
+            elif isinstance(node.ctx, ast.Load):
+                if node.id in ("sys", "os") and id(node) not in attr_bases:
+                    shadowed.add(node.id)
+                elif node.id in ("exit", "quit") and id(node) not in call_funcs:
+                    shadowed.add(node.id)
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             if node.name in _EXIT_TARGETS:
                 shadowed.add(node.name)
@@ -2042,6 +2048,9 @@ class _Walker:
         if exit_kind == "hard":
             self.hard_exits.append(state.copy())
             return True
+        maybe_exit = _exit_kind(call)
+        if maybe_exit is not None:
+            (self.program_exits if maybe_exit == "soft" else self.hard_exits).append(state.copy())
         if isinstance(call.func, ast.Name) and call.func.id in self.functions:
             return self.run(self.functions[call.func.id], call, state, built)
         if not modeled:
