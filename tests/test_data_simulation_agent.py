@@ -8,6 +8,8 @@ driven with asyncio.run() to avoid extra test-only dependencies.
 from __future__ import annotations
 
 import asyncio
+import importlib.util
+import sys
 from pathlib import Path
 
 import pytest
@@ -57,6 +59,28 @@ def test_clarification_then_approval_then_report(tmp_path: Path):
         assert agent.last_output.image_shape == (64, 64)
 
     asyncio.run(run())
+
+
+def test_demo_banner_names_the_mock_backend_it_runs_even_with_deeplensesim_installed(
+    tmp_path: Path, monkeypatch, capsys
+):
+    # An empty package makes DeepLenseSim importable; the demo still forces the mock backend.
+    (tmp_path / "deeplense").mkdir()
+    (tmp_path / "deeplense" / "__init__.py").write_text("")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.chdir(tmp_path)  # the demo writes its images to ./outputs
+    demo_path = Path(__file__).resolve().parent.parent / "scripts" / "data_simulation_demo.py"
+    spec = importlib.util.spec_from_file_location("data_simulation_demo", demo_path)
+    demo = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(demo)
+    monkeypatch.setattr(sys, "argv", ["data_simulation_demo.py"])
+
+    assert asyncio.run(demo.main()) == 0
+
+    out = capsys.readouterr().out
+    assert "DeepLenseSim importable: True" in out
+    assert "demo backend = 'mock'" in out
+    assert "'deeplense'" not in out
 
 
 def test_plan_approval_is_required_before_running(tmp_path: Path):
