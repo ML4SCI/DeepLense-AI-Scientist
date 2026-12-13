@@ -47,6 +47,16 @@ restored. New checkpoints record `best_epoch` so later resumes do not select a b
 model by comparing historical losses computed on different scales. Historical per-epoch
 losses remain as originally recorded; the best-model loss and `best_val_l1` are refreshed.
 
+Baseline checkpoints store the full ordered `training_sample_ids` and
+`validation_sample_ids` as top-level fields, separate from `config`. Resume rejects
+changed IDs or order before re-scoring or writing output, including validation IDs
+outside the checkpoint-scoring subset. IDs are filename stems; changing image contents
+without changing filenames is not detected. Old checkpoints without either field still
+resume with a warning that the original splits cannot be verified. After a successful
+legacy resume, both checkpoint files record the current IDs for subsequent checks;
+this does not retroactively verify the earlier data. Incomplete or malformed ID metadata
+is rejected rather than treated as a legacy checkpoint.
+
 Validation caps per-image PSNR at 150 dB so exact matches have finite values in CSV summaries and rankings. The standalone bicubic command accepts `--lr-size N` for square inputs other than 75×75. The iterative comparison script reads image sizes from the split and uses the inference steps recorded in the baseline summary.
 
 ## 2. Run the scientist
@@ -74,7 +84,12 @@ under the current output directory, so a campaign can still be moved. Missing, m
 or conflicting artifacts prevent resume: restore the original campaign artifacts or use
 a new output directory. A successful legacy resume saves the recovered IDs in state.
 
-With `--use-llm`, the generator proposes `screening_epochs` for each architecture before promotion. After screening, an epoch planner chooses additional promotion epochs for each selected architecture. It then chooses additional tuning epochs before every tuning run, including the first. Set the allowed ranges with `--min-search-epochs`/`--search-epochs`, `--min-promotion-epochs`/`--promotion-epochs`, and `--min-tune-epochs`/`--tune-epochs`. The maximum flags retain their fixed-budget behavior without an LLM. Epoch choices and rationales are saved in the run state and report. Promotion and tuning continue from checkpoints, so their epoch counts are additional training epochs.
+When starting a fresh campaign with `--prior-run-json`, the prior report's validation
+sample IDs must match the IDs scored in the new campaign in the same order. A legacy
+report without saved IDs can still be imported if it passes the existing metric and
+baseline checks. The runner warns that it cannot verify the validation split.
+
+With `--use-llm`, the generator proposes `screening_epochs` for each architecture before promotion. After screening, an epoch planner chooses additional promotion epochs for each selected architecture. It then chooses additional tuning epochs before every tuning run, including the first. Set the allowed ranges with `--min-search-epochs`/`--search-epochs`, `--min-promotion-epochs`/`--promotion-epochs`, and `--min-tune-epochs`/`--tune-epochs`. The maximum flags retain their fixed-budget behavior without an LLM. Epoch choices and rationales are saved in the run state and report. Promotion and tuning continue from checkpoints, so their epoch counts are additional training epochs. If a tuning step would train the same setup as a run already measured for that model (same starting checkpoint, architecture, learning rate, loss, L1 weight, augmentation and epochs), it uses that run's result instead of training again, and the report says which run it reused.
 
 The default LLM ranges are 1–10 screening epochs, 1–30 additional promotion epochs, and 1–30 additional tuning epochs. The special-family promotion multiplier defaults to 1, so these ranges apply to every family; `--special-promotion-multiplier` can raise the promotion ceiling when explicitly set.
 

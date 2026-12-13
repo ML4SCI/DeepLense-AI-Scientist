@@ -44,6 +44,9 @@ async def main() -> int:
     p.add_argument("--out-json", default=None, help="Where to write the results JSON.")
     args = p.parse_args()
 
+    out = args.out_json or os.path.join(args.data_root, "pipeline_results.json")
+    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+
     classes = args.classes.split(",")
     train_ref = _ref(os.path.join(args.data_root, "train"), classes)
     val_ref = _ref(os.path.join(args.data_root, "val"), classes)

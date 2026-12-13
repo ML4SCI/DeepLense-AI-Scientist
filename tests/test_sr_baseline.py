@@ -57,6 +57,13 @@ class IterativeBaselineTests(unittest.TestCase):
             load_iterative_baseline(self.folder, [{"sample_id": "a", "psnr_db": 30.0,
                                                   "ssim": 0.8}])
 
+    def test_rejects_fewer_baseline_images_before_id_check(self) -> None:
+        current = [{"sample_id": row["sample_id"], "psnr_db": row["bicubic_psnr_db"],
+                    "ssim": row["bicubic_ssim"]} for row in self.rows]
+        current.append({"sample_id": "c", "psnr_db": 31.0, "ssim": 0.81})
+        with self.assertRaisesRegex(ValueError, "fewer validation images"):
+            load_iterative_baseline(self.folder, current)
+
     def test_rejects_other_baseline_models(self) -> None:
         self.summary["model"] = "Unsupported Baseline"
         self._write_summary()

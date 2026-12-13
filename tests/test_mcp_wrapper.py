@@ -95,3 +95,44 @@ def test_partial_rest_fn_resolves_string_annotations():
     assert schema["properties"]["url"]["type"] == "string"
     assert schema["properties"]["timeout"]["default"] == 5
     assert schema["required"] == ["url", "params"]
+
+
+def test_async_callable_object_is_awaited():
+    import asyncio
+    import warnings
+
+    class AsyncClient:
+        async def __call__(self, x: int) -> dict:
+            return {"ok": x}
+
+    mcp = FastMCP("test")
+    handler = mcp_rest_tool(mcp=mcp, name="async_obj", rest_fn=AsyncClient())
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        out = asyncio.run(handler(x=3))
+    assert '"ok": 3' in out
+    assert not any("was never awaited" in str(w.message) for w in caught)
+
+
+def test_sync_wrapped_async_fn_is_awaited():
+    import asyncio
+    import warnings
+
+    def passthrough(fn):
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            return fn(*args, **kwargs)
+
+        return wrapper
+
+    @passthrough
+    async def fetch(x: int) -> dict:
+        return {"ok": x}
+
+    mcp = FastMCP("test")
+    handler = mcp_rest_tool(mcp=mcp, name="wrapped_async", rest_fn=fetch)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        out = asyncio.run(handler(x=7))
+    assert '"ok": 7' in out
+    assert not any("was never awaited" in str(w.message) for w in caught)

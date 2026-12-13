@@ -45,10 +45,14 @@ def mcp_rest_tool(
     # Async and error handling.
     async def _handler(*args: Any, **kwargs: Any) -> Any:
         try:
-            if inspect.iscoroutinefunction(rest_fn):
+            if inspect.iscoroutinefunction(rest_fn) or inspect.iscoroutinefunction(
+                getattr(rest_fn, "__call__", None)
+            ):
                 result = await rest_fn(*args, **kwargs)
             else:
                 result = await asyncio.to_thread(rest_fn, *args, **kwargs)
+            if inspect.isawaitable(result):
+                result = await result
 
             if result is None:
                 return {"error": none_error}
