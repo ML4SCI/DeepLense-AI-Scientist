@@ -47,6 +47,16 @@ restored. New checkpoints record `best_epoch` so later resumes do not select a b
 model by comparing historical losses computed on different scales. Historical per-epoch
 losses remain as originally recorded; the best-model loss and `best_val_l1` are refreshed.
 
+Baseline checkpoints store the full ordered `training_sample_ids` and
+`validation_sample_ids` as top-level fields, separate from `config`. Resume rejects
+changed IDs or order before re-scoring or writing output, including validation IDs
+outside the checkpoint-scoring subset. IDs are filename stems; changing image contents
+without changing filenames is not detected. Old checkpoints without either field still
+resume with a warning that the original splits cannot be verified. After a successful
+legacy resume, both checkpoint files record the current IDs for subsequent checks;
+this does not retroactively verify the earlier data. Incomplete or malformed ID metadata
+is rejected rather than treated as a legacy checkpoint.
+
 Validation caps per-image PSNR at 150 dB so exact matches have finite values in CSV summaries and rankings. The standalone bicubic command accepts `--lr-size N` for square inputs other than 75×75. The iterative comparison script reads image sizes from the split and uses the inference steps recorded in the baseline summary.
 
 ## 2. Run the scientist
