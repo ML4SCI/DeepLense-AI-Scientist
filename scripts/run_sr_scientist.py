@@ -11,6 +11,7 @@ import csv
 import json
 import math
 import time
+import warnings
 from dataclasses import asdict
 from pathlib import Path
 
@@ -395,19 +396,27 @@ def _load_run_record(path: Path) -> dict:
 
 
 def _load_prior_history(path: Path | None, baseline: dict,
-                        baseline_pairs: int, baseline_name: str = "Bicubic") -> list[dict]:
+                        val_ids: list[str], baseline_name: str = "Bicubic") -> list[dict]:
     """Use prior results as LLM context only, after validation-policy checks."""
     if path is None:
         return []
     record = _load_run_record(path)
     policy = record.get("metric_policy", {})
-    if not matches_metric_policy(policy) or record.get("baseline_pairs") != baseline_pairs:
+    if not matches_metric_policy(policy) or record.get("baseline_pairs") != len(val_ids):
         raise ValueError("prior run used different validation count or metric settings")
     if record.get("baseline_name", "Bicubic") != baseline_name:
         raise ValueError("prior run used a different baseline model")
     if any(abs(record["baseline"][key] - baseline[key]) > 1e-6
            for key in ("psnr_db", "ssim")):
         raise ValueError("prior run used different validation pairs or baseline")
+    if "validation_sample_ids" not in record:
+        warnings.warn(
+            f"Prior run {path} has no validation_sample_ids. "
+            "Cannot verify the validation split.",
+            stacklevel=2,
+        )
+    elif record["validation_sample_ids"] != val_ids:
+        raise ValueError(f"prior run {path} used different validation sample IDs or order")
     return record["runs"]
 
 
@@ -923,7 +932,7 @@ def main() -> None:
             raise ValueError("resume model provider or model ID changed")
     else:
         prior_runs = _load_prior_history(args.prior_run_json, baseline,
-                                         len(baseline_rows), baseline_source["name"])
+                                         val_ids, baseline_source["name"])
         state = {"state_version": 2,
                  "status": "running",
                  "selection_rule": (
