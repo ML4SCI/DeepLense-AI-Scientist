@@ -276,6 +276,31 @@ def test_loop_genuine_gap_closure_still_terminates_immediately():
     assert "gap closed" in state.runs[0].planner_decision.rationale
 
 
+def test_loop_large_negative_gap_consults_planner(capsys):
+    state = _run_scripted(train_accs=[0.20, 0.20], val_accs=[0.75, 0.75],
+                          decisions=_DECISIONS, max_iterations=2)
+
+    assert state.runs[0].planner_decision.action == PlannerAction.TRAIN
+    assert "gap closed" not in state.runs[0].planner_decision.rationale
+    assert "absolute gap" not in capsys.readouterr().out
+
+
+def test_loop_small_negative_gap_still_counts_as_closed():
+    class _Raising:
+        name = "should-not-run"
+
+        async def decide(self, state):  # pragma: no cover - must not be called
+            raise AssertionError("planner must not run once the absolute gap closes")
+
+    loop = ExperimentLoop(strategy=_Raising(), train_backend=_ScriptedTrain([0.70]),
+                          infer_backend=_ScriptedInfer([0.75]))
+    state = asyncio.run(loop.run(hypothesis="h", train_ref=_ref3(), val_ref=_ref3(),
+                                 architecture=_arch(), training_config=_cfg(),
+                                 max_iterations=3, gap_threshold=0.06))
+    assert len(state.runs) == 1
+    assert "gap closed" in state.runs[0].planner_decision.rationale
+
+
 def test_loop_min_val_accuracy_override_is_honored():
     # An explicit floor above the observed val accuracy rejects the closure even
     # though the model is far from chance.

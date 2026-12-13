@@ -12,8 +12,9 @@ default is a ReAct LLM planner; an agentic tree search could implement the same
 protocol later — that design space is intentionally left open.
 
 Stop conditions (code-side guards, besides the planner's own report/stop):
-  * train/val gap closes below ``gap_threshold`` **and** the model still works
-    (see below) — a small gap alone is not convergence
+  * absolute train/val accuracy gap (``abs(train - val)``) closes below
+    ``gap_threshold`` **and** the model still works (see below) — a small gap
+    alone is not convergence
   * val accuracy stops improving for ``patience`` consecutive iterations
   * ``max_iterations`` budget reached
 
@@ -141,16 +142,20 @@ class ExperimentLoop:
             regressed = prev_best >= 0.0 and (prev_best - val_acc) > max_val_regression
 
             guard: Optional[str] = None
-            if gap <= gap_threshold and not (collapsed or regressed):
-                guard = f"train/val gap {gap:.3f} <= threshold {gap_threshold} — gap closed."
-            elif gap <= gap_threshold:
+            if abs(gap) <= gap_threshold and not (collapsed or regressed):
+                guard = (
+                    f"absolute train/val gap {abs(gap):.3f} <= threshold "
+                    f"{gap_threshold} — gap closed."
+                )
+            elif abs(gap) <= gap_threshold:
                 why = (
                     f"val {val_acc:.4f} below floor {val_floor:.3f} (chance {chance:.3f})"
                     if collapsed
                     else f"val {val_acc:.4f} regressed {prev_best - val_acc:.4f} from best "
                          f"{prev_best:.4f} (limit {max_val_regression})"
                 )
-                print(f"    [guard] gap {gap:.3f} <= {gap_threshold} but {why} — "
+                print(f"    [guard] absolute gap {abs(gap):.3f} <= {gap_threshold} "
+                      f"but {why} — "
                       "failed intervention, not convergence; continuing.", flush=True)
                 if no_improve >= patience:
                     guard = f"val accuracy has not improved for {patience} iterations."
