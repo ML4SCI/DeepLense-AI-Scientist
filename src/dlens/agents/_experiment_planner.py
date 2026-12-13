@@ -15,6 +15,8 @@ import json
 import math
 from typing import Any
 
+from pydantic_ai import Agent
+
 from dlens.agents._base import BaseAgentConfig, DLensBaseAgent
 from dlens.agents._experiment_loop import compact_state
 from dlens.config import build_model_from_env
@@ -411,6 +413,8 @@ class ExperimentPlanner(DLensBaseAgent):
         include_diagnostics: bool = False,
     ) -> None:
         self.include_diagnostics = include_diagnostics
+        self._custom_config = config is not None
+        self._retries = retries
         if config is None:
             system_prompt = (
                 PLANNER_DIAGNOSTIC_SYSTEM_PROMPT
@@ -431,6 +435,24 @@ class ExperimentPlanner(DLensBaseAgent):
             config = config.model_copy(update={"model": model})
 
         super().__init__(config=config, output_type=PlannerDecision, retries=retries)
+        self._alt_agent: Agent | None = None
+
+    def _agent_for(self, use_diagnostics: bool) -> Agent:
+        if self._custom_config or use_diagnostics == self.include_diagnostics:
+            return self._agent
+        if self._alt_agent is None:
+            system_prompt = (
+                PLANNER_DIAGNOSTIC_SYSTEM_PROMPT
+                if use_diagnostics
+                else PLANNER_SYSTEM_PROMPT
+            )
+            self._alt_agent = Agent(
+                model=self.config.model,
+                output_type=PlannerDecision,
+                system_prompt=self._build_system_prompt(custom_prompt=system_prompt),
+                retries=self._retries,
+            )
+        return self._alt_agent
 
     async def decide(
         self,
@@ -454,14 +476,17 @@ class ExperimentPlanner(DLensBaseAgent):
             else include_diagnostics
         )
         if not use_diagnostics:
-            return await self.arun(json.dumps(compact_state(state)))
-
-        payload: dict[str, Any] = _sanitize_json_value(compact_state(state))
-        payload["diagnostic_summary"] = build_diagnostic_summary(
-            state,
-            loop_context=loop_context,
-        )
-        return await self.arun(json.dumps(payload, allow_nan=False))
+            query = json.dumps(compact_state(state))
+        else:
+            payload: dict[str, Any] = _sanitize_json_value(compact_state(state))
+            payload["diagnostic_summary"] = build_diagnostic_summary(
+                state,
+                loop_context=loop_context,
+            )
+            query = json.dumps(payload, allow_nan=False)
+        if self._custom_config or use_diagnostics == self.include_diagnostics:
+            return await self.arun(query)
+        return await self._agent_for(use_diagnostics).run(query)
 
 
 class ReActPlannerStrategy:

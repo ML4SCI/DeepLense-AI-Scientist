@@ -850,3 +850,70 @@ def test_val_floor_and_small_gap_guidance_prevents_false_healthy_framing():
     assert summary["loop_context"]["val_floor"] == pytest.approx(0.383333, abs=1e-5)
     assert "healthy" not in rendered
     assert "converged" not in rendered
+
+
+def test_strategy_and_per_call_diagnostics_switches_sync_system_prompt():
+    """Strategy and per-call include_diagnostics overrides must keep system prompt and input in sync."""
+    from dlens.agents._base import BaseAgentConfig
+
+    captured: list[tuple[str, str]] = []
+
+    def capture_llm(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        captured.append(_extract_system_and_raw_user(messages))
+        return ModelResponse(
+            parts=[
+                ToolCallPart(
+                    info.output_tools[0].name,
+                    {"action": "report", "rationale": "done", "updated_params": {}},
+                )
+            ]
+        )
+
+    state = ExperimentState(
+        hypothesis="Switch sync",
+        current_iteration=0,
+        max_iterations=2,
+        runs=[_make_run(0, train_acc=0.80, val_acc=0.75)],
+    )
+    model = FunctionModel(capture_llm)
+
+    # 1. Strategy turns diagnostics ON on a default planner
+    asyncio.run(ReActPlannerStrategy(ExperimentPlanner(model=model), include_diagnostics=True).decide(state))
+    sys_prompt, user_raw = captured[-1]
+    assert DIAGNOSTIC_PLANNER_INSTRUCTIONS in sys_prompt
+    assert "diagnostic_summary" in json.loads(user_raw)
+
+    # 2. Strategy turns diagnostics OFF on a diagnostics planner
+    asyncio.run(
+        ReActPlannerStrategy(ExperimentPlanner(model=model, include_diagnostics=True), include_diagnostics=False).decide(
+            state
+        )
+    )
+    sys_prompt, user_raw = captured[-1]
+    assert DIAGNOSTIC_PLANNER_INSTRUCTIONS not in sys_prompt
+    assert "diagnostic_summary" not in json.loads(user_raw)
+
+    # 3. Per-call decide(include_diagnostics=True) on a default planner
+    asyncio.run(ExperimentPlanner(model=model).decide(state, include_diagnostics=True))
+    sys_prompt, user_raw = captured[-1]
+    assert DIAGNOSTIC_PLANNER_INSTRUCTIONS in sys_prompt
+    assert "diagnostic_summary" in json.loads(user_raw)
+
+    # 4. Per-call decide(include_diagnostics=False) on a diagnostics planner
+    asyncio.run(ExperimentPlanner(model=model, include_diagnostics=True).decide(state, include_diagnostics=False))
+    sys_prompt, user_raw = captured[-1]
+    assert DIAGNOSTIC_PLANNER_INSTRUCTIONS not in sys_prompt
+    assert "diagnostic_summary" not in json.loads(user_raw)
+
+    # 5. Custom BaseAgentConfig preserves its own system prompt even when overridden
+    custom_cfg = BaseAgentConfig(
+        name="CustomPlanner",
+        description="Custom planner",
+        custom_system_prompt="CUSTOM_PROMPT_ONLY",
+        model=model,
+    )
+    asyncio.run(ExperimentPlanner(config=custom_cfg).decide(state, include_diagnostics=True))
+    sys_prompt, user_raw = captured[-1]
+    assert "CUSTOM_PROMPT_ONLY" in sys_prompt
+    assert DIAGNOSTIC_PLANNER_INSTRUCTIONS not in sys_prompt
+    assert "diagnostic_summary" in json.loads(user_raw)
