@@ -1,4 +1,4 @@
-"""Validation membership must stay fixed when resuming an SR campaign."""
+"""Validation membership checks for SR campaign resume and prior history."""
 
 import csv
 import json
@@ -122,6 +122,48 @@ class SRResumeIDsTests(unittest.TestCase):
         state = json.loads((out / "sr_scientist_state.json").read_text())
         self.assertEqual(state["validation_sample_ids"], ["a", "b"])
         self.assertEqual(state["baseline_pairs"], 2)
+
+    def _run_with_prior_history(self, prior: Path, out: Path) -> None:
+        command = self.command.copy()
+        command[command.index("--out-dir") + 1] = str(out)
+        with patch.object(sys, "argv", command + ["--prior-run-json", str(prior)]):
+            runner.main()
+
+    def test_prior_history_rejects_changed_or_reordered_validation_ids(self) -> None:
+        prior = self.out / "sr_scientist_run.json"
+        original_ids = self.ids.copy()
+        for name, ids in (
+            ("changed", ["v", "w", "x", "y", "z"]),
+            ("reordered", original_ids[::-1]),
+        ):
+            with self.subTest(name=name):
+                self.ids = ids
+                self._write_baseline()
+                out = self.root / name
+                with self.assertRaisesRegex(ValueError, "different validation sample IDs or order"):
+                    self._run_with_prior_history(prior, out)
+                self.assertFalse(out.exists())
+                self.trainer.assert_not_called()
+
+    def test_prior_history_accepts_matching_validation_ids(self) -> None:
+        prior = self.out / "sr_scientist_run.json"
+        out = self.root / "with-prior"
+        self._run_with_prior_history(prior, out)
+        state = json.loads((out / "sr_scientist_state.json").read_text())
+        self.assertEqual(state["prior_history"], json.loads(prior.read_text())["runs"])
+
+    def test_prior_history_warns_and_imports_when_legacy_ids_are_missing(self) -> None:
+        record = json.loads((self.out / "sr_scientist_run.json").read_text())
+        del record["validation_sample_ids"]
+        prior = self.root / "legacy-prior.json"
+        prior.write_text(json.dumps(record))
+        out = self.root / "with-legacy-prior"
+
+        with self.assertWarnsRegex(UserWarning, "Cannot verify the validation split"):
+            self._run_with_prior_history(prior, out)
+
+        state = json.loads((out / "sr_scientist_state.json").read_text())
+        self.assertEqual(state["prior_history"], record["runs"])
 
     def test_legacy_matching_artifacts_are_migrated(self) -> None:
         self._legacy_state()

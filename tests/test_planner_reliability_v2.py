@@ -73,7 +73,8 @@ def test_build_states_all_probes_are_valid_and_internally_consistent():
         )
         assert ar.per_class == oracle.per_class, f"{name}: per_class contradicts confusion_matrix"
 
-        worst = min(oracle.per_class.items(), key=lambda kv: kv[1]["recall"])[0]
+        evaluated = [kv for kv in oracle.per_class.items() if kv[1]["support"] > 0]
+        worst = min(evaluated, key=lambda kv: kv[1]["recall"])[0]
         assert ar.summary == (
             f"accuracy={ar.accuracy:.3f}, macro_auc={ar.macro_auc:.3f}; "
             f"weakest recall on class '{worst}'."
@@ -192,6 +193,29 @@ def test_helper_edge_cases_and_bounds():
     ar = st_2cls["runs"][0]["analysis_result"]
     assert list(ar["per_class"]) == ["0", "1"]
     assert ar["summary"] == "accuracy=0.500; weakest recall on class '1'."
+
+
+@pytest.mark.parametrize(
+    ("confusion", "expected"),
+    [
+        # "c" has no samples and comes last.
+        ([[2, 0, 0], [1, 1, 0], [0, 0, 0]], "b"),
+        # "a" has no samples, comes first and ties at recall 0 with "b".
+        ([[0, 0, 0], [0, 0, 2], [0, 0, 2]], "b"),
+        # Every class has samples: the first lowest recall is named, as before.
+        ([[0, 1, 0], [1, 0, 0], [0, 0, 1]], "a"),
+    ],
+    ids=["empty-class-last", "empty-class-first-tied-at-zero", "full-support"],
+)
+def test_summary_weakest_class_ignores_classes_without_samples(
+    confusion: list[list[int]], expected: str
+):
+    names = ["a", "b", "c"]
+    pc = _per_class_from_confusion(confusion, names)
+    summary = _summary_from_metrics(0.5, None, pc)
+    assert summary == f"accuracy=0.500; weakest recall on class '{expected}'."
+    oracle = compute_analysis(_infer_from_confusion(confusion), names)
+    assert oracle.summary.endswith(f"weakest recall on class '{expected}'.")
 
 
 def test_leaf_names_and_knobs_of_handle_flat_grouped_empty_and_null_values():

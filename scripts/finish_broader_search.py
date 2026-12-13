@@ -19,12 +19,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import glob
 import json
 import os
 import time
-
-import numpy as np
 
 # Round 3's shortlist, transcribed from docs/broader_search/run_partial.log.
 ROUND3 = [
@@ -42,11 +39,8 @@ INCUMBENT = ("cnn_deeper_s4", "cnn", [3, 3, 3, 2], [32, 64, 128, 256], 0.9033)
 
 
 def _ref(root: str, classes: list[str]):
-    from dlens.schemas._downstream import DatasetRef
-    n = sum(len(glob.glob(os.path.join(root, f"{c}_*.npy"))) for c in classes)
-    sample = np.load(sorted(glob.glob(os.path.join(root, f"{classes[0]}_*.npy")))[0])
-    return DatasetRef(root=root, class_names=classes, image_shape=tuple(sample.shape),
-                      num_samples=n)
+    from dlens.tools._training import build_dataset_ref
+    return build_dataset_ref(root, classes)
 
 
 def _spec(name, family, depths, widths, shape, n_classes):

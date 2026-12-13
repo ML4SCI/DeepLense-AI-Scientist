@@ -36,10 +36,10 @@ def load_baseline(
     if len(ids) != len(set(ids)):
         raise ValueError("baseline contains duplicate sample IDs")
     current_ids = [row["sample_id"] for row in bicubic_rows]
-    if current_ids != ids[:len(current_ids)]:
-        raise ValueError("baseline validation IDs or order differ from this run")
     if len(current_ids) > len(rows):
         raise ValueError("baseline has fewer validation images than this run")
+    if current_ids != ids[:len(current_ids)]:
+        raise ValueError("baseline validation IDs or order differ from this run")
 
     for imported, current in zip(rows, bicubic_rows):
         for key, column, tolerance in (("psnr_db", "bicubic_psnr_db", 1e-3),

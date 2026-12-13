@@ -43,6 +43,11 @@ resnet34_ref iter1  rationale: '[loop guard] train/val gap 0.007 <= threshold 0.
 search_winner iter1 rationale: '[loop guard] train/val gap 0.027 <= threshold 0.06 — gap closed.'
 ```
 
+The gap check uses the absolute train/validation accuracy difference, so a
+validation accuracy far above training does not count as a closed gap and is sent
+to the planner. This correction leaves the published stops unchanged: each
+recorded gap was between -0.011 and +0.027.
+
 Read naively — and the trajectory format invites this — those look like the agent
 deciding it was finished. They are a threshold comparison in six lines of
 imperative code.

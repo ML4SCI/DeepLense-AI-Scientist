@@ -12,8 +12,9 @@ default is a ReAct LLM planner; an agentic tree search could implement the same
 protocol later — that design space is intentionally left open.
 
 Stop conditions (code-side guards, besides the planner's own report/stop):
-  * train/val gap closes below ``gap_threshold`` **and** the model still works
-    (see below) — a small gap alone is not convergence
+  * absolute train/val accuracy gap (``abs(train - val)``) closes below
+    ``gap_threshold`` **and** the model still works (see below) — a small gap
+    alone is not convergence
   * val accuracy stops improving for ``patience`` consecutive iterations
   * ``max_iterations`` budget reached
   * the planner proposes params that fail validation (e.g. ``dropout`` >= 1)
@@ -148,16 +149,20 @@ class ExperimentLoop:
             regressed = prev_best >= 0.0 and (prev_best - val_acc) > max_val_regression
 
             guard: Optional[str] = None
-            if gap <= gap_threshold and not (collapsed or regressed):
-                guard = f"train/val gap {gap:.3f} <= threshold {gap_threshold} — gap closed."
-            elif gap <= gap_threshold:
+            if abs(gap) <= gap_threshold and not (collapsed or regressed):
+                guard = (
+                    f"absolute train/val gap {abs(gap):.3f} <= threshold "
+                    f"{gap_threshold} — gap closed."
+                )
+            elif abs(gap) <= gap_threshold:
                 why = (
                     f"val {val_acc:.4f} below floor {val_floor:.3f} (chance {chance:.3f})"
                     if collapsed
                     else f"val {val_acc:.4f} regressed {prev_best - val_acc:.4f} from best "
                          f"{prev_best:.4f} (limit {max_val_regression})"
                 )
-                print(f"    [guard] gap {gap:.3f} <= {gap_threshold} but {why} — "
+                print(f"    [guard] absolute gap {abs(gap):.3f} <= {gap_threshold} "
+                      f"but {why} — "
                       "failed intervention, not convergence; continuing.", flush=True)
                 if no_improve >= patience:
                     guard = f"val accuracy has not improved for {patience} iterations."
@@ -173,7 +178,21 @@ class ExperimentLoop:
                 break
 
             # --- REASON: one concrete change from the strategy ---
-            decision = await self.strategy.decide(state)
+            decide_with_context = getattr(self.strategy, "decide_with_context", None)
+            if callable(decide_with_context) and bool(
+                getattr(self.strategy, "include_diagnostics", False)
+            ):
+                loop_context = {
+                    "gap_threshold": gap_threshold,
+                    "val_floor": val_floor,
+                    "patience": patience,
+                    "no_improve": no_improve,
+                    "min_val_delta": min_val_delta,
+                    "max_val_regression": max_val_regression,
+                }
+                decision = await decide_with_context(state, loop_context)
+            else:
+                decision = await self.strategy.decide(state)
             run.planner_decision = decision
             print(f"    planner[{self.strategy.name}]: {decision.action.value} "
                   f"{decision.updated_params}\n    reasoning: {decision.rationale[:300]}",

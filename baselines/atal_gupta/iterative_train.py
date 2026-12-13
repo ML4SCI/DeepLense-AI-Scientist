@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import random
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -54,6 +55,27 @@ def _validation_l1(model: torch.nn.Module, loader: DataLoader, alpha_bar: torch.
     return total / pixels
 
 
+def _check_split_ids(checkpoint: dict, split_ids: dict[str, list[str]],
+                     label: str = "resume checkpoint") -> bool:
+    """Validate recorded membership; return False only for checkpoints predating IDs."""
+    missing = [key for key in split_ids if key not in checkpoint]
+    if len(missing) == len(split_ids):
+        return False
+    if missing:
+        raise ValueError(f"{label} has incomplete split ID metadata")
+    for key, current in split_ids.items():
+        split = "training" if key == "training_sample_ids" else "validation"
+        saved = checkpoint[key]
+        if not isinstance(saved, list) or any(not isinstance(s, str) or not s for s in saved):
+            raise ValueError(f"{label} has invalid {split} sample IDs")
+        if saved != current:
+            raise ValueError(
+                f"{label} uses different {split} sample IDs or order; "
+                "restore the original split or start a new run"
+            )
+    return True
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--splits-root", required=True, type=Path)
@@ -82,6 +104,8 @@ def main() -> None:
         torch.cuda.manual_seed_all(args.seed)
     train_set = SRPairDataset(args.splits_root / "train", augment=False)
     val_set = SRPairDataset(args.splits_root / "val", augment=False)
+    split_ids = {"training_sample_ids": [sample_id for _, _, sample_id in train_set._pairs],
+                 "validation_sample_ids": [sample_id for _, _, sample_id in val_set._pairs]}
     train_loader = DataLoader(train_set, batch_size=args.batch_size, shuffle=True,
                               num_workers=0)
     val_loader = DataLoader(val_set, batch_size=args.batch_size, shuffle=False,
@@ -89,7 +113,6 @@ def main() -> None:
     model = SimpleUnet(args.base_width).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.learning_rate)
     alpha_bar = alpha_schedule(args.timesteps, device)
-    args.out_dir.mkdir(parents=True, exist_ok=True)
     config = {"model": "Iterative Auto Encoder", "epochs": args.epochs,
               "train_pairs": len(train_set), "validation_pairs": len(val_set),
               "batch_size": args.batch_size, "base_width": args.base_width,
@@ -109,6 +132,10 @@ def main() -> None:
         saved = torch.load(args.resume, map_location=device, weights_only=True)
         if saved["config"] != config:
             parser.error("resume checkpoint uses different data or training settings")
+        try:
+            unchecked_split = not _check_split_ids(saved, split_ids)
+        except ValueError as exc:
+            parser.error(str(exc))
         model.load_state_dict(saved["model"])
         optimizer.load_state_dict(saved["optimizer"])
         start_epoch = saved["epoch"] + 1
@@ -131,6 +158,17 @@ def main() -> None:
             best = torch.load(best_path, map_location="cpu", weights_only=True)
             if best["epoch"] != best_epoch or best["config"] != config:
                 parser.error("best checkpoint does not match the committed training history")
+            try:
+                if not _check_split_ids(best, split_ids, "best checkpoint"):
+                    unchecked_split = True
+            except ValueError as exc:
+                parser.error(str(exc))
+        if unchecked_split:
+            warnings.warn(
+                "Legacy checkpoint lacks sample IDs; split identity cannot be verified. "
+                "Resuming with the current training and validation splits.",
+                RuntimeWarning, stacklevel=2,
+            )
         # DataLoader iteration also consumes the global CPU RNG. Rescoring must
         # not change the next training batch/noise, even without saved RNG state.
         devices = list(range(torch.cuda.device_count())) if device.type == "cuda" else []
@@ -142,9 +180,10 @@ def main() -> None:
                     pair_limit=args.checkpoint_val_pairs, seed=args.seed)
             finally:
                 model.load_state_dict(saved["model"])
-        best["val_l1"] = best_val
-        saved.update(best_val_l1=best_val, best_epoch=best_epoch, history=history)
+        best.update(val_l1=best_val, **split_ids)
+        saved.update(best_val_l1=best_val, best_epoch=best_epoch, history=history, **split_ids)
         # Commit the corrected selection, even when no more epochs are requested.
+        args.out_dir.mkdir(parents=True, exist_ok=True)
         _save_checkpoint(last_path, saved)
         _save_checkpoint(best_path, best)
         _write_history(history_path, history)
@@ -153,6 +192,8 @@ def main() -> None:
         if device.type == "cuda" and "cuda_rng_state" in saved:
             torch.cuda.set_rng_state_all([state.cpu() for state in saved["cuda_rng_state"]])
         print(f"Resuming at epoch {start_epoch}", flush=True)
+    else:
+        args.out_dir.mkdir(parents=True, exist_ok=True)
     steps_per_epoch = min(len(train_loader), args.max_train_batches)
     print(f"Training plan: {args.epochs} epochs, {steps_per_epoch} steps/epoch", flush=True)
 
@@ -185,7 +226,7 @@ def main() -> None:
                   "val_l1": val_loss, "train_batches": steps_per_epoch}
         history.append(record)
         checkpoint = {"model": model.state_dict(), "config": config,
-                      "epoch": epoch, "val_l1": val_loss}
+                      "epoch": epoch, "val_l1": val_loss, **split_ids}
         if val_loss < best_val:
             best_val = val_loss
             best_epoch = epoch

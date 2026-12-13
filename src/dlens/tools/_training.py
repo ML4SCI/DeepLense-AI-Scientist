@@ -15,7 +15,7 @@ import os
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import Protocol, Sequence, runtime_checkable
 
 import numpy as np
 from pydantic_ai import Agent, RunContext
@@ -24,20 +24,55 @@ from dlens.schemas._downstream import DatasetRef, TrainResult
 from dlens.schemas._model_design import ArchitectureSpec, TrainingConfig
 
 
+def _iter_class_files(root: str, class_names: Sequence[str]) -> list[tuple[str, list[str]]]:
+    """Return ``(class_name, sorted_files)`` with longest-prefix exclusion and literal globbing."""
+    results: list[tuple[str, list[str]]] = []
+    escaped_root = glob.escape(root)
+    for name in class_names:
+        name_prefix = os.path.normcase(f"{name}_")
+        longer_prefixes = tuple(
+            os.path.normcase(f"{other}_")
+            for other in class_names
+            if os.path.normcase(other).startswith(name_prefix)
+        )
+        files = [
+            fp
+            for fp in sorted(glob.glob(os.path.join(escaped_root, f"{glob.escape(name)}_*.npy")))
+            if not os.path.normcase(os.path.basename(fp)).startswith(longer_prefixes)
+        ]
+        results.append((name, files))
+    return results
+
+
+def build_dataset_ref(root: str, class_names: Sequence[str]) -> DatasetRef:
+    """Discover ``<class>_*.npy`` files under ``root`` and build a :class:`DatasetRef`."""
+    classes = list(class_names)
+    if not classes:
+        raise ValueError(f"class_names must not be empty for dataset root {root!r}.")
+    per_class = _iter_class_files(root, classes)
+    missing = [name for name, files in per_class if not files]
+    if missing:
+        raise ValueError(
+            f"No .npy samples found under {root!r} for class(es) {missing} "
+            f"(requested classes={classes})."
+        )
+    first_file = per_class[0][1][0]
+    sample = np.load(first_file)
+    total = sum(len(files) for _, files in per_class)
+    return DatasetRef(
+        root=root,
+        class_names=classes,
+        image_shape=tuple(sample.shape),
+        num_samples=total,
+    )
+
+
 def load_dataset(ref: DatasetRef) -> tuple[np.ndarray, np.ndarray]:
     """Load ``<class>_*.npy`` arrays under ``ref.root`` into (X[N, D], y[N])."""
     xs: list[np.ndarray] = []
     ys: list[int] = []
-    for label, name in enumerate(ref.class_names):
-        name_prefix = os.path.normcase(f"{name}_")
-        longer_prefixes = tuple(
-            os.path.normcase(f"{other}_")
-            for other in ref.class_names
-            if os.path.normcase(other).startswith(name_prefix)
-        )
-        for fp in sorted(glob.glob(os.path.join(glob.escape(ref.root), f"{glob.escape(name)}_*.npy"))):
-            if os.path.normcase(os.path.basename(fp)).startswith(longer_prefixes):
-                continue
+    for label, (_, files) in enumerate(_iter_class_files(ref.root, ref.class_names)):
+        for fp in files:
             image = np.load(fp).astype(np.float64)
             if not np.isfinite(image).all():
                 raise ValueError(f"{fp}: image contains non-finite pixels")

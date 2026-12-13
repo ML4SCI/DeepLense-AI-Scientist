@@ -3,7 +3,9 @@
 import importlib.util
 import json
 import sys
+import warnings
 from pathlib import Path
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -101,12 +103,17 @@ def test_validation_l1_uses_scored_pixel_count(
         checkpoint = torch.load(output / filename, map_location="cpu", weights_only=True)
         assert checkpoint["epoch"] == 1
         assert checkpoint["val_l1"] == pytest.approx(expected)
+        assert checkpoint["training_sample_ids"] == ["000"]
+        assert checkpoint["validation_sample_ids"] == [f"{i:03d}" for i in range(len(samples))]
+        assert "training_sample_ids" not in checkpoint["config"]
+        assert "validation_sample_ids" not in checkpoint["config"]
         if filename == "last.pt":
             assert checkpoint["best_val_l1"] == pytest.approx(expected)
             assert checkpoint["history"] == history
 
 
-def _resume_fixture(trainer, tmp_path, monkeypatch, *, earlier_best=False, uniform=False):
+def _resume_fixture(trainer, tmp_path, monkeypatch, *, earlier_best=False, uniform=False,
+                    legacy=False):
     splits, output = tmp_path / "splits", tmp_path / "baseline"
     _write_pairs(splits / "train", [(16, 1)])
     _write_pairs(splits / "val", [(16, 1), (16 if uniform else 32, 1)])
@@ -121,6 +128,9 @@ def _resume_fixture(trainer, tmp_path, monkeypatch, *, earlier_best=False, unifo
     model = ResumeModel(8)
     best = {"model": {k: v.clone() for k, v in model.state_dict().items()},
             "config": config, "epoch": 1, "val_l1": old_best}
+    split_ids = {} if legacy else {"training_sample_ids": ["000"],
+                                   "validation_sample_ids": ["000", "001"]}
+    best.update(split_ids)
     torch.save(best, output / "best_model.pt")
     history = [{"epoch": i, "val_l1": old_best if i == 1 else 0.7,
                 "train_l1": 1.0, "train_batches": 1} for i in range(1, last_epoch + 1)]
@@ -132,7 +142,8 @@ def _resume_fixture(trainer, tmp_path, monkeypatch, *, earlier_best=False, unifo
     optimizer.step()
     saved = {"model": model.state_dict(), "optimizer": optimizer.state_dict(),
              "config": config, "epoch": last_epoch, "val_l1": history[-1]["val_l1"],
-             "best_val_l1": old_best, "history": history, "rng_state": torch.get_rng_state()}
+             "best_val_l1": old_best, "history": history, "rng_state": torch.get_rng_state(),
+             **split_ids}
     torch.save(saved, output / "last.pt")
     (output / "history.jsonl").write_text("".join(json.dumps(row) + "\n" for row in history))
     instances = []
@@ -156,14 +167,18 @@ def test_resume_rescores_legacy_best_and_preserves_last_training_weights(
     trainer, tmp_path, monkeypatch, earlier_best
 ):
     output, saved, instances = _resume_fixture(
-        trainer, tmp_path, monkeypatch, earlier_best=earlier_best)
-    trainer.main()
+        trainer, tmp_path, monkeypatch, earlier_best=earlier_best, legacy=True)
+    with pytest.warns(RuntimeWarning, match="split identity cannot be verified"):
+        trainer.main()
     best = torch.load(output / "best_model.pt", weights_only=True)
     last = torch.load(output / "last.pt", weights_only=True)
     assert best["epoch"] == saved["epoch"] + 1
     assert best["val_l1"] == pytest.approx(0.8)
     assert last["best_val_l1"] == pytest.approx(0.8)
     assert last["best_epoch"] == best["epoch"]
+    for checkpoint in (best, last):
+        assert checkpoint["training_sample_ids"] == ["000"]
+        assert checkpoint["validation_sample_ids"] == ["000", "001"]
     assert instances[0].training_starts == pytest.approx([0.4 if earlier_best else 0.0])
     assert last["optimizer"]["state"][0]["step"].item() == 2
     assert last["history"][0]["val_l1"] == 0.625  # Historical scores stay as recorded.
@@ -176,8 +191,9 @@ def test_resume_rescores_legacy_best_and_preserves_last_training_weights(
 
 
 def test_uniform_legacy_resume_still_works(trainer, tmp_path, monkeypatch):
-    output, _, _ = _resume_fixture(trainer, tmp_path, monkeypatch, uniform=True)
-    trainer.main()
+    output, _, _ = _resume_fixture(trainer, tmp_path, monkeypatch, uniform=True, legacy=True)
+    with pytest.warns(RuntimeWarning, match="split identity cannot be verified"):
+        trainer.main()
     best = torch.load(output / "best_model.pt", weights_only=True)
     assert best["epoch"] == 2
     assert best["val_l1"] == pytest.approx(0.8)
@@ -241,10 +257,148 @@ def test_rescoring_preserves_training_rng(trainer, tmp_path, monkeypatch, saved_
 
 
 def test_legacy_resume_can_read_history_from_disk(trainer, tmp_path, monkeypatch):
-    output, saved, _ = _resume_fixture(trainer, tmp_path, monkeypatch)
+    output, saved, _ = _resume_fixture(trainer, tmp_path, monkeypatch, legacy=True)
     saved.pop("history")
     torch.save(saved, output / "last.pt")
-    trainer.main()
+    with pytest.warns(RuntimeWarning, match="split identity cannot be verified"):
+        trainer.main()
     last = torch.load(output / "last.pt", weights_only=True)
     assert last["best_epoch"] == 2
     assert last["best_val_l1"] == pytest.approx(0.8)
+
+
+def _assert_rejected_without_writes(trainer, output, monkeypatch, capsys, message):
+    before = {p.relative_to(output): p.read_bytes() for p in output.rglob("*") if p.is_file()}
+    validate = Mock(wraps=trainer._validation_l1)
+    monkeypatch.setattr(trainer, "_validation_l1", validate)
+    with pytest.raises(SystemExit) as raised:
+        trainer.main()
+    assert raised.value.code == 2
+    assert message in capsys.readouterr().err
+    validate.assert_not_called()
+    after = {p.relative_to(output): p.read_bytes() for p in output.rglob("*") if p.is_file()}
+    assert after == before
+
+
+@pytest.mark.parametrize("split", ["train", "val"])
+def test_resume_rejects_changed_split_ids_before_writes(
+    trainer, tmp_path, monkeypatch, capsys, split
+):
+    output, _, _ = _resume_fixture(trainer, tmp_path, monkeypatch)
+    for kind in ("LR", "HR"):
+        source = tmp_path / "splits" / split / kind / "000.npy"
+        source.rename(source.with_name("replacement.npy"))
+    name = "training" if split == "train" else "validation"
+    _assert_rejected_without_writes(
+        trainer, output, monkeypatch, capsys, f"different {name} sample IDs")
+
+
+def test_resume_rejects_changed_validation_id_outside_scored_subset(
+    trainer, tmp_path, monkeypatch, capsys
+):
+    output, _, _ = _resume_fixture(trainer, tmp_path, monkeypatch)
+    for filename in ("last.pt", "best_model.pt"):
+        checkpoint = torch.load(output / filename, weights_only=True)
+        checkpoint["config"]["checkpoint_val_pairs"] = 1
+        torch.save(checkpoint, output / filename)
+    sys.argv.extend(["--checkpoint-val-pairs", "1"])
+    for kind in ("LR", "HR"):
+        source = tmp_path / "splits" / "val" / kind / "001.npy"
+        source.rename(source.with_name("replacement.npy"))
+    _assert_rejected_without_writes(
+        trainer, output, monkeypatch, capsys, "different validation sample IDs")
+
+
+def test_resume_with_unchanged_splits_keeps_ids(trainer, tmp_path, monkeypatch):
+    output, saved, _ = _resume_fixture(trainer, tmp_path, monkeypatch, earlier_best=True)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        trainer.main()
+    assert not any("split identity" in str(w.message) for w in caught)
+    for filename in ("last.pt", "best_model.pt"):
+        checkpoint = torch.load(output / filename, weights_only=True)
+        assert checkpoint["training_sample_ids"] == ["000"]
+        assert checkpoint["validation_sample_ids"] == ["000", "001"]
+        assert checkpoint["config"] == saved["config"]
+
+
+@pytest.mark.parametrize("additional_epoch", [True, False])
+def test_legacy_resume_warns_and_records_current_ids(
+    trainer, tmp_path, monkeypatch, additional_epoch
+):
+    output, saved, _ = _resume_fixture(trainer, tmp_path, monkeypatch, legacy=True)
+    if not additional_epoch:
+        for filename in ("last.pt", "best_model.pt"):
+            checkpoint = torch.load(output / filename, weights_only=True)
+            checkpoint["config"]["epochs"] = saved["epoch"]
+            torch.save(checkpoint, output / filename)
+        sys.argv[sys.argv.index("--epochs") + 1] = str(saved["epoch"])
+    with pytest.warns(RuntimeWarning, match="split identity cannot be verified"):
+        trainer.main()
+    for filename in ("last.pt", "best_model.pt"):
+        checkpoint = torch.load(output / filename, weights_only=True)
+        assert checkpoint["training_sample_ids"] == ["000"]
+        assert checkpoint["validation_sample_ids"] == ["000", "001"]
+    # No additional epochs are run here; metadata must still survive the resume writes.
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        trainer.main()
+    assert not any("split identity" in str(w.message) for w in caught)
+
+
+@pytest.mark.parametrize("invalid", [None, "000", [None]])
+def test_resume_rejects_malformed_ids(trainer, tmp_path, monkeypatch, capsys, invalid):
+    output, saved, _ = _resume_fixture(trainer, tmp_path, monkeypatch)
+    saved["training_sample_ids"] = invalid
+    torch.save(saved, output / "last.pt")
+    _assert_rejected_without_writes(
+        trainer, output, monkeypatch, capsys, "invalid training sample IDs")
+
+
+def test_resume_rejects_partial_id_metadata(trainer, tmp_path, monkeypatch, capsys):
+    output, saved, _ = _resume_fixture(trainer, tmp_path, monkeypatch)
+    saved.pop("validation_sample_ids")
+    torch.save(saved, output / "last.pt")
+    _assert_rejected_without_writes(
+        trainer, output, monkeypatch, capsys, "incomplete split ID metadata")
+
+
+def test_resume_rejects_reordered_ids(trainer, tmp_path, monkeypatch, capsys):
+    output, saved, _ = _resume_fixture(trainer, tmp_path, monkeypatch)
+    saved["validation_sample_ids"].reverse()
+    torch.save(saved, output / "last.pt")
+    _assert_rejected_without_writes(
+        trainer, output, monkeypatch, capsys, "different validation sample IDs")
+
+
+def test_resume_checks_earlier_best_checkpoint_ids(trainer, tmp_path, monkeypatch, capsys):
+    output, _, _ = _resume_fixture(trainer, tmp_path, monkeypatch, earlier_best=True)
+    best = torch.load(output / "best_model.pt", weights_only=True)
+    best["training_sample_ids"] = ["other"]
+    torch.save(best, output / "best_model.pt")
+    _assert_rejected_without_writes(
+        trainer, output, monkeypatch, capsys, "best checkpoint uses different training sample IDs")
+
+
+def test_changed_ids_do_not_create_new_output_directory(trainer, tmp_path, monkeypatch, capsys):
+    output, saved, _ = _resume_fixture(trainer, tmp_path, monkeypatch)
+    saved["training_sample_ids"] = ["other"]
+    torch.save(saved, output / "last.pt")
+    destination = tmp_path / "rejected-output"
+    sys.argv[sys.argv.index("--out-dir") + 1] = str(destination)
+    _assert_rejected_without_writes(
+        trainer, output, monkeypatch, capsys, "different training sample IDs")
+    assert not destination.exists()
+
+
+def test_legacy_best_checkpoint_warns_and_gets_ids(trainer, tmp_path, monkeypatch):
+    output, _, _ = _resume_fixture(trainer, tmp_path, monkeypatch, earlier_best=True)
+    best = torch.load(output / "best_model.pt", weights_only=True)
+    best.pop("training_sample_ids")
+    best.pop("validation_sample_ids")
+    torch.save(best, output / "best_model.pt")
+    with pytest.warns(RuntimeWarning, match="split identity cannot be verified"):
+        trainer.main()
+    best = torch.load(output / "best_model.pt", weights_only=True)
+    assert best["training_sample_ids"] == ["000"]
+    assert best["validation_sample_ids"] == ["000", "001"]

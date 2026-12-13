@@ -13,25 +13,16 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import glob
 import json
 import os
 import time
 
-import numpy as np
-
 from dlens.agents._experiment_loop import ExperimentLoop
 from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStrategy
 from dlens.agents._models import OpenAIModel
-from dlens.schemas._downstream import DatasetRef
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
-
-
-def _ref(root: str, classes: list[str]) -> DatasetRef:
-    n = sum(len(glob.glob(os.path.join(root, f"{c}_*.npy"))) for c in classes)
-    sample = np.load(sorted(glob.glob(os.path.join(root, f"{classes[0]}_*.npy")))[0])
-    return DatasetRef(root=root, class_names=classes, image_shape=tuple(sample.shape), num_samples=n)
+from dlens.tools._training import build_dataset_ref as _ref
 
 
 async def main() -> int:
@@ -45,6 +36,9 @@ async def main() -> int:
     p.add_argument("--epochs", type=int, default=12, help="Baseline epochs (iteration 0).")
     p.add_argument("--out-json", default=None)
     args = p.parse_args()
+
+    out = args.out_json or os.path.join(args.data_root, "experiment_loop_trajectory.json")
+    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
 
     classes = args.classes.split(",")
     train_ref = _ref(os.path.join(args.data_root, args.train_dir), classes)

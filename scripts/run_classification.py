@@ -20,43 +20,20 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import glob
 import json
 import os
 import time
-
-import numpy as np
 
 from dlens.agents._analysis import AnalysisAgent
 from dlens.agents._inference import InferAgent
 from dlens.agents._model_design import ModelDesignAgent
 from dlens.agents._models import OpenAIModel
 from dlens.agents._train import TrainAgent
-from dlens.schemas._downstream import DatasetRef
 from dlens.schemas._model_design import DatasetCharacteristics, TaskType
 from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
+from dlens.tools._training import build_dataset_ref as _ref
 
 RULE = "-" * 68
-
-
-def _ref(root: str, classes: list[str]) -> DatasetRef:
-    files = []
-    for name in classes:
-        name_prefix = os.path.normcase(f"{name}_")
-        longer_prefixes = tuple(
-            os.path.normcase(f"{other}_")
-            for other in classes
-            if os.path.normcase(other).startswith(name_prefix)
-        )
-        files.extend(
-            fp
-            for fp in sorted(glob.glob(os.path.join(glob.escape(root), f"{glob.escape(name)}_*.npy")))
-            if not os.path.normcase(os.path.basename(fp)).startswith(longer_prefixes)
-        )
-    sample = np.load(files[0])
-    return DatasetRef(
-        root=root, class_names=classes, image_shape=tuple(sample.shape), num_samples=len(files)
-    )
 
 
 async def main() -> int:
@@ -66,6 +43,9 @@ async def main() -> int:
     p.add_argument("--model", default="gpt-5.2", help="OpenAI model for the agents' reasoning.")
     p.add_argument("--out-json", default=None, help="Where to write the results JSON.")
     args = p.parse_args()
+
+    out = args.out_json or os.path.join(args.data_root, "pipeline_results.json")
+    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
 
     classes = args.classes.split(",")
     train_ref = _ref(os.path.join(args.data_root, "train"), classes)

@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from pydantic import ValidationError
 from pydantic_ai.models.function import FunctionModel
 
 from dlens.agents._experiment_loop import (
@@ -143,6 +144,28 @@ def test_apply_validates_and_ignores_unknown_keys():
     assert cfg.dropout == 0.3
     with pytest.raises(Exception):
         _apply({"dropout": 1.5}, _arch(), _cfg())  # re-validation enforces bounds
+
+
+@pytest.mark.parametrize("field", ["learning_rate", "weight_decay"])
+def test_training_config_rejects_infinite_values(field):
+    with pytest.raises(ValidationError):
+        TrainingConfig(loss="cross_entropy", **{field: float("inf")})
+
+
+
+@pytest.mark.parametrize("field", ["learning_rate", "weight_decay"])
+@pytest.mark.parametrize("value", [float("inf"), "Infinity", "inf"])
+def test_training_config_json_rejects_infinite_values(field, value):
+    data = {"loss": "cross_entropy", field: value}
+
+    with pytest.raises(ValidationError):
+        TrainingConfig.model_validate_json(json.dumps(data))
+
+
+
+def test_apply_rejects_infinite_learning_rate():
+    with pytest.raises(ValidationError):
+        _apply({"learning_rate": float("inf")}, _arch(), _cfg())
 
 
 def test_apply_accepts_grouped_params():
@@ -302,6 +325,31 @@ def test_loop_genuine_gap_closure_still_terminates_immediately():
 
     loop = ExperimentLoop(strategy=_Raising(), train_backend=_ScriptedTrain([0.8333]),
                           infer_backend=_ScriptedInfer([0.8333]))
+    state = asyncio.run(loop.run(hypothesis="h", train_ref=_ref3(), val_ref=_ref3(),
+                                 architecture=_arch(), training_config=_cfg(),
+                                 max_iterations=3, gap_threshold=0.06))
+    assert len(state.runs) == 1
+    assert "gap closed" in state.runs[0].planner_decision.rationale
+
+
+def test_loop_large_negative_gap_consults_planner(capsys):
+    state = _run_scripted(train_accs=[0.20, 0.20], val_accs=[0.75, 0.75],
+                          decisions=_DECISIONS, max_iterations=2)
+
+    assert state.runs[0].planner_decision.action == PlannerAction.TRAIN
+    assert "gap closed" not in state.runs[0].planner_decision.rationale
+    assert "absolute gap" not in capsys.readouterr().out
+
+
+def test_loop_small_negative_gap_still_counts_as_closed():
+    class _Raising:
+        name = "should-not-run"
+
+        async def decide(self, state):  # pragma: no cover - must not be called
+            raise AssertionError("planner must not run once the absolute gap closes")
+
+    loop = ExperimentLoop(strategy=_Raising(), train_backend=_ScriptedTrain([0.70]),
+                          infer_backend=_ScriptedInfer([0.75]))
     state = asyncio.run(loop.run(hypothesis="h", train_ref=_ref3(), val_ref=_ref3(),
                                  architecture=_arch(), training_config=_cfg(),
                                  max_iterations=3, gap_threshold=0.06))
