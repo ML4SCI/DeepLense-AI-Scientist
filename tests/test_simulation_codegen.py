@@ -13,6 +13,7 @@ import warnings
 
 import numpy as np
 import pytest
+from pydantic_ai.models.test import TestModel
 
 from dlens.agents._scripted_codegen import make_scripted_codegen_model
 from dlens.agents._simulation_codegen import DEFAULT_CODEGEN_MODEL, SimulationCodegenAgent, validate_output
@@ -112,7 +113,7 @@ def test_live_demo_prints_the_model_it_uses(monkeypatch, capsys, model_arg, expe
 
     def fake_openai_model(model_name="gpt-4o-mini"):
         built_models.append(model_name)
-        return object()
+        return TestModel()
 
     async def stop_after_agent_is_built(self, spec):
         raise SystemExit(0)
