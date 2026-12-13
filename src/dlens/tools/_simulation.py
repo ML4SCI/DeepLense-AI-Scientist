@@ -8,7 +8,8 @@ The work is delegated to the LLM-agnostic :func:`dlens.tools._sim_runner.execute
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Any
 
 from pydantic_ai import Agent, RunContext
 
@@ -27,6 +28,9 @@ class SimDeps:
     # Populated by the tool so the agent wrapper can surface the authoritative
     # result instead of trusting the model to echo it.
     last_output: SimOutput | None = None
+
+    # Successfully completed tool results, indexed by tool-call ID.
+    completed_tool_calls: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 def register_simulation_tool(agent: Agent) -> None:
@@ -63,7 +67,7 @@ def register_simulation_tool(agent: Agent) -> None:
             make_preview=ctx.deps.make_preview,
         )
         ctx.deps.last_output = output
-        return {
+        result = {
             "run_id": output.run_id,
             "num_generated": output.num_generated,
             "image_shape": list(output.image_shape),
@@ -71,3 +75,8 @@ def register_simulation_tool(agent: Agent) -> None:
             "output_dir": output.output_dir,
             "backend": output.backend,
         }
+
+        if ctx.tool_call_id is not None:
+            ctx.deps.completed_tool_calls[ctx.tool_call_id] = result
+
+        return result
