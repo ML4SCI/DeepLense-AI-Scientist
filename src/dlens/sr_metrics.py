@@ -55,8 +55,10 @@ def ssim_per_image(
     spatial positions and channels.
     """
     _check_images(prediction, target, data_range)
-    if window_size < 3 or window_size % 2 == 0 or sigma <= 0:
-        raise ValueError("window_size must be odd and >=3, and sigma must be positive")
+    if not np.isfinite(sigma) or sigma <= 0:
+        raise ValueError("sigma must be finite and positive")
+    if window_size < 3 or window_size % 2 == 0:
+        raise ValueError("window_size must be odd and >=3")
     if min(prediction.shape[-2:]) < window_size:
         raise ValueError("images must be at least as large as the SSIM window")
 
@@ -67,6 +69,8 @@ def ssim_per_image(
     axis = axis - window_size // 2
     gaussian = torch.exp(-(axis.square()) / (2 * sigma * sigma))
     gaussian = gaussian / gaussian.sum()
+    if not torch.isfinite(gaussian).all():
+        raise ValueError("Gaussian window must contain only finite values; check sigma and image dtype")
     fields = torch.cat(
         (prediction, target, prediction.square(), target.square(), prediction * target),
         dim=1,
