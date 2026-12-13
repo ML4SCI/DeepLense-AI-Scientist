@@ -480,9 +480,19 @@ def _judge_select(candidates: list[dict], baseline: dict, requested_count: int,
         source = "llm"
     else:
         selected_ids = [run["id"] for run in eligible[:requested_count]]
-        reasons = {run["id"]: (
-            "Selected for additional training by validation rank." if run["id"] in selected_ids
-            else "Outside the requested promotion rank cutoff.") for run in eligible}
+        if stage == "screening":
+            selected_reason = "Selected for additional training by validation rank."
+            rejected_reason = "Outside the requested promotion rank cutoff."
+        else:
+            selected_reason = "Selected as this round's winner by validation rank."
+            rejected_reason = "Ranked below this round's winner by validation rank."
+
+        reasons = {
+            run["id"]: (
+                selected_reason if run["id"] in selected_ids else rejected_reason
+            )
+            for run in eligible
+        }
         reasoning = ("Select promising models for additional training by validation rank."
                      if exploratory else
                      "Select eligible models by PSNR and SSIM rank sum; parameter count breaks ties.")

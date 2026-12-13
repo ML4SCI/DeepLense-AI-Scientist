@@ -564,6 +564,60 @@ class SRScientistTests(unittest.TestCase):
         self.assertIn("SSIM <= baseline", rows[0]["reason"])
         self.assertIn("Selected", rows[1]["reason"])
 
+    def test_deterministic_judge_reasons_match_selection_stage(self) -> None:
+        baseline = {"psnr_db": 30.0, "ssim": 0.8}
+        candidates = [
+            {
+                "id": "a",
+                "architecture": {"family": "cnn"},
+                "psnr_db": 32.0,
+                "ssim": 0.84,
+                "parameters": 100
+            },
+            {
+                "id": "b",
+                "architecture": {"family": "vit"},
+                "psnr_db": 31.5,
+                "ssim": 0.83,
+                "parameters": 200
+            },
+        ]
+
+        final = _judge_select(candidates, baseline, 1, "round_final", False)
+        selected_id = final["selected_ids"][0]
+        runner_up_id = next(
+            run["id"] for run in candidates if run["id"] != selected_id
+        )
+
+        self.assertEqual(
+            final["candidate_reasons"][selected_id],
+            "Selected as this round's winner by validation rank.",
+        )
+        self.assertEqual(
+            final["candidate_reasons"][runner_up_id],
+            "Ranked below this round's winner by validation rank.",
+        )
+        self.assertFalse(any(
+            "additional training" in reason or "promotion" in reason
+            for reason in final["candidate_reasons"].values()
+        ))
+
+        screening = _judge_select(candidates, baseline, 1, "screening", False)
+        screening_selected_id = screening["selected_ids"][0]
+        screening_runner_up_id = next(
+            run["id"] for run in candidates
+            if run["id"] != screening_selected_id
+        )
+
+        self.assertEqual(
+            screening["candidate_reasons"][screening_selected_id],
+            "Selected for additional training by validation rank.",
+        )
+        self.assertEqual(
+            screening["candidate_reasons"][screening_runner_up_id],
+            "Outside the requested promotion rank cutoff.",
+        )
+
     def test_llm_judge_cannot_select_below_baseline_or_invent_ids(self) -> None:
         baseline = {"psnr_db": 30.0, "ssim": 0.8}
         candidates = [
