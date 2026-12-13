@@ -9,7 +9,7 @@ from dlens.config import (
     DEFAULT_MODEL,
     DEFAULT_PROVIDER,
     ModelSettings,
-    build_llm,
+    _llm_model_id,
     build_model_from_env,
 )
 
@@ -140,10 +140,16 @@ def test_whitespace_base_url_is_unset(monkeypatch):
 def test_whitespace_dlens_llm_falls_back_to_the_default(monkeypatch):
     _clear(monkeypatch)
     monkeypatch.setenv("DLENS_LLM", "   ")
-    assert DEFAULT_LLM in str(getattr(build_llm(), "model_name", DEFAULT_LLM))
+    assert _llm_model_id() == DEFAULT_LLM
 
 
 def test_dlens_llm_overrides_the_default(monkeypatch):
     _clear(monkeypatch)
     monkeypatch.setenv("DLENS_LLM", "gpt-5.2")
-    assert "gpt-5.2" in str(getattr(build_llm(), "model_name", ""))
+    assert _llm_model_id() == "gpt-5.2"
+
+
+def test_blank_model_id_argument_falls_back(monkeypatch):
+    _clear(monkeypatch)
+    assert _llm_model_id("   ") == DEFAULT_LLM
+    assert _llm_model_id("gpt-5.2") == "gpt-5.2"
