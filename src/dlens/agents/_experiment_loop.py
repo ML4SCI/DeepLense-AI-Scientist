@@ -128,7 +128,7 @@ class ExperimentLoop:
             state.runs.append(run)
 
             train_acc = float(tr.metrics.get("train_accuracy", float("nan")))
-            val_acc = float(ir.accuracy if ir.accuracy is not None else float("nan"))
+            val_acc = float(ar.accuracy)
             gap = train_acc - val_acc
             auc = f"{ar.macro_auc:.4f}" if ar.macro_auc is not None else "n/a"
             print(f"    train={train_acc:.4f}  val={val_acc:.4f}  gap={gap:.4f}  auc={auc}",
@@ -242,11 +242,11 @@ def compact_state(state: ExperimentState) -> dict[str, Any]:
 
 
 def best_run_by_val_accuracy(state: ExperimentState) -> Optional[ExperimentRun]:
-    """The iteration with the highest validation accuracy.
+    """The iteration with the highest measured validation accuracy.
 
     Returns ``None`` if there are no runs or no run has a usable validation
-    accuracy. A run is usable only when it has an inference result and that
-    result has a finite accuracy; ``0.0`` is a valid accuracy.
+    accuracy. A run is usable only when it has an inference result and an
+    analysis result with finite measured accuracy; ``0.0`` is a valid accuracy.
 
     Runners should report this rather than ``state.runs[-1]``: the last iteration
     may be a failed intervention, which must not be presented as the outcome of
@@ -255,10 +255,10 @@ def best_run_by_val_accuracy(state: ExperimentState) -> Optional[ExperimentRun]:
     best = None
     best_acc = float("-inf")
     for run in state.runs:
-        if run.infer_result is None:
+        if run.infer_result is None or run.analysis_result is None:
             continue
-        acc = run.infer_result.accuracy
-        if acc is None or not math.isfinite(acc):
+        acc = run.analysis_result.accuracy
+        if not math.isfinite(acc):
             continue
         if best is None or acc > best_acc:
             best = run
