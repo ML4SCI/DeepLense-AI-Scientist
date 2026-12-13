@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import math
 from pathlib import Path
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
@@ -392,6 +393,23 @@ def test_search_rejects_non_positive_top_k(bad_top_k):
             top_k=bad_top_k,
         )
 
+
+@pytest.mark.parametrize("param", ["num_candidates", "candidate_epochs"])
+@pytest.mark.parametrize("bad_value", [0, -1, False, True])
+def test_search_rejects_non_positive_search_params(param, bad_value):
+    generator = Mock()
+    judge = Mock()
+    with pytest.raises(ValueError, match=param):
+        ArchitectureSearch(
+            generator=generator,
+            judge=judge,
+            train_backend=_MetricTrainBackend(),
+            infer_backend=_MetricInferBackend([]),
+            **{param: bad_value},
+        )
+    assert generator.mock_calls == []
+    assert judge.mock_calls == []
+    
 
 def test_search_top_k_larger_than_candidates_shortlists_all(monkeypatch):
     batch = [_cand("a"), _cand("b", family="cnn")]
