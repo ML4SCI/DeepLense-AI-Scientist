@@ -200,6 +200,44 @@ def test_mock_backends_are_deterministic():
     assert i1.true_labels is not None and len(i1.predictions) == 8
 
 
+def test_mock_infer_num_samples_none_uses_fallback():
+    """num_samples=None should fall back to k * 4 samples."""
+    ds = _ref(num_samples=None)
+    result = MockInferBackend().infer("w", ds)
+
+    assert result.num_samples == 8  # 2 classes * 4
+    assert len(result.predictions) == 8
+    assert len(result.true_labels) == 8
+    assert len(result.probabilities) == 8
+    assert result.accuracy is not None
+
+
+def test_mock_infer_num_samples_zero_raises():
+    """num_samples=0 should raise ValueError."""
+    ds = _ref(num_samples=0)
+    with pytest.raises(ValueError, match=r"num_samples must be a positive integer, got 0"):
+        MockInferBackend().infer("w", ds)
+
+
+def test_mock_infer_num_samples_negative_raises():
+    """num_samples=-1 should raise ValueError."""
+    ds = _ref(num_samples=-1)
+    with pytest.raises(ValueError, match=r"num_samples must be a positive integer, got -1"):
+        MockInferBackend().infer("w", ds)
+
+
+def test_mock_infer_explicit_positive_count():
+    """Explicit positive num_samples should generate exactly that many samples."""
+    ds = _ref(num_samples=5)
+    result = MockInferBackend().infer("w", ds)
+
+    assert result.num_samples == 5
+    assert len(result.predictions) == 5
+    assert len(result.true_labels) == 5
+    assert len(result.probabilities) == 5
+    assert result.accuracy is not None
+
+
 def test_train_agent_offline(tmp_path: Path):
     ds, arch, cfg = _ref(), _arch(), _cfg()
     model = make_scripted_train_model(
