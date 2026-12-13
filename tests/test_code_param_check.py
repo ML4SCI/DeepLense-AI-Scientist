@@ -1919,3 +1919,46 @@ def test_a_thread_that_keeps_changing_a_tracked_object_is_not_passed():
     comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
     assert not comp.passed
     assert comp.unresolved
+
+
+_TWEAK_ON_TARGET = "target = np.zeros(1)\ndef tweak():\n    target['theta_E'] = 9.9\nfs = [tweak]\n"
+
+
+@pytest.mark.parametrize(
+    "rebind",
+    [
+        "if len(sys.argv) > 0:\n    target = kwargs_lens[0]",
+        "if len(sys.argv) > 0:\n    target = kwargs_lens[0]\nelse:\n    target = kwargs_lens[0]",
+        "for _ in range(2):\n    target = kwargs_lens[0]",
+        "while len(sys.argv) > 5:\n    target = kwargs_lens[0]",
+        "if len(sys.argv) > 0:\n    target = kwargs_lens[0]\nelse:\n    raise SystemExit",
+        "for target in kwargs_lens:\n    pass",
+        "match len(sys.argv):\n    case 1:\n        target = kwargs_lens[0]\n    case _:\n        pass",
+    ],
+    ids=["if", "if-else", "for", "while", "if-else-raise", "for-target", "match"],
+)
+def test_a_rebind_inside_a_branch_runs_escaped_code_again_after_the_join(rebind):
+    snippet = _TWEAK_ON_TARGET + rebind + "\nfs[0]()"
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+    assert not comp.passed
+    assert comp.unresolved
+
+
+def test_a_rebind_inside_a_branch_runs_a_method_and_a_lambda_again_after_the_join():
+    method = (
+        "target = np.zeros(1)\n"
+        "class T:\n    def go(self):\n        target['theta_E'] = 9.9\n"
+        "t = T()\n"
+        "if len(sys.argv) > 0:\n    target = kwargs_lens[0]\n"
+        "t.go()"
+    )
+    lam = (
+        "target = np.zeros(1)\n"
+        "fs = [lambda: target.__setitem__('theta_E', 9.9)]\n"
+        "if len(sys.argv) > 0:\n    target = kwargs_lens[0]\n"
+        "fs[0]()"
+    )
+    for snippet in (method, lam):
+        comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+        assert not comp.passed
+        assert comp.unresolved

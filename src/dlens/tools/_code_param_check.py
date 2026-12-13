@@ -874,12 +874,14 @@ def _merge(paths: list[_State]) -> _State:
         cur_vids = _all_tracked_ids(merged.symbols.get(key))
         if vids and (not cur_vids or not vids <= cur_vids):
             merged.value_aliases[key] = vids
-    # An escaped function walked on every path, with its names holding the same on each, has
-    # been walked for the joined state too.
-    for key, (names, snap) in paths[0].walked.items():
+    # An escaped function stays walked for the joined state only if it is still walked on every
+    # path: its names hold now what they held at the walk, whichever branch was taken.
+    for key, (names, _snap) in paths[0].walked.items():
         if all(
-            key in p.walked and p.walked[key][0] == names and _same_snapshot(p.walked[key][1], snap)
-            for p in paths[1:]
+            key in p.walked
+            and p.walked[key][0] == names
+            and _same_snapshot(p.walked[key][1], _snapshot(p, names))
+            for p in paths
         ):
             merged.walked[key] = (names, _snapshot(merged, names))
     return merged
