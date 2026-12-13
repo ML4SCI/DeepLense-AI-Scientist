@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import io
 import os
 import subprocess
@@ -14,7 +15,7 @@ import numpy as np
 import pytest
 
 from dlens.agents._scripted_codegen import make_scripted_codegen_model
-from dlens.agents._simulation_codegen import SimulationCodegenAgent, validate_output
+from dlens.agents._simulation_codegen import DEFAULT_CODEGEN_MODEL, SimulationCodegenAgent, validate_output
 from dlens.data import SYNTHETIC_PROMPTS
 from dlens.schemas._codegen import CodegenResult, SimSpec
 from dlens.tools._sandbox import (
@@ -90,6 +91,49 @@ def test_agent_generate_and_validate_offline():
     assert res.validation.image_shape == (64, 64)
     # The model's reasoning is carried through to the final result (framework convention).
     assert res.reasoning == "scripted offline program"
+
+
+@pytest.mark.parametrize(
+    ("model_arg", "expected_model"),
+    [(None, DEFAULT_CODEGEN_MODEL), ("gpt-test-model", "gpt-test-model")],
+    ids=["default-model", "explicit-model"],
+)
+def test_live_demo_prints_the_model_it_uses(monkeypatch, capsys, model_arg, expected_model):
+    import dlens.agents._simulation_codegen as codegen
+    import dlens.agents._models as models
+
+    spec = importlib.util.spec_from_file_location(
+        "simulation_codegen_demo", "scripts/simulation_codegen_demo.py"
+    )
+    demo = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(demo)
+
+    built_models = []
+
+    def fake_openai_model(model_name="gpt-4o-mini"):
+        built_models.append(model_name)
+        return object()
+
+    async def stop_after_agent_is_built(self, spec):
+        raise SystemExit(0)
+
+    monkeypatch.setattr(codegen, "OpenAIModel", fake_openai_model)
+    monkeypatch.setattr(models, "OpenAIModel", fake_openai_model)
+    monkeypatch.setattr(demo, "get_sandbox", lambda name: LocalSandbox())
+    monkeypatch.setattr(SimulationCodegenAgent, "generate_and_validate", stop_after_agent_is_built)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["simulation_codegen_demo.py", "--live"]
+        + (["--model", model_arg] if model_arg else []),
+    )
+
+    with pytest.raises(SystemExit):
+        asyncio.run(demo.main())
+
+    output = capsys.readouterr().out
+    assert f"Mode: LIVE — OpenAI {expected_model} + Docker sandbox" in output
+    assert built_models == [expected_model]
 
 
 def test_agent_retries_then_succeeds():
