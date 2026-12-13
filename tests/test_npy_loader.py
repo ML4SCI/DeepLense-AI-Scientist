@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pickle
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -12,6 +13,8 @@ from dlens.schemas._downstream import DatasetRef
 from dlens.tools._npy import load_npy
 
 _IMAGE = np.arange(256, dtype=np.float64).reshape(16, 16)
+_DATA = Path(__file__).parent / "data"
+_WRITTEN_BY_NUMPY_1_26 = ["axion_python_float_numpy126.npy", "axion_np_float64_numpy126.npy"]
 
 
 def _axion(path: Path, mass: object) -> Path:
@@ -87,6 +90,28 @@ def test_the_torch_loader_reads_axion_and_plain_files_together(tmp_path):
 
     np.save(tmp_path / "cdm_0.npy", _IMAGE)
     _axion(tmp_path / "axion_0.npy", 1e-23)
+    ref = DatasetRef(root=str(tmp_path), class_names=["cdm", "axion"], image_shape=(16, 16))
+    x, y = _load_images(ref)
+    assert x.shape == (2, 1, 16, 16) and y.tolist() == [0, 1]
+
+
+@pytest.mark.parametrize("name", _WRITTEN_BY_NUMPY_1_26)
+def test_an_axion_file_written_by_numpy_1_26_loads(name):
+    path = _DATA / name
+    assert b"numpy.core.multiarray" in path.read_bytes()  # the NumPy 1.x module name, not numpy._core
+    loaded = load_npy(str(path))
+    assert loaded.dtype == object
+    assert np.array_equal(loaded[0], _IMAGE)
+    assert float(loaded[1]) == pytest.approx(1e-23)
+
+
+@pytest.mark.parametrize("name", _WRITTEN_BY_NUMPY_1_26)
+def test_the_torch_loader_reads_an_axion_file_written_by_numpy_1_26(tmp_path, name):
+    pytest.importorskip("torch")
+    from dlens.tools._torch_backends import _load_images
+
+    np.save(tmp_path / "cdm_0.npy", _IMAGE)
+    shutil.copy(_DATA / name, tmp_path / "axion_0.npy")
     ref = DatasetRef(root=str(tmp_path), class_names=["cdm", "axion"], image_shape=(16, 16))
     x, y = _load_images(ref)
     assert x.shape == (2, 1, 16, 16) and y.tolist() == [0, 1]
