@@ -17,6 +17,7 @@ import asyncio
 import json
 import re
 import time
+import os
 
 from dlens.agents._models import OpenAIModel
 from dlens.agents._simulation_codegen import SimulationCodegenAgent, validate_output
@@ -95,6 +96,8 @@ async def main() -> int:
     p.add_argument("--timeout", type=float, default=240.0)
     p.add_argument("--out", required=True)
     args = p.parse_args()
+
+    os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
 
     if args.prompts == "canonical":
         from dlens.data.sim_prompts import SYNTHETIC_PROMPTS

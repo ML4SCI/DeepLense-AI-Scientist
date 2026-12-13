@@ -18,6 +18,7 @@ import ast
 import asyncio
 import json
 import time
+import os
 
 from dlens.agents._models import OpenAIModel
 from dlens.agents._simulation_codegen import SimulationCodegenAgent, validate_output
@@ -91,6 +92,8 @@ async def main() -> int:
     p.add_argument("--max-retries", type=int, default=3)
     p.add_argument("--timeout", type=float, default=240.0)
     args = p.parse_args()
+
+    os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
 
     sandbox = get_sandbox(args.sandbox)
     results: dict = {"sandbox": args.sandbox, "max_retries": args.max_retries, "models": {}}
