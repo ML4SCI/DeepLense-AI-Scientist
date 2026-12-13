@@ -4,13 +4,20 @@ from __future__ import annotations
 
 import pytest
 
-from dlens.config import DEFAULT_MODEL, DEFAULT_PROVIDER, ModelSettings, build_model_from_env
+from dlens.config import (
+    DEFAULT_LLM,
+    DEFAULT_MODEL,
+    DEFAULT_PROVIDER,
+    ModelSettings,
+    build_llm,
+    build_model_from_env,
+)
 
 
 def _clear(monkeypatch):
     for var in (
         "DLENS_MODEL_PROVIDER", "DLENS_MODEL", "DLENS_MODEL_PORT",
-        "DLENS_MODEL_BASE_URL", "DLENS_MODEL_API_KEY", "OPENAI_API_KEY",
+        "DLENS_MODEL_BASE_URL", "DLENS_MODEL_API_KEY", "OPENAI_API_KEY", "DLENS_LLM",
     ):
         monkeypatch.delenv(var, raising=False)
 
@@ -90,6 +97,28 @@ def test_dlens_model_api_key_takes_precedence_over_openai_api_key(monkeypatch):
     assert build_model_from_env().client.api_key == "dlens-key"
 
 
+def test_blank_provider_falls_back_to_the_default(monkeypatch):
+    _clear(monkeypatch)
+    monkeypatch.setenv("DLENS_MODEL_PROVIDER", "")
+    s = ModelSettings.from_env()
+    assert s.provider == DEFAULT_PROVIDER
+    assert s.model == DEFAULT_MODEL
+
+
+def test_whitespace_port_is_unset(monkeypatch):
+    _clear(monkeypatch)
+    monkeypatch.setenv("DLENS_MODEL_PORT", "   ")
+    assert ModelSettings.from_env().port is None
+
+
+def test_whitespace_api_key_does_not_hide_the_openai_key(monkeypatch):
+    _clear(monkeypatch)
+    monkeypatch.setenv("DLENS_MODEL_PROVIDER", "openai")
+    monkeypatch.setenv("DLENS_MODEL_API_KEY", "   ")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    assert ModelSettings.from_env().api_key == "sk-test"
+
+
 @pytest.mark.parametrize("provider, expected", [("openai", "gpt-4o-mini"), ("ollama", DEFAULT_MODEL)])
 def test_blank_model_falls_back_to_provider_default(monkeypatch, provider, expected):
     _clear(monkeypatch)
@@ -97,3 +126,24 @@ def test_blank_model_falls_back_to_provider_default(monkeypatch, provider, expec
     monkeypatch.setenv("DLENS_MODEL", "   ")
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
     assert ModelSettings.from_env().model == expected
+
+
+def test_whitespace_base_url_is_unset(monkeypatch):
+    _clear(monkeypatch)
+    monkeypatch.setenv("DLENS_MODEL_PROVIDER", "openai_compatible")
+    monkeypatch.setenv("DLENS_MODEL_API_KEY", "shared-key")
+    monkeypatch.setenv("DLENS_MODEL_BASE_URL", "   ")
+    with pytest.raises(ValueError, match="DLENS_MODEL_BASE_URL"):
+        build_model_from_env()
+
+
+def test_whitespace_dlens_llm_falls_back_to_the_default(monkeypatch):
+    _clear(monkeypatch)
+    monkeypatch.setenv("DLENS_LLM", "   ")
+    assert DEFAULT_LLM in str(getattr(build_llm(), "model_name", DEFAULT_LLM))
+
+
+def test_dlens_llm_overrides_the_default(monkeypatch):
+    _clear(monkeypatch)
+    monkeypatch.setenv("DLENS_LLM", "gpt-5.2")
+    assert "gpt-5.2" in str(getattr(build_llm(), "model_name", ""))
