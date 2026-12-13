@@ -247,6 +247,74 @@ def test_train_accuracy_reflects_restored_checkpoint_with_early_stopping(tmp_pat
     assert tr.metrics["train_accuracy"] == pytest.approx(expected_acc)
 
 
+def test_early_stop_normalization_excludes_holdout_and_preserves_no_holdout(tmp_path: Path):
+    held = int(np.random.default_rng(0).permutation(10)[0])
+    for i in range(10):
+        name = "a" if i < 5 else "b"
+        np.save(
+            tmp_path / f"{name}_{i % 5:04d}.npy",
+            np.full((16, 16), 1000.0 if i == held else 0.0, dtype=np.float32),
+        )
+    ds = DatasetRef(root=str(tmp_path), class_names=["a", "b"], image_shape=(16, 16))
+    arch = ArchitectureSpec(
+        name="tiny_cnn", family=ArchFamily.CNN, input_shape=(16, 16),
+        num_classes=2, depths=[1, 1], widths=[8, 8],
+    )
+
+    for patience, expected in ((1, (0.0, 1.0)), (0, (100.0, 300.0))):
+        cfg = TrainingConfig(
+            loss="cross_entropy", epochs=1, batch_size=4,
+            early_stop_patience=patience,
+        )
+        tr = TorchTrainBackend(
+            output_root=str(tmp_path / f"models_{patience}"), device="cpu", seed=0,
+        ).train(ds, arch, cfg)
+        ckpt = torch.load(tr.weights_path, map_location="cpu", weights_only=True)
+        assert (ckpt["mean"], ckpt["std"]) == pytest.approx(expected)
+
+
+def test_early_stop_uses_seeded_holdout_and_training_statistics(tmp_path: Path, monkeypatch):
+    for i in range(10):
+        name = "a" if i < 5 else "b"
+        np.save(tmp_path / f"{name}_{i % 5:04d}.npy",
+                np.full((16, 16), float(i), dtype=np.float32))
+    ds = DatasetRef(root=str(tmp_path), class_names=["a", "b"], image_shape=(16, 16))
+    arch = ArchitectureSpec(
+        name="tiny_cnn", family=ArchFamily.CNN, input_shape=(16, 16),
+        num_classes=2, depths=[1, 1], widths=[8, 8],
+    )
+    cfg = TrainingConfig(loss="cross_entropy", epochs=1, batch_size=4,
+                         early_stop_patience=1)
+    observed_images, observed_labels = [], []
+    original_from_numpy = torch.from_numpy
+
+    def capture_holdout(array):
+        # _eval_acc converts the one-image holdout and its label to tensors.
+        if array.ndim == 4 and len(array) == 1:
+            observed_images.append(array.copy())
+        elif array.ndim == 1 and len(array) == 1:
+            observed_labels.append(array.copy())
+        return original_from_numpy(array)
+
+    monkeypatch.setattr(torch, "from_numpy", capture_holdout)
+    tr = TorchTrainBackend(output_root=str(tmp_path / "models"), device="cpu", seed=0).train(
+        ds, arch, cfg
+    )
+    ckpt = torch.load(tr.weights_path, map_location="cpu", weights_only=True)
+
+    held = int(np.random.default_rng(0).permutation(10)[0])
+    retained = np.delete(np.arange(10, dtype=np.float32), held)
+    expected_mean = float(retained.mean())
+    expected_std = float(retained.std())
+    assert ckpt["mean"] == pytest.approx(expected_mean)
+    assert ckpt["std"] == pytest.approx(expected_std)
+    assert len(observed_images) == len(observed_labels) == 1
+    assert observed_labels[0].tolist() == [int(held >= 5)]
+    np.testing.assert_allclose(
+        observed_images[0], (held - expected_mean) / expected_std, rtol=1e-6
+    )
+
+
 def _write_marker(path: str) -> None:
     Path(path).write_text("executed", encoding="utf-8")
 

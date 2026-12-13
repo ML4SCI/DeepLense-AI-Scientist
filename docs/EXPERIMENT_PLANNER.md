@@ -61,6 +61,10 @@ the paper used that earlier definition. They are frozen in the
 [`dlens-aaai-fss-2026`](https://github.com/ML4SCI/DeepLense-AI-Scientist/releases/tag/dlens-aaai-fss-2026)
 release, so gaps from current `main` are not directly comparable with them.
 
+New runs with early stopping fit normalization statistics on the retained training
+samples. Published early-stopping runs used statistics from all training files;
+their results remain frozen in the `dlens-aaai-fss-2026` release.
+
 ## Bias control (the research point)
 
 The planner prompt contains **no domain preferences** — no lensing-specific or
