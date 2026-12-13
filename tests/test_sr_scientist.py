@@ -45,6 +45,7 @@ from scripts.run_sr_scientist import (
     _apply_llm_change,
     _epoch_budget,
     _best_per_family,
+    _best_round_winner,
     _complete_selection_cycle,
     _judge_select,
     _judge_table,
@@ -295,6 +296,93 @@ class SRScientistTests(unittest.TestCase):
                                    ["cnn"], 1, [], winner_selected=True)
         self.assertEqual(context["previous_cycle_winner"]["id"], cycle["selected_id"])
         self.assertEqual(context["latest_measured_run"]["id"], cycle["tuning_ids"][-1])
+
+    def _generator_context(self, history: list[dict], winner: dict | None, baseline: dict,
+                           round_number: int, **kwargs) -> dict:
+        """The JSON the SR generator receives when _proposal_batch plans a round."""
+        seen = []
+
+        async def capture(agent, prompt, *args, **kw):
+            seen.append(json.loads(prompt))
+            raise RuntimeError("context captured")
+
+        with (patch("dlens.agents._sr_scientist.build_model_from_env",
+                    return_value=TestModel()),
+              patch.object(SRGenerator, "arun", capture),
+              self.assertRaisesRegex(RuntimeError, "context captured")):
+            _proposal_batch(history, winner, baseline, ["cnn", "edsr", "vit"],
+                            round_number, 15, 32, 2, True, **kwargs)
+        return seen[0]
+
+    def test_generator_current_best_is_the_best_round_winner_so_far(self) -> None:
+        baseline = {"psnr_db": 30.0, "ssim": 0.8}
+
+        def run(run_id: str, width: int, psnr: float, ssim: float) -> dict:
+            return {"id": run_id, "loss_id": "l1", "psnr_db": psnr, "ssim": ssim,
+                    "parameters": 100,
+                    "architecture": {"family": "cnn", "width": width, "depth": 1,
+                                     "patch": 5, "image_size": 15}}
+
+        # Round 1's winner is the best; round 2 selects nothing; round 3 selects a
+        # model that passes the baseline but scores lower.
+        strong = run("round_01_winner", 64, 33.0, 0.90)
+        weak = run("round_03_winner", 16, 30.7, 0.81)
+        cycles = [{"selected_id": strong["id"]}, {"selected_id": None},
+                  {"selected_id": weak["id"]}]
+        best = _best_round_winner(cycles, {r["id"]: r for r in (strong, weak)}, baseline)
+        self.assertEqual(best["id"], "round_01_winner")
+        context = self._generator_context([strong, weak], weak, baseline, 4,
+                                          leader=weak, current_best=best)
+        self.assertEqual(context["current_best"]["id"], "round_01_winner")
+        self.assertEqual(context["current_best"]["psnr_db"], 33.0)
+        self.assertEqual(context["previous_cycle_winner"]["id"], "round_03_winner")
+
+    def test_round_without_a_winner_keeps_a_leader_for_the_generator(self) -> None:
+        architecture = {"family": "cnn", "width": 8, "depth": 1,
+                        "patch": 5, "image_size": 15}
+        seed = {"id": "round_01_screen_01", "architecture": architecture,
+                "psnr_db": 31.0, "ssim": 0.81, "parameters": 100,
+                "learning_rate": 3e-4, "loss_l1_weight": 1.0,
+                "augment": False, "epochs_this_stage": 5, "stage": "search"}
+        weaker = {**seed, "id": "round_01_screen_02", "psnr_db": 30.0, "ssim": 0.80}
+        args = SimpleNamespace(promotion_epochs=5, special_promotion_multiplier=2,
+                               out_dir=Path("/tmp"), batch_size=1,
+                               max_train_batches=1, max_val_pairs=1, seed=42,
+                               tune_epochs=4, max_tuning_runs=1, patience=3,
+                               use_llm=False, lr_size=15)
+        baseline = {"psnr_db": 40.0, "ssim": 0.95}  # no run passes it
+
+        def fake_run(spec, **kwargs):
+            return {**seed, "id": kwargs["run_id"], "stage": kwargs["stage"],
+                    "psnr_db": 32.0 if kwargs["stage"] == "tuning" else 31.5,
+                    "ssim": 0.82 if kwargs["stage"] == "tuning" else 0.815,
+                    "resumed_from": kwargs["resume_from"]["id"] if kwargs["resume_from"] else None}
+
+        def cycle_for(promotion_sources: list[dict]) -> tuple[dict, list[dict]]:
+            runs = [weaker, seed]
+            with patch("scripts.run_sr_scientist._run", side_effect=fake_run):
+                cycle = _complete_selection_cycle(
+                    runs, promotion_sources, cycle_number=1, train_set=None,
+                    val_loader=None, device=torch.device("cpu"), args=args,
+                    baseline=baseline, prior_runs=[], llm_log={}, screened=[weaker, seed])
+            return cycle, runs
+
+        # Default: nothing passed the baseline at screening, so nothing was promoted.
+        # The leader is the best screened run.
+        cycle, runs = cycle_for([])
+        self.assertIsNone(cycle["selected_id"])
+        self.assertEqual(cycle["leader_id"], "round_01_screen_01")
+        # Promoted and tuned, still below the baseline: the best of all the round's runs.
+        promoted_cycle, _ = cycle_for([seed])
+        self.assertIsNone(promoted_cycle["selected_id"])
+        self.assertEqual(promoted_cycle["leader_id"], "round_01_tune_round_01_screen_01_01")
+
+        leader = next(run for run in runs if run["id"] == cycle["leader_id"])
+        context = self._generator_context(runs, None, baseline, 2, leader=leader,
+                                          current_best=None)
+        self.assertIsNone(context["previous_cycle_winner"])
+        self.assertEqual(context["previous_cycle_leader"]["id"], "round_01_screen_01")
+        self.assertIsNone(context["current_best"])
 
     def test_batch_proposes_five_before_screening_and_selects_three_models(self) -> None:
         baseline = {"psnr_db": 30.0, "ssim": 0.8}
