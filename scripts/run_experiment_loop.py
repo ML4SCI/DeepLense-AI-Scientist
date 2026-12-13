@@ -35,6 +35,11 @@ async def main() -> int:
     p.add_argument("--max-iterations", type=int, default=4)
     p.add_argument("--epochs", type=int, default=12, help="Baseline epochs (iteration 0).")
     p.add_argument("--out-json", default=None)
+    p.add_argument(
+        "--planner-diagnostics",
+        action="store_true",
+        help="Enable opt-in diagnostic_summary context in ExperimentPlanner.",
+    )
     args = p.parse_args()
 
     out = args.out_json or os.path.join(args.data_root, "experiment_loop_trajectory.json")
@@ -57,8 +62,12 @@ async def main() -> int:
     print(f"data: {train_ref.num_samples} train / {val_ref.num_samples} val "
           f"({len(classes)} classes, {train_ref.image_shape}px) | planner: {args.model}")
 
+    planner = ExperimentPlanner(
+        model=OpenAIModel(model_name=args.model),
+        include_diagnostics=args.planner_diagnostics,
+    )
     loop = ExperimentLoop(
-        strategy=ReActPlannerStrategy(ExperimentPlanner(model=OpenAIModel(model_name=args.model))),
+        strategy=ReActPlannerStrategy(planner),
         train_backend=TorchTrainBackend(output_root=os.path.join(args.data_root, "loop_runs")),
         infer_backend=TorchInferBackend(),
     )
@@ -96,10 +105,13 @@ async def main() -> int:
     print("=" * 78)
 
     out = args.out_json or os.path.join(args.data_root, "experiment_loop_trajectory.json")
-    compact = state.model_dump(
-        mode="json",
-        exclude={"runs": {"__all__": {"infer_result": {"predictions", "probabilities", "true_labels"}}}},
-    )
+    compact = {
+        "include_diagnostics": bool(planner.include_diagnostics),
+        **state.model_dump(
+            mode="json",
+            exclude={"runs": {"__all__": {"infer_result": {"predictions", "probabilities", "true_labels"}}}},
+        ),
+    }
     with open(out, "w") as fh:
         json.dump(compact, fh, indent=2)
     print(f"trajectory -> {out}")
