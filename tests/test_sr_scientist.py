@@ -549,6 +549,93 @@ class SRScientistTests(unittest.TestCase):
         self.assertEqual(cycle["selected_id"], cycle["candidates"][0]["best_id"])
         self.assertEqual(cycle["judge_final_decision"]["source"], "llm")
 
+    def _screened_leader_cycle(self, max_tuning_runs: int, **cycle_kwargs) -> tuple[dict, list]:
+        """Run a selection cycle where every continued run scores below the screened model."""
+        source = {"id": "round_01_screen_01", "stage": "search", "parameters": 100,
+                  "architecture": {"family": "cnn", "width": 32, "depth": 2,
+                                   "patch": 5, "image_size": 15},
+                  "psnr_db": 31.0, "ssim": 0.82, "learning_rate": 3e-4,
+                  "loss_l1_weight": 1.0, "loss_id": "l1", "augment": False,
+                  "epochs": 10, "epochs_this_stage": 10}
+        args = SimpleNamespace(promotion_epochs=30, min_promotion_epochs=1,
+                               special_promotion_multiplier=1, tune_epochs=30,
+                               min_tune_epochs=1, max_tuning_runs=max_tuning_runs,
+                               patience=10, out_dir=Path("/tmp"), batch_size=4,
+                               max_train_batches=None, max_val_pairs=None, seed=42,
+                               use_llm=False, lr_size=15)
+        trained = []
+
+        def fake_run(spec, **kwargs):
+            resume = kwargs["resume_from"]
+            trained.append({"run_id": kwargs["run_id"],
+                            "setup": (resume["id"] if resume else None, spec.width, spec.depth,
+                                      kwargs["learning_rate"], kwargs["loss_id"],
+                                      kwargs["loss_l1_weight"], kwargs["augment"],
+                                      kwargs["epochs"], kwargs["seed"])})
+            return {**source, "id": kwargs["run_id"], "stage": kwargs["stage"],
+                    "architecture": asdict(spec), "psnr_db": 30.9, "ssim": 0.81,
+                    "learning_rate": kwargs["learning_rate"], "augment": kwargs["augment"],
+                    "epochs_this_stage": kwargs["epochs"],
+                    "resumed_from": resume["id"] if resume else None}
+
+        if "run_trial" in cycle_kwargs:
+            cycle_kwargs["run_trial"] = cycle_kwargs["run_trial"](fake_run)
+        with patch("scripts.run_sr_scientist._run", side_effect=fake_run):
+            cycle = _complete_selection_cycle(
+                [source], [source], cycle_number=1, train_set=None, val_loader=None,
+                device=torch.device("cpu"), args=args,
+                baseline={"psnr_db": 30.0, "ssim": 0.8}, prior_runs=[], llm_log={},
+                **cycle_kwargs)
+        return cycle, trained
+
+    def test_tuning_uses_promotion_results_instead_of_repeating_them(self) -> None:
+        cycle, trained = self._screened_leader_cycle(max_tuning_runs=2)
+        promote = "round_01_promote_round_01_screen_01"
+        self.assertEqual([run["run_id"] for run in trained], [f"{promote}_base", f"{promote}_half"])
+        decisions = cycle["candidates"][0]["tuning_decisions"]
+        self.assertEqual([decision["reused_run_id"] for decision in decisions],
+                         [f"{promote}_base", f"{promote}_half"])
+        self.assertEqual([decision["result_scores"]["psnr_db"] for decision in decisions],
+                         [30.9, 30.9])
+        self.assertEqual(cycle["tuning_ids"], [])
+        self.assertEqual(cycle["selected_id"], "round_01_screen_01")
+
+    def test_screened_leader_never_trains_the_same_setup_twice(self) -> None:
+        cycle, trained = self._screened_leader_cycle(max_tuning_runs=5)
+        setups = [run["setup"] for run in trained]
+        self.assertEqual(len(setups), len(set(setups)))
+        tuned = [run["run_id"] for run in trained if "_tune_" in run["run_id"]]
+        self.assertEqual(tuned, cycle["tuning_ids"])
+        self.assertTrue(tuned)
+        self.assertEqual(len(cycle["candidates"][0]["tuning_decisions"]), 5)
+
+    def test_resumed_tuning_replays_stored_decisions(self) -> None:
+        decisions = {}
+        saved = {}
+
+        def caching(fake_run):
+            def run_trial(spec, **kwargs):
+                if kwargs["run_id"] not in saved:
+                    saved[kwargs["run_id"]] = fake_run(spec, **kwargs)
+                return saved[kwargs["run_id"]]
+            return run_trial
+
+        self._screened_leader_cycle(max_tuning_runs=2, run_trial=caching,
+                                    decision_store=decisions)
+        stored = json.loads(json.dumps(decisions))
+        _, trained = self._screened_leader_cycle(max_tuning_runs=2, run_trial=caching,
+                                                 decision_store=decisions)
+        self.assertEqual(trained, [])
+        self.assertEqual(decisions, stored)
+
+        # Decisions saved before reuse existed are replayed as they were: the step trains.
+        for decision in decisions.values():
+            del decision["reused_run_id"]
+        _, trained = self._screened_leader_cycle(max_tuning_runs=2, run_trial=caching,
+                                                 decision_store=decisions)
+        self.assertEqual([run["run_id"] for run in trained],
+                         sorted(stored))
+
     def test_judge_audit_explains_baseline_and_selection(self) -> None:
         baseline = {"psnr_db": 30.0, "ssim": 0.8}
         candidates = [

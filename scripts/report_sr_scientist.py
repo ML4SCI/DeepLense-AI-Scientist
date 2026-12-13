@@ -186,7 +186,10 @@ def render(record: dict) -> str:
                         f"- `{decision['run_id']}` ({decision['source']}): "
                         f"{', '.join(changes) if changes else 'initial settings'}. "
                         f"Reason: {decision['reasoning']} "
-                        f"Observed: {decision.get('result_scores', 'pending')}; "
+                        + (f"Same setup as `{decision['reused_run_id']}`, so its result was "
+                           "reused without training again. "
+                           if decision.get("reused_run_id") else "")
+                        + f"Observed: {decision.get('result_scores', 'pending')}; "
                         f"baseline rejected: {decision.get('baseline_rejected', 'pending')}; "
                         f"candidate best: {decision.get('became_candidate_best', 'pending')}.")
             lines += ["", "Final judge comparison for this round:", ""]
