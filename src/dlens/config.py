@@ -139,6 +139,16 @@ def build_model_from_env() -> Model:
 DEFAULT_LLM = "gpt-5.6-luna"
 
 
+def _llm_model_id(model_id: str | None = None) -> str:
+    """Resolve the hosted LLM id: the argument, then DLENS_LLM, then the default.
+
+    A missing, blank or whitespace value counts as unset at every step, so a
+    blank ``DLENS_LLM`` line in a ``.env`` file cannot produce an empty model
+    name.
+    """
+    return (model_id or "").strip() or _env("DLENS_LLM") or DEFAULT_LLM
+
+
 def build_llm(model_id: str | None = None) -> Model:
     """Build the hosted LLM for AI-Scientist reasoning (reads OPENAI_API_KEY).
 
@@ -146,7 +156,7 @@ def build_llm(model_id: str | None = None) -> Model:
     on chat completions when reasoning is enabled (HTTP 400), which breaks
     pydantic-ai structured output. Other ids use chat completions.
     """
-    mid = (model_id or "").strip() or _env("DLENS_LLM") or DEFAULT_LLM
+    mid = _llm_model_id(model_id)
     if mid.startswith("gpt-5.6"):
         from pydantic_ai.models.openai import OpenAIResponsesModel
 
