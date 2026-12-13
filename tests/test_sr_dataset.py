@@ -93,6 +93,20 @@ class SRDatasetTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "NaN or infinity"):
             ds[0]
 
+    def test_rejects_pixels_that_overflow_float32_when_read(self) -> None:
+        for folder, shape in (("LR", (2, 2)), ("HR", (4, 4))):
+            with self.subTest(folder=folder):
+                self.write_pair(np.zeros((2, 2)))
+                path = self.root / folder / "sample1.npy"
+                image = np.zeros(shape, dtype=np.float64)
+                image[0, 0] = 1e40
+                np.save(path, image)
+
+                ds = SRPairDataset(self.ref)
+                with self.assertRaisesRegex(ValueError, "NaN or infinity") as error:
+                    ds[0]
+                self.assertIn(str(path), str(error.exception))
+
     def test_random_transform_keeps_pair_aligned(self) -> None:
         self.write_pair(np.array([[[1, 2], [3, 4]]], dtype=np.float32))
         ds = SRPairDataset(self.ref, augment=True)
