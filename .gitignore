@@ -226,6 +226,7 @@ __marimo__/
 
 # Super-resolution datasets, checkpoints, and local runs
 *.npy
+!tests/data/*.npy
 *.pt
 *.pth
 /data/local/
