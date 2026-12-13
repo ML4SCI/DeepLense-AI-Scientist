@@ -7,10 +7,28 @@ import unittest
 
 import torch
 
-from dlens.sr_metrics import evaluate_batches, psnr_per_image, ssim_per_image, summarize_scores
+from dlens.sr_metrics import (
+    evaluate_batches,
+    psnr_per_image,
+    score_images,
+    ssim_per_image,
+    summarize_scores,
+)
 
 
 class SRMetricsTests(unittest.TestCase):
+    def test_score_images_rejects_mismatched_sample_ids(self) -> None:
+        images = torch.zeros((2, 1, 16, 16))
+        for ids in (["a"], ["a", "b", "c"]):
+            message = f"{len(ids)} sample IDs for 2 images"
+            with self.subTest(ids=ids), self.assertRaisesRegex(ValueError, message):
+                score_images(images, images, ids)
+
+    def test_score_images_preserves_sample_order(self) -> None:
+        images = torch.zeros((2, 1, 16, 16))
+        rows = score_images(images, images, ["b", "a"])
+        self.assertEqual([row["sample_id"] for row in rows], ["b", "a"])
+
     def test_psnr_known_errors(self) -> None:
         target = torch.zeros((2, 1, 16, 16))
         prediction = torch.stack((torch.ones((1, 16, 16)),

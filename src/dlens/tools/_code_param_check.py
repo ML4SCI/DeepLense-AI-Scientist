@@ -26,11 +26,17 @@ lenstronomy object, writes reaching inside ``kwargs_data`` values, or tracked
 objects escaping into unmodeled calls/expressions/non-call method reads) are not
 evaluated symbolically; the mutated or escaped object and any aliases become
 UNRESOLVED so stale pre-mutation values cannot silently pass.
-Similarly, any script that mentions dynamic execution or namespace/frame access
+Similarly, any script that mentions dynamic execution or namespace/module access
 (``exec``, ``eval``, ``globals``, ``locals``, ``vars``, ``__import__``,
-``sys._getframe``, ``__main__``, ``f_globals``, ``f_locals``) anywhere as a
-name, attribute, import, keyword, or string leaves every checked parameter
-UNRESOLVED (outside an unmodified ``if __name__ == "__main__":`` guard).
+``sys._getframe``, ``modules``, ``builtins``, ``importlib``, ``inspect``,
+``gc``, ``__main__``, ``__globals__``, ``__builtins__``, ``f_globals``,
+``f_locals``, ``attrgetter``, ``ctypes``, ``__getattribute__``, ``__self__``,
+``__subclasses__``) leaves every checked parameter UNRESOLVED. This is a
+best-effort denylist, not a sandbox. Calls to
+``getattr``, ``setattr`` or ``delattr`` with a non-constant attribute name do
+the same; constant-name ``getattr`` calls remain analyzable. String constants
+inside an unmodified ``if __name__ == "__main__":`` guard are excluded from
+these checks.
 A None the script passes, explicitly or as lenstronomy's default, is compared
 like any other value; a field is missing only when nothing in the script sets it.
 
@@ -115,9 +121,11 @@ _MUTATING_FUNCS = frozenset({
 })
 _DYNAMIC_ESCAPE_UNAMBIGUOUS = frozenset({
     "__import__", "_getframe", "__main__", "f_globals", "f_locals",
+    "__globals__", "__builtins__", "__getattribute__", "__self__", "__subclasses__",
 })
 _DYNAMIC_ESCAPE_NAMES = frozenset({
-    "exec", "eval", "globals", "locals", "vars",
+    "exec", "eval", "globals", "locals", "vars", "builtins", "importlib",
+    "inspect", "gc", "modules", "attrgetter", "ctypes",
 }) | _DYNAMIC_ESCAPE_UNAMBIGUOUS
 _IDENT_RE = re.compile(r"[A-Za-z_]\w*")
 _ALL_EXTRACTED_FIELDS = (
@@ -511,7 +519,18 @@ def _main_guard_constant(node: ast.AST) -> ast.Constant | None:
 
 
 def _has_dynamic_escape(tree: ast.Module) -> bool:
-    """True when the script mentions dynamic execution or namespace/frame access anywhere."""
+    """True when the script mentions dynamic execution or namespace/frame access anywhere.
+
+    This is a best-effort denylist, not a sandbox: a script can still reach module
+    state through a route that is not listed here. When a script mentions any listed
+    name, every checked parameter is reported UNRESOLVED rather than matched.
+    """
+    dynamic_attribute_accessors = {"getattr", "setattr", "delattr"}
+    direct_accessor_calls = {
+        id(node.func) for node in ast.walk(tree)
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                and node.func.id in dynamic_attribute_accessors)
+    }
     rebinds_name = any(
         isinstance(node, ast.Name) and node.id == "__name__"
         and isinstance(node.ctx, (ast.Store, ast.Del))
@@ -528,6 +547,15 @@ def _has_dynamic_escape(tree: ast.Module) -> bool:
             return True
         if isinstance(node, ast.keyword) and node.arg in _DYNAMIC_ESCAPE_NAMES:
             return True
+        # An accessor referenced outside a direct call can be saved as an alias.
+        if (isinstance(node, ast.Name) and node.id in dynamic_attribute_accessors
+                and id(node) not in direct_accessor_calls):
+            return True
+        # getattr/setattr/delattr need a constant attribute name.
+        if isinstance(node, ast.Call) and _call_name(node) in dynamic_attribute_accessors:
+            if (len(node.args) < 2 or not isinstance(node.args[1], ast.Constant)
+                    or not isinstance(node.args[1].value, str)):
+                return True
         if isinstance(node, ast.ImportFrom) and node.module:
             if any(part in _DYNAMIC_ESCAPE_NAMES for part in node.module.split(".")):
                 return True
@@ -535,6 +563,8 @@ def _has_dynamic_escape(tree: ast.Module) -> bool:
             if any(part in _DYNAMIC_ESCAPE_NAMES for part in node.name.split(".")):
                 return True
             if node.asname in _DYNAMIC_ESCAPE_NAMES:
+                return True
+            if node.name.rsplit(".", 1)[-1] in dynamic_attribute_accessors:
                 return True
         if (isinstance(node, ast.Constant) and isinstance(node.value, str)
                 and id(node) not in main_guard_consts):

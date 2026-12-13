@@ -200,6 +200,44 @@ def test_mock_backends_are_deterministic():
     assert i1.true_labels is not None and len(i1.predictions) == 8
 
 
+def test_mock_infer_num_samples_none_uses_fallback():
+    """num_samples=None should fall back to k * 4 samples."""
+    ds = _ref(num_samples=None)
+    result = MockInferBackend().infer("w", ds)
+
+    assert result.num_samples == 8  # 2 classes * 4
+    assert len(result.predictions) == 8
+    assert len(result.true_labels) == 8
+    assert len(result.probabilities) == 8
+    assert result.accuracy is not None
+
+
+def test_mock_infer_num_samples_zero_raises():
+    """num_samples=0 should raise ValueError."""
+    ds = _ref(num_samples=0)
+    with pytest.raises(ValueError, match=r"num_samples must be a positive integer, got 0"):
+        MockInferBackend().infer("w", ds)
+
+
+def test_mock_infer_num_samples_negative_raises():
+    """num_samples=-1 should raise ValueError."""
+    ds = _ref(num_samples=-1)
+    with pytest.raises(ValueError, match=r"num_samples must be a positive integer, got -1"):
+        MockInferBackend().infer("w", ds)
+
+
+def test_mock_infer_explicit_positive_count():
+    """Explicit positive num_samples should generate exactly that many samples."""
+    ds = _ref(num_samples=5)
+    result = MockInferBackend().infer("w", ds)
+
+    assert result.num_samples == 5
+    assert len(result.predictions) == 5
+    assert len(result.true_labels) == 5
+    assert len(result.probabilities) == 5
+    assert result.accuracy is not None
+
+
 def test_train_agent_offline(tmp_path: Path):
     ds, arch, cfg = _ref(), _arch(), _cfg()
     model = make_scripted_train_model(
@@ -338,6 +376,36 @@ def test_compute_analysis_accepts_valid_class_indices():
 
     assert analysis.confusion_matrix == [[1, 1], [0, 1]]
     assert analysis.accuracy == pytest.approx(2 / 3)
+
+
+@pytest.mark.parametrize(
+    ("true_labels", "predictions", "expected"),
+    [
+        # "c" has no samples and comes last.
+        ([0, 0, 1, 1], [0, 0, 1, 0], "b"),
+        # "a" has no samples, comes first and ties at recall 0 with "b".
+        ([1, 1, 2, 2], [2, 2, 2, 2], "b"),
+        # Every class has samples: the first lowest recall is named, as before.
+        ([0, 1, 2], [1, 0, 2], "a"),
+    ],
+    ids=["empty-class-last", "empty-class-first-tied-at-zero", "full-support"],
+)
+def test_compute_analysis_weakest_class_ignores_classes_without_samples(
+    true_labels: list[int], predictions: list[int], expected: str
+):
+    result = InferResult(
+        run_id="weakest-class",
+        num_samples=len(true_labels),
+        num_classes=3,
+        predictions=predictions,
+        true_labels=true_labels,
+        backend="test",
+    )
+
+    analysis = compute_analysis(result, ["a", "b", "c"])
+
+    assert list(analysis.per_class) == ["a", "b", "c"]
+    assert analysis.summary.endswith(f"weakest recall on class '{expected}'.")
 
 
 @pytest.mark.parametrize(

@@ -16,28 +16,19 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import glob
 import json
 import os
 import time
-
-import numpy as np
 
 from dlens.agents._architecture_search import ArchitectureGenerator, ArchitectureJudge, ArchitectureSearch
 from dlens.agents._experiment_loop import ExperimentLoop, best_run_by_val_accuracy
 from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStrategy
 from dlens.config import DEFAULT_LLM, build_llm
-from dlens.schemas._downstream import DatasetRef
 from dlens.schemas._model_design import TrainingConfig
 from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
+from dlens.tools._training import build_dataset_ref as _ref
 
 RULE = "=" * 78
-
-
-def _ref(root: str, classes: list[str]) -> DatasetRef:
-    n = sum(len(glob.glob(os.path.join(root, f"{c}_*.npy"))) for c in classes)
-    sample = np.load(sorted(glob.glob(os.path.join(root, f"{classes[0]}_*.npy")))[0])
-    return DatasetRef(root=root, class_names=classes, image_shape=tuple(sample.shape), num_samples=n)
 
 
 async def main() -> int:

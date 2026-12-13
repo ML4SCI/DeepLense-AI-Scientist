@@ -38,8 +38,6 @@ import time
 from contextlib import contextmanager
 from typing import Optional
 
-import numpy as np
-
 from dlens.agents._architecture_search import (
     ArchitectureGenerator,
     ArchitectureJudge,
@@ -53,6 +51,7 @@ from dlens.schemas._downstream import DatasetRef
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.tools._analysis import compute_analysis
 from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
+from dlens.tools._training import build_dataset_ref as dataset_ref
 
 RULE = "=" * 78
 
@@ -94,15 +93,6 @@ def tee_stdout(path: str):
     finally:
         sys.stdout = t._stdout
         t.close()
-
-
-def dataset_ref(root: str, classes: list[str]) -> DatasetRef:
-    n = sum(len(glob.glob(os.path.join(root, f"{c}_*.npy"))) for c in classes)
-    if n == 0:
-        raise SystemExit(f"no .npy images found under {root}")
-    sample = np.load(sorted(glob.glob(os.path.join(root, f"{classes[0]}_*.npy")))[0])
-    return DatasetRef(root=root, class_names=classes,
-                      image_shape=tuple(sample.shape), num_samples=n)
 
 
 def spec_of(kind: dict, shape: tuple[int, int], n_classes: int) -> ArchitectureSpec:
