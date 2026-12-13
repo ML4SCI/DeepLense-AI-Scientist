@@ -74,6 +74,11 @@ under the current output directory, so a campaign can still be moved. Missing, m
 or conflicting artifacts prevent resume: restore the original campaign artifacts or use
 a new output directory. A successful legacy resume saves the recovered IDs in state.
 
+When starting a fresh campaign with `--prior-run-json`, the prior report's validation
+sample IDs must match the IDs scored in the new campaign in the same order. A legacy
+report without saved IDs can still be imported if it passes the existing metric and
+baseline checks. The runner warns that it cannot verify the validation split.
+
 With `--use-llm`, the generator proposes `screening_epochs` for each architecture before promotion. After screening, an epoch planner chooses additional promotion epochs for each selected architecture. It then chooses additional tuning epochs before every tuning run, including the first. Set the allowed ranges with `--min-search-epochs`/`--search-epochs`, `--min-promotion-epochs`/`--promotion-epochs`, and `--min-tune-epochs`/`--tune-epochs`. The maximum flags retain their fixed-budget behavior without an LLM. Epoch choices and rationales are saved in the run state and report. Promotion and tuning continue from checkpoints, so their epoch counts are additional training epochs.
 
 The default LLM ranges are 1–10 screening epochs, 1–30 additional promotion epochs, and 1–30 additional tuning epochs. The special-family promotion multiplier defaults to 1, so these ranges apply to every family; `--special-promotion-multiplier` can raise the promotion ceiling when explicitly set.
