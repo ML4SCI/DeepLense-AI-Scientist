@@ -1786,15 +1786,136 @@ def test_a_def_name_that_is_rebound_is_not_walked_as_the_old_body():
     assert comp.passed
 
 
-def test_many_escaped_functions_and_calls_stay_fast():
-    import time
+def _escape_walks(monkeypatch, snippet):
+    """Compare the script with the snippet before the render line; also count the walks of escaped code."""
+    from dlens.tools import _code_param_check as check
 
-    methods = "class T:\n" + "".join(f"    def m{i}(self):\n        return {i}\n" for i in range(20))
-    calls = methods + "t = T()\n" + "unknown_call(1)\n" * 300
-    names = ", ".join(f"f{j}" for j in range(8))
-    mutual = "".join(f"def f{i}():\n    return [{names}]\n" for i in range(8)) + "fs = [f0]\n"
-    for snippet in (calls, mutual):
-        start = time.perf_counter()
-        comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
-        assert comp.passed
-        assert time.perf_counter() - start < 2.0
+    walks = []
+    original = check._Walker.run
+
+    def counting(self, *args, **kwargs):
+        if kwargs.get("escaped"):
+            walks.append(1)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(check._Walker, "run", counting)
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+    return comp, len(walks)
+
+
+def _methods(count, body="return {i}", params="self"):
+    text = "class T:\n"
+    for i in range(count):
+        text += f"    def m{i}({params}):\n        " + body.format(i=i) + "\n"
+    return text + "t = T()\n"
+
+
+_NAMES_OF_8 = ", ".join(f"f{j}" for j in range(8))
+_SHAPES = {
+    "if": (20, _methods(20) + "unknown_call(1)\nif unknown_flag:\n    y = 1\n" * 300),
+    "for": (20, _methods(20) + "for k in range(3):\n    np.arange(k)\n" * 100),
+    "helpers": (
+        20,
+        _methods(20)
+        + "".join(f"def h{i}():\n    unknown_call(1)\n" for i in range(60))
+        + "def main():\n"
+        + "".join(f"    h{i}()\n" for i in range(60))
+        + "main()\n",
+    ),
+    "loop_with_plots": (
+        8,
+        _methods(8)
+        + "for cfg in [1, 2, 3]:\n    if cfg > 1:\n        plt.plot([1])\n    else:\n        plt.plot([2])\n"
+        + "    plt.show()\n",
+    ),
+    "same_spelling_as_a_parameter": (
+        20,
+        _methods(20, body="s = 0\n        for q in range(3):\n            s += x + q\n        return s", params="self, x")
+        + "x = unknown_call(1)\nunknown_call(2)\n" * 300,
+    ),
+    "functions_naming_each_other": (
+        8,
+        "".join(f"def f{i}():\n    return [{_NAMES_OF_8}]\n" for i in range(8)) + "fs = [f0]\n",
+    ),
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_SHAPES))
+def test_escaped_code_is_walked_about_once_not_at_every_call(monkeypatch, shape):
+    # Counting the walks keeps the check independent of how fast the machine is.
+    count, snippet = _SHAPES[shape]
+    comp, walks = _escape_walks(monkeypatch, snippet)
+    assert comp.passed, comp.messages
+    assert walks <= count * 1.5, walks  # one walk each, with some room
+
+
+_ALIASED = (
+    "import numpy as np\n"
+    "target = np.zeros(1)\n"
+    "def tweak():\n"
+    "    target['theta_E'] = 9.9\n"
+    "fs = [tweak]\n"
+)
+
+
+@pytest.mark.parametrize(
+    "rebind",
+    [
+        "target = kwargs_lens[0] or {}",
+        "i = unknown_call()\ntarget = i and kwargs_lens[0]",
+        "i = unknown_call()\ntarget = kwargs_lens[i]",
+        "*_, target = kwargs_lens",
+        "d = {'a': kwargs_lens[0]}\nk = unknown_call()\ntarget = d[k]",
+        "reg = {'a': kwargs_lens[0]}\ntarget = reg.get('a')",
+    ],
+)
+def test_a_name_rebound_to_something_that_only_aliases_a_tracked_object_runs_the_code_again(rebind):
+    snippet = _ALIASED + rebind + "\nfs[0]()"
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+    assert not comp.passed
+    assert comp.unresolved
+
+
+def test_what_a_function_reads_is_looked_up_again_after_a_scope_ends():
+    snippet = (
+        "target = [{'theta_E': 0.0}]\n"
+        "def h():\n    target[0]['theta_E'] = 9.9\n"
+        "def fn():\n    h()\n"
+        "def setup():\n    def h():\n        pass\n    return [fn]\n"
+        "fs = setup()\n"
+        "gs = [fn]\n"
+        "target = kwargs_lens\n"
+        "fs[0]()"
+    )
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+    assert not comp.passed
+    assert comp.unresolved
+
+
+def test_a_def_name_rebound_to_another_def_runs_the_other_body():
+    snippet = f"def tweak():\n    pass\ndef mut():\n    {_CHANGE}\ntweak = mut\ntweak()"
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+    assert not comp.passed
+    assert comp.unresolved
+
+
+def test_a_def_name_rebound_to_a_harmless_def_still_passes():
+    snippet = "def tweak():\n    pass\ndef mut():\n    pass\ntweak = mut\ntweak()"
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+    assert comp.passed, comp.messages
+
+
+def test_a_thread_that_keeps_changing_a_tracked_object_is_not_passed():
+    # Needs both the walk of code that is not called by name and the handling of `while True`.
+    snippet = (
+        "import threading, time\n"
+        "def worker():\n"
+        "    while True:\n"
+        f"        {_CHANGE}\n"
+        "        time.sleep(0.01)\n"
+        "threading.Thread(target=worker, daemon=True).start()\n"
+        "time.sleep(0.2)"
+    )
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+    assert not comp.passed
+    assert comp.unresolved

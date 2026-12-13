@@ -801,6 +801,22 @@ def _target_names(target: ast.AST) -> list[str]:
     return []
 
 
+def _snapshot(state: _State, names: tuple[str, ...]) -> tuple[Any, ...]:
+    """What each name holds: its value, and the tracked objects it may alias or share values with."""
+    return tuple(
+        (
+            state.symbols.get(n, _ABSENT),
+            frozenset(state.aliases.get(n, ())),
+            frozenset(state.value_aliases.get(n, ())),
+        )
+        for n in names
+    )
+
+
+def _same_snapshot(a: tuple[Any, ...], b: tuple[Any, ...]) -> bool:
+    return len(a) == len(b) and all(x[0] is y[0] and x[1] == y[1] and x[2] == y[2] for x, y in zip(a, b))
+
+
 class _State:
     """The names bound on one control-flow path, and what that path built and rendered."""
 
@@ -814,9 +830,10 @@ class _State:
         self.mutated: set[int] = set(mutated or ())
         self.aliases: dict[str, set[int]] = {k: set(v) for k, v in (aliases or {}).items()}
         self.value_aliases: dict[str, set[int]] = {k: set(v) for k, v in (value_aliases or {}).items()}
-        # For each escaped function walked on this path, the values of the names it reads at that
-        # time: it is walked again only once one of them has been rebound (see run_escaped).
-        self.walked: dict[int, tuple[Any, ...]] = {}
+        # For each escaped function walked on this path, the names it reads and what each held at
+        # that time (see _snapshot): it is walked again only once one of them has changed
+        # (see run_escaped).
+        self.walked: dict[int, tuple[tuple[str, ...], tuple[Any, ...]]] = {}
 
     def copy(self) -> _State:
         out = _State(self.symbols, self.found, self.mutated, self.aliases, self.value_aliases)
@@ -857,7 +874,49 @@ def _merge(paths: list[_State]) -> _State:
         cur_vids = _all_tracked_ids(merged.symbols.get(key))
         if vids and (not cur_vids or not vids <= cur_vids):
             merged.value_aliases[key] = vids
+    # An escaped function walked on every path, with its names holding the same on each, has
+    # been walked for the joined state too.
+    for key, (names, snap) in paths[0].walked.items():
+        if all(
+            key in p.walked and p.walked[key][0] == names and _same_snapshot(p.walked[key][1], snap)
+            for p in paths[1:]
+        ):
+            merged.walked[key] = (names, _snapshot(merged, names))
     return merged
+
+
+def _own_names(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> tuple[set[str], set[str]]:
+    """The names bound in the function's own scope, and those it declares global or nonlocal.
+
+    Nested functions, lambdas, classes and comprehensions are other scopes: only the names they
+    bind in this one (a nested def's own name) count.
+    """
+    a = fn.args
+    own = {p.arg for p in (*a.posonlyargs, *a.args, *a.kwonlyargs)}
+    own.update(x.arg for x in (a.vararg, a.kwarg) if x is not None)
+    declared: set[str] = set()
+    todo: list[ast.AST] = list(fn.body)
+    scopes = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    inner = (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+    while todo:
+        node = todo.pop()
+        if isinstance(node, scopes):
+            own.add(node.name)
+            continue
+        if isinstance(node, inner):
+            continue
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            own.add(node.id)
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            own.update((al.asname or al.name.split(".")[0]) for al in node.names if al.name != "*")
+        elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name:
+            own.add(node.name)
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            own.add(node.rest)
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            declared.update(node.names)
+        todo.extend(ast.iter_child_nodes(node))
+    return own - declared, declared
 
 
 class _Walker:
@@ -1453,6 +1512,7 @@ class _Walker:
         body = state.copy()
         self.block(node.body, body)  # class scope: what it binds is not visible outside
         self.functions = saved
+        self._defs += 1
         self.invalidate(body.mutated, state)
         state.found = _merge([state, body]).found
         for stmt in node.body:
@@ -1497,7 +1557,8 @@ class _Walker:
             state.symbols[name] = UNRESOLVED
             state.aliases.pop(name, None)
             state.value_aliases.pop(name, None)
-        state.walked[id(fn)] = self._read_values(fn, state)
+        names = tuple(sorted(self.read_names(fn)))
+        state.walked[id(fn)] = (names, _snapshot(state, names))
 
     def lambda_def(self, node: ast.Lambda) -> ast.FunctionDef:
         """A lambda as a function, so that it can be walked and re-run like a def."""
@@ -1513,15 +1574,23 @@ class _Walker:
         return fn
 
     def read_names(self, fn: ast.FunctionDef | ast.AsyncFunctionDef) -> frozenset[str]:
-        """Every name the function's body reads, and those read by the functions it names."""
+        """Every outside name the function's body reads, and those read by the functions it names.
+
+        A function's own parameters and locals are not outside names: rebinding a module-level
+        name that only shares their spelling cannot change what the function does.
+        """
         cached = self._reads.get(id(fn))
         if cached and cached[0] == self._defs:
             return cached[1]
         names: set[str] = set()
         todo, seen = [fn], {id(fn)}
         while todo:
-            for node in ast.walk(todo.pop()):
+            current = todo.pop()
+            own, declared = _own_names(current)
+            for node in ast.walk(current):
                 if isinstance(node, ast.Name):
+                    if node.id in own:
+                        continue
                     names.add(node.id)
                     other = self.functions.get(node.id)
                     if other is not None and id(other) not in seen:
@@ -1529,25 +1598,23 @@ class _Walker:
                         todo.append(other)
                 elif isinstance(node, (ast.Global, ast.Nonlocal)):
                     names.update(node.names)
+            names.update(declared)
         out = frozenset(names)
         self._reads[id(fn)] = (self._defs, out)
         return out
 
-    def _read_values(self, fn: ast.FunctionDef | ast.AsyncFunctionDef, state: _State) -> tuple[Any, ...]:
-        return tuple(state.symbols.get(n, _ABSENT) for n in sorted(self.read_names(fn)))
-
     def run_escaped(self, state: _State) -> None:
         """A call the check cannot follow may run any function that escaped earlier.
 
-        An escaped function is walked again only if a name it reads has been rebound since its
-        last walk on this path: otherwise the walk would find what it found before.
+        An escaped function is walked again only if a name it reads has changed since its last
+        walk on this path: otherwise the walk would find what it found before.
         """
         if self._escaping:
             return
         for fn in list(self._escaped.values()):
             before = state.walked.get(id(fn))
-            now = self._read_values(fn, state)
-            if before is not None and len(before) == len(now) and all(a is b for a, b in zip(before, now)):
+            names = tuple(sorted(self.read_names(fn)))
+            if before is not None and before[0] == names and _same_snapshot(before[1], _snapshot(state, names)):
                 continue
             self.escape_function(fn, state)
 
@@ -2183,6 +2250,7 @@ class _Walker:
         for v in given.values():
             self._record_built(v)
         local = _State(state.symbols, state.found, aliases=state.aliases, value_aliases=state.value_aliases)
+        local.walked = dict(state.walked)  # what is already walked for these names stays walked
         defaults = dict(zip(positional[len(positional) - len(a.defaults):], a.defaults))
         defaults.update({p.arg: d for p, d in zip(a.kwonlyargs, a.kw_defaults) if d is not None})
 
@@ -2284,6 +2352,7 @@ class _Walker:
         paths = self.returns.pop() + ([] if ended else [local])
         self.active.pop()
         self.functions = saved_functions
+        self._defs += 1  # the names functions can have changed: cached reads are stale
         if not paths:
             self.invalidate(local.mutated, state)  # it never returns, but what it changed first stays changed
             return True
