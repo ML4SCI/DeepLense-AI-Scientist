@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class DatasetRef(BaseModel):
@@ -24,6 +24,18 @@ class DatasetRef(BaseModel):
     class_names: list[str] = Field(description="Class names, in label order.")
     image_shape: tuple[int, int] = Field(description="(H, W) of each image.")
     num_samples: Optional[int] = Field(default=None, description="Total samples, if known.")
+
+    @field_validator("class_names")
+    @classmethod
+    def validate_unique_class_names(cls, class_names: list[str]) -> list[str]:
+        duplicates = sorted(
+            {name for name in class_names if class_names.count(name) > 1}
+        )
+        if duplicates:
+            raise ValueError(
+                f"class_names must contain unique names; duplicates: {duplicates}"
+            )
+        return class_names
 
     @property
     def num_classes(self) -> int:

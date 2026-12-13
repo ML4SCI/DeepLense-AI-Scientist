@@ -12,6 +12,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from pydantic import ValidationError
 
 from dlens.agents._analysis import AnalysisAgent, AnalysisReport
 from dlens.agents._inference import InferAgent, InferReport
@@ -94,6 +95,34 @@ def test_load_dataset_does_not_read_a_sibling_matching_the_root_as_a_pattern(tmp
     x, _ = load_dataset(DatasetRef(root=str(wanted), class_names=["a"], image_shape=(4, 4)))
     assert x.shape[0] == 1
     assert np.all(x == 1.0)
+
+
+def test_dataset_ref_rejects_duplicate_class_names():
+    with pytest.raises(ValidationError, match="cdm"):
+        DatasetRef(
+            root="data",
+            class_names=["no_sub", "cdm", "cdm"],
+            image_shape=(2, 2),
+        )
+
+
+def test_dataset_ref_json_rejects_duplicate_class_names():
+    with pytest.raises(ValidationError, match="cdm"):
+        DatasetRef.model_validate_json(
+            '{"root": "data", "class_names": ["no_sub", "cdm", "cdm"], '
+            '"image_shape": [2, 2]}'
+        )
+
+
+def test_dataset_ref_accepts_distinct_prefix_sharing_class_names():
+    dataset = DatasetRef(
+        root="data",
+        class_names=["a", "a_b"],
+        image_shape=(2, 2),
+    )
+
+    assert dataset.class_names == ["a", "a_b"]
+    assert dataset.num_classes == 2
 
 
 @pytest.mark.parametrize("loader", [load_dataset, _load_images])
@@ -621,4 +650,3 @@ def test_centroid_infer_checks_class_order(tmp_path: Path):
     old = np.load(trained.weights_path)
     np.savez(legacy_path, centroids=old["centroids"], mean=old["mean"], std=old["std"])
     assert infer.infer(legacy_path, train_ref).num_samples == 18
-
