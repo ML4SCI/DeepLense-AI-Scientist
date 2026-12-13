@@ -28,11 +28,13 @@ def _as_chw(
         raise ValueError(f"{path}: expected {channels} channels in CHW order, got {array.shape}")
     if not (np.issubdtype(array.dtype, np.floating) or np.issubdtype(array.dtype, np.integer)):
         raise ValueError(f"{path}: expected a real numeric array, got {array.dtype}")
-    if not np.isfinite(array).all():
-        raise ValueError(f"{path}: image contains NaN or infinity")
     # Make a writable copy: np.load with mmap_mode='r' returns read-only memory.
-    # Preserve the input values, including small LR excursions outside [0, 1].
-    return np.array(array, dtype=np.float32, copy=True)
+    # Check after conversion so finite source values that overflow are rejected.
+    with np.errstate(over="ignore"):
+        image = np.array(array, dtype=np.float32, copy=True)
+    if not np.isfinite(image).all():
+        raise ValueError(f"{path}: image contains NaN or infinity")
+    return image
 
 
 def random_pair_transform(
