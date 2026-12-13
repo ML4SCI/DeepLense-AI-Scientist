@@ -267,6 +267,49 @@ def test_legacy_resume_can_read_history_from_disk(trainer, tmp_path, monkeypatch
     assert last["best_val_l1"] == pytest.approx(0.8)
 
 
+def test_compare_iterative_baseline_auto_falls_back_to_cpu(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    repo_root = Path(__file__).resolve().parents[1]
+    model_module = _load_module(
+        "iterative_model", repo_root / "baselines" / "atal_gupta" / "iterative_model.py"
+    )
+    monkeypatch.setitem(sys.modules, "iterative_model", model_module)
+    compare_module = _load_module(
+        "compare_iterative_baseline", repo_root / "scripts" / "compare_iterative_baseline.py"
+    )
+    splits_root = tmp_path / "splits"
+    _write_pairs(splits_root / "val", [(16, 1), (32, 2)])
+    baseline_dir = tmp_path / "baseline"
+    baseline_dir.mkdir()
+    torch.save(
+        {"model": model_module.SimpleUnet(8).state_dict(), "epoch": 1,
+         "config": {"base_width": 8, "timesteps": 10, "seed": 0}},
+        baseline_dir / "best_model.pt",
+    )
+    recorded_map_locations = []
+    original_torch_load = torch.load
+
+    def spy_torch_load(*args, **kwargs):
+        if "map_location" in kwargs:
+            recorded_map_locations.append(kwargs["map_location"])
+        elif len(args) >= 2:
+            recorded_map_locations.append(args[1])
+        return original_torch_load(*args, **kwargs)
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(torch, "load", spy_torch_load)
+    output_path = tmp_path / "comparison.png"
+    monkeypatch.setattr(
+        sys, "argv",
+        ["compare_iterative_baseline.py", "--splits-root", str(splits_root),
+        "--baseline-dir", str(baseline_dir), "--output", str(output_path)],
+    )
+    compare_module.main()
+    assert recorded_map_locations
+    assert torch.device(recorded_map_locations[-1]) == torch.device("cpu")
+    assert output_path.exists()
+
+
 def _assert_rejected_without_writes(trainer, output, monkeypatch, capsys, message):
     before = {p.relative_to(output): p.read_bytes() for p in output.rglob("*") if p.is_file()}
     validate = Mock(wraps=trainer._validation_l1)
