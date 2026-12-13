@@ -227,6 +227,8 @@ def render(record: dict) -> str:
                 lines.append(
                     f"- Saved {stage}: selected {verdict['selected_ids']}. "
                     f"Rationale: {verdict['reasoning']}")
+    if record.get("promoted_ids") or record["runs"]:
+        lines += ["", "## Run lineage", ""]
     if record.get("promoted_ids"):
         lines.append(f"- Promoted runs: {', '.join(f'`{name}`' for name in record['promoted_ids'])}.")
     for run in record["runs"]:
@@ -250,8 +252,8 @@ def render(record: dict) -> str:
         lines.append("Best checkpoint by family across all rounds:")
         for family, run_id in record["family_best_ids"].items():
             lines.append(f"- {family}: `{run_id}`")
-        lines += [(f"Total training time: {record.get('total_train_seconds', 0):.1f} seconds; "
-                   f"optimizer steps: {record.get('total_optimizer_steps', 0)}."), ""]
+        lines += ["", (f"Total training time: {record.get('total_train_seconds', 0):.1f} seconds; "
+                       f"optimizer steps: {record.get('total_optimizer_steps', 0)}."), ""]
     if record.get("judge_final"):
         lines += ["Final comparison across round winners:", ""]
         for row in record["judge_final"]:
