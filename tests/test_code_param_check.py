@@ -1093,6 +1093,18 @@ def test_dynamic_namespace_access_makes_all_parameters_unresolved(snippet):
             "['kwargs_lens'][0]['theta_E'] = 9.9"
         ),
         "ctypes.cast(id(kwargs_lens), ctypes.py_object).value[0]['theta_E'] = 9.9",
+        "sys.__dict__['mod' + 'ules'][__name__].kwargs_lens[0]['theta_E'] = 9.9",
+        (
+            "g = (i for i in [0])\n"
+            "g.gi_frame.f_builtins['ex' + 'ec'](\"kwargs_lens[0]['theta_E'] = 9.9\")"
+        ),
+        "import string\nstring.__dict__['__buil' + 'tins__']['ex' + 'ec'](\"kwargs_lens[0]['theta_E'] = 9.9\")",
+        "import pickle\npickle.loads(b\"cbuiltins\\nexec\\n(Vkwargs_lens[0]['theta_E'] = 9.9\\ntR.\")",
+        (
+            "def tweak():\n    pass\n"
+            "def mut():\n    kwargs_lens[0]['theta_E'] = 9.9\n"
+            "tweak.__code__ = mut.__code__\ntweak()"
+        ),
     ],
 )
 def test_further_namespace_routes_make_all_parameters_unresolved(snippet):
@@ -1105,7 +1117,15 @@ def test_further_namespace_routes_make_all_parameters_unresolved(snippet):
 
 
 def test_prose_mentioning_modules_still_passes():
-    snippet = "note = 'uses python modules'"
+    snippet = "note = 'uses python modules'\nraw = b'plain bytes payload'"
+    comp = compare_code_to_params(
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
+    )
+    assert comp.passed, comp.messages
+
+
+def test_plain_object_dict_access_still_passes():
+    snippet = "class Box:\n    pass\nbox = Box()\nbox.__dict__['tag'] = 'ok'"
     comp = compare_code_to_params(
         _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
     )
