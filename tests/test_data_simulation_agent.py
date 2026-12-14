@@ -677,3 +677,162 @@ def test_reset_default_session_preserves_other_session_retry_cache(
         )
 
     asyncio.run(run())
+
+
+def test_concurrent_approvals_do_not_execute_simulation_twice(
+    tmp_path: Path,
+):
+    """Overlapping approvals must not execute the same plan twice."""
+
+    async def run():
+        agent = _pending_plan_agent(tmp_path)
+
+        turn = await agent.arun("Smooth lens, Model_I, 2 images.")
+        assert isinstance(turn.output, DeferredToolRequests)
+
+        real_run = agent._agent.run
+
+        async def yield_before_resume(*args, **kwargs):
+            # Let the second approval reach _agent.run too.
+            await asyncio.sleep(0)
+            return await real_run(*args, **kwargs)
+
+        agent._agent.run = yield_before_resume
+
+        results = await asyncio.gather(
+            agent.approve(),
+            agent.approve(),
+            return_exceptions=True,
+        )
+
+        successful = [
+            result for result in results
+            if not isinstance(result, BaseException)
+        ]
+
+        assert len(successful) == 1, (
+            f"Expected exactly one successful approval: {results!r}"
+        )
+
+        failures = [
+            result for result in results
+            if isinstance(result, BaseException)
+        ]
+
+        assert len(failures) == 1
+        assert isinstance(failures[0], RuntimeError)
+        assert "decision for this session is already in progress" in str(failures[0])
+
+        assert isinstance(successful[0].output, SimReport)
+
+        simulation_dirs = [
+            path for path in tmp_path.iterdir()
+            if path.is_dir()
+        ]
+
+        assert len(simulation_dirs) == 1, (
+            f"Expected exactly one simulation execution, "
+            f"found {len(simulation_dirs)}"
+        )
+
+    asyncio.run(run())
+
+
+def test_concurrent_approvals_in_separate_sessions_are_independent(
+    tmp_path: Path,
+):
+    """Approvals in different sessions must be allowed to run concurrently."""
+
+    async def run():
+        agent = _pending_plan_agent(tmp_path)
+        other_session = agent.create_session()
+
+        first = await agent.arun("Smooth lens, Model_I, 2 images.")
+        second = await agent.arun(
+            "Smooth lens, Model_I, 2 images.",
+            session_id=other_session,
+        )
+
+        assert isinstance(first.output, DeferredToolRequests)
+        assert isinstance(second.output, DeferredToolRequests)
+
+        real_run = agent._agent.run
+        entered = 0
+        both_entered = asyncio.Event()
+
+        async def wait_for_both(*args, **kwargs):
+            nonlocal entered
+            entered += 1
+
+            if entered == 2:
+                both_entered.set()
+
+            await asyncio.wait_for(both_entered.wait(), timeout=5)
+            return await real_run(*args, **kwargs)
+
+        agent._agent.run = wait_for_both
+
+        results = await asyncio.gather(
+            agent.approve(),
+            agent.approve(session_id=other_session),
+        )
+
+        assert all(isinstance(result.output, SimReport) for result in results)
+
+        simulation_dirs = [
+            path for path in tmp_path.iterdir()
+            if path.is_dir()
+        ]
+        assert len(simulation_dirs) == 2
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("first_action", "second_action", "expected_runs"),
+    [
+        ("approve", "reject", 1),
+        ("reject", "approve", 0),
+    ],
+)
+def test_concurrent_approval_and_rejection_are_serialized(
+    tmp_path: Path,
+    first_action: str,
+    second_action: str,
+    expected_runs: int,
+):
+    """Only one decision may resume a pending plan at a time."""
+
+    async def run():
+        case_root = tmp_path / first_action
+        case_root.mkdir()
+
+        agent = _pending_plan_agent(case_root)
+        turn = await agent.arun("Smooth lens, Model_I, 2 images.")
+        assert isinstance(turn.output, DeferredToolRequests)
+
+        real_run = agent._agent.run
+
+        async def yield_before_resume(*args, **kwargs):
+            await asyncio.sleep(0)
+            return await real_run(*args, **kwargs)
+
+        agent._agent.run = yield_before_resume
+
+        results = await asyncio.gather(
+            getattr(agent, first_action)(),
+            getattr(agent, second_action)(),
+            return_exceptions=True,
+        )
+
+        assert not isinstance(results[0], BaseException), repr(results[0])
+        assert isinstance(results[1], RuntimeError)
+        assert "decision for this session is already in progress" in str(results[1])
+
+        simulation_dirs = [
+            path for path in case_root.iterdir()
+            if path.is_dir()
+        ]
+        assert len(simulation_dirs) == expected_runs
+
+    asyncio.run(run())
