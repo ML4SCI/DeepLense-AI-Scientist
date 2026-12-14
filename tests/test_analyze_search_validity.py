@@ -124,7 +124,7 @@ def test_stored_caveat_text_is_not_compared(docs):
 
 
 def test_missing_dlens_import_does_not_look_like_a_mismatch():
-    r = subprocess.run([sys.executable, str(SCRIPT), "--check"], capture_output=True, text=True, cwd=ROOT, env={"PYTHONPATH": ""})
+    r = subprocess.run([sys.executable, "-S", str(SCRIPT), "--check"], capture_output=True, text=True, cwd=ROOT, env={"PYTHONPATH": ""})
     assert r.returncode == 2 and "cannot import dlens" in r.stderr and r.stdout == ""
 
 
