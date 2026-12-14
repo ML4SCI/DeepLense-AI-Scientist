@@ -26,6 +26,10 @@ lenstronomy object, writes reaching inside ``kwargs_data`` values, or tracked
 objects escaping into unmodeled calls/expressions/non-call method reads) are not
 evaluated symbolically; the mutated or escaped object and any aliases become
 UNRESOLVED so stale pre-mutation values cannot silently pass.
+A script that builds DeepLenseSim's ``DeepLens`` wrapper renders through that
+recipe (``lens.image_real``) and never calls ``ImageModel.image``, so nothing
+shows that the declared values reach the saved image: every field is UNRESOLVED
+rather than matched from the declarations.
 Similarly, any script that mentions dynamic execution or namespace/module access
 (``exec``, ``eval``, ``globals``, ``locals``, ``vars``, ``__import__``,
 ``sys._getframe``, ``modules``, ``builtins``, ``importlib``, ``inspect``,
@@ -507,6 +511,22 @@ def _call_name(call: ast.Call) -> str:
     return ""
 
 
+def _deeplens_wrapper_names(tree: ast.Module) -> frozenset[str]:
+    """Local names bound to DeepLenseSim's ``DeepLens`` wrapper."""
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            if node.module and "deeplense" in node.module:
+                for alias in node.names:
+                    if alias.name == "DeepLens":
+                        names.add(alias.asname or "DeepLens")
+        elif isinstance(node, ast.Import):
+            if any("deeplense" in alias.name for alias in node.names):
+                # deeplense.lens.DeepLens(...) resolves to the same attribute name
+                names.add("DeepLens")
+    return frozenset(names)
+
+
 def _main_guard_constant(node: ast.AST) -> ast.Constant | None:
     """Return the ``'__main__'`` constant in ``__name__ == '__main__'`` / ``!=``, else None."""
     if (isinstance(node, ast.Compare) and len(node.ops) == 1
@@ -960,6 +980,10 @@ class _Walker:
     ``else``), a continue for the next iteration, and sys.exit()/os._exit() for the
     end of the program. A raise drops its path: a script that raises renders nothing.
     """
+
+    # Local names bound to DeepLenseSim's DeepLens wrapper; a script that builds one
+    # never shows how its image is rendered (#116).
+    wrapper_names: frozenset[str] = frozenset()
 
     def __init__(self, bound_names: frozenset[str] = frozenset()) -> None:
         self.bound_names = bound_names
@@ -2098,6 +2122,11 @@ class _Walker:
         in_loop_iter: bool = False,
     ) -> bool:
         name, found = _call_name(call), state.found
+        if name in self.wrapper_names:
+            # DeepLenseSim's wrapper renders through its own recipe (lens.image_real)
+            # and never calls ImageModel.image, so nothing in the script shows that
+            # the declared values reach the saved image (#116).
+            found["rendered"] = UNRESOLVED
         modeled = False
         if name in _BUILDERS:
             modeled = True
@@ -2464,6 +2493,7 @@ def extract_lenstronomy_inputs(code: str) -> _Extracted:
         return found
     state = _State()
     walker = _Walker(_bound_names(tree))
+    walker.wrapper_names = _deeplens_wrapper_names(tree)
     ended = walker.block(tree.body, state)
     # The script ends where it falls off the end or calls sys.exit(); if every path
     # raises, there is no successful run, so the state as walked is kept.
@@ -2635,4 +2665,4 @@ def compare_code_to_params(code: str, params: LensParameterSet) -> CodeParamComp
         missing=sorted(missing),
         unresolved=sorted(unresolved),
         messages=messages,
-    )
+      )
