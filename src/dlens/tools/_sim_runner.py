@@ -29,6 +29,25 @@ from dlens.tools._sim_backends import SimBackend, get_backend
 _RUN_ID_ATTEMPTS = 5
 
 
+def _write_metadata(path: Path, output: SimOutput) -> None:
+    """Write ``metadata.json`` atomically, using strict JSON.
+
+    The payload goes to a sibling temporary file first and is moved into place
+    with :func:`os.replace`, so an interrupted run cannot leave a truncated
+    ``metadata.json`` behind. ``allow_nan=False`` raises instead of writing
+    ``NaN``/``Infinity``, which are not valid JSON and break strict parsers.
+    """
+    payload = json.dumps(
+        output.model_dump(mode="json"), indent=2, default=str, allow_nan=False
+    )
+    tmp_path = path.with_name(f".{path.name}.tmp")
+    try:
+        tmp_path.write_text(payload, encoding="utf-8")
+        os.replace(tmp_path, path)
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
 def execute_simulation(
     config: SimConfig,
     *,
@@ -92,9 +111,7 @@ def execute_simulation(
             backend=backend.name,
         )
 
-        (output_dir / "metadata.json").write_text(
-            json.dumps(output.model_dump(mode="json"), indent=2, default=str)
-        )
+        _write_metadata(output_dir / "metadata.json", output)
     except BaseException:
         try:
             shutil.rmtree(output_dir)
