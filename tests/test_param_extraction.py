@@ -237,7 +237,7 @@ def test_validator_profiles_are_checked_against_their_own_component():
 
 
 def test_validator_combined_ellipticity_must_stay_below_one():
-    # Each component is within a 0.8 bound, but |e| = 1.13 has no axis ratio.
+    # |e| = 1.13 has no axis ratio, whatever the bound.
     wide = ValidationRanges(ellipticity_max=0.8)
     bad = copy.deepcopy(GOOD_PARAMS)
     bad["kwargs_lens"][0].update(e1=0.8, e2=0.8)
@@ -246,8 +246,21 @@ def test_validator_combined_ellipticity_must_stay_below_one():
     assert any("sqrt(e1^2 + e2^2) = 1.13" in m for m in res.messages)
 
     strong = copy.deepcopy(GOOD_PARAMS)
-    strong["kwargs_lens"][0].update(e1=0.6, e2=0.6)  # |e| = 0.85: extreme but valid
+    strong["kwargs_lens"][0].update(e1=0.55, e2=0.55)  # |e| = 0.78: extreme but within 0.8
     assert validate_parameters(LensParameterSet.model_validate(strong), wide).checks["ellipticity"] is True
+
+
+@pytest.mark.parametrize("component", ["kwargs_lens", "kwargs_source"])
+def test_validator_ellipticity_bound_ignores_rotation(component):
+    # The same shape (|e| = 0.6, axis ratio q = 0.25) at two position angles:
+    # along e1 alone, and rotated so that e1 = e2. Both exceed |e| <= 0.5.
+    mag = 0.6
+    for e1, e2 in ((mag, 0.0), (mag / math.sqrt(2), mag / math.sqrt(2))):
+        bad = copy.deepcopy(GOOD_PARAMS)
+        bad[component][0].update(e1=e1, e2=e2)
+        res = validate_parameters(LensParameterSet.model_validate(bad))
+        assert res.checks["ellipticity"] is False, (e1, e2)
+        assert any("sqrt(e1^2 + e2^2) = 0.6 > 0.5" in m for m in res.messages)
 
 
 def test_validator_snr_skipped_for_a_nonpositive_pixel_scale():
