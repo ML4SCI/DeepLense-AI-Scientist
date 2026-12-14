@@ -32,6 +32,13 @@ def _iter_class_files(root: str, class_names: Sequence[str]) -> list[tuple[str, 
     return iter_class_files(root, class_names)
 
 
+def _load_image(fp: str) -> np.ndarray:
+    item = load_npy(fp)
+    if item.dtype == object:
+        item = np.asarray(item[0])
+    return item
+
+
 def build_dataset_ref(root: str, class_names: Sequence[str]) -> DatasetRef:
     """Discover ``<class>_*.npy`` files under ``root`` and build a :class:`DatasetRef`."""
     classes = list(class_names)
@@ -77,7 +84,7 @@ def load_dataset(ref: DatasetRef) -> tuple[np.ndarray, np.ndarray]:
     ys: list[int] = []
     for label, (_, files) in enumerate(_iter_class_files(ref.root, ref.class_names)):
         for fp in files:
-            item = np.load(fp)
+            item = _load_image(fp)
             if item.dtype.kind not in ("i", "u", "f"):
                 raise ValueError(f"{fp}: expected a real numeric image, got {item.dtype}")
             if item.shape != ref.image_shape:
