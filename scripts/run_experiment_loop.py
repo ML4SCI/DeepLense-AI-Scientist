@@ -36,11 +36,13 @@ async def main() -> int:
     p.add_argument("--epochs", type=int, default=12, help="Baseline epochs (iteration 0).")
     p.add_argument("--out-json", default=None)
     args = p.parse_args()
+    classes = [c.strip() for c in args.classes.split(",")]
+    if not all(classes) or len(set(classes)) != len(classes):
+        p.error("--classes must contain unique, nonempty class names")
 
     out = args.out_json or os.path.join(args.data_root, "experiment_loop_trajectory.json")
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
 
-    classes = args.classes.split(",")
     train_ref = _ref(os.path.join(args.data_root, args.train_dir), classes)
     val_ref = _ref(os.path.join(args.data_root, args.val_dir), classes)
 

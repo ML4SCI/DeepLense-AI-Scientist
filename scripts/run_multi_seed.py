@@ -489,11 +489,13 @@ async def main() -> int:
     p.add_argument("--skip-b", action="store_true")
     p.add_argument("--tag", default="", help="Suffix for the artifact directory.")
     args = p.parse_args()
+    classes = [c.strip() for c in args.classes.split(",")]
+    if not all(classes) or len(set(classes)) != len(classes):
+        p.error("--classes must contain unique, nonempty class names")
     if args.top_k < 1:
         p.error("--top-k must be >= 1")
     args.seeds = [int(s) for s in args.seeds.split(",") if s.strip() != ""]
 
-    classes = args.classes.split(",")
     train_ref = dataset_ref(os.path.join(args.data_root, args.train_dir), classes)
     val_ref = dataset_ref(os.path.join(args.data_root, args.val_dir), classes)
 
