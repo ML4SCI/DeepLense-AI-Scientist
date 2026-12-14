@@ -316,6 +316,27 @@ def test_loop_rejects_large_val_regression():
     assert "gap closed" not in regressed.planner_decision.rationale
 
 
+def test_loop_rejects_regression_hidden_by_sub_threshold_gains():
+    # 0.800 -> 0.804 is below min_val_delta, so the patience baseline stays at
+    # 0.800. The drop to 0.702 is 0.098 against that baseline but 0.102 against
+    # the peak, which is over the 0.10 limit: it is a failed intervention, not
+    # convergence (#280).
+    state = _run_scripted(
+        train_accs=[0.95, 0.95, 0.74],
+        val_accs=[0.800, 0.804, 0.702],
+        decisions=_DECISIONS,
+        max_iterations=3,
+        # a 1000-sample reference keeps the accuracies exact; the default 3-class
+        # reference quantises them to thirds and hides the effect
+        val_ref=_ref3(n=1000),
+    )
+
+    dropped = state.runs[2]
+    assert 0.74 - 0.702 <= 0.06                              # gap is inside the threshold
+    assert dropped.infer_result.accuracy > 1 / 3 + 0.05      # and NOT a collapse
+    assert "gap closed" not in dropped.planner_decision.rationale
+
+
 def test_loop_genuine_gap_closure_still_terminates_immediately():
     class _Raising:
         name = "should-not-run"
@@ -779,4 +800,3 @@ def test_loop_allows_patience_one():
     assert len(train_one.calls) == 2
     assert len(state_one.runs) == 2
     assert "[loop guard]" in state_one.runs[-1].planner_decision.rationale
-
