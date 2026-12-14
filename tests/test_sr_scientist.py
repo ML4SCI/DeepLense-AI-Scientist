@@ -61,14 +61,197 @@ from scripts.run_sr_scientist import (
 )
 
 
+
 class SRScientistTests(unittest.TestCase):
+
     def test_llm_output_cap_reaches_all_sr_agents(self) -> None:
-        with (patch.dict(os.environ, {"DLENS_MODEL_MAX_TOKENS": "4096"}),
-              patch("dlens.agents._sr_scientist.build_model_from_env",
-                    return_value=TestModel())):
+        with (
+            patch.dict(os.environ, {"DLENS_MODEL_MAX_TOKENS": "4096"}),
+            patch(
+                "dlens.agents._sr_scientist.build_model_from_env",
+                return_value=TestModel(),
+            ),
+        ):
             for agent_type in (SRGenerator, SRPlanner, SREpochPlanner, SRJudge):
                 with self.subTest(agent=agent_type.__name__):
-                    self.assertEqual(agent_type().model_settings, {"max_tokens": 4096})
+                    self.assertEqual(
+                        agent_type().model_settings,
+                        {"max_tokens": 4096},
+                    )
+
+    def test_apply_llm_change_rejects_invalid_proposals(self) -> None:
+        config = {
+            "family": "cnn",
+            "augment": False,
+            "learning_rate": 1e-3,
+            "width": 32,
+            "epochs": 10,
+            "loss_id": "l1_mse",
+            "loss_l1_weight": 0.1,
+        }
+
+        invalid_decisions = [
+            ("augment", "yes", "augment must be boolean"),
+            ("learning_rate", 1e-7, "learning_rate must be in"),
+            ("learning_rate", 2e-2, "learning_rate must be in"),
+            ("width", 7, "width must be an integer"),
+            ("width", 129, "width must be an integer"),
+            ("epochs", 0, "epochs must be an integer"),
+            ("epochs", 101, "epochs must be an integer"),
+            ("unknown_knob", 10, "unsupported knob"),
+            ("augment", False, "planner proposed no change"),
+        ]
+
+        for knob, value, message in invalid_decisions:
+            with self.subTest(knob=knob, value=value):
+                decision = SimpleNamespace(knob=knob, value=value)
+
+                with self.assertRaisesRegex(ValueError, message):
+                    _apply_llm_change(config, decision)
+
+        diffusion_config = {**config, "family": "sr3"}
+        decision = SimpleNamespace(knob="loss_l1_weight", value=0.5)
+
+        with self.assertRaisesRegex(
+            ValueError, "does not apply to diffusion"
+        ):
+            _apply_llm_change(diffusion_config, decision)
+
+    def test_apply_llm_change_does_not_mutate_original_config(self) -> None:
+        config = {
+            "family": "cnn",
+            "augment": False,
+            "learning_rate": 1e-3,
+            "width": 32,
+            "epochs": 10,
+            "loss_id": "l1_mse",
+            "loss_l1_weight": 0.1,
+        }
+
+        decision = SimpleNamespace(knob="augment", value=True)
+        result = _apply_llm_change(config, decision)
+
+        self.assertTrue(result["augment"])
+        self.assertFalse(config["augment"])
+
+    def test_epoch_budget_rejects_invalid_llm_responses(self) -> None:
+        invalid_responses = [
+            (
+                SimpleNamespace(
+                    epochs=2.5,
+                    reasoning="Valid explanation",
+                ),
+                "epoch planner returned",
+            ),
+            (
+                SimpleNamespace(epochs=5, reasoning="   "),
+                "no rationale",
+            ),
+        ]
+
+        for answer, message in invalid_responses:
+            with self.subTest(answer=answer):
+                with patch(
+                    "dlens.agents._sr_scientist.SREpochPlanner"
+                ) as planner:
+                    planner.return_value.decide = AsyncMock(
+                        return_value=answer
+                    )
+
+                    with self.assertRaisesRegex(ValueError, message):
+                        _epoch_budget(
+                            "screening",
+                            {},
+                            {},
+                            [],
+                            (1, 10),
+                            True,
+                        )
+
+    def test_llm_judge_rejects_invalid_selection_responses(self) -> None:
+        baseline = {"psnr_db": 30.0, "ssim": 0.8}
+
+        candidates = [
+            {
+                "id": "a",
+                "architecture": {"family": "cnn"},
+                "psnr_db": 32.0,
+                "ssim": 0.84,
+                "parameters": 100,
+            },
+            {
+                "id": "b",
+                "architecture": {"family": "vit"},
+                "psnr_db": 31.5,
+                "ssim": 0.83,
+                "parameters": 200,
+            },
+        ]
+
+        valid_reasons = {
+            "a": "Strong validation performance",
+            "b": "Good validation performance",
+        }
+
+        invalid_responses = [
+            (
+                ["a"],
+                valid_reasons,
+                "Valid overall reasoning",
+                "invalid or below-baseline IDs",
+            ),
+            (
+                ["a", "a"],
+                valid_reasons,
+                "Valid overall reasoning",
+                "invalid or below-baseline IDs",
+            ),
+            (
+                ["a", "b"],
+                {"a": "Strong validation performance"},
+                "Valid overall reasoning",
+                "did not explain every eligible candidate",
+            ),
+            (
+                ["a", "b"],
+                {"a": "   ", "b": "Good validation performance"},
+                "Valid overall reasoning",
+                "did not explain every eligible candidate",
+            ),
+            (
+                ["a", "b"],
+                valid_reasons,
+                "   ",
+                "no overall rationale",
+            ),
+        ]
+
+        for selected_ids, reasons, reasoning, message in invalid_responses:
+            answer = SimpleNamespace(
+                selected_ids=selected_ids,
+                candidate_reasons=reasons,
+                reasoning=reasoning,
+            )
+
+            with self.subTest(
+                message=message,
+                selected_ids=selected_ids,
+            ):
+                with patch(
+                    "dlens.agents._sr_scientist.SRJudge"
+                ) as judge:
+                    judge.return_value.decide = AsyncMock(
+                        return_value=answer
+                    )
+
+                    with self.assertRaisesRegex(ValueError, message):
+                        _judge_select(
+                            candidates,
+                            baseline,
+                            2,
+                            "screening",
+                            True,
+                        )
 
     def test_loss_menu_has_finite_gradients_and_family_guards(self) -> None:
         target = torch.rand(1, 1, 16, 16)
