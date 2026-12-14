@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import FrozenInstanceError
 from unittest.mock import MagicMock
 
@@ -172,3 +173,46 @@ class TestConvenienceWrappers:
             headers={"X-Test": "1"},
             timeout_s=9,
         )
+
+class TestErrorLogRedaction:
+    """A key passed as a query parameter must not reach the log (#56)."""
+
+    def test_timeout_log_redacts_secret_params(self, caplog: pytest.LogCaptureFixture) -> None:
+        client = RestClient(RestClientConfig())
+        client.session = MagicMock(spec=requests.Session)
+        client.session.get.side_effect = requests.Timeout("timed out")
+
+        with caplog.at_level(logging.ERROR, logger="dlens.tools._rest_client"):
+            result = client.get_json(
+                "https://api.nasa.gov/planetary/apod",
+                params={"api_key": "SECRET-KEY-123", "date": "2026-12-14"},
+            )
+
+        assert result is None
+        assert "SECRET-KEY-123" not in caplog.text
+        assert "api_key" in caplog.text
+        assert "2026-12-14" in caplog.text
+
+    def test_http_error_log_redacts_query_string_in_message(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        response = MagicMock(spec=requests.Response)
+        response.status_code = 403
+        response.text = "forbidden"
+        response.raise_for_status.side_effect = requests.HTTPError(
+            "403 Client Error: Forbidden for url: "
+            "https://api.nasa.gov/planetary/apod?api_key=SECRET-KEY-123&date=2026-12-14"
+        )
+        client = RestClient(RestClientConfig())
+        client.session = MagicMock(spec=requests.Session)
+        client.session.get.return_value = response
+
+        with caplog.at_level(logging.ERROR, logger="dlens.tools._rest_client"):
+            result = client.get_json(
+                "https://api.nasa.gov/planetary/apod",
+                params={"api_key": "SECRET-KEY-123"},
+            )
+
+        assert result is None
+        assert "SECRET-KEY-123" not in caplog.text
+        assert "HTTP error 403" in caplog.text
