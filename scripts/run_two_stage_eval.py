@@ -205,7 +205,8 @@ async def main() -> int:
         # Final accepted program, plus EVERY pass including ones L3 rejected —
         # a rejected program is the evidence that L3 catches what L1 does not.
         if cg and cg.code:
-            with open(os.path.join(args.out_dir, f"{name}.generated.py"), "w") as fh:
+            with open(os.path.join(args.out_dir, f"{name}.generated.py"), "w",
+                      encoding="utf-8", newline="\n") as fh:
                 fh.write(cg.code)
         record["codegen_pass_log"] = [
             {k: v for k, v in rec.model_dump().items() if k != "code"}
@@ -214,7 +215,7 @@ async def main() -> int:
         for rec in res.codegen_pass_log:
             if rec.code and not rec.accepted:
                 path = os.path.join(args.out_dir, f"{name}.pass{rec.pass_index}.REJECTED.py")
-                with open(path, "w") as fh:
+                with open(path, "w", encoding="utf-8", newline="\n") as fh:
                     fh.write(rec.code)
 
         v = res.param_validation
