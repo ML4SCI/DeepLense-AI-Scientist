@@ -157,6 +157,8 @@ def _load_images(ref: DatasetRef) -> tuple[np.ndarray, np.ndarray]:
             item = load_npy(fp)
             if item.dtype == object:  # official axion files store [image, axion_mass]
                 item = np.asarray(item[0])
+            if item.shape != ref.image_shape:
+                raise ValueError(f"{fp}: expected shape {ref.image_shape}, got {item.shape}")
             # A finite float64 pixel can overflow when converted to float32.
             with np.errstate(over="ignore"):
                 image = item.astype(np.float32)

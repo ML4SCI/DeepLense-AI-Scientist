@@ -170,6 +170,19 @@ def test_loaders_assign_each_file_to_longest_class_prefix(
     assert images.dtype == (np.float64 if loader is load_dataset else np.float32)
 
 
+@pytest.mark.parametrize("loader", [load_dataset, _load_images])
+@pytest.mark.parametrize("shapes", [[(3, 2)], [(2, 3), (4, 3)]], ids=["transposed", "mixed"])
+def test_loader_reports_mismatched_image_shape(tmp_path: Path, loader, shapes):
+    ref = DatasetRef(root=str(tmp_path), class_names=["a"], image_shape=(2, 3))
+    for i, shape in enumerate(shapes):
+        np.save(tmp_path / f"a_{i}.npy", np.zeros(shape))
+
+    with pytest.raises(ValueError) as exc:
+        loader(ref)
+
+    assert f"a_{len(shapes) - 1}.npy: expected shape (2, 3), got {shapes[-1]}" in str(exc.value)
+
+
 def test_real_backends_chain(tmp_path: Path):
     ds = _make_dataset(tmp_path)
     tr = CentroidTrainBackend(output_root=str(tmp_path / "models")).train(ds, _arch(), _cfg())
