@@ -110,6 +110,9 @@ class ValidationRanges:
     # (recipe Model_I/sim_axion.py:12).
     axion_mass_min: float = 1e-24
     axion_mass_max: float = 1e-22
+    # EPL is a power law singular at gamma <= 1 (lenstronomy 1.9.2 EPL); the
+    # recipe's SIE is the isothermal gamma=2 case.
+    epl_gamma_min: float = 1.0
     # heuristic rails around the FIXED recipe vortex 3e10 M_sun
     # (recipe Model_I/sim_axion.py:17).
     vortex_mass_min: float = 1e9
@@ -401,6 +404,38 @@ def validate_parameters(
                  "positive axis ratio; use param_util.phi_q2_ellipticity with q>~1/3.")
         if not e_bad and not e_degenerate:
             ok("ellipticity")
+
+    # --- profile shape parameters that must be positive ---------------------
+    # EPL is singular at gamma <= 1 (lenstronomy's power-law slope), NFW needs a
+    # positive scale radius and a positive deflection amplitude, and a negative
+    # source amplitude is not a source at all. None of these is bounded by the
+    # generic checks above, so they passed as valid before this.
+    for i, (name, kw) in enumerate(zip(params.lens_model_list, params.kwargs_lens)):
+        if name == "EPL" and "gamma" in kw:
+            if kw["gamma"] > r.epl_gamma_min:
+                ok("lens_profile_shape")
+            else:
+                fail("lens_profile_shape",
+                     f"kwargs_lens[{i}] EPL gamma={kw['gamma']} must be > "
+                     f"{r.epl_gamma_min}; lenstronomy's EPL is singular at gamma <= 1.")
+        elif name == "NFW":
+            bad = [(k, kw[k]) for k in ("Rs", "alpha_Rs") if k in kw and kw[k] <= 0]
+            if bad:
+                fail("lens_profile_shape",
+                     f"kwargs_lens[{i}] NFW "
+                     + ", ".join(f"{k}={v}" for k, v in bad)
+                     + " must be positive; a zero or negative scale radius or deflection "
+                     "amplitude gives a division by zero or a negative mass.")
+            else:
+                ok("lens_profile_shape")
+    for i, kw in enumerate(params.kwargs_source):
+        if "amp" in kw:
+            if kw["amp"] > 0:
+                ok("source_amplitude")
+            else:
+                fail("source_amplitude",
+                     f"kwargs_source[{i}] amp={kw['amp']} must be positive; a negative "
+                     "amplitude is not a physical source.")
 
     # --- Sersic index / radius ----------------------------------------------
     for kw in params.kwargs_source:
