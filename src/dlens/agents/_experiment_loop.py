@@ -101,6 +101,10 @@ class ExperimentLoop:
         state = ExperimentState(hypothesis=hypothesis, max_iterations=max_iterations)
         arch, cfg = architecture, training_config
         best_val, no_improve = -1.0, 0
+        # Highest val accuracy seen so far, tracked separately from the patience
+        # baseline: best_val only moves on a gain above min_val_delta, so a run of
+        # sub-threshold gains can otherwise hide a real regression.
+        peak_val = -1.0
 
         # Convergence floor for validation accuracy. Default: chance level for the
         # class count plus a margin — a classifier within `min_val_above_chance` of
@@ -136,7 +140,8 @@ class ExperimentLoop:
                   flush=True)
 
             # --- code-side stop guards (recorded as loop-guard decisions) ---
-            prev_best = best_val
+            prev_peak = peak_val
+            peak_val = max(peak_val, val_acc)
             if val_acc > best_val + min_val_delta:
                 best_val, no_improve = val_acc, 0
             else:
@@ -146,7 +151,7 @@ class ExperimentLoop:
             # collapse (val at/near chance) or a large regression against the best
             # val accuracy seen so far — both mean the intervention did harm.
             collapsed = val_acc < val_floor
-            regressed = prev_best >= 0.0 and (prev_best - val_acc) > max_val_regression
+            regressed = prev_peak >= 0.0 and (prev_peak - val_acc) > max_val_regression
 
             guard: Optional[str] = None
             if abs(gap) <= gap_threshold and not (collapsed or regressed):
@@ -158,8 +163,8 @@ class ExperimentLoop:
                 why = (
                     f"val {val_acc:.4f} below floor {val_floor:.3f} (chance {chance:.3f})"
                     if collapsed
-                    else f"val {val_acc:.4f} regressed {prev_best - val_acc:.4f} from best "
-                         f"{prev_best:.4f} (limit {max_val_regression})"
+                    else f"val {val_acc:.4f} regressed {prev_peak - val_acc:.4f} from peak "
+                         f"{prev_peak:.4f} (limit {max_val_regression})"
                 )
                 print(f"    [guard] absolute gap {abs(gap):.3f} <= {gap_threshold} "
                       f"but {why} — "
