@@ -17,6 +17,7 @@ This file provides:
 from __future__ import annotations
 
 import os
+import re
 import logging
 from dataclasses import dataclass
 from typing import Any, Dict, Optional, Mapping
@@ -28,6 +29,54 @@ from urllib3.util.retry import Retry
 
 # Logging
 logger = logging.getLogger(__name__)
+
+
+# Parameter names whose values must never reach the logs. A tool that takes its
+# key as a query parameter would otherwise write it on every failed request.
+_SECRET_PARAM_NAMES = frozenset(
+    {
+        "api_key",
+        "apikey",
+        "api-key",
+        "key",
+        "token",
+        "access_token",
+        "refresh_token",
+        "client_secret",
+        "secret",
+        "password",
+        "passwd",
+        "auth",
+        "authorization",
+    }
+)
+
+# A query string inside a URL or inside an exception message.
+_QUERY_STRING_RE = re.compile(r"\?[^\s'\"`]*")
+
+
+def _is_secret_param(name: Any) -> bool:
+    """Whether a parameter name looks like it carries a credential."""
+    return isinstance(name, str) and name.strip().lower() in _SECRET_PARAM_NAMES
+
+
+def _strip_query(text: str) -> str:
+    """Replace any query string in text with a placeholder."""
+    return _QUERY_STRING_RE.sub("?<redacted>", text)
+
+
+def _redact(value: Any) -> Any:
+    """Return a log-safe copy of parameters, bodies and messages."""
+    if isinstance(value, Mapping):
+        return {
+            key: "***" if _is_secret_param(key) else _redact(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return type(value)(_redact(item) for item in value)
+    if isinstance(value, str):
+        return _strip_query(value)
+    return value
 
 
 # Configuration for the REST client.
@@ -108,33 +157,41 @@ class RestClient:
     def _handle_error(
         self, method: str, url: str, params_or_body: Any, e: Exception, resp: Any = None
     ) -> None:
-        """Shared error logging for GET and POST."""
+        """Shared error logging for GET and POST.
+
+        URLs, parameters and exception messages are redacted first: an API that
+        takes its key as a query parameter would otherwise write it to the log
+        on every failed request.
+        """
+        safe_url = _strip_query(str(url))
+        safe_payload = _redact(params_or_body)
+        safe_error = _strip_query(str(e))
         if isinstance(e, requests.Timeout):
-            logger.error("Timeout | %s %s | %s", method, url, params_or_body)
+            logger.error("Timeout | %s %s | %s", method, safe_url, safe_payload)
         elif isinstance(e, requests.ConnectionError):
-            logger.error("Connection error | %s %s | err=%s", method, url, e)
+            logger.error("Connection error | %s %s | err=%s", method, safe_url, safe_error)
         elif isinstance(e, requests.HTTPError):
             status = getattr(resp, "status_code", "unknown")
             body_snippet = ""
             try:
-                body_snippet = (resp.text or "")[:300]
+                body_snippet = _strip_query((resp.text or "")[:300])
             except Exception:
                 pass
             logger.error(
                 "HTTP error %s | %s %s | %s | err=%s | body=%s",
                 status,
                 method,
-                url,
-                params_or_body,
-                e,
+                safe_url,
+                safe_payload,
+                safe_error,
                 body_snippet,
             )
         elif isinstance(e, ValueError):
-            logger.error("Invalid JSON response | %s %s | err=%s", method, url, e)
+            logger.error("Invalid JSON response | %s %s | err=%s", method, safe_url, safe_error)
         elif isinstance(e, requests.RequestException):
-            logger.error("Request exception | %s %s | err=%s", method, url, e)
+            logger.error("Request exception | %s %s | err=%s", method, safe_url, safe_error)
         else:
-            logger.exception("Unexpected error | %s %s | err=%s", method, url, e)
+            logger.exception("Unexpected error | %s %s | err=%s", method, safe_url, safe_error)
 
     def get_json(
         self,
