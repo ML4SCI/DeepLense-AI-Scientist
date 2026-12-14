@@ -31,6 +31,7 @@ from dlens.tools._torch_backends import _load_images
 from dlens.tools._training import (
     CentroidTrainBackend,
     MockTrainBackend,
+    build_dataset_ref,
     get_train_backend,
     load_dataset,
 )
@@ -718,3 +719,48 @@ def test_centroid_infer_checks_class_order(tmp_path: Path):
     old = np.load(trained.weights_path)
     np.savez(legacy_path, centroids=old["centroids"], mean=old["mean"], std=old["std"])
     assert infer.infer(legacy_path, train_ref).num_samples == 18
+
+
+def test_centroid_pipeline_handles_axion_object_arrays(tmp_path: Path):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    rng = np.random.default_rng(42)
+
+    axion_images = []
+    for i in range(4):
+        img = rng.normal(loc=1.0, scale=0.1, size=(16, 16)).astype(np.float32)
+        axion_images.append(img)
+        packed = np.empty(2, dtype=object)
+        packed[:] = [img, 1e-23]
+        np.save(data_dir / f"axion_{i:04d}.npy", packed, allow_pickle=True)
+
+    cdm_images = []
+    for i in range(4):
+        img = rng.normal(loc=0.0, scale=0.1, size=(16, 16)).astype(np.float32)
+        cdm_images.append(img)
+        np.save(data_dir / f"cdm_{i:04d}.npy", img)
+
+    ref = build_dataset_ref(str(data_dir), ["axion", "cdm"])
+    assert ref.image_shape == (16, 16)
+    assert ref.num_samples == 8
+
+    x, y = load_dataset(ref)
+    assert x.shape == (8, 256)
+    assert x.dtype == np.float64
+    assert y.tolist() == [0, 0, 0, 0, 1, 1, 1, 1]
+    assert np.allclose(x[0], axion_images[0].astype(np.float64).ravel())
+    assert np.allclose(x[4], cdm_images[0].astype(np.float64).ravel())
+
+    arch = ArchitectureSpec(
+        name="centroid_axion_test",
+        family=ArchFamily.CNN,
+        input_shape=(16, 16),
+        num_classes=2,
+        depths=[1, 1],
+        widths=[8, 8],
+    )
+    cfg = TrainingConfig(loss="cross_entropy", epochs=1, batch_size=4)
+    trained = CentroidTrainBackend(output_root=str(tmp_path / "models")).train(ref, arch, cfg)
+    inferred = CentroidInferBackend().infer(trained.weights_path, ref)
+    assert inferred.num_samples == 8
+    assert len(inferred.probabilities) == 8

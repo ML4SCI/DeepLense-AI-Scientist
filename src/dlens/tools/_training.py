@@ -22,6 +22,7 @@ from pydantic_ai import Agent, RunContext
 
 from dlens.schemas._downstream import DatasetRef, TrainResult
 from dlens.schemas._model_design import ArchitectureSpec, TrainingConfig
+from dlens.tools._npy import load_npy
 
 
 def _iter_class_files(root: str, class_names: Sequence[str]) -> list[tuple[str, list[str]]]:
@@ -44,6 +45,13 @@ def _iter_class_files(root: str, class_names: Sequence[str]) -> list[tuple[str, 
     return results
 
 
+def _load_image(fp: str) -> np.ndarray:
+    item = load_npy(fp)
+    if item.dtype == object:
+        item = np.asarray(item[0])
+    return item
+
+
 def build_dataset_ref(root: str, class_names: Sequence[str]) -> DatasetRef:
     """Discover ``<class>_*.npy`` files under ``root`` and build a :class:`DatasetRef`."""
     classes = list(class_names)
@@ -57,7 +65,7 @@ def build_dataset_ref(root: str, class_names: Sequence[str]) -> DatasetRef:
             f"(requested classes={classes})."
         )
     first_file = per_class[0][1][0]
-    sample = np.load(first_file)
+    sample = _load_image(first_file)
     total = sum(len(files) for _, files in per_class)
     return DatasetRef(
         root=root,
@@ -73,7 +81,7 @@ def load_dataset(ref: DatasetRef) -> tuple[np.ndarray, np.ndarray]:
     ys: list[int] = []
     for label, (_, files) in enumerate(_iter_class_files(ref.root, ref.class_names)):
         for fp in files:
-            image = np.load(fp).astype(np.float64)
+            image = _load_image(fp).astype(np.float64)
             if not np.isfinite(image).all():
                 raise ValueError(f"{fp}: image contains non-finite pixels")
             xs.append(image.ravel())
