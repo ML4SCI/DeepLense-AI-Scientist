@@ -112,6 +112,26 @@ def test_validation_l1_uses_scored_pixel_count(
             assert checkpoint["history"] == history
 
 
+@pytest.mark.parametrize(
+    "value",
+    ["nan", "inf", "-inf", "0", "-1e-4"],
+    ids=["nan", "inf", "negative-inf", "zero", "negative"],
+)
+def test_rejects_a_learning_rate_that_cannot_train(trainer, monkeypatch, capsys, value):
+    """nan crashes in AdamW and inf trains to nan without writing best_model.pt (#321)"""
+    # The argument check runs before any file is read, so the paths can be fake
+    monkeypatch.setattr(sys, "argv", [
+        "iterative_train.py", "--splits-root", "splits", "--out-dir", "out",
+        f"--learning-rate={value}",
+    ])
+
+    with pytest.raises(SystemExit) as raised:
+        trainer.main()
+
+    assert raised.value.code == 2
+    assert "--learning-rate must be a finite positive number" in capsys.readouterr().err
+
+
 def _resume_fixture(trainer, tmp_path, monkeypatch, *, earlier_best=False, uniform=False,
                     legacy=False):
     splits, output = tmp_path / "splits", tmp_path / "baseline"
