@@ -181,6 +181,19 @@ def _normalize_images(images: np.ndarray, mean: float, std: float) -> np.ndarray
             return ((images.astype(np.float64) - mean) / std).astype(np.float32)
 
 
+def _validate_input_shape(arch: ArchitectureSpec, dataset: DatasetRef) -> None:
+    from dlens.schemas._model_design import ArchFamily
+
+    if (
+        arch.family in (ArchFamily.VIT, ArchFamily.MLPMIXER)
+        and tuple(arch.input_shape) != tuple(dataset.image_shape)
+    ):
+        raise ValueError(
+            f"{arch.family.value} architecture.input_shape {tuple(arch.input_shape)} "
+            f"does not match dataset.image_shape {tuple(dataset.image_shape)}"
+        )
+
+
 class TorchTrainBackend:
     """Real CNN training driven by ArchitectureSpec + TrainingConfig."""
 
@@ -212,6 +225,7 @@ class TorchTrainBackend:
                 f"architecture.num_classes ({architecture.num_classes}) does not match "
                 f"dataset.num_classes ({dataset.num_classes})"
             )
+        _validate_input_shape(architecture, dataset)
 
         torch = _require_torch()
         from torch import nn
@@ -403,6 +417,7 @@ class TorchInferBackend:
                 f"checkpoint class_names {list(ckpt_classes)}"
             )
         arch = ArchitectureSpec(**ckpt["architecture"])
+        _validate_input_shape(arch, dataset)
         model = _build_resnet(arch, dropout=ckpt.get("dropout", 0.0)).to(device)
         model.load_state_dict(ckpt["state_dict"])
         model.eval()

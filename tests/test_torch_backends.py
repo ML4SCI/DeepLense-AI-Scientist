@@ -559,3 +559,74 @@ def test_train_rejects_single_training_sample_with_larger_batch(tmp_path: Path):
     )
     with pytest.raises(ValueError, match="at least 2 samples"):
         TorchTrainBackend(output_root=str(tmp_path / "models"), device="cpu").train(ds, arch, cfg)
+
+
+@pytest.mark.parametrize(
+    ("family", "arch_shape", "data_shape"),
+    [
+        (ArchFamily.MLPMIXER, (32, 32), (16, 16)),
+        (ArchFamily.VIT, (16, 16), (32, 32)),
+        (ArchFamily.VIT, (32, 32), (16, 16)),
+    ],
+)
+def test_train_rejects_mismatched_input_shape_for_fixed_token_families(
+    tmp_path: Path, family: ArchFamily, arch_shape: tuple[int, int], data_shape: tuple[int, int]
+):
+    ds = _tiny_dataset(tmp_path, shape=data_shape)
+    arch = ArchitectureSpec(
+        name=f"{family.value}_bad",
+        family=family,
+        input_shape=arch_shape,
+        channels=1,
+        num_classes=2,
+        depths=[1, 1],
+        widths=[8, 16],
+    )
+    cfg = TrainingConfig(loss="cross_entropy", epochs=1, batch_size=2)
+    output_root = tmp_path / "models"
+    with pytest.raises(ValueError, match="input_shape"):
+        TorchTrainBackend(output_root=str(output_root), device="cpu").train(ds, arch, cfg)
+    assert not output_root.exists()
+
+
+@pytest.mark.parametrize("family", [ArchFamily.VIT, ArchFamily.MLPMIXER])
+def test_infer_rejects_mismatched_input_shape_for_fixed_token_families(
+    tmp_path: Path, family: ArchFamily
+):
+    (tmp_path / "train").mkdir()
+    (tmp_path / "val").mkdir()
+    train_ds = _tiny_dataset(tmp_path / "train", shape=(16, 16))
+    val_ds = _tiny_dataset(tmp_path / "val", shape=(32, 32))
+    arch = ArchitectureSpec(
+        name=f"{family.value}_ok",
+        family=family,
+        input_shape=(16, 16),
+        channels=1,
+        num_classes=2,
+        depths=[1, 1],
+        widths=[8, 16],
+    )
+    cfg = TrainingConfig(loss="cross_entropy", epochs=1, batch_size=2)
+    tr = TorchTrainBackend(output_root=str(tmp_path / "models"), device="cpu").train(
+        train_ds, arch, cfg
+    )
+    with pytest.raises(ValueError, match="input_shape"):
+        TorchInferBackend(device="cpu").infer(tr.weights_path, val_ds)
+
+
+@pytest.mark.parametrize("family", [ArchFamily.CNN, ArchFamily.RESNET])
+def test_adaptive_families_allow_mismatched_input_shape(tmp_path: Path, family: ArchFamily):
+    ds = _tiny_dataset(tmp_path, shape=(16, 16))
+    arch = ArchitectureSpec(
+        name=f"{family.value}_adaptive",
+        family=family,
+        input_shape=(32, 32),
+        channels=1,
+        num_classes=2,
+        depths=[1, 1],
+        widths=[8, 16],
+    )
+    cfg = TrainingConfig(loss="cross_entropy", epochs=1, batch_size=2)
+    tr = TorchTrainBackend(output_root=str(tmp_path / "models"), device="cpu").train(ds, arch, cfg)
+    ir = TorchInferBackend(device="cpu").infer(tr.weights_path, ds)
+    assert ir.num_samples == ds.num_samples
