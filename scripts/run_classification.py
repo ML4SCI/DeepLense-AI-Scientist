@@ -43,11 +43,13 @@ async def main() -> int:
     p.add_argument("--model", default="gpt-5.2", help="OpenAI model for the agents' reasoning.")
     p.add_argument("--out-json", default=None, help="Where to write the results JSON.")
     args = p.parse_args()
+    classes = [c.strip() for c in args.classes.split(",")]
+    if not all(classes) or len(set(classes)) != len(classes):
+        p.error("--classes must contain unique, nonempty class names")
 
     out = args.out_json or os.path.join(args.data_root, "pipeline_results.json")
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
 
-    classes = args.classes.split(",")
     train_ref = _ref(os.path.join(args.data_root, "train"), classes)
     val_ref = _ref(os.path.join(args.data_root, "val"), classes)
     llm = OpenAIModel(model_name=args.model)
