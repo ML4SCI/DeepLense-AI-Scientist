@@ -52,6 +52,48 @@ class VisualTests(unittest.TestCase):
                 self.assertEqual(image.size, (4 * 184, 104 + 2 * 210))
             self.assertFalse((output.parent / "screening.png.tmp").exists())
 
+    def test_report_separates_lineage_and_training_time_from_lists(self):
+        def run(run_id, stage, psnr, resumed_from=None):
+            return {
+                "id": run_id, "stage": stage, "resumed_from": resumed_from,
+                "architecture": {"family": "cnn", "width": 32, "depth": 2},
+                "parameters": 100, "epochs": 2, "epochs_this_stage": 1,
+                "learning_rate": 3e-4, "loss_l1_weight": 1.0, "augment": False,
+                "train_loss": [0.01], "psnr_db": psnr, "ssim": 0.85,
+                "checkpoint": f"{run_id}/model.pt",
+                "validation": {"psnr_db": {"mean": psnr, "std": 0.0},
+                               "ssim": {"mean": 0.85, "std": 0.0}},
+            }
+
+        winner = "round_01_promote_round_01_screen_01_base"
+        record = {
+            "status": "complete",
+            "config": {"train_split": "train", "search_epochs": 1,
+                       "use_llm": False},
+            "baseline_pairs": 1, "test_split_used": False,
+            "selection_rule": "rule", "baseline": {"psnr_db": 30.0, "ssim": 0.8},
+            "runs": [run("round_01_screen_01", "search", 31.0),
+                     run(winner, "promotion", 31.5,
+                         resumed_from="round_01_screen_01")],
+            "selection_cycles": [{
+                "cycle": 1, "selected_id": winner, "tuning_ids": [],
+                "promotion_source_ids": ["round_01_screen_01"],
+                "judge_final": [{"id": winner, "psnr_db": 31.5, "ssim": 0.85,
+                                 "selection_order": 1,
+                                 "reason": "Selected at this stage."}],
+            }],
+            "promoted_ids": [winner], "family_best_ids": {"cnn": winner},
+            "total_train_seconds": 12.5, "total_optimizer_steps": 40,
+            "selected_id": winner,
+        }
+
+        report = render(record)
+        self.assertIn(
+            "Selected at this stage.\n\n## Run lineage\n\n- Promoted runs:",
+            report,
+        )
+        self.assertIn("\n\nTotal training time: 12.5 seconds;", report)
+
     def test_report_links_saved_plots(self):
         # Render needs setup fields but no completed runs for this report excerpt.
         record = {"config": {"train_split": "train", "search_epochs": 5,
