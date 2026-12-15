@@ -31,17 +31,18 @@ def _cand(name: str, family: str = "resnet", depths=None, widths=None) -> dict:
     }
 
 
-def _dataset(tmp_path: Path) -> dict[str, DatasetRef]:
+def _dataset(tmp_path: Path, num_classes: int = 2) -> dict[str, DatasetRef]:
     rng = np.random.default_rng(0)
+    names = ["a", "b", "c"][:num_classes]
     refs = {}
     for split in ("train", "val"):
         d = tmp_path / split
         d.mkdir()
-        for label, c in enumerate(["a", "b"]):
+        for label, c in enumerate(names):
             for i in range(6):
                 base = np.zeros((16, 16)) if label == 0 else np.ones((16, 16)) * 3
                 np.save(d / f"{c}_{i:04d}.npy", (base + rng.normal(0, 0.1, (16, 16))).astype(np.float32))
-        refs[split] = DatasetRef(root=str(d), class_names=["a", "b"], image_shape=(16, 16), num_samples=12)
+        refs[split] = DatasetRef(root=str(d), class_names=names, image_shape=(16, 16), num_samples=6 * num_classes)
     return refs
 
 
@@ -106,6 +107,51 @@ def test_search_offline(tmp_path: Path):
     all_evals = [e for r in result.rounds for e in r] + [result.winner_eval]
     assert result.winner_eval.val_accuracy == max(e.val_accuracy for e in all_evals)
     assert result.timings["round1_generate_s"] >= 0 and "search_total_s" in result.timings
+
+
+@pytest.mark.parametrize("num_classes", [2, 3])
+def test_search_resolves_class_count_before_deduplication(tmp_path: Path, num_classes):
+    from dlens.tools._torch_backends import (
+        TorchInferBackend,
+        TorchTrainBackend,
+        build_model,
+    )
+
+    refs = _dataset(tmp_path, num_classes)
+    # At these widths a third output changes the rounded size from 0.149M to 0.150M.
+    implicit = _cand("implicit", family="cnn", widths=[128, 128])
+    implicit.pop("num_classes")
+    explicit = dict(implicit, name="explicit", num_classes=num_classes)
+    batches = [
+        [implicit, explicit],
+        [dict(explicit, name="repeat"), dict(implicit, name="novel", widths=[8, 16])],
+    ]
+    judge = ArchitectureJudge(model=make_scripted_judge([0, 1]))
+    judge.arun = Mock(wraps=judge.arun)
+    search = ArchitectureSearch(
+        generator=ArchitectureGenerator(model=make_scripted_generator(batches)),
+        judge=judge,
+        train_backend=TorchTrainBackend(output_root=str(tmp_path / "m"), device="cpu"),
+        infer_backend=TorchInferBackend(device="cpu"),
+        num_candidates=2, top_k=2, rounds=2, candidate_epochs=1,
+    )
+    result = asyncio.run(search.search(
+        task_description="class count", train_ref=refs["train"], val_ref=refs["val"],
+    ))
+
+    first, second = result.round_records
+    assert first.dropped_duplicate == ["explicit"]
+    assert first.shortlist == ["implicit"]
+    assert second.dropped_duplicate == ["repeat"]
+    assert second.shortlist == ["novel"]
+    assert first.proposed[0].num_classes is None
+    assert result.proposed[0].num_classes is None
+    assert result.winner.num_classes == num_classes
+
+    model = build_model(ArchitectureSpec(**explicit))
+    expected = round(sum(p.numel() for p in model.parameters()) / 1e6, 3)
+    assert first.evals[0].params_m == expected
+    assert f"params={expected}M" in judge.arun.call_args_list[0].args[0]
 
 
 def test_search_feeds_history_into_later_rounds(tmp_path: Path):
