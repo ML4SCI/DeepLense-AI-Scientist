@@ -77,6 +77,8 @@ def render(record: dict) -> str:
     for run in record["runs"]:
         rank = detail[run["id"]]
         val = run["validation"]
+        train_loss = run.get("train_loss")
+        final_loss = f"{train_loss[-1]:.5f}" if train_loss else "—"
         lines.append(
             f"| {run['id']} | {run.get('stage', 'search')} | {run['architecture']['family']} | "
             f"{run.get('loss_id', 'legacy')} | "
@@ -84,7 +86,7 @@ def render(record: dict) -> str:
             f"{run['parameters']} | {run['epochs']} | {run.get('steps_this_stage', '—')} | "
             f"{run.get('train_seconds', 0):.3f} | {run['learning_rate']:.3g} | "
             f"{run['loss_l1_weight']:.2f} | {run['augment']} | "
-            f"{run['train_loss'][-1]:.5f} | "
+            f"{final_loss} | "
             f"{val['psnr_db']['mean']:.3f} ± {val['psnr_db']['std']:.3f} | "
             f"{val['ssim']['mean']:.5f} ± {val['ssim']['std']:.5f} | "
             f"{rank['passes_baseline']} | {rank['rank_sum'] or '—'} |"
