@@ -495,6 +495,10 @@ async def main() -> int:
     if args.top_k < 1:
         p.error("--top-k must be >= 1")
     args.seeds = [int(s) for s in args.seeds.split(",") if s.strip() != ""]
+    if any(s < 0 for s in args.seeds):
+        p.error("--seeds must contain only non-negative integers")
+    if len(set(args.seeds)) != len(args.seeds):
+        p.error("--seeds must contain unique integers")
 
     train_ref = dataset_ref(os.path.join(args.data_root, args.train_dir), classes)
     val_ref = dataset_ref(os.path.join(args.data_root, args.val_dir), classes)
