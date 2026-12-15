@@ -157,3 +157,57 @@ def test_two_round_record_e4_retrains_round_one_shortlist(tmp_path, monkeypatch,
     assert _rows(out) == [("c", 2), ("d", 1)]
     comparison = json.loads(out)["comparison"]
     assert sorted(comparison["short_epoch_ranking"]) == ["c", "d"]
+
+
+def _e4_with_accuracies(short, full, tmp_path, monkeypatch, reverse=False):
+    """docs/paper_run.json with its short-budget accuracies replaced by ``short``, and the
+    stubbed retraining measuring ``full``. ``reverse`` lists the recorded shortlist backwards."""
+    record = json.loads((REPO / "docs" / "paper_run.json").read_text(encoding="utf-8"))
+    shortlist = record["search"]["rounds"][0]
+    for entry in shortlist:
+        entry["val_accuracy"] = short[entry["name"]]
+    if reverse:
+        shortlist.reverse()
+    source = tmp_path / "tied.json"
+    source.write_text(json.dumps(record), encoding="utf-8")
+
+    def infer(self, weights_path, dataset):
+        result = MockInferBackend().infer(weights_path, dataset)
+        return result.model_copy(update={"accuracy": full[weights_path]})
+
+    monkeypatch.setattr(_StubInfer, "infer", infer)
+    return source
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_e4_short_budget_tie_is_not_broken_by_list_order(reverse, tmp_path, monkeypatch, capsys):
+    """#372: two candidates tie at the top of the short budget. Tau-b is computed on the
+    accuracies, so it is the same whichever tied row is listed first, and the winner check
+    is reported as undetermined instead of following the list order."""
+    short = {"cnn_medium_s4": 0.800, "resnet_small_s4": 0.800,
+             "cnn_small_deep_s4": 0.695, "resnet_wide_shallow_s3": 0.600}
+    full = {"cnn_medium_s4": 0.820, "resnet_small_s4": 0.930,
+            "cnn_small_deep_s4": 0.700, "resnet_wide_shallow_s3": 0.650}
+    source = _e4_with_accuracies(short, full, tmp_path, monkeypatch, reverse)
+    code, stdout, out = _run("e4", source, tmp_path, monkeypatch, capsys)
+    assert code == 0
+    comparison = json.loads(out)["comparison"]
+    assert comparison["kendall_tau"] == 0.9129
+    assert comparison["winner_preserved"] is None
+    assert list(comparison["tie_at_top"]) == ["short"]
+    assert sorted(comparison["tie_at_top"]["short"]) == ["cnn_medium_s4", "resnet_small_s4"]
+    assert "  tie at the top: {'short': [" in stdout
+
+
+def test_e4_full_budget_tie_at_the_top_is_flagged(tmp_path, monkeypatch, capsys):
+    """The mirror case: a tie at the top of the full budget is flagged the same way."""
+    short = {"cnn_medium_s4": 0.80, "resnet_small_s4": 0.75,
+             "cnn_small_deep_s4": 0.70, "resnet_wide_shallow_s3": 0.60}
+    full = {"cnn_medium_s4": 0.90, "resnet_small_s4": 0.90,
+            "cnn_small_deep_s4": 0.70, "resnet_wide_shallow_s3": 0.60}
+    source = _e4_with_accuracies(short, full, tmp_path, monkeypatch)
+    _, _, out = _run("e4", source, tmp_path, monkeypatch, capsys)
+    comparison = json.loads(out)["comparison"]
+    assert comparison["winner_preserved"] is None
+    assert list(comparison["tie_at_top"]) == ["full"]
+    assert sorted(comparison["tie_at_top"]["full"]) == ["cnn_medium_s4", "resnet_small_s4"]

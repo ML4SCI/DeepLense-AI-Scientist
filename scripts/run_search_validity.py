@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import time
 
@@ -69,7 +70,7 @@ def main() -> int:
     from dlens.agents._architecture_search import _params_m
     from dlens.schemas._model_design import ArchitectureSpec, TrainingConfig
     from dlens.tools._analysis import compute_analysis
-    from dlens.tools._rank_validity import judge_ranks
+    from dlens.tools._rank_validity import judge_ranks, kendall_tau_b
     from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
 
     sec = load_search(args.source)
@@ -167,30 +168,35 @@ def main() -> int:
               f"({worst_short['name']} {worst_short['val_accuracy']:.4f}): "
               f"{[r['name'] for r in beat_any] or 'none'}")
     else:
+        short_acc = {e["name"]: e["val_accuracy"] for e in rounds[0]}
+        full_acc = {r["name"]: r["val_accuracy"] for r in out["results"]}
         short_rank = [e["name"] for e in sorted(rounds[0], key=lambda e: -e["val_accuracy"])]
         full_rank = [r["name"] for r in sorted(out["results"], key=lambda r: -r["val_accuracy"])]
-        import itertools
-        def tau(a, b):
-            ra = {v: i for i, v in enumerate(a)}
-            rb = {v: i for i, v in enumerate(b)}
-            c = d = 0
-            for x, y in itertools.combinations(a, 2):
-                s = (ra[x]-ra[y])*(rb[x]-rb[y])
-                if s > 0:
-                    c += 1
-                elif s < 0:
-                    d += 1
-            n = len(a)
-            return (c-d)/(0.5*n*(n-1))
+        # Tau-b on the paired accuracies, not on the two name orderings: sorting breaks a
+        # tie by list order, so the orderings no longer show it (#372).
+        tau = kendall_tau_b([short_acc[n] for n in short_rank], [full_acc[n] for n in short_rank])
         out["comparison"] = {
             "short_epoch_ranking": short_rank, "full_epoch_ranking": full_rank,
-            "kendall_tau": round(tau(short_rank, full_rank), 4),
+            "kendall_tau": None if math.isnan(tau) else round(tau, 4),
             "short_winner": short_rank[0], "full_winner": full_rank[0],
             "winner_preserved": short_rank[0] == full_rank[0],
         }
+        # A tied top score has no single winner, so whether the winner is preserved is
+        # undetermined. The key is added only on a tie, so untied output is unchanged.
+        tie_at_top = {}
+        for budget, rank, acc in (("short", short_rank, short_acc), ("full", full_rank, full_acc)):
+            tied = [n for n in rank if acc[n] == acc[rank[0]]]
+            if len(tied) > 1:
+                tie_at_top[budget] = tied
+        if tie_at_top:
+            out["comparison"]["winner_preserved"] = None
+            out["comparison"]["tie_at_top"] = tie_at_top
+        kendall = out["comparison"]["kendall_tau"]
         print(f"  short-budget ranking: {short_rank}")
         print(f"  full-budget  ranking: {full_rank}")
-        print(f"  Kendall tau = {out['comparison']['kendall_tau']:+.4f}")
+        print(f"  Kendall tau = {'n/a' if kendall is None else f'{kendall:+.4f}'}")
+        if tie_at_top:
+            print(f"  tie at the top: {tie_at_top}")
         print(f"  short winner == full winner? {out['comparison']['winner_preserved']}")
 
     with open(args.out, "w") as fh:
