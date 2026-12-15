@@ -109,7 +109,7 @@ def main() -> int:
         ar = compute_analysis(ir, val_ref.class_names)
         dt = round(time.monotonic() - t0, 1)
         train_acc = float(tr.metrics.get("train_accuracy", float("nan")))
-        val_acc = float(ir.accuracy or float("nan"))
+        val_acc = float("nan") if ir.accuracy is None else float(ir.accuracy)
         row = {
             "name": name, "family": family, "params_m": _params_m(spec),
             "short_val_accuracy": short_val, "short_train_seconds": short_s,
