@@ -120,8 +120,9 @@ _MUTATING_FUNCS = frozenset({
     "copyto", "fill_diagonal", "place", "put", "putmask", "put_along_axis",
 })
 _DYNAMIC_ESCAPE_UNAMBIGUOUS = frozenset({
-    "__import__", "_getframe", "__main__", "f_globals", "f_locals",
+    "__import__", "_getframe", "__main__", "f_globals", "f_locals", "f_builtins",
     "__globals__", "__builtins__", "__getattribute__", "__self__", "__subclasses__",
+    "__code__",
 })
 _DYNAMIC_ESCAPE_NAMES = frozenset({
     "exec", "eval", "globals", "locals", "vars", "builtins", "importlib",
@@ -540,10 +541,22 @@ def _has_dynamic_escape(tree: ast.Module) -> bool:
         id(const) for node in ast.walk(tree)
         if (const := _main_guard_constant(node)) is not None
     }
+    imported_names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imported_names.add(alias.asname or alias.name.split(".", 1)[0])
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name != "*":
+                    imported_names.add(alias.asname or alias.name)
     for node in ast.walk(tree):
         if isinstance(node, ast.Name) and node.id in _DYNAMIC_ESCAPE_NAMES:
             return True
         if isinstance(node, ast.Attribute) and node.attr in _DYNAMIC_ESCAPE_NAMES:
+            return True
+        if (isinstance(node, ast.Attribute) and node.attr == "__dict__"
+                and isinstance(node.value, ast.Name) and node.value.id in imported_names):
             return True
         if isinstance(node, ast.keyword) and node.arg in _DYNAMIC_ESCAPE_NAMES:
             return True
@@ -566,11 +579,21 @@ def _has_dynamic_escape(tree: ast.Module) -> bool:
                 return True
             if node.name.rsplit(".", 1)[-1] in dynamic_attribute_accessors:
                 return True
-        if (isinstance(node, ast.Constant) and isinstance(node.value, str)
+        if (isinstance(node, ast.Constant) and isinstance(node.value, (str, bytes))
                 and id(node) not in main_guard_consts):
-            if any(tok in _DYNAMIC_ESCAPE_UNAMBIGUOUS for tok in _IDENT_RE.findall(node.value)):
+            text = (
+                node.value.decode("latin-1")
+                if isinstance(node.value, bytes)
+                else node.value
+            )
+            token_set = (
+                _DYNAMIC_ESCAPE_NAMES
+                if isinstance(node.value, bytes)
+                else _DYNAMIC_ESCAPE_UNAMBIGUOUS
+            )
+            if any(tok in token_set for tok in _IDENT_RE.findall(text)):
                 return True
-            stripped = node.value.strip()
+            stripped = text.strip()
             parts = stripped.split(".")
             if all(part.isidentifier() for part in parts) and parts[-1] in _DYNAMIC_ESCAPE_NAMES:
                 return True
