@@ -47,6 +47,9 @@ class SimModelConfig(str, Enum):
 class CosmologyParams(BaseModel):
     """Cosmological parameters for the simulation."""
 
+    # Reject unknown keys so a typo like ``h0`` fails instead of being dropped.
+    model_config = ConfigDict(extra="forbid")
+
     H0: float = Field(
         default=70.0, gt=0, allow_inf_nan=False, description="Hubble constant in km/s/Mpc"
     )
@@ -78,8 +81,9 @@ class SimConfig(BaseModel):
     """
 
     # ``model_config_name`` starts with ``model_`` — opt out of Pydantic's
-    # protected namespace so the field name is kept.
-    model_config = ConfigDict(protected_namespaces=())
+    # protected namespace so the field name is kept. ``extra="forbid"`` makes a
+    # misspelled field (e.g. ``num_image``) an error instead of a silent default.
+    model_config = ConfigDict(protected_namespaces=(), extra="forbid")
 
     substructure_type: SubstructureType = Field(
         description="Type of dark matter substructure to simulate",

@@ -115,6 +115,27 @@ def test_cosmology_params_reject_baryon_density_above_matter_density():
     CosmologyParams(Om0=0.3, Ob0=0.3)
 
 
+def test_unknown_top_level_field_is_rejected():
+    # A typo must not silently fall back to the default (num_images=5).
+    with pytest.raises(ValidationError, match="num_image"):
+        SimConfig(substructure_type=SubstructureType.CDM, num_image=50)
+
+
+def test_unknown_nested_cosmology_field_is_rejected():
+    # ``h0`` is not ``H0``; it must not be ignored in favour of H0=70.
+    with pytest.raises(ValidationError, match="h0"):
+        SimConfig(substructure_type=SubstructureType.CDM, cosmology={"h0": 67.0})
+    with pytest.raises(ValidationError, match="h0"):
+        CosmologyParams(h0=67.0)
+
+
+def test_json_schema_forbids_additional_properties():
+    # The agent's tool schema is built from SimConfig, so the LLM sees this too.
+    schema = SimConfig.model_json_schema()
+    assert schema["additionalProperties"] is False
+    assert schema["$defs"]["CosmologyParams"]["additionalProperties"] is False
+
+
 @pytest.mark.parametrize(
     ("field", "value"),
     [
