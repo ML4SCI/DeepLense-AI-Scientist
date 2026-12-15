@@ -932,6 +932,44 @@ class SRScientistTests(unittest.TestCase):
                         stderr.getvalue(),
                     )
 
+    def test_invalid_width_exits_before_loading_data(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            out = root / "results"
+
+            for width in (1, 7):
+                with self.subTest(width=width):
+                    command = [
+                        "run_sr_scientist.py",
+                        "--splits-root",
+                        str(root),
+                        "--out-dir",
+                        str(out),
+                        "--baseline-dir",
+                        str(root),
+                        f"--width={width}",
+                    ]
+
+                    stderr = io.StringIO()
+
+                    with (
+                        patch(
+                            "scripts.run_sr_scientist.SRPairDataset",
+                            side_effect=AssertionError("dataset should not be read"),
+                        ),
+                        patch.object(sys, "argv", command),
+                        redirect_stderr(stderr),
+                        self.assertRaises(SystemExit) as raised,
+                    ):
+                        main()
+
+                    self.assertEqual(raised.exception.code, 2)
+                    self.assertIn(
+                        "--width must be at least 8",
+                        stderr.getvalue(),
+                    )
+                    self.assertFalse(out.exists())
+
     def test_rejected_resume_preserves_existing_bicubic_csv(self) -> None:
         class Pairs:
             _pairs = [(None, None, "train")]
