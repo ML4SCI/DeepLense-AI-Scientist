@@ -55,7 +55,7 @@ def ssim_per_image(
     spatial positions and channels.
     """
     _check_images(prediction, target, data_range)
-        # Promote inputs before constructing the Gaussian window.
+    # Promote inputs before constructing the Gaussian window.
     if prediction.is_floating_point() and target.is_floating_point():
         dtype = torch.promote_types(prediction.dtype, target.dtype)
     else:
