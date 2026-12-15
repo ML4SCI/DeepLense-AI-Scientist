@@ -14,10 +14,12 @@ from dlens.tools._analysis import compute_analysis
 from scripts.run_planner_reliability_v2 import (
     AI_SCIENTIST_STATE,
     BASE_STATE,
+    DEFAULT_DIAGNOSTICS_OUT,
     DEFAULT_OUT,
     PUBLISHED_E1_ARTIFACT,
     _per_class_from_confusion,
     _prepare_verbatim_state,
+    _resolve_out_path,
     _set_metrics,
     _summary_from_metrics,
     _validate_out_path,
@@ -163,6 +165,21 @@ def test_output_path_guard_follows_symlink_to_published_e1_artifact(tmp_path: Pa
         pytest.skip(f"symlinks not permitted here: {exc}")
     with pytest.raises(ValueError, match="published E1 artifact"):
         _validate_out_path(alias)
+
+
+def test_resolve_out_path_combinations_and_diagnostics_protection(tmp_path: Path):
+    assert DEFAULT_DIAGNOSTICS_OUT.name == "e1_planner_v2_diagnostics.json"
+    assert _resolve_out_path(None, include_diagnostics=False) == DEFAULT_OUT.resolve()
+    assert _resolve_out_path(None, include_diagnostics=True) == DEFAULT_DIAGNOSTICS_OUT.resolve()
+
+    explicit = tmp_path / "custom.json"
+    assert _resolve_out_path(explicit, include_diagnostics=False) == explicit.resolve()
+    assert _resolve_out_path(explicit, include_diagnostics=True) == explicit.resolve()
+
+    with pytest.raises(ValueError, match="published E1 artifact"):
+        _resolve_out_path(PUBLISHED_E1_ARTIFACT, include_diagnostics=False)
+    with pytest.raises(ValueError, match="published E1 artifact"):
+        _resolve_out_path(PUBLISHED_E1_ARTIFACT, include_diagnostics=True)
 
 
 def test_build_states_works_from_non_repo_root_cwd(tmp_path: Path):
