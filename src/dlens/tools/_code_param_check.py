@@ -143,6 +143,8 @@ _SAFE_PURE_BUILTINS = frozenset({
     "int", "float", "abs", "round", "hash",
 })
 _SPECIAL_BUILTINS = _COPY_BUILTINS | _LOOP_ITER_BUILTINS | _SAFE_PURE_BUILTINS | frozenset({"getattr"})
+_EXIT_TARGETS = frozenset({"exit", "quit", "sys", "os"})
+_EXIT_META_ATTRS = frozenset({"__dict__", "__setattr__", "__delattr__", "__class__", "__call__"})
 _READONLY_SCALAR_ATTRS = frozenset({"shape", "dtype", "ndim", "size", "itemsize", "nbytes", "strides"})
 _CONTAINER_AUG_OPS = (ast.Add, ast.Mult, ast.BitOr)
 _CONTAINER_BIN_OPS = (ast.Add, ast.Mult, ast.BitOr, ast.BitAnd, ast.Sub, ast.BitXor)
@@ -369,6 +371,92 @@ def _bound_names(tree: ast.Module) -> frozenset[str]:
         elif _TYPE_PARAM_NODES and isinstance(node, _TYPE_PARAM_NODES):
             names.add(node.name)
     return frozenset(names)
+
+
+def _shadowed_exit_names(tree: ast.Module) -> frozenset[str]:
+    """Exit/module names in ``{"exit", "quit", "sys", "os"}`` that may be shadowed or mutated.
+
+    Real imports (``import sys``, ``import os``, ``import os.path``, ``import sys as sys``,
+    ``import os as os``, ``from sys import exit``) do not shadow the target. Any other
+    binding, ``import *``, attribute mutation on ``.exit``/``.quit``/``._exit``, any
+    ``__dict__``/``__setattr__``/``__delattr__``/``__class__``/``__call__`` access, any
+    string constant whose last dotted part names one of those attributes, any bare
+    ``sys``/``os`` reference, or ``exit``/``quit`` used other than as the callee marks
+    the target shadowed so calls are treated as possible (not guaranteed) exits.
+    """
+    shadowed: set[str] = set()
+    attr_bases: set[int] = set()
+    call_funcs: set[int] = set()
+    has_from_sys_exit = False
+
+    def _mark_attr(attr: str) -> None:
+        if attr in _EXIT_META_ATTRS:
+            shadowed.update(_EXIT_TARGETS)
+        elif attr == "exit":
+            shadowed.update(("sys", "exit"))
+        elif attr == "quit":
+            shadowed.add("quit")
+        elif attr == "_exit":
+            shadowed.add("os")
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            call_funcs.add(id(node.func))
+        elif isinstance(node, ast.Attribute):
+            attr_bases.add(id(node.value))
+            if node.attr in _EXIT_META_ATTRS or isinstance(node.ctx, (ast.Store, ast.Del)):
+                _mark_attr(node.attr)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            parts = node.value.strip().split(".")
+            if all(part.isidentifier() for part in parts):
+                _mark_attr(parts[-1])
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name):
+            if isinstance(node.ctx, ast.Store) and node.id in _EXIT_TARGETS:
+                shadowed.add(node.id)
+            elif isinstance(node.ctx, ast.Load):
+                if node.id in ("sys", "os") and id(node) not in attr_bases:
+                    shadowed.add(node.id)
+                elif node.id in ("exit", "quit") and id(node) not in call_funcs:
+                    shadowed.add(node.id)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if node.name in _EXIT_TARGETS:
+                shadowed.add(node.name)
+        elif isinstance(node, ast.arg):
+            if node.arg in _EXIT_TARGETS:
+                shadowed.add(node.arg)
+        elif isinstance(node, ast.ExceptHandler) and node.name in _EXIT_TARGETS:
+            shadowed.add(node.name)
+        elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name in _EXIT_TARGETS:
+            shadowed.add(node.name)
+        elif isinstance(node, ast.MatchMapping) and node.rest in _EXIT_TARGETS:
+            shadowed.add(node.rest)
+        elif _TYPE_PARAM_NODES and isinstance(node, _TYPE_PARAM_NODES) and node.name in _EXIT_TARGETS:
+            shadowed.add(node.name)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.asname is None:
+                    top = alias.name.split(".")[0]
+                    if top in ("exit", "quit"):
+                        shadowed.add(top)
+                elif alias.asname in _EXIT_TARGETS:
+                    if not (alias.asname in ("sys", "os") and alias.name == alias.asname):
+                        shadowed.add(alias.asname)
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name == "*":
+                    shadowed.update(_EXIT_TARGETS)
+                    continue
+                bound = alias.asname or alias.name
+                if bound not in _EXIT_TARGETS:
+                    continue
+                if bound == "exit" and node.level == 0 and node.module == "sys" and alias.name == "exit":
+                    has_from_sys_exit = True
+                    continue
+                shadowed.add(bound)
+    if "sys" in shadowed and has_from_sys_exit:
+        shadowed.add("exit")
+    return frozenset(shadowed)
 
 
 def _resolve(
@@ -984,8 +1072,13 @@ class _Walker:
     end of the program. A raise drops its path: a script that raises renders nothing.
     """
 
-    def __init__(self, bound_names: frozenset[str] = frozenset()) -> None:
+    def __init__(
+        self,
+        bound_names: frozenset[str] = frozenset(),
+        shadowed_exits: frozenset[str] = frozenset(),
+    ) -> None:
         self.bound_names = bound_names
+        self.shadowed_exits = shadowed_exits
         self.functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
         self.active: list[str] = []
         self.returns: list[list[_State]] = []  # one list per running function
@@ -993,6 +1086,7 @@ class _Walker:
         self.loop_continues: list[list[_State]] = []  # continue edges per running loop
         self.program_exits: list[_State] = []  # sys.exit/exit/quit (run enclosing finally)
         self.hard_exits: list[_State] = []  # os._exit (skips enclosing finally)
+        self.maybe_exited = False  # True once a shadowed possible exit has been recorded
         self._raises = 0  # raise statements walked so far; a with body that raises may be swallowed
         self._next_obj_id = 0
         self._lenstronomy_ids: set[int] = set()
@@ -2218,13 +2312,17 @@ class _Walker:
                 out_ids = self._mutable_target_ids(kw.value, state, built) & self._data_value_ids
                 if out_ids:
                     self.invalidate(out_ids, state)
-        exit_kind = _exit_kind(call)
+        exit_kind = _exit_kind(call, self.shadowed_exits)
         if exit_kind == "soft":
             self.program_exits.append(state.copy())
             return True
         if exit_kind == "hard":
             self.hard_exits.append(state.copy())
             return True
+        maybe_exit = _exit_kind(call)
+        if maybe_exit is not None:
+            self.maybe_exited = True
+            (self.program_exits if maybe_exit == "soft" else self.hard_exits).append(state.copy())
         if isinstance(call.func, ast.Name) and call.func.id in self.functions:
             return self.run(self.functions[call.func.id], call, state, built)
         if not modeled:
@@ -2436,12 +2534,12 @@ class _Walker:
         return False
 
 
-def _exit_kind(call: ast.Call) -> str | None:
+def _exit_kind(call: ast.Call, shadowed: frozenset[str] = frozenset()) -> str | None:
     """'soft' for sys.exit/exit/quit (runs finally); 'hard' for os._exit (skips finally)."""
     func = call.func
-    if isinstance(func, ast.Name) and func.id in ("exit", "quit"):
+    if isinstance(func, ast.Name) and func.id in ("exit", "quit") and func.id not in shadowed:
         return "soft"
-    if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+    if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id not in shadowed:
         if (func.value.id, func.attr) == ("sys", "exit"):
             return "soft"
         if (func.value.id, func.attr) == ("os", "_exit"):
@@ -2486,11 +2584,11 @@ def extract_lenstronomy_inputs(code: str) -> _Extracted:
             setattr(found, attr, UNRESOLVED)
         return found
     state = _State()
-    walker = _Walker(_bound_names(tree))
+    walker = _Walker(_bound_names(tree), _shadowed_exit_names(tree))
     ended = walker.block(tree.body, state)
     # The script ends where it falls off the end or calls sys.exit(); if every path
-    # raises, there is no successful run, so the state as walked is kept.
-    paths = walker.program_exits + walker.hard_exits + ([] if ended else [state])
+    # raises (or a shadowed possible exit preceded a raise), keep the walked state too.
+    paths = walker.program_exits + walker.hard_exits + ([] if ended and not walker.maybe_exited else [state])
     if paths:
         state = _merge(paths)
     symbols, f = state.symbols, state.found
