@@ -51,7 +51,8 @@ def build_model(arch: ArchitectureSpec, dropout: float = 0.0):
     * ``resnet`` — BasicBlock ResNet; stages from ``depths``/``widths`` (falls back
       to the named preset, e.g. resnet18/resnet34, with classic widths).
     * ``cnn``    — VGG-like plain convnet: ``depths[i]`` 3x3 convs at ``widths[i]``
-      channels per stage, maxpool between stages.
+      channels per stage, followed by 2x2 max-pooling after every stage
+      (including the final stage).
     * ``vit``, ``mlpmixer``, ``hybrid``, ``equivariant`` — delegated to
       ``dlens.tools._arch_families``; see that module for how depths/widths map.
 
