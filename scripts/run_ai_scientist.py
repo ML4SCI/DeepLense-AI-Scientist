@@ -56,8 +56,15 @@ async def main() -> int:
     out = args.out_json or os.path.join(args.data_root, "ai_scientist_run.json")
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
 
-    train_ref = _ref(os.path.join(args.data_root, args.train_dir), classes)
-    val_ref = _ref(os.path.join(args.data_root, args.val_dir), classes)
+    train_path = os.path.join(args.data_root, args.train_dir)
+    val_path = os.path.join(args.data_root, args.val_dir)
+    if os.path.isdir(train_path) and os.path.isdir(val_path) and os.path.samefile(train_path, val_path):
+        p.error(
+            f"--train-dir ({train_path}) and --val-dir ({val_path}) must point to different directories."
+        )
+
+    train_ref = _ref(train_path, classes)
+    val_ref = _ref(val_path, classes)
     llm = build_llm(args.llm)
     llm_id = _llm_model_id(args.llm)
 
