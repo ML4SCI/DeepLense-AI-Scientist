@@ -22,16 +22,16 @@ Raw artifacts: `docs/agent_reliability/`. Harnesses:
 This is the finding I'd lead the paper with, and I found it by accident while
 verifying E1.
 
-In `src/dlens/agents/_experiment_loop.py`, the termination guard is evaluated
-**before** the planner is ever asked:
+In `src/dlens/agents/_experiment_loop.py` (line numbers at the `agent-reliability-e1` tag),
+the termination guard is evaluated **before** the planner is ever asked:
 
-- **lines 132–172** — compute `gap`, and set `guard` if the gap closed, if val
+- **lines 144–160** — compute `gap`, and set `guard` if the gap closed, if val
   accuracy stalled, or if the iteration budget is spent.
-- **lines 174–180** — `if guard is not None:` construct a
-  `PlannerDecision(action=PlannerAction.REPORT, rationale=f"[loop guard] {guard}", source="loop_guard")`
+- **lines 162–166** — `if guard is not None:` construct a
+  `PlannerDecision(action=PlannerAction.REPORT, rationale=f"[loop guard] {guard}")`
   and `break`.
-- **lines 183–199** — select the strategy decision, including optional diagnostic
-  context. The planner is only reached when no guard fired.
+- **line 169** — `decision = await self.strategy.decide(state)`, i.e. the LLM
+  planner, is only reached when no guard fired.
 
 So at the iteration where a run terminates, **the LLM planner is not consulted at
 all.** The guard writes a synthetic decision into `run.planner_decision`, and that
