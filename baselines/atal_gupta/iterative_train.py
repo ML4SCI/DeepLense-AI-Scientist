@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import random
 import warnings
 from pathlib import Path
@@ -93,8 +94,10 @@ def main() -> None:
     args = parser.parse_args()
     if (min(args.epochs, args.batch_size, args.base_width, args.timesteps,
             args.max_train_batches, args.checkpoint_val_pairs) < 1
-            or args.learning_rate <= 0 or args.base_width % 8):
+            or args.base_width % 8):
         parser.error("training sizes must be positive; base width must be divisible by 8")
+    if not math.isfinite(args.learning_rate) or args.learning_rate <= 0:
+        parser.error("--learning-rate must be a finite positive number")
     device = torch.device("cuda" if args.device == "auto" and torch.cuda.is_available()
                           else "cpu" if args.device == "auto" else args.device)
     random.seed(args.seed)
