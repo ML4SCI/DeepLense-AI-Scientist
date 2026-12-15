@@ -190,6 +190,28 @@ def _next_architecture(runs: list[dict], baseline: dict,
     raise ValueError("no unmeasured architecture remains in the allowed families")
 
 
+def _rejection_reason(candidate, epochs, families: list[str],
+                      measured: set[tuple[str, int, int, str]],
+                      reserved: set[tuple[str, int, int, str]],
+                      screening_epoch_bounds: tuple[int, int]) -> str | None:
+    """Why ``_proposal_batch`` drops an LLM proposal, or None if it keeps it."""
+    signature = (candidate.family, candidate.width, candidate.depth)
+    if candidate.family not in families:
+        return "family_not_allowed"
+    if (*signature, candidate.loss_id) in measured:
+        return "already_measured"
+    # Within a batch, uniqueness is per architecture: the same
+    # (family, width, depth) with a different loss is still a duplicate.
+    if signature in {item[:3] for item in reserved}:
+        return "duplicate_in_batch"
+    if candidate.loss_id not in allowed_losses(candidate.family):
+        return "loss_not_allowed"
+    if (type(epochs) is not int or
+            not screening_epoch_bounds[0] <= epochs <= screening_epoch_bounds[1]):
+        return "epochs_out_of_bounds"
+    return None
+
+
 def _proposal_batch(history: list[dict], winner: dict | None, baseline: dict,
                     families: list[str], round_number: int, image_size: int,
                     width: int, depth: int, use_llm: bool,
@@ -223,7 +245,8 @@ def _proposal_batch(history: list[dict], winner: dict | None, baseline: dict,
                     "psnr_db": run["psnr_db"], "ssim": run["ssim"]}
                    for run in history[-72:]],
            },
-           "candidate_reasons": [], "loss_ids": [], "screening_epochs": [], "rejected": []}
+           "candidate_reasons": [], "loss_ids": [], "screening_epochs": [], "rejected": [],
+           "origins": []}
     if use_llm:
         from dlens.agents._sr_scientist import SRGenerator
 
@@ -241,20 +264,18 @@ def _proposal_batch(history: list[dict], winner: dict | None, baseline: dict,
             signature = (candidate.family, candidate.width, candidate.depth)
             experiment = (*signature, candidate.loss_id)
             epochs = getattr(candidate, "screening_epochs", screening_epoch_bounds[1])
-            # Within a batch, uniqueness is per architecture: the same
-            # (family, width, depth) with a different loss is still a duplicate.
-            if (candidate.family not in families or experiment in measured or
-                    signature in {item[:3] for item in reserved} or
-                    candidate.loss_id not in allowed_losses(candidate.family) or
-                    type(epochs) is not int or not screening_epoch_bounds[0] <= epochs <= screening_epoch_bounds[1]):
+            reason = _rejection_reason(candidate, epochs, families, measured, reserved,
+                                       screening_epoch_bounds)
+            if reason is not None:
                 log["rejected"].append({"architecture": signature,
                                         "loss_id": candidate.loss_id,
-                                        "reason": "disallowed, duplicate, or invalid screening epoch budget"})
+                                        "reason": reason})
                 continue
             chosen.append(SRArchitecture(*signature, image_size=image_size))
             log["candidate_reasons"].append(candidate.reasoning)
             log["loss_ids"].append(candidate.loss_id)
             log["screening_epochs"].append(epochs)
+            log["origins"].append("llm")
             reserved.add(experiment)
     rotation = (round_number - 1) % len(families)
     ordered = families[rotation:] + families[:rotation]
@@ -282,6 +303,7 @@ def _proposal_batch(history: list[dict], winner: dict | None, baseline: dict,
                         if loss != "l1_mse")
         log["loss_ids"].append(choices[(round_number + len(chosen) - 2) % len(choices)])
         log["screening_epochs"].append(screening_epoch_bounds[1])
+        log["origins"].append("deterministic")
         reserved.add((spec.family, spec.width, spec.depth, log["loss_ids"][-1]))
     return chosen, log
 

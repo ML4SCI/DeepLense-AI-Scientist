@@ -122,9 +122,17 @@ def render(record: dict) -> str:
                     f"proposed `{batch['result_id']}`; selected "
                     f"`{batch.get('winner_after_id') or 'none'}`.")
                 continue
+            # Only LLM batches mix sources; older logs have no "origins".
+            origins = batch.get("origins") if batch["source"] == "llm" else None
+            if origins:
+                from_llm = origins.count("llm")
+                proposed = (f"LLM proposed {from_llm} of {len(origins)} models; "
+                            f"{len(origins) - from_llm} filled deterministically after rejections.")
+            else:
+                proposed = f"{batch['source']} proposed {len(batch['proposals'])} models together."
             lines.append(
                 f"- Round {batch['round']}: previous winner `{batch['winner_before_id'] or 'none'}`; "
-                f"{batch['source']} proposed {len(batch['proposals'])} models together. "
+                f"{proposed} "
                 f"Selected models: {', '.join(batch.get('selected_candidate_ids', batch.get('selected_six_ids', [])))}. "
                 f"Round winner: `{batch['winner_after_id'] or 'none'}`. {batch['reasoning']}")
             inputs = batch.get("planner_inputs", {})
