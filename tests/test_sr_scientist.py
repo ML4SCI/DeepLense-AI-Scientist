@@ -23,6 +23,7 @@ from dlens.agents._sr_scientist import (
     SREpochPlanner,
     SRJudge,
     SRPlanner,
+    _sr_model_settings,
     planner_context,
     proposal_context,
 )
@@ -68,6 +69,26 @@ class SRScientistTests(unittest.TestCase):
             for agent_type in (SRGenerator, SRPlanner, SREpochPlanner, SRJudge):
                 with self.subTest(agent=agent_type.__name__):
                     self.assertEqual(agent_type().model_settings, {"max_tokens": 4096})
+
+    def test_sr_model_settings_blank_and_invalid_values(self) -> None:
+        env = {k: v for k, v in os.environ.items() if k != "DLENS_MODEL_MAX_TOKENS"}
+        with patch.dict(os.environ, env, clear=True):
+            self.assertIsNone(_sr_model_settings())
+        for blank in ("", "   "):
+            with self.subTest(blank=blank), patch.dict(
+                os.environ, {"DLENS_MODEL_MAX_TOKENS": blank}
+            ):
+                self.assertIsNone(_sr_model_settings())
+        with patch.dict(os.environ, {"DLENS_MODEL_MAX_TOKENS": " 4096 "}):
+            self.assertEqual(_sr_model_settings(), {"max_tokens": 4096})
+        for invalid in ("0", "-1", "abc"):
+            with self.subTest(invalid=invalid), patch.dict(
+                os.environ, {"DLENS_MODEL_MAX_TOKENS": invalid}
+            ):
+                with self.assertRaisesRegex(
+                    ValueError, "DLENS_MODEL_MAX_TOKENS must be a positive integer"
+                ):
+                    _sr_model_settings()
 
     def test_loss_menu_has_finite_gradients_and_family_guards(self) -> None:
         target = torch.rand(1, 1, 16, 16)

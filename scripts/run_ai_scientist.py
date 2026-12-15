@@ -23,7 +23,7 @@ import time
 from dlens.agents._architecture_search import ArchitectureGenerator, ArchitectureJudge, ArchitectureSearch
 from dlens.agents._experiment_loop import ExperimentLoop, best_run_by_val_accuracy
 from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStrategy
-from dlens.config import DEFAULT_LLM, build_llm
+from dlens.config import DEFAULT_LLM, _llm_model_id, build_llm
 from dlens.schemas._model_design import TrainingConfig
 from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
 from dlens.tools._training import build_dataset_ref as _ref
@@ -57,7 +57,7 @@ async def main() -> int:
     train_ref = _ref(os.path.join(args.data_root, args.train_dir), classes)
     val_ref = _ref(os.path.join(args.data_root, args.val_dir), classes)
     llm = build_llm(args.llm)
-    llm_id = args.llm or os.getenv("DLENS_LLM") or DEFAULT_LLM
+    llm_id = _llm_model_id(args.llm)
 
     task = (
         f"Task: {len(classes)}-class image classification of simulated strong "

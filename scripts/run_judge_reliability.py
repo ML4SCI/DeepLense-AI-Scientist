@@ -27,6 +27,7 @@ import statistics
 import time
 from collections import Counter
 
+from dlens.config import _env
 from dlens.tools._rank_validity import kendall_tau_b
 
 PILOT = os.path.expanduser(
@@ -54,7 +55,7 @@ async def main() -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--out", required=True)
     p.add_argument("--trials", type=int, default=20)
-    p.add_argument("--model", default=os.environ.get("DLENS_LLM", "gpt-5.2"))
+    p.add_argument("--model", default=_env("DLENS_LLM") or "gpt-5.2")
     p.add_argument("--top-k", type=int, default=4)
     p.add_argument("--source", default=PILOT)
     args = p.parse_args()

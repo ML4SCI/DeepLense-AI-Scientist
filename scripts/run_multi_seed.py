@@ -46,7 +46,7 @@ from dlens.agents._architecture_search import (
 )
 from dlens.agents._experiment_loop import ExperimentLoop, best_run_by_val_accuracy
 from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStrategy
-from dlens.config import DEFAULT_LLM, build_llm
+from dlens.config import _llm_model_id, build_llm
 from dlens.schemas._downstream import DatasetRef
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.tools._analysis import compute_analysis
@@ -498,7 +498,7 @@ async def main() -> int:
     val_ref = dataset_ref(os.path.join(args.data_root, args.val_dir), classes)
 
     llm = build_llm()  # DLENS_LLM
-    llm_id = os.getenv("DLENS_LLM") or DEFAULT_LLM
+    llm_id = _llm_model_id()
     import torch
 
     art_root = os.path.expanduser(args.artifact_root)
