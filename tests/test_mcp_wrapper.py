@@ -136,4 +136,3 @@ def test_sync_wrapped_async_fn_is_awaited():
         out = asyncio.run(handler(x=7))
     assert '"ok": 7' in out
     assert not any("was never awaited" in str(w.message) for w in caught)
-
