@@ -67,5 +67,28 @@ class VisualTests(unittest.TestCase):
         self.assertIn("![Final round winners](visualizations/round_winners.png)", report)
 
 
+    def test_report_says_how_many_batch_proposals_came_from_the_llm(self):
+        def batch(round_number, **extra):
+            proposals = [{"id": f"round_{round_number:02d}_screen_{i:02d}", "loss_id": "l1",
+                          "architecture": {"family": "cnn", "width": 8 * i, "depth": 1},
+                          "psnr_db": 30.0, "ssim": 0.8, "reasoning": f"reason {i}"}
+                         for i in range(1, 6)]
+            return {"round": round_number, "winner_before_id": None, "source": "llm",
+                    "proposals": proposals, "selected_candidate_ids": [],
+                    "winner_after_id": None, "reasoning": "batch", "rejected": [], **extra}
+
+        record = {"config": {"train_split": "train", "search_epochs": 5, "use_llm": True},
+                  "baseline_pairs": 2, "test_split_used": False,
+                  "selection_rule": "both metrics", "baseline": {"psnr_db": 30, "ssim": .8},
+                  "runs": [], "proposal_rounds": [
+                      batch(1, origins=["llm"] * 3 + ["deterministic"] * 2),
+                      batch(2)]}  # a log written before origins were recorded
+        report = render(record)
+        self.assertIn("Round 1: previous winner `none`; LLM proposed 3 of 5 models; "
+                      "2 filled deterministically after rejections.", report)
+        self.assertIn("Round 2: previous winner `none`; llm proposed 5 models together.", report)
+        # Only the round line changes; each proposal's line reads as before.
+        self.assertEqual(report.count("SSIM 0.800000. Planner reason: reason 1"), 2)
+
 if __name__ == "__main__":
     unittest.main()

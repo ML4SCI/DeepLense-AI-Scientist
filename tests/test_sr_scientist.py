@@ -53,6 +53,7 @@ from scripts.run_sr_scientist import (
     _next_config,
     _promotion_sources,
     _proposal_batch,
+    _rejection_reason,
     _restore_state,
     _run,
     _tuning_config,
@@ -500,6 +501,54 @@ class SRScientistTests(unittest.TestCase):
                          [("srcnn", 32, 2)])
         self.assertEqual(log["rejected"][0]["loss_id"], "mse")
         self.assertEqual(len(log["loss_ids"]), 5)
+
+    def test_rejection_reason_names_each_cause(self) -> None:
+        families = ["cnn", "srcnn", "vit"]
+        measured = {("cnn", 32, 2, "l1")}
+        reserved = {("srcnn", 32, 2, "l1")}
+
+        def reason(family, width=16, loss_id="l1", epochs=5):
+            candidate = SimpleNamespace(family=family, width=width, depth=2, loss_id=loss_id)
+            return _rejection_reason(candidate, epochs, families, measured, reserved, (1, 10))
+
+        self.assertIsNone(reason("vit"))
+        self.assertEqual(reason("edsr"), "family_not_allowed")
+        self.assertEqual(reason("cnn", width=32), "already_measured")
+        self.assertEqual(reason("srcnn", width=32, loss_id="mse"), "duplicate_in_batch")
+        self.assertEqual(reason("vit", loss_id="noise_mse"), "loss_not_allowed")
+        self.assertEqual(reason("vit", epochs=0), "epochs_out_of_bounds")
+        self.assertEqual(reason("vit", epochs=5.0), "epochs_out_of_bounds")
+
+    def test_batch_records_which_proposals_came_from_the_llm(self) -> None:
+        baseline = {"psnr_db": 30.0, "ssim": 0.8}
+        families = ["cnn", "srcnn", "resnet", "vit", "edsr"]
+        measured = {"id": "round_01_screen_01", "loss_id": "l1", "psnr_db": 31.0,
+                    "ssim": 0.82, "parameters": 100,
+                    "architecture": {"family": "cnn", "width": 32, "depth": 2,
+                                     "patch": 5, "image_size": 15}}
+
+        def candidate(family, epochs=5):
+            return SimpleNamespace(family=family, width=32, depth=2, loss_id="l1",
+                                   screening_epochs=epochs, reasoning="Proposed by the LLM")
+
+        # The 4th repeats the measured configuration; the 5th asks for 0 epochs.
+        answer = SimpleNamespace(reasoning="Diverse architectures", candidates=[
+            candidate("srcnn"), candidate("resnet"), candidate("vit"),
+            candidate("cnn"), candidate("edsr", epochs=0)])
+        with patch("dlens.agents._sr_scientist.SRGenerator") as generator:
+            generator.return_value.propose_batch = AsyncMock(return_value=answer)
+            specs, log = _proposal_batch([measured], measured, baseline, families,
+                                         2, 15, 32, 2, True, screening_epoch_bounds=(1, 10))
+        self.assertEqual(len(specs), 5)
+        self.assertEqual(log["source"], "llm")
+        self.assertEqual(log["origins"], ["llm"] * 3 + ["deterministic"] * 2)
+        self.assertEqual([item["reason"] for item in log["rejected"]],
+                         ["already_measured", "epochs_out_of_bounds"])
+        self.assertEqual(len(log["candidate_reasons"]), len(log["origins"]))
+
+        _, deterministic = _proposal_batch([measured], measured, baseline, families,
+                                           2, 15, 32, 2, False)
+        self.assertEqual(deterministic["origins"], ["deterministic"] * 5)
 
     def test_epoch_planner_validates_promotion_and_tuning_budgets(self) -> None:
         candidate = {"id": "model", "architecture": {"family": "edsr"},
