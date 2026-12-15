@@ -22,10 +22,11 @@ supports any claim about which architecture the search "converged on".
 from __future__ import annotations
 
 import argparse
-import itertools
 import json
 import os
 import time
+
+from dlens.tools._rank_validity import kendall_tau_b
 
 # The round-1 shortlist of the 2026-08-15 broadened search, with the validation
 # accuracy each reached at the 10-epoch budget. Specs are transcribed from the
@@ -56,18 +57,6 @@ REJECTED_NONCONV = [
 def _ref(root: str, classes: list[str]):
     from dlens.tools._training import build_dataset_ref
     return build_dataset_ref(root, classes)
-
-
-def kendall_tau(a: list[float], b: list[float]) -> float:
-    c = d = 0
-    for i, j in itertools.combinations(range(len(a)), 2):
-        s = (a[i] - a[j]) * (b[i] - b[j])
-        if s > 0:
-            c += 1
-        elif s < 0:
-            d += 1
-    n = len(a)
-    return (c - d) / (0.5 * n * (n - 1)) if n > 1 else float("nan")
 
 
 def main() -> int:
@@ -153,7 +142,7 @@ def main() -> int:
     out["comparison"] = {
         "short_budget_ranking": short_rank,
         "full_budget_ranking": full_rank,
-        "kendall_tau": round(kendall_tau(s, f), 4),
+        "kendall_tau": round(kendall_tau_b(s, f), 4),
         "winner_preserved": short_rank[0] == full_rank[0],
         "mean_delta_convolutional": (
             round(sum(r["delta"] for r in conv) / len(conv), 4) if conv else None),
