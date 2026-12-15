@@ -85,7 +85,8 @@ class ValidationRanges:
     # theta_E ~ 0.66 +/- 0.40" — comfortably inside this band.
     theta_e_min: float = 0.12
     theta_e_max: float = 13.0
-    # heuristic (|e|<0.5 keeps axis ratio q>~1/3); the recipe fixes lens
+    # heuristic bound on |e| = sqrt(e1^2 + e2^2) (|e|<0.5 keeps axis ratio
+    # q>~1/3); the recipe fixes lens
     # (e1,e2)=(0.1,0) (recipe deeplense/lens.py:113) and source (-0.1,0.1)
     # (recipe deeplense/lens.py:196) — points, not a range.
     ellipticity_max: float = 0.5
@@ -373,27 +374,29 @@ def validate_parameters(
         ok("einstein_radius")
 
     # --- ellipticity (lens + source e1/e2) ----------------------------------
-    e_bad = [
-        (name, k, kw[k])
-        for name, kws in (("lens", params.kwargs_lens), ("source", params.kwargs_source))
-        for kw in kws
-        for k in ("e1", "e2")
-        if k in kw and abs(kw[k]) > r.ellipticity_max
-    ]
-    # Each component can be in range while the pair is not: the axis ratio is
-    # (1 - |e|) / (1 + |e|), so |e| = sqrt(e1^2 + e2^2) must stay below 1.
-    e_degenerate = [
-        (name, i, math.hypot(kw.get("e1", 0.0), kw.get("e2", 0.0)))
-        for name, kws in (("lens", params.kwargs_lens), ("source", params.kwargs_source))
-        for i, kw in enumerate(kws)
-        if ("e1" in kw or "e2" in kw) and math.hypot(kw.get("e1", 0.0), kw.get("e2", 0.0)) >= 1
-    ]
+    # The axis ratio is q = (1 - |e|) / (1 + |e|) with |e| = sqrt(e1^2 + e2^2);
+    # e1 and e2 also carry the position angle. Bounding |e| rather than each
+    # component keeps the check independent of how the profile is rotated.
+    e_bad = []
+    e_degenerate = []
+    for name, kws in (("lens", params.kwargs_lens), ("source", params.kwargs_source)):
+        for i, kw in enumerate(kws):
+            if "e1" not in kw and "e2" not in kw:
+                continue
+            e1, e2 = kw.get("e1", 0.0), kw.get("e2", 0.0)
+            mag = math.hypot(e1, e2)
+            if mag >= 1:
+                e_degenerate.append((name, i, mag))
+            elif mag > r.ellipticity_max:
+                e_bad.append((name, i, e1, e2, mag))
     if any("e1" in kw or "e2" in kw for kw in params.kwargs_lens + params.kwargs_source):
         if e_bad:
-            name, k, v = e_bad[0]
+            name, i, e1, e2, mag = e_bad[0]
+            q = (1.0 - mag) / (1.0 + mag)
             fail("ellipticity",
-                 f"{name} {k}={v} exceeds |e|<={r.ellipticity_max} (axis ratio would "
-                 "be extreme); use param_util.phi_q2_ellipticity with q>~1/3.")
+                 f"kwargs_{name}[{i}] e1={e1}, e2={e2} has |e| = sqrt(e1^2 + e2^2) = "
+                 f"{mag:.3g} > {r.ellipticity_max} (axis ratio q = {q:.2f} would be "
+                 "extreme); use param_util.phi_q2_ellipticity with q>~1/3.")
         if e_degenerate:
             name, i, mag = e_degenerate[0]
             fail("ellipticity",
