@@ -14,7 +14,6 @@ from unittest.mock import AsyncMock, patch
 
 import torch
 from torch import nn
-from torch.nn import functional as F
 from torch.utils.data import DataLoader
 from pydantic_ai.models.test import TestModel
 
@@ -1046,37 +1045,64 @@ class SRScientistTests(unittest.TestCase):
                 self.assertIn("Final comparison across round winners", report)
 
     def test_run_continues_checkpoint_and_counts_additional_steps(self) -> None:
-        class Pairs(list):
-            augment = False
+        import numpy as np
+        from dlens.data.sr_dataset import SRPairDataset
+        from dlens.schemas._super_resolution import SRDatasetRef
 
-        lr = torch.rand(1, 15, 15)
-        hr = F.interpolate(lr[None], scale_factor=2, mode="bicubic",
-                           align_corners=False)[0]
-        pairs = Pairs([(lr, hr, "sample")])
         with TemporaryDirectory() as directory:
-            kwargs = {"train_set": pairs, "val_loader": DataLoader(pairs, batch_size=1),
-                      "device": torch.device("cpu"), "output": Path(directory), "epochs": 1,
-                      "batch_size": 1, "learning_rate": 3e-4, "loss_l1_weight": 1.0,
-                      "loss_id": "l1_edge",
-                      "augment": False, "max_train_batches": 1, "max_val_pairs": 1, "seed": 42}
-            spec = SRArchitecture("cnn", width=8, depth=1, image_size=15)
-            first = _run(spec, run_id="screen", **kwargs)
-            second = _run(spec, run_id="continue", stage="promotion",
-                          resume_from=first, **kwargs)
-            uninterrupted = _run(spec, run_id="two_epochs", **{**kwargs, "epochs": 2})
-            self.assertEqual(second["resumed_from"], "screen")
-            self.assertEqual(second["epochs"], 2)
-            self.assertEqual(second["optimizer_steps"], 2)
-            self.assertEqual(second["steps_this_stage"], 1)
-            checkpoint = torch.load(second["checkpoint"], weights_only=True)
-            self.assertEqual(checkpoint["epochs"], 2)
-            self.assertEqual(checkpoint["loss_config"]["loss_id"], "l1_edge")
-            self.assertIn("optimizer", checkpoint)
-            self.assertEqual(len(checkpoint["optimizer"]["state"]),
-                             len(torch.load(first["checkpoint"], weights_only=True)["optimizer"]["state"]))
-            direct = torch.load(uninterrupted["checkpoint"], weights_only=True)
-            for name, tensor in checkpoint["model"].items():
-                self.assertTrue(torch.equal(tensor, direct["model"][name]), name)
+            root = Path(directory)
+            for split in ("train", "val"):
+                (root / split / "LR").mkdir(parents=True)
+                (root / split / "HR").mkdir(parents=True)
+                for idx in range(4):
+                    lr = np.random.default_rng(idx).random((1, 15, 15)).astype(np.float32)
+                    hr = np.repeat(np.repeat(lr, 2, axis=-2), 2, axis=-1)
+                    np.save(root / split / "LR" / f"sample_{idx}.npy", lr)
+                    np.save(root / split / "HR" / f"sample_{idx}.npy", hr)
+
+            train_set = SRPairDataset(SRDatasetRef(
+                root=str(root / "train"), lr_shape=(15, 15), hr_shape=(30, 30),
+                scale_factor=2, channels=1, num_samples=4,
+            ))
+            val_loader = DataLoader(SRPairDataset(SRDatasetRef(
+                root=str(root / "val"), lr_shape=(15, 15), hr_shape=(30, 30),
+                scale_factor=2, channels=1, num_samples=4,
+            ), augment=False), batch_size=2, shuffle=False)
+
+            for family, loss_id, augment in (
+                ("cnn", "l1_edge", False),
+                ("cnn", "l1_edge", True),
+                ("sr3", "noise_mse", True),
+            ):
+                with self.subTest(family=family, loss_id=loss_id, augment=augment):
+                    out_dir = root / f"runs_{family}_{int(augment)}"
+                    kwargs = {
+                        "train_set": train_set, "val_loader": val_loader,
+                        "device": torch.device("cpu"), "output": out_dir, "epochs": 1,
+                        "batch_size": 2, "learning_rate": 3e-4, "loss_l1_weight": 1.0,
+                        "loss_id": loss_id, "augment": augment,
+                        "max_train_batches": 2, "max_val_pairs": 4, "seed": 42,
+                    }
+                    spec = SRArchitecture(family, width=8, depth=1, image_size=15)
+                    first = _run(spec, run_id="screen", **kwargs)
+                    second = _run(spec, run_id="continue", stage="promotion",
+                                  resume_from=first, **kwargs)
+                    uninterrupted = _run(spec, run_id="two_epochs", **{**kwargs, "epochs": 2})
+                    self.assertEqual(second["resumed_from"], "screen")
+                    self.assertEqual(second["epochs"], 2)
+                    self.assertEqual(second["optimizer_steps"], 4)
+                    self.assertEqual(second["steps_this_stage"], 2)
+                    checkpoint = torch.load(second["checkpoint"], weights_only=True)
+                    self.assertEqual(checkpoint["epochs"], 2)
+                    self.assertEqual(checkpoint["loss_config"]["loss_id"], loss_id)
+                    self.assertIn("optimizer", checkpoint)
+                    self.assertEqual(
+                        len(checkpoint["optimizer"]["state"]),
+                        len(torch.load(first["checkpoint"], weights_only=True)["optimizer"]["state"]),
+                    )
+                    direct = torch.load(uninterrupted["checkpoint"], weights_only=True)
+                    for name, tensor in checkpoint["model"].items():
+                        self.assertTrue(torch.equal(tensor, direct["model"][name]), name)
 
     def test_checkpoint_extra_does_not_move_discriminator(self) -> None:
         spec = SRArchitecture("realesrgan", width=8, depth=1, image_size=15)

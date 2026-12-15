@@ -46,9 +46,13 @@ def _evaluate(model: nn.Module | None, loader: DataLoader, device: torch.device,
     def predict(lr: torch.Tensor, _hr: torch.Tensor, _offset: int) -> torch.Tensor:
         return model(lr)
 
-    rows = [row for _, _, _, batch in evaluate_batches(
-        loader, device, predict if model is not None else None, max_pairs=max_pairs,
-    ) for row in batch]
+    # DataLoader iteration consumes the global CPU RNG; isolate validation so
+    # saved training checkpoints preserve the exact post-training RNG state.
+    devices = list(range(torch.cuda.device_count())) if device.type == "cuda" else []
+    with torch.random.fork_rng(devices=devices):
+        rows = [row for _, _, _, batch in evaluate_batches(
+            loader, device, predict if model is not None else None, max_pairs=max_pairs,
+        ) for row in batch]
     return rows, summarize_scores(rows)
 
 
