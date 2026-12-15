@@ -67,11 +67,15 @@ def _sanitize_json_value(value: Any) -> Any:
 
 
 def _normalize_config_value(value: Any) -> Any:
-    """Normalize enum and numeric config values for diffing and strict JSON output."""
+    """Normalize enum and numeric config values for diffing and strict JSON output.
+
+    Floats keep their full value: learning rates and weight decays are often far
+    below the 6 decimals ``_finite_float`` rounds metrics to.
+    """
     if isinstance(value, Enum):
         return value.value
     if isinstance(value, float):
-        return _finite_float(value)
+        return value if math.isfinite(value) else None
     if isinstance(value, (list, tuple)):
         return [_normalize_config_value(v) for v in value]
     return value

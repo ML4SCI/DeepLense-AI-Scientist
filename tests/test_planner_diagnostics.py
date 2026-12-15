@@ -921,3 +921,27 @@ def test_val_floor_and_small_gap_guidance_prevents_false_healthy_framing():
     assert summary["loop_context"]["val_floor"] == pytest.approx(0.383333, abs=1e-5)
     assert "healthy" not in rendered
     assert "converged" not in rendered
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (1e-6, 4e-7),  # rounds to 0.0 at 6 decimals
+        (3.75e-5, 3.7e-5),  # equal at 6 decimals
+    ],
+)
+def test_interventions_keep_small_learning_rates_exact(before, after):
+    """A learning rate below 1e-6 isn't shown as 0.0, and a change past the 6th decimal is still listed."""
+    state = ExperimentState(
+        hypothesis="Small learning rates",
+        current_iteration=1,
+        max_iterations=3,
+        runs=[_make_run(0, lr=before), _make_run(1, lr=after)],
+    )
+
+    transition = build_diagnostic_summary(state)["previous_interventions"]["transitions"][0]
+
+    assert transition["changed_params"] == {
+        "training.learning_rate": {"from": before, "to": after}
+    }
+    assert f"changed from {before} to {after}" in transition["observation"]
