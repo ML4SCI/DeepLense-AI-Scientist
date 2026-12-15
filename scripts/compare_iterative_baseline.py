@@ -24,9 +24,10 @@ def main() -> None:
     parser.add_argument("--baseline-dir", required=True, type=Path)
     parser.add_argument("--checkpoint", type=Path, help="Defaults to best_model.pt in the baseline directory")
     parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--device", choices=("cpu", "cuda"), default="cuda")
+    parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
     args = parser.parse_args()
-    device = torch.device(args.device)
+    device = torch.device("cuda" if args.device == "auto" and torch.cuda.is_available()
+                            else "cpu" if args.device == "auto" else args.device)
     checkpoint = torch.load(args.checkpoint or args.baseline_dir / "best_model.pt",
                             map_location=device, weights_only=True)
     summary_path = args.baseline_dir / "baseline_summary.json"

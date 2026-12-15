@@ -157,6 +157,8 @@ def _load_images(ref: DatasetRef) -> tuple[np.ndarray, np.ndarray]:
             item = load_npy(fp)
             if item.dtype == object:  # official axion files store [image, axion_mass]
                 item = np.asarray(item[0])
+            if item.shape != ref.image_shape:
+                raise ValueError(f"{fp}: expected shape {ref.image_shape}, got {item.shape}")
             # A finite float64 pixel can overflow when converted to float32.
             with np.errstate(over="ignore"):
                 image = item.astype(np.float32)
@@ -168,6 +170,15 @@ def _load_images(ref: DatasetRef) -> tuple[np.ndarray, np.ndarray]:
         raise RuntimeError(f"No .npy samples under {ref.root!r} for {ref.class_names}.")
     x = np.stack(xs)[:, None, :, :]
     return x, np.asarray(ys, dtype=np.int64)
+
+
+def _normalize_images(images: np.ndarray, mean: float, std: float) -> np.ndarray:
+    with np.errstate(over="raise"):
+        try:
+            return (images - mean) / std
+        except FloatingPointError:
+            # Centering can overflow even when the final normalized values fit.
+            return ((images.astype(np.float64) - mean) / std).astype(np.float32)
 
 
 class TorchTrainBackend:
@@ -250,10 +261,15 @@ class TorchTrainBackend:
                     f"for class(es) {missing}."
                 )
 
-        mean, std = float(x.mean()), float(x.std() or 1.0)
-        x = (x - mean) / std
+        # Preserve the float32 statistics used by published runs when finite.
+        with np.errstate(over="ignore", invalid="ignore"):
+            mean, std = float(x.mean()), float(x.std())
+        if not (np.isfinite(mean) and np.isfinite(std)):
+            mean, std = float(x.mean(dtype=np.float64)), float(x.std(dtype=np.float64))
+        std = std or 1.0
+        x = _normalize_images(x, mean, std)
         if es_x is not None:
-            es_x = (es_x - mean) / std
+            es_x = _normalize_images(es_x, mean, std)
 
         model = _build_resnet(architecture, dropout=config.dropout).to(device)
         opt = torch.optim.AdamW(
@@ -392,7 +408,7 @@ class TorchInferBackend:
         model.eval()
 
         x, y = _load_images(dataset)
-        x = (x - ckpt["mean"]) / ckpt["std"]
+        x = _normalize_images(x, ckpt["mean"], ckpt["std"])
         probs_all: list[np.ndarray] = []
         with torch.no_grad():
             for i in range(0, len(x), 256):

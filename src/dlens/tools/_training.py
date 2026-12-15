@@ -74,6 +74,8 @@ def load_dataset(ref: DatasetRef) -> tuple[np.ndarray, np.ndarray]:
     for label, (_, files) in enumerate(_iter_class_files(ref.root, ref.class_names)):
         for fp in files:
             image = np.load(fp).astype(np.float64)
+            if image.shape != ref.image_shape:
+                raise ValueError(f"{fp}: expected shape {ref.image_shape}, got {image.shape}")
             if not np.isfinite(image).all():
                 raise ValueError(f"{fp}: image contains non-finite pixels")
             xs.append(image.ravel())

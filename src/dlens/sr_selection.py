@@ -12,20 +12,23 @@ def passes_baseline(run: dict, baseline: dict) -> bool:
                for key in METRICS)
 
 
-def _ranking(runs: list[dict]) -> tuple[list[dict], dict[str, dict[str, int]]]:
-    ranks: dict[str, dict[str, int]] = {run["id"]: {} for run in runs}
+def _ranking(runs: list[dict]) -> tuple[list[dict], list[dict[str, int]]]:
+    """Rank runs by position, so two runs that share an ID keep their own ranks."""
+    ranks: list[dict[str, int]] = [{} for _ in runs]
     for metric in METRICS:
         previous = None
         rank = 0
-        for position, run in enumerate(sorted(runs, key=lambda r: -float(r[metric])), start=1):
-            value = float(run[metric])
+        order = sorted(range(len(runs)), key=lambda index: -float(runs[index][metric]))
+        for position, index in enumerate(order, start=1):
+            value = float(runs[index][metric])
             if value != previous:
                 rank = position
                 previous = value
-            ranks[run["id"]][metric] = rank
-    return sorted(runs, key=lambda run: (
-        sum(ranks[run["id"]].values()), int(run["parameters"]), str(run["id"]),
-    )), ranks
+            ranks[index][metric] = rank
+    order = sorted(range(len(runs)), key=lambda index: (
+        sum(ranks[index].values()), int(runs[index]["parameters"]), str(runs[index]["id"]),
+    ))
+    return [runs[index] for index in order], ranks
 
 
 def _eligible(runs: list[dict], baseline: dict) -> list[dict]:
@@ -43,15 +46,19 @@ def rank_runs(runs: list[dict], baseline: dict) -> list[dict]:
 def rank_with_fallback(runs: list[dict], baseline: dict) -> list[dict]:
     """List eligible models first, then the remaining finite results for exploration."""
     eligible = rank_runs(runs, baseline)
-    eligible_ids = {run["id"] for run in eligible}
     finite = [run for run in runs if all(isfinite(float(run[key])) for key in METRICS)]
-    return eligible + [run for run in _ranking(finite)[0] if run["id"] not in eligible_ids]
+    return eligible + [run for run in _ranking(finite)[0] if not passes_baseline(run, baseline)]
 
 
 def ranking_details(runs: list[dict], baseline: dict) -> list[dict]:
     """Return auditable metric ranks and baseline checks in input order."""
     _, ranks = _ranking(_eligible(runs, baseline))
-    return [{"id": run["id"], "passes_baseline": run["id"] in ranks,
-             "metric_ranks": ranks.get(run["id"], {}),
-             "rank_sum": sum(ranks[run["id"]].values()) if run["id"] in ranks else None}
-            for run in runs]
+    eligible_ranks = iter(ranks)
+    details = []
+    for run in runs:
+        passed = passes_baseline(run, baseline)
+        metric_ranks = next(eligible_ranks) if passed else {}
+        details.append({"id": run["id"], "passes_baseline": passed,
+                        "metric_ranks": metric_ranks,
+                        "rank_sum": sum(metric_ranks.values()) if passed else None})
+    return details

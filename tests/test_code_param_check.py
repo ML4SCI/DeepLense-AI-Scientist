@@ -1093,6 +1093,18 @@ def test_dynamic_namespace_access_makes_all_parameters_unresolved(snippet):
             "['kwargs_lens'][0]['theta_E'] = 9.9"
         ),
         "ctypes.cast(id(kwargs_lens), ctypes.py_object).value[0]['theta_E'] = 9.9",
+        "sys.__dict__['mod' + 'ules'][__name__].kwargs_lens[0]['theta_E'] = 9.9",
+        (
+            "g = (i for i in [0])\n"
+            "g.gi_frame.f_builtins['ex' + 'ec'](\"kwargs_lens[0]['theta_E'] = 9.9\")"
+        ),
+        "import string\nstring.__dict__['__buil' + 'tins__']['ex' + 'ec'](\"kwargs_lens[0]['theta_E'] = 9.9\")",
+        "import pickle\npickle.loads(b\"cbuiltins\\nexec\\n(Vkwargs_lens[0]['theta_E'] = 9.9\\ntR.\")",
+        (
+            "def tweak():\n    pass\n"
+            "def mut():\n    kwargs_lens[0]['theta_E'] = 9.9\n"
+            "tweak.__code__ = mut.__code__\ntweak()"
+        ),
     ],
 )
 def test_further_namespace_routes_make_all_parameters_unresolved(snippet):
@@ -1105,7 +1117,15 @@ def test_further_namespace_routes_make_all_parameters_unresolved(snippet):
 
 
 def test_prose_mentioning_modules_still_passes():
-    snippet = "note = 'uses python modules'"
+    snippet = "note = 'uses python modules'\nraw = b'plain bytes payload'"
+    comp = compare_code_to_params(
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
+    )
+    assert comp.passed, comp.messages
+
+
+def test_plain_object_dict_access_still_passes():
+    snippet = "class Box:\n    pass\nbox = Box()\nbox.__dict__['tag'] = 'ok'"
     comp = compare_code_to_params(
         _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
     )
@@ -2048,3 +2068,121 @@ def test_a_rebind_inside_a_branch_runs_a_method_and_a_lambda_again_after_the_joi
         comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
         assert not comp.passed
         assert comp.unresolved
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        # Shadowed exit / quit via def, class, assignment, walrus, import, star-import, targets.
+        "def exit():\n    pass\nexit()\nkwargs_lens[0]['theta_E'] = 9.9",
+        "def exit():\n    kwargs_lens[0]['theta_E'] = 9.9\nexit()",
+        "class exit:\n    pass\nexit()\nkwargs_lens[0]['theta_E'] = 9.9",
+        "quit = print\nquit('ok')\nkwargs_lens[0]['theta_E'] = 9.9",
+        "_ = (exit := print)\nexit('ok')\nkwargs_lens[0]['theta_E'] = 9.9",
+        "from math import floor as exit\nexit(1.5)\nkwargs_lens[0]['theta_E'] = 9.9",
+        "from custom_mod import exit\nexit()\nkwargs_lens[0]['theta_E'] = 9.9",
+        "from custom_mod import *\nexit()\nkwargs_lens[0]['theta_E'] = 9.9",
+        "def run(exit):\n    exit()\n    kwargs_lens[0]['theta_E'] = 9.9\nrun(lambda: None)",
+        "for quit in [print]:\n    quit('ok')\n    kwargs_lens[0]['theta_E'] = 9.9",
+        "with open('/dev/null') as exit:\n    exit()\n    kwargs_lens[0]['theta_E'] = 9.9",
+        "try:\n    raise ValueError\nexcept ValueError as exit:\n    exit()\n    kwargs_lens[0]['theta_E'] = 9.9",
+        "match print:\n    case exit:\n        exit('ok')\n        kwargs_lens[0]['theta_E'] = 9.9",
+        # Shadowed sys / os via assignment, non-module import, parameter, or mutating the module.
+        "import types\nsys = types.SimpleNamespace(exit=lambda: None)\nsys.exit()\nkwargs_lens[0]['theta_E'] = 9.9",
+        "import types\nos = types.SimpleNamespace(_exit=lambda code=0: None)\nos._exit(0)\nkwargs_lens[0]['theta_E'] = 9.9",
+        "import types as sys\nsys.exit()\nkwargs_lens[0]['theta_E'] = 9.9",
+        "import os.path as os\nos._exit(0)\nkwargs_lens[0]['theta_E'] = 9.9",
+        "from pkg import sys\nsys.exit()\nkwargs_lens[0]['theta_E'] = 9.9",
+        "from pkg import os\nos._exit(0)\nkwargs_lens[0]['theta_E'] = 9.9",
+        "from custom_mod import *\nsys.exit(0)\nkwargs_lens[0]['theta_E'] = 9.9",
+        "def run(sys):\n    sys.exit()\n    kwargs_lens[0]['theta_E'] = 9.9\nrun(fake)",
+        "sys.exit = lambda *a: None\nsys.exit(0)\nkwargs_lens[0]['theta_E'] = 9.9",
+        "import os\nos._exit = lambda *a: None\nos._exit(0)\nkwargs_lens[0]['theta_E'] = 9.9",
+        "sys.__dict__['exit'] = lambda *a: None\nsys.exit(0)\nkwargs_lens[0]['theta_E'] = 9.9",
+        "setattr(sys, 'exit', lambda *a: None)\nsys.exit(0)\nkwargs_lens[0]['theta_E'] = 9.9",
+        "s = sys\ns.exit = lambda *a: None\nsys.exit(0)\nkwargs_lens[0]['theta_E'] = 9.9",
+        "import sys as s\ns.__setattr__('exit', lambda *a: None)\nsys.exit(0)\nkwargs_lens[0]['theta_E'] = 9.9",
+        "import sys as s\ns.__dict__['exit'] = lambda *a: None\nsys.exit(0)\nkwargs_lens[0]['theta_E'] = 9.9",
+        "import sys as s\nsetattr(s, 'exit', lambda *a: None)\nsys.exit(0)\nkwargs_lens[0]['theta_E'] = 9.9",
+        "import os as o\nsetattr(o, '_exit', lambda *a: None)\nos._exit(0)\nkwargs_lens[0]['theta_E'] = 9.9",
+        "from unittest import mock\nmock.patch('sys.exit').start()\nsys.exit(0)\nkwargs_lens[0]['theta_E'] = 9.9",
+        "from unittest import mock\nimport sys as s\nmock.patch.object(s, 'exit').start()\nsys.exit(0)\nkwargs_lens[0]['theta_E'] = 9.9",
+        "from unittest import mock\nmock.patch('builtins.exit').start()\nexit(0)\nkwargs_lens[0]['theta_E'] = 9.9",
+        "from unittest import mock\nmock.patch('builtins.quit').start()\nquit(0)\nkwargs_lens[0]['theta_E'] = 9.9",
+        "import sys as s\ngetattr(s, '__setattr__')('ex' + 'it', lambda *a: None)\nsys.exit(0)\nkwargs_lens[0]['theta_E'] = 9.9",
+        "type(exit).__call__ = lambda self, *a: None\nexit(0)\nkwargs_lens[0]['theta_E'] = 9.9",
+        "quit.__class__.__call__ = lambda self, *a: None\nquit(0)\nkwargs_lens[0]['theta_E'] = 9.9",
+        "sys.exit = lambda *a: None\nfrom sys import exit\nexit(0)\nkwargs_lens[0]['theta_E'] = 9.9",
+    ],
+)
+def test_shadowed_exit_calls_do_not_terminate_walk(snippet):
+    comp = compare_code_to_params(
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
+    )
+    assert not comp.passed, snippet
+
+
+def test_shadowed_os_exit_runs_finally_and_real_exits_still_terminate():
+    bad_kl = "[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+    prog = _IMAGE_MODEL_PROGRAM.replace(
+        "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+        "import types\nos = types.SimpleNamespace(_exit=lambda code=0: None)\n"
+        "try:\n    image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+        "    os._exit(0)\n"
+        f"finally:\n    image = image_model.image(kwargs_lens={bad_kl}, kwargs_source=kwargs_source)",
+    )
+    assert not compare_code_to_params(prog, _PARAMS).passed
+
+    # A shadowed/bare-referenced module still records a possible exit so an earlier bad render is caught.
+    for prefix, exit_call in (
+        ("print(sys)\n", "sys.exit(0)"),
+        ("args.exit = 0\n", "sys.exit(0)"),
+        ("import os\nprint(os)\n", "os._exit(0)"),
+    ):
+        prog = _IMAGE_MODEL_PROGRAM.replace(
+            "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+            f"{prefix}"
+            f"image = image_model.image(kwargs_lens={bad_kl}, kwargs_source=kwargs_source)\n"
+            f"{exit_call}\n"
+            "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+        )
+        assert not compare_code_to_params(prog, _PARAMS).passed, (prefix, exit_call)
+
+    # Real imports (import sys / os / os.path / from sys import exit) and unshadowed exit/quit still exit,
+    # so a diverged render after the exit call is unreachable.
+    bad_render = f"image = image_model.image(kwargs_lens={bad_kl}, kwargs_source=kwargs_source)\n"
+    for suffix in (
+        f"sys.exit(0)\n{bad_render}",
+        f"note = 'call sys.exit if needed'\nsys.exit(0)\n{bad_render}",
+        f"import sys as sys\nsys.exit(0)\n{bad_render}",
+        f"import os\nos._exit(0)\n{bad_render}",
+        f"import os.path\nos._exit(0)\n{bad_render}",
+        f"from sys import exit\nexit(0)\n{bad_render}",
+        f"exit(0)\n{bad_render}",
+        f"quit(0)\n{bad_render}",
+    ):
+        comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM + suffix, _PARAMS)
+        assert comp.passed, (suffix, comp.messages)
+
+
+@pytest.mark.parametrize(
+    ("shadow", "exit_call", "raiser"),
+    [
+        ("def exit(*a):\n    pass\n", "exit(0)", "raise SystemExit(0)"),
+        ("def exit(*a):\n    pass\n", "exit(0)", "raise RuntimeError"),
+        ("exit = print\n", "exit(0)", "raise SystemExit(0)"),
+        ("import sys as s\nsetattr(s, 'exit', lambda *a: None)\n", "sys.exit(0)", "raise SystemExit(0)"),
+        ("import os as o\nsetattr(o, '_exit', lambda *a: None)\n", "os._exit(0)", "raise SystemExit(0)"),
+    ],
+)
+def test_shadowed_exit_followed_by_raise_keeps_later_render(shadow, exit_call, raiser):
+    prog = _IMAGE_MODEL_PROGRAM.replace(
+        "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+        "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+        f"{shadow}"
+        f"{exit_call}\n"
+        "kwargs_lens[0]['theta_E'] = 9.9\n"
+        "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+        f"{raiser}",
+    )
+    assert not compare_code_to_params(prog, _PARAMS).passed

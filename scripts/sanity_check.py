@@ -16,7 +16,7 @@ def main() -> None:
     try:
         import dlens
         from dlens.core import ping
-    except ImportError as e:
+    except ImportError:
         print("Import failed")
         raise
 
@@ -24,7 +24,8 @@ def main() -> None:
     print(f"dlens module: {dlens}")
     print(f"ping(): {ping()}")
 
-    assert ping() == "dlens ok", "Unexpected ping() result"
+    if ping() != "dlens ok":
+        raise RuntimeError("Unexpected ping() result")
 
     print("\nSanity check passed")
 

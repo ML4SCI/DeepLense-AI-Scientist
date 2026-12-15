@@ -247,6 +247,50 @@ def test_train_accuracy_reflects_restored_checkpoint_with_early_stopping(tmp_pat
     assert tr.metrics["train_accuracy"] == pytest.approx(expected_acc)
 
 
+@pytest.mark.parametrize("scale", [1.0, 1e20, float(np.finfo(np.float32).max)])
+def test_torch_normalization_preserves_finite_inputs(tmp_path: Path, monkeypatch, scale):
+    # Uneven class sizes also exercise overflow during centering at the float32 limit.
+    for name, count, value in (("a", 3, scale), ("b", 1, -scale)):
+        for i in range(count):
+            np.save(tmp_path / f"{name}_{i}.npy", np.full((16, 16), value, dtype=np.float32))
+    ds = DatasetRef(root=str(tmp_path), class_names=["a", "b"], image_shape=(16, 16))
+    arch = ArchitectureSpec(
+        name="tiny_cnn", family=ArchFamily.CNN, input_shape=(16, 16),
+        num_classes=2, depths=[1, 1], widths=[8, 8],
+    )
+    cfg = TrainingConfig(loss="cross_entropy", epochs=1, batch_size=4, early_stop_patience=0)
+    images, _ = _load_images(ds)
+    reference = images if scale == 1.0 else images.astype(np.float64)
+    mean, std = float(reference.mean()), float(reference.std())
+    expected = ((reference - mean) / std).astype(np.float32)
+    observed = []
+    from_numpy = torch.from_numpy
+
+    def capture_inputs(array):
+        if array.ndim == 4:
+            observed.append(array.copy())
+        return from_numpy(array)
+
+    monkeypatch.setattr(torch, "from_numpy", capture_inputs)
+    trained = TorchTrainBackend(output_root=str(tmp_path / "models"), device="cpu").train(
+        ds, arch, cfg
+    )
+    checkpoint = torch.load(trained.weights_path, map_location="cpu", weights_only=True)
+    assert (checkpoint["mean"], checkpoint["std"]) == (mean, std)
+    training_inputs = observed[0]
+    assert training_inputs.dtype == np.float32
+    if scale == 1.0:
+        np.testing.assert_array_equal(training_inputs, expected)
+    else:
+        np.testing.assert_allclose(training_inputs, expected, rtol=1e-6)
+
+    observed.clear()
+    result = TorchInferBackend(device="cpu").infer(trained.weights_path, ds)
+    assert np.isfinite(result.probabilities).all()
+    assert observed[0].dtype == np.float32
+    np.testing.assert_array_equal(observed[0], training_inputs)
+
+
 def test_early_stop_normalization_excludes_holdout_and_preserves_no_holdout(tmp_path: Path):
     held = int(np.random.default_rng(0).permutation(10)[0])
     for i in range(10):

@@ -17,7 +17,8 @@ class DatasetRef(BaseModel):
     """A reference to an on-disk classification dataset.
 
     Files are ``<class>_*.npy`` arrays under ``root`` (one label per class name),
-    matching the layout produced by the Simulation Agent.
+    matching the layout produced by the Simulation Agent. Both classification
+    loaders reject images whose dimensions differ from ``image_shape``.
     """
 
     root: str = Field(description="Directory containing <class>_*.npy image arrays.")

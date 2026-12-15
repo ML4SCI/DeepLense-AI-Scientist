@@ -79,6 +79,22 @@ experiments should answer.
 (`predictions`/`probabilities`/`true_labels`) are excluded; the planner reasons over
 aggregate metrics. Full arrays stay in `ExperimentState` (code-side, authoritative).
 
+## Opt-in diagnostic context
+
+The planner also supports an optional `include_diagnostics=True` mode on
+`ExperimentPlanner` (and `ReActPlannerStrategy`), disabled by default. When disabled,
+default planner prompts, payloads, and deterministic stop guards remain unchanged. When
+enabled, the planner receives an additive `diagnostic_summary` covering current metrics,
+bounded recent metric trends, non-causal prior configuration diffs, and active runtime
+loop thresholds (`loop_context` when run via `ExperimentLoop`), along with guidance on
+interpreting those fields.
+
+On the CLI, pass `--planner-diagnostics` to `scripts/run_experiment_loop.py` (which
+records top-level `"include_diagnostics"` in the trajectory JSON) or
+`scripts/run_planner_reliability_v2.py` (which records `"include_diagnostics"` and
+defaults to `docs/agent_reliability/e1_planner_v2_diagnostics.json` unless `--out` is
+provided).
+
 ## Combined design (added 2026-07-25, per Michael)
 
 The planner now has TWO cooperating stages:
