@@ -820,3 +820,58 @@ def test_loop_allows_patience_one():
     assert len(state_one.runs) == 2
     assert "[loop guard]" in state_one.runs[-1].planner_decision.rationale
 
+
+
+# --------------------------------------------------------------------------- #
+# Names that are not a preset (issue #398): without explicit depths,
+# build_model falls back to resnet18's blocks, so the run was trained as a
+# resnet18 and recorded as, say, resnet50.
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    ("start", "params", "name"),
+    [
+        ("resnet34", {"name": "resnet50"}, "resnet50"),
+        ("resnet34", {"name": "resnet-34"}, "resnet-34"),
+        ("resnet34", {"architecture": {"name": "resnet50"}}, "resnet50"),
+        ("resnet34", {"name": "resnet50", "dropout": 0.3}, "resnet50"),
+        # The built model stays a resnet18, but the dropout change gets this
+        # past the no-change guard.
+        ("resnet18", {"name": "resnet50", "dropout": 0.3}, "resnet50"),
+        ("resnet34", {"name": "cnn_small", "family": "cnn"}, "cnn_small"),
+    ],
+)
+def test_loop_stops_when_the_new_name_is_not_a_preset(start, params, name):
+    state, train = _run_design_change(_arch(start), params)
+    assert [a.name for a in train.calls] == [start]
+    assert len(state.runs) == 1
+    last = state.runs[-1].planner_decision
+    assert last.action == PlannerAction.REPORT
+    assert "[loop guard]" in last.rationale
+    assert f"unknown preset {name!r}" in last.rationale
+    assert "resnet18, resnet34" in last.rationale
+
+
+@pytest.mark.parametrize("name", ["resnet18", "ResNet18"])
+def test_loop_still_trains_when_the_new_name_is_a_preset(name):
+    # build_model lowercases the name, so the guard has to as well.
+    state, train = _run_design_change(_arch("resnet34"), {"name": name})
+    assert [a.name for a in train.calls[:2]] == ["resnet34", name]
+    assert len(state.runs) >= 2
+
+
+@pytest.mark.parametrize("params", [{"dropout": 0.3}, {"name": "my_baseline", "dropout": 0.3}])
+def test_loop_keeps_tuning_a_custom_named_start(params):
+    # The caller chose this name; only a name the planner changes is checked.
+    state, train = _run_design_change(_arch("my_baseline"), params)
+    assert len(train.calls) >= 2
+    assert state.runs[1].training_config.dropout == 0.3
+
+
+@pytest.mark.parametrize("family", [ArchFamily.RESNET, ArchFamily.CNN])
+def test_unknown_name_is_only_a_label_on_a_searched_spec(family):
+    # Explicit depths decide what is built, so the name cannot pick the wrong preset.
+    state, train = _run_design_change(_searched(family), {"name": "resnet50", "dropout": 0.3})
+    assert len(train.calls) >= 2
+    assert state.runs[1].architecture.depths == [1, 2]

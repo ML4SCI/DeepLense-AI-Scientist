@@ -137,6 +137,16 @@ config, or that changes the built model (for example preset `resnet18` ->
 searched spec is a separate design question (see the open item on routing
 `design_model` below).
 
+## Names that are not a preset
+
+Without explicit `depths`, a `cnn`/`resnet` spec is built from the preset named by
+`name` (`resnet18` or `resnet34`), and `build_model` falls back to resnet18's blocks
+for any other name. A decision that changes the name to something else (for example
+`resnet50` or `resnet-34`) would therefore train a resnet18 and record it under the
+requested name. The loop ends with a `[loop guard]` decision instead, also when the
+same decision changes the training config. A custom name set by the caller on the
+starting spec is not checked.
+
 ## Open items (for discussion)
 
 - Tree-search strategy as an alternative `PlannerStrategy` (cost/benefit vs ReAct).
