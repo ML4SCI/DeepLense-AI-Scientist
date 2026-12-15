@@ -316,6 +316,46 @@ def test_loop_rejects_large_val_regression():
     assert "gap closed" not in regressed.planner_decision.rationale
 
 
+@pytest.mark.parametrize("patience", [3, 2])
+def test_loop_regression_uses_peak_without_resetting_patience(patience, capsys):
+    # The 0.004 gain raises the peak but falls short of min_val_delta.
+    state = _run_scripted(
+        train_accs=[0.95, 0.95, 0.74, 0.85],
+        val_accs=[0.800, 0.804, 0.702, 0.840],
+        decisions=[*_DECISIONS, _DECISIONS[0]],
+        val_ref=_ref3(n=1000), patience=patience, max_iterations=4,
+    )
+    decision = state.runs[2].planner_decision
+    if patience == 3:
+        assert decision.action == PlannerAction.TRAIN
+        assert len(state.runs) == 4
+        assert "gap closed" in state.runs[3].planner_decision.rationale
+    else:
+        assert len(state.runs) == 3
+        assert "not improved for 2 iterations" in decision.rationale
+    assert "regressed 0.1020 from best 0.8040" in capsys.readouterr().out
+
+
+def test_loop_gain_above_min_delta_resets_patience():
+    state = _run_scripted(
+        train_accs=[0.95, 0.95, 0.85],
+        val_accs=[0.800, 0.810, 0.840],
+        decisions=_DECISIONS, val_ref=_ref3(n=1000), patience=1,
+    )
+    assert len(state.runs) == 3
+    assert state.runs[1].planner_decision.action == PlannerAction.TRAIN
+
+
+def test_loop_drop_exactly_at_regression_limit_allows_convergence():
+    # Binary-exact values isolate the strict comparison at the boundary.
+    state = _run_scripted(
+        train_accs=[0.96, 0.78], val_accs=[0.875, 0.750],
+        decisions=_DECISIONS, val_ref=_ref3(n=1000), max_val_regression=0.125,
+    )
+    assert len(state.runs) == 2
+    assert "gap closed" in state.runs[1].planner_decision.rationale
+
+
 def test_loop_genuine_gap_closure_still_terminates_immediately():
     class _Raising:
         name = "should-not-run"
