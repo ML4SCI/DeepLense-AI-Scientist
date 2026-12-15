@@ -88,6 +88,9 @@ When starting a fresh campaign with `--prior-run-json`, the prior report's valid
 sample IDs must match the IDs scored in the new campaign in the same order. A legacy
 report without saved IDs can still be imported if it passes the existing metric and
 baseline checks. The runner warns that it cannot verify the validation split.
+Prior runs are renamed `prior:<original id>`, and so are their `resumed_from` links, so they
+never share an ID with the new campaign's runs. A campaign saved before this change gets the
+prefix when it resumes.
 
 With `--use-llm`, the generator proposes `screening_epochs` for each architecture before promotion. After screening, an epoch planner chooses additional promotion epochs for each selected architecture. It then chooses additional tuning epochs before every tuning run, including the first. Set the allowed ranges with `--min-search-epochs`/`--search-epochs`, `--min-promotion-epochs`/`--promotion-epochs`, and `--min-tune-epochs`/`--tune-epochs`. The maximum flags retain their fixed-budget behavior without an LLM. Epoch choices and rationales are saved in the run state and report. Promotion and tuning continue from checkpoints, so their epoch counts are additional training epochs. If a tuning step would train the same setup as a run already measured for that model (same starting checkpoint, architecture, learning rate, loss, L1 weight, augmentation and epochs), it uses that run's result instead of training again, and the report says which run it reused.
 

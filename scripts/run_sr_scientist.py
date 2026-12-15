@@ -407,6 +407,23 @@ def _load_run_record(path: Path) -> dict:
     return record
 
 
+PRIOR_ID_PREFIX = "prior:"
+
+
+def _mark_prior_runs(runs: list[dict]) -> list[dict]:
+    """Prefix prior run IDs and their resume links so they can't clash with this campaign's."""
+    def mark(run_id: str) -> str:
+        return run_id if run_id.startswith(PRIOR_ID_PREFIX) else PRIOR_ID_PREFIX + run_id
+
+    marked = []
+    for run in runs:
+        run = {**run, "id": mark(run["id"])}
+        if run.get("resumed_from") is not None:
+            run["resumed_from"] = mark(run["resumed_from"])
+        marked.append(run)
+    return marked
+
+
 def _load_prior_history(path: Path | None, baseline: dict,
                         val_ids: list[str], baseline_name: str = "Bicubic") -> list[dict]:
     """Use prior results as LLM context only, after validation-policy checks."""
@@ -429,7 +446,7 @@ def _load_prior_history(path: Path | None, baseline: dict,
         )
     elif record["validation_sample_ids"] != val_ids:
         raise ValueError(f"prior run {path} used different validation sample IDs or order")
-    return record["runs"]
+    return _mark_prior_runs(record["runs"])
 
 
 def _promotion_sources(screened_runs: list[dict], baseline: dict,
@@ -1014,7 +1031,7 @@ def main() -> None:
                   "stopping": {"patience": args.patience,
                                "max_tuning_runs": args.max_tuning_runs}}
     runs = state["runs"]
-    prior_runs = state["prior_history"]
+    state["prior_history"] = prior_runs = _mark_prior_runs(state["prior_history"])
     llm_log = state["llm"]
     proposal_log = state["proposal_rounds"]
     selection_cycles = state["selection_cycles"]
