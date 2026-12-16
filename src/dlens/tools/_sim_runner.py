@@ -16,6 +16,7 @@ import json
 import os
 import shutil
 import uuid
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -68,8 +69,7 @@ def execute_simulation(
 
     try:
         images = backend.generate(config)
-        if not images:
-            raise RuntimeError("Backend returned no images.")
+        shape = validate_images(images)
 
         filenames: list[str] = []
         for i, img in enumerate(images):
@@ -78,7 +78,6 @@ def execute_simulation(
             filenames.append(fname)
 
         all_pixels = np.concatenate([np.asarray(img).ravel() for img in images])
-        shape = tuple(int(s) for s in np.asarray(images[0]).shape)
 
         output = SimOutput(
             run_id=run_id,
@@ -106,6 +105,54 @@ def execute_simulation(
         _write_preview(images, output, output_dir / "preview.png")
 
     return output
+
+
+def validate_images(
+    images: Sequence[np.ndarray],
+    *,
+    expected_shape: tuple[int, int] | None = None,
+    expected_count: int | None = None,
+) -> tuple[int, int]:
+    """Verify generated images are non-empty, 2-D numeric, matching shape, and finite.
+
+    Returns the validated ``(height, width)`` tuple.
+    """
+    if not images:
+        raise RuntimeError("Backend returned no images.")
+    if expected_count is not None and len(images) != expected_count:
+        raise ValueError(
+            f"Backend returned {len(images)} image(s); expected {expected_count}."
+        )
+
+    target_shape = expected_shape
+    for i, img in enumerate(images):
+        arr = np.asarray(img)
+        if arr.ndim != 2:
+            raise ValueError(
+                f"Backend returned image {i} with {arr.ndim} dimensions "
+                f"(shape {arr.shape}); expected a 2-D array."
+            )
+        if not np.issubdtype(arr.dtype, np.number) or np.issubdtype(arr.dtype, np.bool_):
+            raise ValueError(
+                f"Backend returned image {i} with non-numeric dtype {arr.dtype}."
+            )
+        shape_i = (int(arr.shape[0]), int(arr.shape[1]))
+        if target_shape is None:
+            target_shape = shape_i
+        elif shape_i != target_shape:
+            raise ValueError(
+                f"Backend returned image {i} with shape {shape_i}; "
+                f"expected {target_shape}."
+            )
+        if not np.isfinite(arr).all():
+            bad = int(arr.size - np.count_nonzero(np.isfinite(arr)))
+            raise ValueError(
+                f"Backend returned image {i} with {bad} non-finite "
+                f"(NaN or inf) pixel(s)."
+            )
+
+    assert target_shape is not None
+    return target_shape
 
 
 def _write_preview(images: list[np.ndarray], output: SimOutput, path: Path) -> None:
