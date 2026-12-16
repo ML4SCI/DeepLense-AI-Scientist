@@ -144,7 +144,22 @@ class LocalSandbox:
             # cp1252, which can't encode e.g. "θ" and mis-encodes e.g. "—".
             with open(prog, "w", encoding="utf-8") as fh:
                 fh.write(code)
-            env = {**os.environ, "DLENS_OUTPUT": out}
+            # Pass only the environment variables needed to launch Python
+            # and preserve basic platform functionality. Never expose host
+            # credentials or unrelated environment variables to generated code.
+            allowed_env = (
+                "PATH",
+                "HOME",
+                "USERPROFILE",
+                "TMPDIR",
+                "TEMP",
+                "TMP",
+                "LANG",
+                "LC_ALL",
+                "SYSTEMROOT",
+            )
+            env = {key: os.environ[key] for key in allowed_env if key in os.environ}
+            env["DLENS_OUTPUT"] = out
             try:
                 proc = subprocess.run(
                     [sys.executable, prog],
