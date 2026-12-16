@@ -501,14 +501,14 @@ def test_read_output_rejects_sparse_file_over_limit(tmp_path):
 # here to pin the user-visible wording that lands in retry feedback.
 _EXPECTED_TRUNCATION_MARKER = "\n... [truncated: middle omitted] ...\n"
 _OVERSIZED_STDOUT = "OUTHEAD-" + "o" * 4000 + "p" * 4000 + "out-tail-end\n"
-_OVERSIZED_STDERR = "ERRHEAD-" + "e" * 4000 + "f" * 4000 + "last-line-marker\n"
+_OVERSIZED_STDERR = "ERRHEAD-" + "e" * 4000 + "f" * 4000 + "\nlast-line-marker\n"
 _OVERSIZED_STREAM_PROGRAM = (
     f"import sys\nsys.stdout.write({_OVERSIZED_STDOUT!r})\nsys.stderr.write({_OVERSIZED_STDERR!r})\n"
 )
 
 
 def test_local_sandbox_caps_oversized_stdout_and_stderr(monkeypatch):
-    monkeypatch.setattr("dlens.tools._sandbox._MAX_STREAM_BYTES", 4096, raising=False)
+    monkeypatch.setattr("dlens.tools._sandbox._MAX_STREAM_BYTES", 4096)
     r = LocalSandbox().run(_OVERSIZED_STREAM_PROGRAM)
     assert r.ok, r.stderr[-500:]
     assert r.stdout == _OVERSIZED_STDOUT[:2048] + _EXPECTED_TRUNCATION_MARKER + _OVERSIZED_STDOUT[-2048:]
@@ -526,7 +526,7 @@ def test_docker_sandbox_caps_oversized_stdout_and_stderr(monkeypatch, tmp_path):
     from dlens.tools import _sandbox
 
     monkeypatch.setenv("DLENS_SANDBOX_DIR", str(tmp_path))
-    monkeypatch.setattr("dlens.tools._sandbox._MAX_STREAM_BYTES", 4096, raising=False)
+    monkeypatch.setattr("dlens.tools._sandbox._MAX_STREAM_BYTES", 4096)
     real_run = subprocess.run
 
     def fake_run(cmd, **kwargs):
@@ -551,7 +551,7 @@ def test_docker_sandbox_caps_oversized_stdout_and_stderr(monkeypatch, tmp_path):
 
 
 def test_local_sandbox_returns_under_cap_streams_unchanged(monkeypatch):
-    monkeypatch.setattr("dlens.tools._sandbox._MAX_STREAM_BYTES", 64, raising=False)
+    monkeypatch.setattr("dlens.tools._sandbox._MAX_STREAM_BYTES", 64)
     code = "import sys\nsys.stdout.buffer.write(b'out-line\\n')\nsys.stderr.buffer.write(b'err \\xff line\\n')\n"
     r = LocalSandbox().run(code)
     assert r.ok
@@ -565,7 +565,7 @@ def test_docker_sandbox_returns_under_cap_streams_unchanged(monkeypatch, tmp_pat
     from dlens.tools import _sandbox
 
     monkeypatch.setenv("DLENS_SANDBOX_DIR", str(tmp_path))
-    monkeypatch.setattr("dlens.tools._sandbox._MAX_STREAM_BYTES", 64, raising=False)
+    monkeypatch.setattr("dlens.tools._sandbox._MAX_STREAM_BYTES", 64)
     real_run = subprocess.run
 
     def fake_run(cmd, **kwargs):

@@ -32,6 +32,12 @@ _OUTPUT_NAME = "output.npy"
 # out at 200x200. 64 MiB sits well above both while bounding host memory
 # for untrusted generated code.
 _MAX_OUTPUT_BYTES = 64 * 1024 * 1024
+# Per-stream budget for sandbox stdout/stderr read back onto the host. Streams
+# over the budget keep their head and tail (half each) around this marker, so
+# consumers of both ends keep working: retry feedback uses the first 2000
+# chars of stderr, and two scripts read its last line.
+_MAX_STREAM_BYTES = 1024 * 1024
+_TRUNCATED_OUTPUT_MARKER = "\n... [truncated: middle omitted] ...\n"
 # GNU `timeout` (without `-k`) returns 124 on timeout; 137 means SIGKILL (e.g. OOM).
 _TIMEOUT_RETURN_CODES = (124,)
 
@@ -100,6 +106,69 @@ def _read_output(path: str) -> Optional[bytes]:
         return data if len(data) <= _MAX_OUTPUT_BYTES else None
 
 
+def _read_capped_stream(path: str) -> str:
+    """Read a captured stdout/stderr file, keeping head and tail when oversized.
+
+    Returns "" for a missing, non-regular, or unreadable capture. The file is
+    seeked rather than read whole, so host memory stays bounded by the cap
+    (read here, at call time, so tests can monkeypatch it) no matter how much
+    the run wrote. Small captures decode exactly as pipe capture did.
+    """
+    try:
+        lstat_info = os.lstat(path)
+    except OSError:
+        return ""
+    if not stat.S_ISREG(lstat_info.st_mode):
+        return ""
+
+    # Same hardening as _read_output: O_NOFOLLOW closes the lstat/open race and
+    # O_NONBLOCK means a FIFO swapped in for the capture can never hang the host.
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return ""
+
+    try:
+        fstat_info = os.fstat(fd)
+        if not stat.S_ISREG(fstat_info.st_mode):
+            return ""
+        size = fstat_info.st_size
+        fh = os.fdopen(fd, "rb")
+        fd = -1
+    except OSError:
+        return ""
+    finally:
+        if fd != -1:
+            os.close(fd)
+
+    cap = _MAX_STREAM_BYTES
+    with fh:
+        try:
+            if size <= cap:
+                data = fh.read(cap + 1)
+                if len(data) <= cap:
+                    return data.decode("utf-8", errors="replace")
+                # The file grew past the cap after fstat; size it for the tail.
+                fh.seek(0, os.SEEK_END)
+                size = fh.tell()
+            half = cap // 2
+            fh.seek(0)
+            head = fh.read(half)
+            fh.seek(max(size - half, 0))
+            tail = fh.read(half)
+        except OSError:
+            return ""
+    return head.decode("utf-8", errors="replace") + _TRUNCATED_OUTPUT_MARKER + tail.decode(
+        "utf-8", errors="replace"
+    )
+
+
 def _output_over_limit(path: str) -> bool:
     """True when a regular output file exceeds the cap (for the error message)."""
     try:
@@ -160,13 +229,22 @@ class LocalSandbox:
             )
             env = {key: os.environ[key] for key in allowed_env if key in os.environ}
             env["DLENS_OUTPUT"] = out
-            try:
-                proc = subprocess.run(
-                    [sys.executable, prog],
-                    capture_output=True, encoding="utf-8", errors="replace", timeout=timeout, env=env, cwd=workdir,
-                )
-            except subprocess.TimeoutExpired:
-                return ExecResult(ok=False, error=f"timed out after {timeout}s")
+            stdout_path = os.path.join(workdir, "stdout.txt")
+            stderr_path = os.path.join(workdir, "stderr.txt")
+            # Redirect to files in the job dir instead of capturing pipes: a run
+            # writing unbounded output then grows a disk file (bounded by the
+            # timeout kill) rather than host memory. _read_capped_stream below
+            # keeps only the head and tail when reading it back.
+            with open(stdout_path, "wb") as stdout_fh, open(stderr_path, "wb") as stderr_fh:
+                try:
+                    proc = subprocess.run(
+                        [sys.executable, prog],
+                        stdout=stdout_fh, stderr=stderr_fh, timeout=timeout, env=env, cwd=workdir,
+                    )
+                except subprocess.TimeoutExpired:
+                    return ExecResult(ok=False, error=f"timed out after {timeout}s")
+            stdout = _read_capped_stream(stdout_path)
+            stderr = _read_capped_stream(stderr_path)
             output = _read_output(out)
             over_limit = _output_over_limit(out)
         # `ok` means the process exited successfully; whether it produced output is
@@ -179,7 +257,7 @@ class LocalSandbox:
         else:
             error = f"process exited with code {proc.returncode}"
         return ExecResult(
-            ok=ok, returncode=proc.returncode, stdout=proc.stdout, stderr=proc.stderr,
+            ok=ok, returncode=proc.returncode, stdout=stdout, stderr=stderr,
             output=output,
             error=error,
         )
@@ -207,14 +285,23 @@ class DockerSandbox:
                 "-e", "DLENS_OUTPUT=/work/" + _OUTPUT_NAME,
                 self.image, "timeout", str(container_timeout), "python", "/work/prog.py",
             ]
-            try:
-                proc = subprocess.run(
-                    cmd, capture_output=True, encoding="utf-8", errors="replace", timeout=timeout + 30
-                )
-            except FileNotFoundError:
-                return ExecResult(ok=False, error="docker not found on PATH")
-            except subprocess.TimeoutExpired:
-                return ExecResult(ok=False, error=f"timed out after {timeout}s")
+            stdout_path = os.path.join(workdir, "stdout.txt")
+            stderr_path = os.path.join(workdir, "stderr.txt")
+            # As in LocalSandbox: the host docker client's stdout/stderr go to
+            # capture files in the bind-mounted job dir, not host pipes, so an
+            # oversized stream grows disk (bounded by the timeouts) instead of
+            # host memory, and only head plus tail are read back.
+            with open(stdout_path, "wb") as stdout_fh, open(stderr_path, "wb") as stderr_fh:
+                try:
+                    proc = subprocess.run(
+                        cmd, stdout=stdout_fh, stderr=stderr_fh, timeout=timeout + 30
+                    )
+                except FileNotFoundError:
+                    return ExecResult(ok=False, error="docker not found on PATH")
+                except subprocess.TimeoutExpired:
+                    return ExecResult(ok=False, error=f"timed out after {timeout}s")
+            stdout = _read_capped_stream(stdout_path)
+            stderr = _read_capped_stream(stderr_path)
             output = _read_output(host_out)
             over_limit = _output_over_limit(host_out)
         # `ok` means the container process exited successfully; output existence is
@@ -231,7 +318,7 @@ class DockerSandbox:
         else:
             error = f"docker run exited with code {proc.returncode}"
         return ExecResult(
-            ok=ok, returncode=proc.returncode, stdout=proc.stdout, stderr=proc.stderr,
+            ok=ok, returncode=proc.returncode, stdout=stdout, stderr=stderr,
             output=output,
             error=error,
         )
