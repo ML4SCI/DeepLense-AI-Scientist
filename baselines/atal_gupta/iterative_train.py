@@ -203,6 +203,7 @@ def main() -> None:
     for epoch in range(start_epoch, args.epochs + 1):
         model.train()
         train_total = 0.0
+        train_samples = 0
         for batch_index, (lr, hr, _) in enumerate(train_loader, 1):
             lr, hr = lr.to(device), hr.to(device)
             lr_up = F.interpolate(lr, size=hr.shape[-2:], mode="bilinear",
@@ -215,7 +216,8 @@ def main() -> None:
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
             optimizer.step()
-            train_total += float(loss.detach())
+            train_total += float(loss.detach()) * len(lr)
+            train_samples += len(lr)
             if batch_index == 1 or batch_index % 25 == 0 or batch_index == steps_per_epoch:
                 print(f"Epoch {epoch}/{args.epochs} | step {batch_index}/{steps_per_epoch} | "
                       f"loss {float(loss.detach()):.6f}", flush=True)
@@ -225,7 +227,7 @@ def main() -> None:
         val_loss = _validation_l1(
             model, val_loader, alpha_bar, device=device, timesteps=args.timesteps,
             pair_limit=args.checkpoint_val_pairs, seed=args.seed)
-        record = {"epoch": epoch, "train_l1": train_total / steps_per_epoch,
+        record = {"epoch": epoch, "train_l1": train_total / train_samples,
                   "val_l1": val_loss, "train_batches": steps_per_epoch}
         history.append(record)
         checkpoint = {"model": model.state_dict(), "config": config,
