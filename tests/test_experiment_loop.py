@@ -960,3 +960,20 @@ def test_unknown_name_is_only_a_label_on_a_searched_spec(family):
     state, train = _run_design_change(_searched(family), {"name": "resnet50", "dropout": 0.3})
     assert len(train.calls) >= 2
     assert state.runs[1].architecture.depths == [1, 2]
+
+
+@pytest.mark.parametrize(
+    "bad_params",
+    [
+        {"optimizer": "rmsprop"},
+        {"lr_scheduler": "step"},
+        {"loss": "focal"},
+    ],
+)
+def test_loop_stops_cleanly_on_invalid_training_choices(bad_params):
+    state, train = _run_decision(bad_params)
+    assert len(train.calls) == 1
+    assert len(state.runs) == 1
+    last = state.runs[-1].planner_decision
+    assert last.action == PlannerAction.REPORT
+    assert "[loop guard]" in last.rationale
