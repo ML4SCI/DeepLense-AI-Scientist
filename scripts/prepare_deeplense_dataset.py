@@ -15,6 +15,7 @@ import argparse
 import glob
 import os
 import random
+import sys
 from pathlib import Path
 
 
@@ -27,6 +28,8 @@ def main() -> None:
     p.add_argument("--classes", required=True, help="Comma-separated class names.")
     p.add_argument("--val-frac", type=float, default=0.2)
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--dry-run", action="store_true",
+                   help="Preview split counts and output path status without creating files.")
     args = p.parse_args()
 
     rng = random.Random(args.seed)
@@ -69,18 +72,28 @@ def main() -> None:
                 links.append((fp, out / split / f"{cls}_{i:05d}.npy"))
         counts.append((cls, len(files) - n_val, n_val))
 
-    # Reserve the directory before creating either split, including on concurrent runs.
-    try:
-        out.mkdir(parents=True)
-    except FileExistsError:
-        p.error(f"{out} already exists; choose a fresh output directory")
-    for split in ("train", "val"):
-        (out / split).mkdir()
-    for source, destination in links:
-        os.link(source, destination)
+    if not args.dry_run:
+        # Reserve the directory before creating either split, including on concurrent runs.
+        try:
+            out.mkdir(parents=True)
+        except FileExistsError:
+            p.error(f"{out} already exists; choose a fresh output directory")
+        for split in ("train", "val"):
+            (out / split).mkdir()
+        for source, destination in links:
+            os.link(source, destination)
+
     for cls, train, val in counts:
         print(f"{cls}: {train} train / {val} val")
-    print(f"done -> {args.out}/train  {args.out}/val")
+        if train == 0 or val == 0:
+            empty_split = "training" if train == 0 else "validation"
+            print(f"warning: class {cls!r} has 0 {empty_split} images", file=sys.stderr)
+
+    if args.dry_run:
+        out_status = "already exists" if os.path.lexists(out) else "does not exist"
+        print(f"dry run: output path {out} {out_status}")
+    else:
+        print(f"done -> {args.out}/train  {args.out}/val")
 
 
 if __name__ == "__main__":
