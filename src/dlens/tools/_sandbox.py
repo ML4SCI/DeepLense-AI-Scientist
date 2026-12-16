@@ -257,6 +257,24 @@ def _output_over_limit(path: str) -> bool:
     return stat.S_ISREG(st.st_mode) and st.st_size > _MAX_OUTPUT_BYTES
 
 
+def _open_job_dir_to_container(workdir: str, prog: str, out: str) -> None:
+    """Let the image's non-root ``sandbox`` user run ``prog`` and fill in ``out``.
+
+    ``tempfile`` creates the job dir as 0700, owned by the host user, and the
+    container runs as uid 10001. On native Linux that user could not even read
+    prog.py (#420). The dir stays private: others may pass through it but not list
+    it or create files in it. prog.py becomes readable and the output file is made
+    here, writable, so the program only writes into it. Nothing else can be written
+    to /work, which matches the codegen contract (no writes besides DLENS_OUTPUT),
+    and the host user can always delete everything afterwards.
+    """
+    os.chmod(workdir, 0o711)
+    os.chmod(prog, 0o644)
+    fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+    os.close(fd)
+    os.chmod(out, 0o666)  # the umask strips the group and other write bits
+
+
 @dataclass
 class ExecResult:
     """Result of running a generated script in a sandbox."""
@@ -358,7 +376,8 @@ class DockerSandbox:
         container_timeout = max(1, math.ceil(timeout))
         with _job_dir("dlens_docker_sandbox_", _docker_job_root()) as workdir:
             # UTF-8 for the container's Python; see LocalSandbox.run.
-            with open(os.path.join(workdir, "prog.py"), "w", encoding="utf-8") as fh:
+            prog = os.path.join(workdir, "prog.py")
+            with open(prog, "w", encoding="utf-8") as fh:
                 fh.write(code)
             host_out = os.path.join(workdir, _OUTPUT_NAME)
             # A unique name lets the host timeout path address this container
@@ -366,6 +385,7 @@ class DockerSandbox:
             # the bind-mounted job dir, which container code could overwrite
             # to aim a later `docker rm -f` at another container.
             container_name = f"dlens-sandbox-{uuid.uuid4().hex}"
+            _open_job_dir_to_container(workdir, prog, host_out)
             cmd = [
                 "docker", "run", "--rm", "--name", container_name,
                 "--network=none", "--memory=2g", "--cpus=1", "--pids-limit=256",
@@ -397,7 +417,8 @@ class DockerSandbox:
                     return ExecResult(ok=False, error=f"timed out after {timeout}s")
             stdout = _read_capped_stream(stdout_path)
             stderr = _read_capped_stream(stderr_path)
-            output = _read_output(host_out)
+            # The output file exists from the start, so an empty one means no output.
+            output = _read_output(host_out) or None
             over_limit = _output_over_limit(host_out)
         # Timed-out or killed containers should already be gone via `--rm`;
         # remove by name anyway in case one lingered. A negative returncode
