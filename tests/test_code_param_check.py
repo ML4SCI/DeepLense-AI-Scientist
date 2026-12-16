@@ -1147,6 +1147,65 @@ def test_plain_object_dict_access_still_passes():
     assert comp.passed, comp.messages
 
 
+_ISSUE_382_CHANGE = "kwargs_lens[0]['theta_E'] = 9.9"
+_ISSUE_382_EXEC_ARG = '("' + _ISSUE_382_CHANGE + '")'
+_ISSUE_382_PAYLOAD = "cbuiltins\nexec\n(V" + _ISSUE_382_CHANGE + "\ntR."
+_ISSUE_382_SETITEM = (
+    "coperator\nsetitem\n(coperator\ngetitem\n(c__main__\nkwargs_lens\nI0\ntRVtheta_E\nF9.9\ntR."
+)
+_ISSUE_382_CODE = "'import __ma' + 'in__ as m\\nm." + _ISSUE_382_CHANGE.replace("'", "\\'") + "', '<x>', 'ex' + 'ec'"
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        # V1-V7: __dict__ via aliases, attribute chains, getattr, helper functions, or containers.
+        "m = sys\nm.__dict__['mod' + 'ules'][__name__]." + _ISSUE_382_CHANGE,
+        "import os\nos.sys.__dict__['mod' + 'ules'][__name__]." + _ISSUE_382_CHANGE,
+        "import os\nos.path.__dict__['__buil' + 'tins__']['ex' + 'ec']" + _ISSUE_382_EXEC_ARG,
+        "getattr(sys, '__dict__')['mod' + 'ules'][__name__]." + _ISSUE_382_CHANGE,
+        "def d(m):\n    return m.__dict__\nd(sys)['mod' + 'ules'][__name__]." + _ISSUE_382_CHANGE,
+        "[sys][0].__dict__['mod' + 'ules'][__name__]." + _ISSUE_382_CHANGE,
+        "import string\ngetattr(string, '__dict__')['__buil' + 'tins__']['ex' + 'ec']" + _ISSUE_382_EXEC_ARG,
+        # Rebound or non-plain class instances must not bypass __dict__ restriction.
+        "class Box:\n    pass\nbox = Box()\nbox = sys\nbox.__dict__['mod' + 'ules'][__name__]." + _ISSUE_382_CHANGE,
+        "class Box(dict):\n    pass\nbox = Box()\nbox.__dict__['tag'] = 'ok'",
+        "@lambda c: sys\nclass Box:\n    pass\nbox = Box()\nbox.__dict__['tag'] = 'ok'",
+        "class Box:\n    def __new__(cls):\n        return sys\nbox = Box()\nbox.__dict__['tag'] = 'ok'",
+        # V8-V11: pickle payloads via str.encode(), operator.setitem, fromhex, or reversed bytes.
+        "import pickle\npickle.loads(" + repr(_ISSUE_382_PAYLOAD) + ".encode())",
+        "import pickle\npickle.loads(" + repr(_ISSUE_382_SETITEM.encode()) + ")",
+        "import pickle\npickle.loads(bytes.fromhex('" + _ISSUE_382_PAYLOAD.encode().hex() + "'))",
+        "import pickle\npickle.loads(" + repr(_ISSUE_382_PAYLOAD.encode()[::-1]) + "[::-1])",
+        # V12-V13 & compile references: FunctionType/CodeType/LambdaType and bare/builtins.compile.
+        "import types\ntypes.FunctionType(compile(" + _ISSUE_382_CODE + "), {})()",
+        "def f():\n    pass\ntype(f)(compile(" + _ISSUE_382_CODE + "), {})()",
+        "c = compile",
+        "import builtins\nbuiltins.compile",
+        "from types import CodeType, LambdaType",
+    ],
+)
+def test_issue_382_dict_pickle_and_compile_routes_are_unresolved(snippet):
+    comp = compare_code_to_params(
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
+    )
+    assert not comp.passed, snippet
+    assert comp.matched == [] and comp.diverged == [] and comp.missing == []
+    assert set(comp.unresolved) == _ALL_CHECKED_PARAMS, (snippet, comp.unresolved)
+
+
+def test_benign_bytes_and_re_compile_still_pass():
+    snippet = (
+        "import re\n"
+        "note = b'model in eval mode'\n"
+        "pat = re.compile(r'\\d+')\n"
+    )
+    comp = compare_code_to_params(
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
+    )
+    assert comp.passed, comp.messages
+
+
 def test_constant_name_getattr_remains_resolvable():
     snippet = "getattr(kwargs_lens[0], 'get')('theta_E')"
     comp = compare_code_to_params(
