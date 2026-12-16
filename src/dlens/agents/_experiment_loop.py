@@ -177,7 +177,9 @@ class ExperimentLoop:
 
             if guard is not None:
                 run.planner_decision = PlannerDecision(
-                    action=PlannerAction.REPORT, rationale=f"[loop guard] {guard}"
+                    action=PlannerAction.REPORT,
+                    rationale=f"[loop guard] {guard}",
+                    source="loop_guard",
                 )
                 break
 
@@ -197,6 +199,8 @@ class ExperimentLoop:
                 decision = await decide_with_context(state, loop_context)
             else:
                 decision = await self.strategy.decide(state)
+            if decision.source != "planner":
+                decision = decision.model_copy(update={"source": "planner"})
             run.planner_decision = decision
             print(f"    planner[{self.strategy.name}]: {decision.action.value} "
                   f"{decision.updated_params}\n    reasoning: {decision.rationale[:300]}",
@@ -220,6 +224,8 @@ class ExperimentLoop:
                     action=PlannerAction.REPORT,
                     rationale=f"[loop guard] planner proposed invalid params "
                               f"{decision.updated_params} ({problems}).",
+                    source="loop_guard",
+                    planner_decision=decision,
                 )
                 break
 
@@ -237,6 +243,8 @@ class ExperimentLoop:
                               f"leaves the training config and the built architecture "
                               f"unchanged ({why}), so retraining would reproduce the "
                               f"previous run.",
+                    source="loop_guard",
+                    planner_decision=decision,
                 )
                 break
 

@@ -52,6 +52,41 @@ def _spec(name, family, depths, widths, shape, n_classes):
     })
 
 
+def trajectory_json(state) -> list[dict]:
+    """Flatten the tuning trajectory while retaining its existing decision fields."""
+    return [
+        {
+            "iteration": r.iteration,
+            "train_accuracy": r.train_result.metrics.get("train_accuracy"),
+            "val_accuracy": r.infer_result.accuracy,
+            "gap": round(
+                (r.train_result.metrics.get("train_accuracy") or 0)
+                - (r.infer_result.accuracy or 0),
+                4,
+            ),
+            "macro_auc": r.analysis_result.macro_auc,
+            "planner_action": (
+                r.planner_decision.action.value if r.planner_decision else None
+            ),
+            "planner_rationale": (
+                r.planner_decision.rationale if r.planner_decision else None
+            ),
+            "planner_updated_params": (
+                r.planner_decision.updated_params if r.planner_decision else None
+            ),
+            "planner_source": (
+                r.planner_decision.source if r.planner_decision else None
+            ),
+            "planner_decision": (
+                r.planner_decision.planner_decision.model_dump(mode="json")
+                if r.planner_decision and r.planner_decision.planner_decision
+                else None
+            ),
+        }
+        for r in state.runs
+    ]
+
+
 async def main() -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--stage", choices=["round3", "tune"], required=True)
@@ -175,18 +210,7 @@ async def main() -> int:
     out = {
         "stage": "tune", "seed": args.seed, "winner": winner.model_dump(mode="json"),
         "search_val_accuracy": winner_val,
-        "trajectory": [{
-            "iteration": r.iteration,
-            "train_accuracy": r.train_result.metrics.get("train_accuracy"),
-            "val_accuracy": r.infer_result.accuracy,
-            "gap": round((r.train_result.metrics.get("train_accuracy") or 0)
-                         - (r.infer_result.accuracy or 0), 4),
-            "macro_auc": r.analysis_result.macro_auc,
-            "planner_action": (r.planner_decision.action.value if r.planner_decision else None),
-            "planner_rationale": (r.planner_decision.rationale if r.planner_decision else None),
-            "planner_updated_params": (r.planner_decision.updated_params
-                                       if r.planner_decision else None),
-        } for r in state.runs],
+        "trajectory": trajectory_json(state),
         "best_iteration": best_run.iteration,
         "best_val_accuracy": best_run.infer_result.accuracy,
         "test": {"n_test": test_ref.num_samples, "test_accuracy": ir.accuracy,
