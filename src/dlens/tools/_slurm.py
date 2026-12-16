@@ -146,7 +146,7 @@ def check_sbatch(script_path: str, *, timeout: float = 30.0) -> tuple[bool, list
         return proc.returncode == 0, [detail] if detail else []
 
     problems: list[str] = []
-    with open(script_path) as fh:
+    with open(script_path, "r", encoding="utf-8") as fh:
         text = fh.read()
     lines = text.splitlines()
     if not lines or not lines[0].startswith("#!"):
