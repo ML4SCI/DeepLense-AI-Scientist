@@ -65,6 +65,29 @@ def _write_pairs(root, samples):
         np.save(root / "HR" / name, np.full((size, size), error, dtype=np.float32))
 
 
+@pytest.mark.parametrize("rate", ["nan", "inf", "-inf", "0", "-0.001"])
+def test_rejects_non_positive_or_non_finite_learning_rate(
+    trainer, tmp_path, monkeypatch, capsys, rate
+):
+    output = tmp_path / "baseline"
+
+    def _fail_if_data_read(*_args, **_kwargs):
+        raise AssertionError("SRPairDataset should not be called")
+
+    monkeypatch.setattr(trainer, "SRPairDataset", _fail_if_data_read)
+    monkeypatch.setattr(sys, "argv", [
+        "iterative_train.py", "--splits-root", str(tmp_path / "splits"),
+        "--out-dir", str(output), f"--learning-rate={rate}",
+    ])
+
+    with pytest.raises(SystemExit) as exc_info:
+        trainer.main()
+
+    assert exc_info.value.code == 2
+    assert "--learning-rate must be a finite positive number" in capsys.readouterr().err
+    assert not output.exists()
+
+
 @pytest.mark.parametrize(
     "samples,batch_size,pair_limit,expected",
     [
