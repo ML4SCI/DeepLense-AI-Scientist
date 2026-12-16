@@ -67,8 +67,8 @@ def _run(mode, source, tmp_path, monkeypatch, capsys):
         "--data-root", str(tmp_path), "--epochs", "1", "--out", str(out),
     ])
     code = script.main()
-    stdout = capsys.readouterr().out.replace(str(tmp_path), "<tmp>")
-    return code, stdout, out.read_text()
+    stdout = capsys.readouterr().out.replace(str(tmp_path), "<tmp>").replace("\\", "/")
+    return code, stdout, out.read_text(encoding="utf-8")
 
 
 def _rows(out):
@@ -80,15 +80,17 @@ def test_paper_run_output_is_byte_identical(mode, tmp_path, monkeypatch, capsys)
     """The published E3b/E4 source must give exactly the pre-#188 stdout and JSON."""
     code, stdout, out = _run(mode, "docs/paper_run.json", tmp_path, monkeypatch, capsys)
     assert code == 0
-    assert stdout == (GOLDEN / f"{mode}_paper_run.stdout.txt").read_text()
-    assert out == (GOLDEN / f"{mode}_paper_run.json").read_text()
+    assert stdout == (GOLDEN / f"{mode}_paper_run.stdout.txt").read_text(encoding="utf-8")
+    assert out == (GOLDEN / f"{mode}_paper_run.json").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("mode", ["e3b", "e4"])
 def test_paper_run_selection_matches_published_artifacts(mode, tmp_path, monkeypatch, capsys):
     """Same candidates, order and judge ranks as the committed docs/agent_reliability runs."""
     _, _, out = _run(mode, "docs/paper_run.json", tmp_path, monkeypatch, capsys)
-    published = json.loads((REPO / "docs" / "agent_reliability" / f"{mode}_paper_run.json").read_text())
+    published = json.loads(
+        (REPO / "docs" / "agent_reliability" / f"{mode}_paper_run.json").read_text(encoding="utf-8")
+    )
     assert _rows(out) == [(r["name"], r["judge_rank"]) for r in published["results"]]
 
 
