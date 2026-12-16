@@ -39,6 +39,13 @@ _MAX_OUTPUT_BYTES = 64 * 1024 * 1024
 # chars of stderr, and two scripts read its last line.
 _MAX_STREAM_BYTES = 1024 * 1024
 _TRUNCATED_OUTPUT_MARKER = "\n... [truncated: middle omitted] ...\n"
+# Per-file on-disk bound for each capture file, applied in the child via
+# RLIMIT_FSIZE (see _capture_file_size_limit_preexec). It equals the existing
+# output-file bound so legitimate output.npy writes up to that bound are not
+# newly broken, and it stays separate from the 1 MiB read-back stream budget
+# above: two capture files plus the output file are therefore bounded (three
+# times this limit) and confined to the job dir.
+_MAX_CAPTURE_FILE_BYTES = _MAX_OUTPUT_BYTES
 # GNU `timeout` returns 124 on timeout; 137 means SIGKILL (e.g. OOM). The `-k`
 # grace is how long a timed-out program gets between SIGTERM and SIGKILL, so a
 # program ignoring SIGTERM cannot hang the container past its timeout. The
@@ -78,6 +85,36 @@ def _validate_timeout(timeout: float) -> None:
         or timeout <= 0
     ):
         raise ValueError(f"timeout must be a positive finite number of seconds, got {timeout!r}")
+
+
+def _capture_file_size_limit_preexec():
+    """Return a preexec hook capping any file the child writes, or None.
+
+    On POSIX the hook applies RLIMIT_FSIZE in the forked child before exec.
+    Exceeding it fails writes and delivers SIGXFSZ under the default signal
+    disposition, so the run surfaces as a failed/signal exit through the
+    existing returncode mapping; no signal handler is installed in the child.
+    Non-POSIX platforms, or a missing `resource` module or limit, get no hook
+    (preexec_fn=None). The limit global is read inside the hook so tests can
+    monkeypatch _MAX_CAPTURE_FILE_BYTES. The hook body is a single setrlimit
+    call, keeping post-fork work minimal.
+    """
+    if os.name != "posix":
+        return None
+    try:
+        import resource
+    except ImportError:
+        return None
+    if getattr(resource, "RLIMIT_FSIZE", None) is None:
+        return None
+
+    def _apply_capture_file_limit() -> None:
+        resource.setrlimit(
+            resource.RLIMIT_FSIZE,
+            (_MAX_CAPTURE_FILE_BYTES, _MAX_CAPTURE_FILE_BYTES),
+        )
+
+    return _apply_capture_file_limit
 
 
 def _remove_docker_container(name: str) -> None:
@@ -275,14 +312,16 @@ class LocalSandbox:
             stdout_path = os.path.join(workdir, "stdout.txt")
             stderr_path = os.path.join(workdir, "stderr.txt")
             # Redirect to files in the job dir instead of capturing pipes: a run
-            # writing unbounded output then grows a disk file (bounded by the
-            # timeout kill) rather than host memory. _read_capped_stream below
-            # keeps only the head and tail when reading it back.
+            # writing unbounded output then grows a disk file rather than host
+            # memory, now also capped on disk by RLIMIT_FSIZE (preexec below)
+            # and by the timeout kill. _read_capped_stream below keeps only the
+            # head and tail when reading it back.
             with open(stdout_path, "wb") as stdout_fh, open(stderr_path, "wb") as stderr_fh:
                 try:
                     proc = subprocess.run(
                         [sys.executable, prog],
                         stdout=stdout_fh, stderr=stderr_fh, timeout=timeout, env=env, cwd=workdir,
+                        preexec_fn=_capture_file_size_limit_preexec(),
                     )
                 except subprocess.TimeoutExpired:
                     return ExecResult(ok=False, error=f"timed out after {timeout}s")
@@ -339,12 +378,15 @@ class DockerSandbox:
             stderr_path = os.path.join(workdir, "stderr.txt")
             # As in LocalSandbox: the host docker client's stdout/stderr go to
             # capture files in the bind-mounted job dir, not host pipes, so an
-            # oversized stream grows disk (bounded by the timeouts) instead of
-            # host memory, and only head plus tail are read back.
+            # oversized stream grows disk instead of host memory, and only head
+            # plus tail are read back. The same RLIMIT_FSIZE hook bounds the
+            # Docker CLI's writes to those host files; if the CLI dies by
+            # SIGXFSZ the signal cleanup below removes the daemon container.
             with open(stdout_path, "wb") as stdout_fh, open(stderr_path, "wb") as stderr_fh:
                 try:
                     proc = subprocess.run(
-                        cmd, stdout=stdout_fh, stderr=stderr_fh, timeout=timeout + 30
+                        cmd, stdout=stdout_fh, stderr=stderr_fh, timeout=timeout + 30,
+                        preexec_fn=_capture_file_size_limit_preexec(),
                     )
                 except FileNotFoundError:
                     return ExecResult(ok=False, error="docker not found on PATH")
@@ -358,9 +400,12 @@ class DockerSandbox:
             output = _read_output(host_out)
             over_limit = _output_over_limit(host_out)
         # Timed-out or killed containers should already be gone via `--rm`;
-        # remove by name anyway in case one lingered. This cannot change the
-        # returncode mapping below: cleanup failures are ignored inside.
-        if proc.returncode in _TIMEOUT_RETURN_CODES or proc.returncode == 137:
+        # remove by name anyway in case one lingered. A negative returncode
+        # means the host Docker CLI itself died by signal (for example
+        # SIGXFSZ from the capture-file limit), in which case the daemon-side
+        # container may still be running. This cannot change the returncode
+        # mapping below: cleanup failures are ignored inside.
+        if proc.returncode in _TIMEOUT_RETURN_CODES or proc.returncode == 137 or proc.returncode < 0:
             _remove_docker_container(container_name)
         # `ok` means the container process exited successfully; output existence is
         # reported separately via `output` (validation checks both).

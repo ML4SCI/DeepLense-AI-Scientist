@@ -791,6 +791,56 @@ def test_docker_sandbox_removes_container_after_host_timeout(monkeypatch, tmp_pa
     assert seen["cleanup_cmd"] == ["docker", "rm", "-f", container_name]
 
 
+@pytest.mark.skipif(os.name != "posix", reason="RLIMIT_FSIZE preexec requires POSIX")
+def test_local_sandbox_stops_program_exceeding_capture_file_cap(monkeypatch):
+    monkeypatch.setattr("dlens.tools._sandbox._MAX_CAPTURE_FILE_BYTES", 4096)
+    code = "for _ in range(1000):\n    print('x' * 100)\n"
+    r = LocalSandbox().run(code, timeout=30)
+    assert not r.ok
+    assert r.returncode != 0
+
+
+@pytest.mark.skipif(os.name != "posix", reason="RLIMIT_FSIZE preexec requires POSIX")
+def test_docker_sandbox_passes_capture_file_limit_hook(monkeypatch, tmp_path):
+    from dlens.tools import _sandbox
+
+    monkeypatch.setenv("DLENS_SANDBOX_DIR", str(tmp_path))
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        seen["kwargs"] = kwargs
+        return _fake_completed_process(cmd, 0, kwargs=kwargs)
+
+    monkeypatch.setattr(_sandbox.subprocess, "run", fake_run)
+    r = DockerSandbox().run("pass\n")
+    assert r.ok
+    assert callable(seen["kwargs"].get("preexec_fn"))
+
+
+def test_docker_sandbox_removes_container_when_host_process_dies_by_signal(
+    monkeypatch, tmp_path
+):
+    from dlens.tools import _sandbox
+
+    monkeypatch.setenv("DLENS_SANDBOX_DIR", str(tmp_path))
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        if cmd[:3] == ["docker", "rm", "-f"]:
+            seen["cleanup_cmd"] = cmd
+            return _fake_completed_process(cmd, 0, kwargs=kwargs)
+        seen["run_cmd"] = cmd
+        return _fake_completed_process(cmd, -25, kwargs=kwargs)
+
+    monkeypatch.setattr(_sandbox.subprocess, "run", fake_run)
+    r = DockerSandbox().run("pass\n", timeout=1)
+    assert not r.ok
+    assert r.returncode == -25
+    assert r.error == "docker run exited with code -25"
+    container_name = seen["run_cmd"][seen["run_cmd"].index("--name") + 1]
+    assert seen["cleanup_cmd"] == ["docker", "rm", "-f", container_name]
+
+
 def test_docker_sandbox_ignores_container_cleanup_failure(monkeypatch, tmp_path):
     from dlens.tools import _sandbox
 
