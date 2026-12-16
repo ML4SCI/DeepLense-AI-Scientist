@@ -9,6 +9,14 @@ Pydantic's Monty / code mode cannot import native libraries (numpy/scipy/lenstro
 docker build -t dlens-lenstronomy:latest sandbox/
 ```
 
+The Dockerfile pins the `python:3.10-slim` multi-platform manifest by digest,
+DeepLenseSim and pyHalo by full commit, and colossus by version. It installs
+only git and does not run `apt-get upgrade`; system updates therefore come from
+an intentional base-image digest update. It pins the verified scientific stack:
+lenstronomy 1.9.2, numpy 1.26.4, scipy 1.13.1, astropy 5.3.4, pyerfa 2.0.1.5,
+colossus 1.4.2, pyHalo commit `64582dbd2342c31f6f40c5b4657955ad483e78e7`, and
+DeepLenseSim commit `a0c01910820a1c30593c56e728c7fdb3ac3701b4`.
+
 ## How the agent uses it
 `DockerSandbox` (in `src/dlens/tools/_sandbox.py`) writes the generated script to a fresh
 job dir under `~/.cache/dlens/sandbox/` (override with `DLENS_SANDBOX_DIR`), then runs it
@@ -20,6 +28,10 @@ docker run --rm --network=none --memory=2g --cpus=1 --pids-limit=256 \
 ```
 The generated script saves its final image to `$DLENS_OUTPUT`; the agent reads it back
 and validates it (runs cleanly, produces a finite, non-trivial 2-D array).
+
+`smoke_test.py` renders a fixed SIE/Sersic lens and prints its shape, dtype, SHA-256
+and sum. The baseline and pinned images both produced SHA-256
+`f8cdd17c901e45c38e88e9f3d7de56d9c5bab9ee35a6f66817452315e9d49dc0` for this render.
 
 ## Notes
 - The job dir is bind-mounted, so it must be on a path the Docker daemon can see. On
