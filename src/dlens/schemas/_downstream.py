@@ -22,7 +22,7 @@ class DatasetRef(BaseModel):
     """
 
     root: str = Field(description="Directory containing <class>_*.npy image arrays.")
-    class_names: list[str] = Field(description="Class names, in label order.")
+    class_names: list[str] = Field(min_length=1, description="Class names, in label order.")
     image_shape: tuple[int, int] = Field(description="(H, W) of each image.")
     num_samples: Optional[int] = Field(default=None, description="Total samples, if known.")
 
