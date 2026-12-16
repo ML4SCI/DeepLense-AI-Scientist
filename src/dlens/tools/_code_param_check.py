@@ -2507,7 +2507,9 @@ class _Walker:
         self.functions = saved_functions
         self._defs += 1  # the names functions can have changed: cached reads are stale
         if not paths:
-            self.invalidate(local.mutated, state)  # it never returns, but what it changed first stays changed
+            # It never returns, but what it changed and rendered before raising still counts.
+            state.found = local.found
+            self.invalidate(local.mutated, state)
             return True
         final = _merge(paths)
         state.found = final.found
