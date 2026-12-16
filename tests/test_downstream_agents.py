@@ -378,6 +378,68 @@ def test_compute_analysis_accepts_valid_class_indices():
     assert analysis.accuracy == pytest.approx(2 / 3)
 
 
+def test_compute_analysis_per_class_metrics():
+    true_labels = [0, 0, 0, 1, 1, 2]
+    predictions = [0, 0, 1, 1, 2, 2]
+    names = ["a", "b", "c"]
+
+    result = InferResult(
+        run_id="per-class-metrics",
+        num_samples=6,
+        num_classes=3,
+        predictions=predictions,
+        true_labels=true_labels,
+        backend="test",
+    )
+
+    analysis = compute_analysis(result, names)
+
+    assert analysis.confusion_matrix == [
+        [2, 1, 0],
+        [0, 1, 1],
+        [0, 0, 1],
+    ]
+
+    assert analysis.per_class == {
+        "a": {
+            "precision": 1.0,
+            "recall": 0.6667,
+            "f1": 0.8,
+            "support": 3.0,
+        },
+        "b": {
+            "precision": 0.5,
+            "recall": 0.5,
+            "f1": 0.5,
+            "support": 2.0,
+        },
+        "c": {
+            "precision": 0.5,
+            "recall": 1.0,
+            "f1": 0.6667,
+            "support": 1.0,
+        },
+    }
+
+    macro_precision = sum(
+        metrics["precision"] for metrics in analysis.per_class.values()
+    ) / len(analysis.per_class)
+
+    macro_recall = sum(
+        metrics["recall"] for metrics in analysis.per_class.values()
+    ) / len(analysis.per_class)
+
+    macro_f1 = sum(
+        metrics["f1"] for metrics in analysis.per_class.values()
+    ) / len(analysis.per_class)
+
+    assert round(macro_precision, 4) == 0.6667
+    assert round(macro_recall, 4) == 0.7222
+    assert round(macro_f1, 4) == 0.6556
+
+
+
+
 @pytest.mark.parametrize(
     ("true_labels", "predictions", "expected"),
     [
