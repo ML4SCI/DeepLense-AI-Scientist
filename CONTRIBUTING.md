@@ -14,6 +14,17 @@ Thanks for helping. This page covers how to pick up work and what a pull request
 - If two pull requests fix the same thing, the earlier one gets priority.
 - Open an issue to discuss first before changing behavior, the methodology or dependencies.
 
+## Forking
+
+- Fork the repo to your profile
+- Copy link of your fork repo and clone on your terminal using command in whichever folder you want:
+
+```bash
+git clone <Your link>
+cd <repo-name>
+```
+- Now you can open the cloned folder with your IDE(VS Code) and contribute.
+
 ## Setup and checks
 
 Run what CI runs (CI uses Python 3.12):
