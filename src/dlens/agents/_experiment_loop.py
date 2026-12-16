@@ -150,7 +150,8 @@ class ExperimentLoop:
             # collapse (val at/near chance) or a large regression against the best
             # val accuracy seen so far — both mean the intervention did harm.
             collapsed = val_acc < val_floor
-            regressed = peak_val >= 0.0 and (peak_val - val_acc) > max_val_regression
+            # Allow subtraction roundoff when the drop is exactly at the limit.
+            regressed = peak_val >= 0.0 and (peak_val - val_acc) > max_val_regression + 1e-9
 
             guard: Optional[str] = None
             if abs(gap) <= gap_threshold and not (collapsed or regressed):
