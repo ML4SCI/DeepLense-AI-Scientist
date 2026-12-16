@@ -668,8 +668,13 @@ def test_docker_sandbox_reports_in_container_timeout(monkeypatch, tmp_path):
     from dlens.tools import _sandbox
 
     monkeypatch.setenv("DLENS_SANDBOX_DIR", str(tmp_path))
+    seen = {}
 
     def fake_run(cmd, **kwargs):
+        if cmd[:3] == ["docker", "rm", "-f"]:
+            seen["cleanup_cmd"] = cmd
+            return _fake_completed_process(cmd, 0, kwargs=kwargs)
+        seen["run_cmd"] = cmd
         return _fake_completed_process(cmd, 124, kwargs=kwargs)
 
     monkeypatch.setattr(_sandbox.subprocess, "run", fake_run)
@@ -677,14 +682,21 @@ def test_docker_sandbox_reports_in_container_timeout(monkeypatch, tmp_path):
     assert not r.ok
     assert r.returncode == 124
     assert r.error == "timed out after 1s"
+    container_name = seen["run_cmd"][seen["run_cmd"].index("--name") + 1]
+    assert seen["cleanup_cmd"] == ["docker", "rm", "-f", container_name]
 
 
 def test_docker_sandbox_reports_sigkill(monkeypatch, tmp_path):
     from dlens.tools import _sandbox
 
     monkeypatch.setenv("DLENS_SANDBOX_DIR", str(tmp_path))
+    seen = {}
 
     def fake_run(cmd, **kwargs):
+        if cmd[:3] == ["docker", "rm", "-f"]:
+            seen["cleanup_cmd"] = cmd
+            return _fake_completed_process(cmd, 0, kwargs=kwargs)
+        seen["run_cmd"] = cmd
         return _fake_completed_process(cmd, 137, kwargs=kwargs)
 
     monkeypatch.setattr(_sandbox.subprocess, "run", fake_run)
@@ -692,11 +704,13 @@ def test_docker_sandbox_reports_sigkill(monkeypatch, tmp_path):
     assert not r.ok
     assert r.returncode == 137
     assert r.error == "killed (exit code 137, possibly out of memory; the container is limited to 2 GB)"
+    container_name = seen["run_cmd"][seen["run_cmd"].index("--name") + 1]
+    assert seen["cleanup_cmd"] == ["docker", "rm", "-f", container_name]
 
 
 @pytest.mark.parametrize(
     ("timeout", "expected_limit"),
-    [(0.5, "1"), (1.0, "1"), (1.2, "2"), (0, "1")],
+    [(0.5, "1"), (1.0, "1"), (1.2, "2")],
 )
 def test_docker_sandbox_rounds_container_timeout_up(
     monkeypatch, tmp_path, timeout, expected_limit
@@ -713,8 +727,85 @@ def test_docker_sandbox_rounds_container_timeout_up(
     monkeypatch.setattr(_sandbox.subprocess, "run", fake_run)
     r = DockerSandbox().run("pass\n", timeout=timeout)
     i = seen["cmd"].index("timeout")
-    assert seen["cmd"][i : i + 2] == ["timeout", expected_limit]
+    assert seen["cmd"][i : i + 4] == ["timeout", "-k", "5", expected_limit]
     assert not r.ok
     assert r.returncode == 2
     assert r.stderr == "boom"
     assert r.error == "docker run exited with code 2"
+
+
+_INVALID_TIMEOUTS = [
+    pytest.param(float("nan"), id="nan"),
+    pytest.param(float("inf"), id="inf"),
+    pytest.param(float("-inf"), id="minus-inf"),
+    pytest.param(0, id="zero"),
+    pytest.param(-1, id="negative"),
+    pytest.param(None, id="none"),
+    pytest.param("5", id="string"),
+    pytest.param(True, id="bool"),
+]
+
+
+@pytest.mark.parametrize("timeout", _INVALID_TIMEOUTS)
+def test_local_sandbox_rejects_invalid_timeout(timeout):
+    with pytest.raises(ValueError, match="positive finite"):
+        LocalSandbox().run("pass\n", timeout=timeout)
+
+
+@pytest.mark.parametrize("timeout", _INVALID_TIMEOUTS)
+def test_docker_sandbox_rejects_invalid_timeout(monkeypatch, tmp_path, timeout):
+    from dlens.tools import _sandbox
+
+    monkeypatch.setenv("DLENS_SANDBOX_DIR", str(tmp_path))
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        seen["called"] = True
+        return _fake_completed_process(cmd, 0, kwargs=kwargs)
+
+    monkeypatch.setattr(_sandbox.subprocess, "run", fake_run)
+    with pytest.raises(ValueError, match="positive finite"):
+        DockerSandbox().run("pass\n", timeout=timeout)
+    assert not seen.get("called")
+
+
+def test_docker_sandbox_removes_container_after_host_timeout(monkeypatch, tmp_path):
+    from dlens.tools import _sandbox
+
+    monkeypatch.setenv("DLENS_SANDBOX_DIR", str(tmp_path))
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        if cmd[:3] == ["docker", "rm", "-f"]:
+            seen["cleanup_cmd"] = cmd
+            return _fake_completed_process(cmd, 0, kwargs=kwargs)
+        seen["run_cmd"] = cmd
+        raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout"))
+
+    monkeypatch.setattr(_sandbox.subprocess, "run", fake_run)
+    r = DockerSandbox().run("pass\n", timeout=1)
+    assert not r.ok
+    assert r.returncode == -1
+    assert r.error == "timed out after 1s"
+    container_name = seen["run_cmd"][seen["run_cmd"].index("--name") + 1]
+    assert seen["cleanup_cmd"] == ["docker", "rm", "-f", container_name]
+
+
+def test_docker_sandbox_ignores_container_cleanup_failure(monkeypatch, tmp_path):
+    from dlens.tools import _sandbox
+
+    monkeypatch.setenv("DLENS_SANDBOX_DIR", str(tmp_path))
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        if cmd[:3] == ["docker", "rm", "-f"]:
+            seen["cleanup_cmd"] = cmd
+            raise OSError("docker rm failed")
+        raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout"))
+
+    monkeypatch.setattr(_sandbox.subprocess, "run", fake_run)
+    r = DockerSandbox().run("pass\n", timeout=1)
+    assert not r.ok
+    assert r.returncode == -1
+    assert r.error == "timed out after 1s"
+    assert seen["cleanup_cmd"][:3] == ["docker", "rm", "-f"]

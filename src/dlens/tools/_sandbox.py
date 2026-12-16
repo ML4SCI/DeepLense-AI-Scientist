@@ -22,6 +22,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import uuid
 from dataclasses import dataclass
 from typing import Optional, Protocol, runtime_checkable
 
@@ -38,8 +39,13 @@ _MAX_OUTPUT_BYTES = 64 * 1024 * 1024
 # chars of stderr, and two scripts read its last line.
 _MAX_STREAM_BYTES = 1024 * 1024
 _TRUNCATED_OUTPUT_MARKER = "\n... [truncated: middle omitted] ...\n"
-# GNU `timeout` (without `-k`) returns 124 on timeout; 137 means SIGKILL (e.g. OOM).
+# GNU `timeout` returns 124 on timeout; 137 means SIGKILL (e.g. OOM). The `-k`
+# grace is how long a timed-out program gets between SIGTERM and SIGKILL, so a
+# program ignoring SIGTERM cannot hang the container past its timeout. The
+# host-side allowance (timeout + 30) covers the grace.
 _TIMEOUT_RETURN_CODES = (124,)
+_TIMEOUT_KILL_GRACE_SECONDS = 5
+_DOCKER_CLEANUP_TIMEOUT_SECONDS = 10
 
 
 def _docker_job_root() -> str:
@@ -56,6 +62,42 @@ def _docker_job_root() -> str:
     )
     os.makedirs(root, exist_ok=True)
     return root
+
+
+def _validate_timeout(timeout: float) -> None:
+    """Reject timeouts the subprocess and in-container `timeout` mishandle.
+
+    NaN would otherwise fail obscurely inside ``math.ceil``, infinity would
+    overflow there, and zero or negative values would silently become a floor
+    in the Docker path while misbehaving in subprocess timeouts.
+    """
+    if (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, (int, float))
+        or not math.isfinite(timeout)
+        or timeout <= 0
+    ):
+        raise ValueError(f"timeout must be a positive finite number of seconds, got {timeout!r}")
+
+
+def _remove_docker_container(name: str) -> None:
+    """Best-effort ``docker rm -f`` for a timed-out container; failures ignored.
+
+    Cleanup runs on a fresh docker CLI invocation, so it still works after the
+    host timeout killed the original CLI. Its own output goes to DEVNULL under
+    a short timeout, and any failure is swallowed so cleanup can never mask
+    the timeout result that triggered it.
+    """
+    try:
+        subprocess.run(
+            ["docker", "rm", "-f", name],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=_DOCKER_CLEANUP_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
 
 
 def _job_dir(prefix: str, root: Optional[str] = None) -> tempfile.TemporaryDirectory:
@@ -205,6 +247,7 @@ class LocalSandbox:
     name = "local"
 
     def run(self, code: str, *, timeout: float = 120.0) -> ExecResult:
+        _validate_timeout(timeout)
         with _job_dir("dlens_local_sandbox_") as workdir:
             prog = os.path.join(workdir, "prog.py")
             out = os.path.join(workdir, _OUTPUT_NAME)
@@ -272,18 +315,25 @@ class DockerSandbox:
         self.image = image
 
     def run(self, code: str, *, timeout: float = 120.0) -> ExecResult:
+        _validate_timeout(timeout)
         container_timeout = max(1, math.ceil(timeout))
         with _job_dir("dlens_docker_sandbox_", _docker_job_root()) as workdir:
             # UTF-8 for the container's Python; see LocalSandbox.run.
             with open(os.path.join(workdir, "prog.py"), "w", encoding="utf-8") as fh:
                 fh.write(code)
             host_out = os.path.join(workdir, _OUTPUT_NAME)
+            # A unique name lets the host timeout path address this container
+            # after its CLI is killed. A name is used rather than a cidfile in
+            # the bind-mounted job dir, which container code could overwrite
+            # to aim a later `docker rm -f` at another container.
+            container_name = f"dlens-sandbox-{uuid.uuid4().hex}"
             cmd = [
-                "docker", "run", "--rm",
+                "docker", "run", "--rm", "--name", container_name,
                 "--network=none", "--memory=2g", "--cpus=1", "--pids-limit=256",
                 "-v", f"{workdir}:/work", "-w", "/work",
                 "-e", "DLENS_OUTPUT=/work/" + _OUTPUT_NAME,
-                self.image, "timeout", str(container_timeout), "python", "/work/prog.py",
+                self.image, "timeout", "-k", str(_TIMEOUT_KILL_GRACE_SECONDS),
+                str(container_timeout), "python", "/work/prog.py",
             ]
             stdout_path = os.path.join(workdir, "stdout.txt")
             stderr_path = os.path.join(workdir, "stderr.txt")
@@ -299,11 +349,19 @@ class DockerSandbox:
                 except FileNotFoundError:
                     return ExecResult(ok=False, error="docker not found on PATH")
                 except subprocess.TimeoutExpired:
+                    # The host timeout killed the docker CLI, not the daemon
+                    # container, which would otherwise run on as an orphan.
+                    _remove_docker_container(container_name)
                     return ExecResult(ok=False, error=f"timed out after {timeout}s")
             stdout = _read_capped_stream(stdout_path)
             stderr = _read_capped_stream(stderr_path)
             output = _read_output(host_out)
             over_limit = _output_over_limit(host_out)
+        # Timed-out or killed containers should already be gone via `--rm`;
+        # remove by name anyway in case one lingered. This cannot change the
+        # returncode mapping below: cleanup failures are ignored inside.
+        if proc.returncode in _TIMEOUT_RETURN_CODES or proc.returncode == 137:
+            _remove_docker_container(container_name)
         # `ok` means the container process exited successfully; output existence is
         # reported separately via `output` (validation checks both).
         ok = proc.returncode == 0
