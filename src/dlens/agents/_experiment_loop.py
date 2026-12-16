@@ -18,6 +18,7 @@ Stop conditions (code-side guards, besides the planner's own report/stop):
   * val accuracy stops improving for ``patience`` consecutive iterations
   * ``max_iterations`` budget reached
   * the planner proposes params that fail validation (e.g. ``dropout`` >= 1)
+  * the planner asks for an architecture name that is not a known preset
 
 A closed gap only counts as convergence if validation accuracy is acceptable.
 An intervention can close the gap by *destroying* the model — e.g. early
@@ -42,9 +43,10 @@ from dlens.schemas._experiment import (
     PlannerAction,
     PlannerDecision,
 )
-from dlens.schemas._model_design import ArchitectureSpec, TrainingConfig
+from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.tools._analysis import compute_analysis
 from dlens.tools._inference import InferBackend
+from dlens.tools._torch_backends import _BLOCKS_BY_NAME
 from dlens.tools._training import TrainBackend
 
 _TERMINAL = {PlannerAction.REPORT, PlannerAction.STOP}
@@ -175,7 +177,9 @@ class ExperimentLoop:
 
             if guard is not None:
                 run.planner_decision = PlannerDecision(
-                    action=PlannerAction.REPORT, rationale=f"[loop guard] {guard}"
+                    action=PlannerAction.REPORT,
+                    rationale=f"[loop guard] {guard}",
+                    source="loop_guard",
                 )
                 break
 
@@ -195,6 +199,8 @@ class ExperimentLoop:
                 decision = await decide_with_context(state, loop_context)
             else:
                 decision = await self.strategy.decide(state)
+            if decision.source != "planner":
+                decision = decision.model_copy(update={"source": "planner"})
             run.planner_decision = decision
             print(f"    planner[{self.strategy.name}]: {decision.action.value} "
                   f"{decision.updated_params}\n    reasoning: {decision.rationale[:300]}",
@@ -218,6 +224,8 @@ class ExperimentLoop:
                     action=PlannerAction.REPORT,
                     rationale=f"[loop guard] planner proposed invalid params "
                               f"{decision.updated_params} ({problems}).",
+                    source="loop_guard",
+                    planner_decision=decision,
                 )
                 break
 
@@ -235,6 +243,23 @@ class ExperimentLoop:
                               f"leaves the training config and the built architecture "
                               f"unchanged ({why}), so retraining would reproduce the "
                               f"previous run.",
+                    source="loop_guard",
+                    planner_decision=decision,
+                )
+                break
+
+            # A new `name` that is not a preset would train resnet18's blocks
+            # (build_model's fallback) but record them under the requested name.
+            if arch.name != prev_arch.name and _is_unknown_preset(arch):
+                why = (f"unknown preset {arch.name!r} (known: "
+                       f"{', '.join(_BLOCKS_BY_NAME)})")
+                print(f"    [guard] {why} — not training.", flush=True)
+                run.planner_decision = PlannerDecision(
+                    action=PlannerAction.REPORT,
+                    rationale=f"[loop guard] planner decision {decision.updated_params} "
+                              f"asks for an {why}; build_model would fall back to "
+                              f"resnet18's blocks and the run would be recorded under "
+                              f"the wrong name.",
                 )
                 break
 
@@ -336,6 +361,15 @@ def _split_params(params: dict) -> tuple[dict, dict, list[str]]:
         else:
             ignored.append(key)
     return arch_updates, cfg_updates, ignored
+
+
+def _is_unknown_preset(arch: ArchitectureSpec) -> bool:
+    """True if ``build_model`` would look up ``arch.name`` as a preset and not find it."""
+    return (
+        arch.family in (ArchFamily.CNN, ArchFamily.RESNET)
+        and arch.depths is None
+        and arch.name.lower() not in _BLOCKS_BY_NAME
+    )
 
 
 def _no_effect_reason(

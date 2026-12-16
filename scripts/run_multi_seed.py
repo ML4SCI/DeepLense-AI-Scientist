@@ -226,6 +226,12 @@ def trajectory_json(state) -> list[dict]:
             "planner_action": d.action.value if d else None,
             "planner_reasoning": d.rationale if d else None,
             "planner_updated_params": d.updated_params if d else None,
+            "planner_source": d.source if d else None,
+            "planner_decision": (
+                d.planner_decision.model_dump(mode="json")
+                if d and d.planner_decision
+                else None
+            ),
         })
     return out
 

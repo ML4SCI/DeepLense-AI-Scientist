@@ -51,6 +51,17 @@ def kendall_tau(a: list[int], b: list[int]) -> float:
     return kendall_tau_b([ra[x] for x in items], [rb[x] for x in items])
 
 
+def clean_ranking(raw: list[int], n: int) -> list[int]:
+    """The judge's ranking as ``ArchitectureSearch.search()`` uses it.
+
+    Out-of-range indices are dropped, the first of a repeated index is kept, and
+    indices the judge left out are appended in order, so the metrics describe the
+    ranking the search would act on.
+    """
+    ranking = list(dict.fromkeys(i for i in raw if 0 <= i < n))
+    return ranking + [i for i in range(n) if i not in ranking]
+
+
 async def main() -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--out", required=True)
@@ -65,8 +76,6 @@ async def main() -> int:
     from dlens.schemas._model_design import ArchitectureSpec
 
     rec = json.load(open(args.source))
-    cands = [ArchitectureSpec.model_validate(c) if "family" in c and "input_shape" in c else c
-             for c in rec["candidates"]]
     # The recorded candidate dicts carry name/family/depths/widths/params_m; rebuild
     # specs so the listing is byte-identical in shape to production.
     specs = []
@@ -97,8 +106,9 @@ async def main() -> int:
         t0 = time.monotonic()
         try:
             v = (await judge.arun(prompt)).output
-            ranking = [i for i in v.ranking if 0 <= i < len(specs)]
-            row = {"trial": t + 1, "ranking": ranking, "top_k": ranking[: args.top_k],
+            ranking = clean_ranking(v.ranking, len(specs))
+            row = {"trial": t + 1, "ranking": ranking, "raw_ranking": list(v.ranking),
+                   "top_k": ranking[: args.top_k],
                    "reasoning": v.reasoning, "seconds": round(time.monotonic() - t0, 1)}
             rankings.append(ranking)
         except Exception as exc:

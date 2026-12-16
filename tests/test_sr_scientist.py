@@ -1458,6 +1458,42 @@ class SRScientistTests(unittest.TestCase):
                     self.assertEqual(tensor.device.type, "cpu")
                     self.assertTrue(torch.equal(tensor, expected[key]))
 
+    def test_epoch_loss_weights_short_last_batch(self) -> None:
+        import numpy as np
+        from dlens.data.sr_dataset import SRPairDataset
+        from dlens.schemas._super_resolution import SRDatasetRef
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            for split in ("train", "val"):
+                (root / split / "LR").mkdir(parents=True)
+                (root / split / "HR").mkdir(parents=True)
+                for idx in range(5):
+                    lr = np.random.default_rng(idx).random((1, 15, 15)).astype(np.float32)
+                    hr = np.repeat(np.repeat(lr, 2, axis=-2), 2, axis=-1)
+                    np.save(root / split / "LR" / f"sample_{idx}.npy", lr)
+                    np.save(root / split / "HR" / f"sample_{idx}.npy", hr)
+            ref = {"lr_shape": (15, 15), "hr_shape": (30, 30), "scale_factor": 2,
+                   "channels": 1, "num_samples": 5}
+            train_set = SRPairDataset(SRDatasetRef(root=str(root / "train"), **ref))
+            val_loader = DataLoader(SRPairDataset(SRDatasetRef(root=str(root / "val"), **ref),
+                                                  augment=False), batch_size=2)
+
+            # 5 samples, batch_size 2: batches of 2, 2 and 1. The lone sample is hard.
+            def step(lr, hr, weight):
+                return 4.0 if lr.shape[0] == 1 else 1.0
+
+            with patch.object(SRTrainer, "step", side_effect=step):
+                result = _run(
+                    SRArchitecture("cnn", width=8, depth=1, image_size=15),
+                    train_set=train_set, val_loader=val_loader,
+                    device=torch.device("cpu"), output=root / "runs", epochs=1,
+                    batch_size=2, learning_rate=3e-4, loss_l1_weight=1.0, augment=False,
+                    max_train_batches=None, max_val_pairs=5, seed=42, run_id="short_last")
+
+        # (1*2 + 1*2 + 4*1) / 5 samples, not (1 + 1 + 4) / 3 batches
+        self.assertAlmostEqual(result["train_loss"][0], 1.6)
+
 
 if __name__ == "__main__":
     unittest.main()

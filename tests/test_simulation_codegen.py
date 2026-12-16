@@ -244,6 +244,40 @@ def test_docker_sandbox_mounts_a_job_dir_under_the_job_root(monkeypatch, tmp_pat
     assert list(tmp_path.iterdir()) == []
 
 
+def test_docker_sandbox_sets_isolation_flags(monkeypatch, tmp_path):
+    from dlens.tools import _sandbox
+
+    monkeypatch.setenv("DLENS_SANDBOX_DIR", str(tmp_path))
+    seen = {}
+    base_run = _fake_docker_run(seen)
+
+    def fake_run(cmd, **kwargs):
+        seen["cmd"] = cmd
+        return base_run(cmd, **kwargs)
+
+    monkeypatch.setattr(_sandbox.subprocess, "run", fake_run)
+    r = DockerSandbox().run(_GOOD)
+    assert r.ok
+    for flag in ("--network=none", "--memory=2g", "--cpus=1", "--pids-limit=256"):
+        assert flag in seen["cmd"]
+
+
+def test_docker_sandbox_reports_missing_docker_binary(monkeypatch, tmp_path):
+    from dlens.tools import _sandbox
+
+    monkeypatch.setenv("DLENS_SANDBOX_DIR", str(tmp_path))
+
+    def raise_not_found(cmd, **kwargs):
+        raise FileNotFoundError("docker")
+
+    monkeypatch.setattr(_sandbox.subprocess, "run", raise_not_found)
+    r = DockerSandbox().run(_GOOD)
+    assert not r.ok
+    assert r.returncode == -1
+    assert r.output is None
+    assert r.error == "docker not found on PATH"
+
+
 def test_local_sandbox_replaces_non_utf8_output():
     code = "import sys; sys.stderr.buffer.write(b'warning: \\xff\\n')\n"
     r = LocalSandbox().run(code, timeout=30)

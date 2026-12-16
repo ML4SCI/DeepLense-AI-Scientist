@@ -65,6 +65,29 @@ def _write_pairs(root, samples):
         np.save(root / "HR" / name, np.full((size, size), error, dtype=np.float32))
 
 
+@pytest.mark.parametrize("rate", ["nan", "inf", "-inf", "0", "-0.001"])
+def test_rejects_non_positive_or_non_finite_learning_rate(
+    trainer, tmp_path, monkeypatch, capsys, rate
+):
+    output = tmp_path / "baseline"
+
+    def _fail_if_data_read(*_args, **_kwargs):
+        raise AssertionError("SRPairDataset should not be called")
+
+    monkeypatch.setattr(trainer, "SRPairDataset", _fail_if_data_read)
+    monkeypatch.setattr(sys, "argv", [
+        "iterative_train.py", "--splits-root", str(tmp_path / "splits"),
+        "--out-dir", str(output), f"--learning-rate={rate}",
+    ])
+
+    with pytest.raises(SystemExit) as exc_info:
+        trainer.main()
+
+    assert exc_info.value.code == 2
+    assert "--learning-rate must be a finite positive number" in capsys.readouterr().err
+    assert not output.exists()
+
+
 @pytest.mark.parametrize(
     "samples,batch_size,pair_limit,expected",
     [
@@ -445,3 +468,21 @@ def test_legacy_best_checkpoint_warns_and_gets_ids(trainer, tmp_path, monkeypatc
     best = torch.load(output / "best_model.pt", weights_only=True)
     assert best["training_sample_ids"] == ["000"]
     assert best["validation_sample_ids"] == ["000", "001"]
+
+
+def test_train_l1_weights_short_last_batch(trainer, tmp_path, monkeypatch):
+    splits = tmp_path / "splits"
+    output = tmp_path / "baseline"
+    # Batch size 2 over 3 samples leaves a one-sample last batch, whatever the shuffle order.
+    _write_pairs(splits / "train", [(16, 1), (16, 1), (16, 4)])
+    _write_pairs(splits / "val", [(16, 1)])
+    monkeypatch.setattr(trainer, "SimpleUnet", ZeroModel)
+    monkeypatch.setattr(sys, "argv", [
+        "iterative_train.py", "--splits-root", str(splits), "--out-dir", str(output),
+        "--epochs", "1", "--base-width", "8", "--batch-size", "2", "--device", "cpu",
+    ])
+
+    trainer.main()
+
+    history = [json.loads(line) for line in (output / "history.jsonl").read_text().splitlines()]
+    assert history[0]["train_l1"] == pytest.approx(2.0)

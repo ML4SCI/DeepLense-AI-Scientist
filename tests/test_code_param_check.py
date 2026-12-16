@@ -356,6 +356,21 @@ def test_code_after_return_or_exit_does_not_count():
     assert compare_code_to_params(script, _PARAMS).passed
 
 
+
+@pytest.mark.parametrize("ending", ["raise SystemExit(0)", "raise RuntimeError('done')"])
+def test_a_helper_that_renders_and_then_raises_keeps_its_render(ending):
+    """#381: a helper that changes a parameter, renders and then raises never returns,
+    but its render still happened, so it is checked like the same lines at module level."""
+    call = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    helper = ("def finish():\n"
+              "    kwargs_lens[0]['theta_E'] = 9.9\n"
+              "    image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+              f"    {ending}\n"
+              "finish()")
+    comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM.replace(call, call + "\n" + helper, 1), _PARAMS)
+    assert not comp.passed
+    assert comp.unresolved == ["kwargs_lens[0]"]
+
 _SUPPRESS = "import contextlib\nwith contextlib.suppress(Exception):\n    raise ValueError\n"
 _RENDER = "image = image_model.image("
 

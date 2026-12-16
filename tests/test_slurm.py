@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-
+import builtins
 from dlens.tools import _slurm
 from dlens.tools._slurm import SlurmJobConfig, check_sbatch, render_sbatch, write_job
 
@@ -104,3 +104,16 @@ def test_write_job_uses_lf_and_utf8_for_program(tmp_path: Path):
     assert "αβ".encode() in raw
 
 
+
+def test_check_sbatch_handles_non_utf8(tmp_path: Path, monkeypatch):
+
+    def cp1252_open(file, mode="r", *args, encoding=None, **kwargs):
+        if "b" not in mode and encoding is None:
+            encoding = "cp1252"
+
+        return builtins.open(file, mode, *args, encoding=encoding, **kwargs)
+    
+    monkeypatch.setattr(_slurm, "open", cp1252_open, raising=False)
+    monkeypatch.setattr(_slurm.shutil, "which", lambda _: None)
+    _, script = write_job(str(tmp_path / "Łukasz" / "jobs"), "print('hello')\n", SlurmJobConfig())
+    assert check_sbatch(script) == (True, [])

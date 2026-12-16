@@ -106,6 +106,33 @@ class SRMetricsTests(unittest.TestCase):
                     atol=1e-5, rtol=0,
                 )
 
+    def test_ssim_promotes_input_dtypes(self) -> None:
+        # Integer inputs should be promoted to float64.
+        target = torch.zeros((1, 1, 16, 16), dtype=torch.int64)
+        prediction = torch.ones_like(target)
+
+        score = ssim_per_image(prediction, target)
+        self.assertEqual(score.dtype, torch.float64)
+
+        # Boolean inputs should be promoted to float64.
+        target_bool = torch.zeros((1, 1, 16, 16), dtype=torch.bool)
+        prediction_bool = torch.ones_like(target_bool)
+
+        score = ssim_per_image(prediction_bool, target_bool)
+        self.assertEqual(score.dtype, torch.float64)
+
+        # Mixed floating inputs should use the promoted dtype.
+        target32 = torch.zeros((1, 1, 16, 16), dtype=torch.float32)
+        prediction64 = torch.ones((1, 1, 16, 16), dtype=torch.float64)
+
+        score = ssim_per_image(prediction64, target32)
+        self.assertEqual(score.dtype, torch.float64)
+
+        # Float32 inputs should remain float32.
+        image = torch.rand((1, 1, 16, 16), dtype=torch.float32)
+        score = ssim_per_image(image, image)
+        self.assertEqual(score.dtype, torch.float32)
+
 
 if __name__ == "__main__":
     unittest.main()
