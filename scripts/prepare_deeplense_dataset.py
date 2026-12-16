@@ -33,7 +33,7 @@ def main() -> None:
     out = Path(args.out)
     if not 0 <= args.val_frac <= 1:
         p.error("--val-frac must be between 0 and 1")
-    classes = args.classes.split(",")
+    classes = [c.strip() for c in args.classes.split(",")]
     if len(set(classes)) != len(classes) or any(
         not c or Path(c).name != c for c in classes
     ):

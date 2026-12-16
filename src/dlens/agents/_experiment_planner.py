@@ -411,6 +411,9 @@ class ExperimentPlanner(DLensBaseAgent):
         include_diagnostics: bool = False,
     ) -> None:
         self.include_diagnostics = include_diagnostics
+        self._uses_default_prompt = config is None
+        self._retries = retries
+        self._counterpart: ExperimentPlanner | None = None
         if config is None:
             system_prompt = (
                 PLANNER_DIAGNOSTIC_SYSTEM_PROMPT
@@ -431,6 +434,24 @@ class ExperimentPlanner(DLensBaseAgent):
             config = config.model_copy(update={"model": model})
 
         super().__init__(config=config, output_type=PlannerDecision, retries=retries)
+
+    def _planner_for(self, use_diagnostics: bool) -> ExperimentPlanner:
+        """Return a planner whose system prompt matches ``use_diagnostics``.
+
+        The prompt is fixed when a planner is built, so a strategy or per-call switch
+        that differs from this planner's own setting runs on a second planner built
+        with the other prompt. A custom config keeps its own prompt either way.
+        """
+        if use_diagnostics == self.include_diagnostics or not self._uses_default_prompt:
+            return self
+        if self._counterpart is None:
+            self._counterpart = ExperimentPlanner(
+                model=self.config.model,
+                debug=self.config.debug,
+                retries=self._retries,
+                include_diagnostics=use_diagnostics,
+            )
+        return self._counterpart
 
     async def decide(
         self,
@@ -453,15 +474,16 @@ class ExperimentPlanner(DLensBaseAgent):
             if include_diagnostics is None
             else include_diagnostics
         )
+        planner = self._planner_for(use_diagnostics)
         if not use_diagnostics:
-            return await self.arun(json.dumps(compact_state(state)))
+            return await planner.arun(json.dumps(compact_state(state)))
 
         payload: dict[str, Any] = _sanitize_json_value(compact_state(state))
         payload["diagnostic_summary"] = build_diagnostic_summary(
             state,
             loop_context=loop_context,
         )
-        return await self.arun(json.dumps(payload, allow_nan=False))
+        return await planner.arun(json.dumps(payload, allow_nan=False))
 
 
 class ReActPlannerStrategy:

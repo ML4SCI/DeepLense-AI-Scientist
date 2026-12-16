@@ -77,6 +77,8 @@ def render(record: dict) -> str:
     for run in record["runs"]:
         rank = detail[run["id"]]
         val = run["validation"]
+        train_loss = run.get("train_loss")
+        final_loss = f"{train_loss[-1]:.5f}" if train_loss else "—"
         lines.append(
             f"| {run['id']} | {run.get('stage', 'search')} | {run['architecture']['family']} | "
             f"{run.get('loss_id', 'legacy')} | "
@@ -84,7 +86,7 @@ def render(record: dict) -> str:
             f"{run['parameters']} | {run['epochs']} | {run.get('steps_this_stage', '—')} | "
             f"{run.get('train_seconds', 0):.3f} | {run['learning_rate']:.3g} | "
             f"{run['loss_l1_weight']:.2f} | {run['augment']} | "
-            f"{run['train_loss'][-1]:.5f} | "
+            f"{final_loss} | "
             f"{val['psnr_db']['mean']:.3f} ± {val['psnr_db']['std']:.3f} | "
             f"{val['ssim']['mean']:.5f} ± {val['ssim']['std']:.5f} | "
             f"{rank['passes_baseline']} | {rank['rank_sum'] or '—'} |"
@@ -120,9 +122,17 @@ def render(record: dict) -> str:
                     f"proposed `{batch['result_id']}`; selected "
                     f"`{batch.get('winner_after_id') or 'none'}`.")
                 continue
+            # Only LLM batches mix sources; older logs have no "origins".
+            origins = batch.get("origins") if batch["source"] == "llm" else None
+            if origins:
+                from_llm = origins.count("llm")
+                proposed = (f"LLM proposed {from_llm} of {len(origins)} models; "
+                            f"{len(origins) - from_llm} filled deterministically after rejections.")
+            else:
+                proposed = f"{batch['source']} proposed {len(batch['proposals'])} models together."
             lines.append(
                 f"- Round {batch['round']}: previous winner `{batch['winner_before_id'] or 'none'}`; "
-                f"{batch['source']} proposed {len(batch['proposals'])} models together. "
+                f"{proposed} "
                 f"Selected models: {', '.join(batch.get('selected_candidate_ids', batch.get('selected_six_ids', [])))}. "
                 f"Round winner: `{batch['winner_after_id'] or 'none'}`. {batch['reasoning']}")
             inputs = batch.get("planner_inputs", {})

@@ -59,16 +59,20 @@ import asyncio
 import copy
 import json
 import math
-import os
 import time
 from collections import Counter
 from pathlib import Path
+
+from dlens.config import _env
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BASE_STATE = REPO_ROOT / "docs" / "paper_run.json"
 AI_SCIENTIST_STATE = REPO_ROOT / "docs" / "ai_scientist_run.json"
 PUBLISHED_E1_ARTIFACT = REPO_ROOT / "docs" / "agent_reliability" / "e1_planner.json"
 DEFAULT_OUT = REPO_ROOT / "docs" / "agent_reliability" / "e1_planner_v2.json"
+DEFAULT_DIAGNOSTICS_OUT = (
+    REPO_ROOT / "docs" / "agent_reliability" / "e1_planner_v2_diagnostics.json"
+)
 
 
 def _base_run_state() -> dict:
@@ -288,27 +292,61 @@ def _validate_out_path(out_path: str | Path) -> Path:
     return resolved
 
 
+def _resolve_out_path(
+    out_arg: str | Path | None,
+    *,
+    include_diagnostics: bool,
+) -> Path:
+    target = (
+        out_arg
+        if out_arg is not None
+        else (DEFAULT_DIAGNOSTICS_OUT if include_diagnostics else DEFAULT_OUT)
+    )
+    return _validate_out_path(target)
+
+
 async def main() -> int:
     p = argparse.ArgumentParser(description="E1 v2 planner decision reliability harness")
-    p.add_argument("--out", default=str(DEFAULT_OUT))
+    p.add_argument("--out", default=None)
     p.add_argument("--trials", type=int, default=20)
-    p.add_argument("--model", default=os.environ.get("DLENS_LLM", "gpt-5.2"))
+    p.add_argument("--model", default=_env("DLENS_LLM") or "gpt-5.2")
     p.add_argument("--states", default="overfit,healthy,underfit,collapsed")
+    p.add_argument(
+        "--planner-diagnostics",
+        action="store_true",
+        help="Enable opt-in diagnostic_summary context in ExperimentPlanner.",
+    )
     args = p.parse_args()
 
-    out_path = _validate_out_path(args.out)
+    if args.trials < 1:
+        p.error(f"argument --trials: must be at least 1 (got {args.trials})")
+    states = build_states()
+    wanted = [s.strip() for s in args.states.split(",") if s.strip()]
+    unknown = [s for s in wanted if s not in states]
+    if unknown:
+        p.error(
+            f"argument --states: unknown state(s) {', '.join(unknown)}; "
+            f"valid states: {', '.join(states)}"
+        )
+
+    out_path = _resolve_out_path(
+        args.out,
+        include_diagnostics=args.planner_diagnostics,
+    )
 
     from dlens.agents._experiment_planner import ExperimentPlanner
     from dlens.agents._models import OpenAIModel
     from dlens.schemas._experiment import ExperimentState
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    states = build_states()
-    wanted = [s.strip() for s in args.states.split(",") if s.strip()]
-    planner = ExperimentPlanner(model=OpenAIModel(model_name=args.model))
+    planner = ExperimentPlanner(
+        model=OpenAIModel(model_name=args.model),
+        include_diagnostics=args.planner_diagnostics,
+    )
 
     out = {
         "harness_version": "e1_v2",
+        "include_diagnostics": bool(planner.include_diagnostics),
         "model": args.model,
         "trials": args.trials,
         "started_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),

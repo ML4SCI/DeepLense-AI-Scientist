@@ -247,6 +247,50 @@ def test_train_accuracy_reflects_restored_checkpoint_with_early_stopping(tmp_pat
     assert tr.metrics["train_accuracy"] == pytest.approx(expected_acc)
 
 
+@pytest.mark.parametrize("scale", [1.0, 1e20, float(np.finfo(np.float32).max)])
+def test_torch_normalization_preserves_finite_inputs(tmp_path: Path, monkeypatch, scale):
+    # Uneven class sizes also exercise overflow during centering at the float32 limit.
+    for name, count, value in (("a", 3, scale), ("b", 1, -scale)):
+        for i in range(count):
+            np.save(tmp_path / f"{name}_{i}.npy", np.full((16, 16), value, dtype=np.float32))
+    ds = DatasetRef(root=str(tmp_path), class_names=["a", "b"], image_shape=(16, 16))
+    arch = ArchitectureSpec(
+        name="tiny_cnn", family=ArchFamily.CNN, input_shape=(16, 16),
+        num_classes=2, depths=[1, 1], widths=[8, 8],
+    )
+    cfg = TrainingConfig(loss="cross_entropy", epochs=1, batch_size=4, early_stop_patience=0)
+    images, _ = _load_images(ds)
+    reference = images if scale == 1.0 else images.astype(np.float64)
+    mean, std = float(reference.mean()), float(reference.std())
+    expected = ((reference - mean) / std).astype(np.float32)
+    observed = []
+    from_numpy = torch.from_numpy
+
+    def capture_inputs(array):
+        if array.ndim == 4:
+            observed.append(array.copy())
+        return from_numpy(array)
+
+    monkeypatch.setattr(torch, "from_numpy", capture_inputs)
+    trained = TorchTrainBackend(output_root=str(tmp_path / "models"), device="cpu").train(
+        ds, arch, cfg
+    )
+    checkpoint = torch.load(trained.weights_path, map_location="cpu", weights_only=True)
+    assert (checkpoint["mean"], checkpoint["std"]) == (mean, std)
+    training_inputs = observed[0]
+    assert training_inputs.dtype == np.float32
+    if scale == 1.0:
+        np.testing.assert_array_equal(training_inputs, expected)
+    else:
+        np.testing.assert_allclose(training_inputs, expected, rtol=1e-6)
+
+    observed.clear()
+    result = TorchInferBackend(device="cpu").infer(trained.weights_path, ds)
+    assert np.isfinite(result.probabilities).all()
+    assert observed[0].dtype == np.float32
+    np.testing.assert_array_equal(observed[0], training_inputs)
+
+
 def test_early_stop_normalization_excludes_holdout_and_preserves_no_holdout(tmp_path: Path):
     held = int(np.random.default_rng(0).permutation(10)[0])
     for i in range(10):
@@ -515,3 +559,74 @@ def test_train_rejects_single_training_sample_with_larger_batch(tmp_path: Path):
     )
     with pytest.raises(ValueError, match="at least 2 samples"):
         TorchTrainBackend(output_root=str(tmp_path / "models"), device="cpu").train(ds, arch, cfg)
+
+
+@pytest.mark.parametrize(
+    ("family", "arch_shape", "data_shape"),
+    [
+        (ArchFamily.MLPMIXER, (32, 32), (16, 16)),
+        (ArchFamily.VIT, (16, 16), (32, 32)),
+        (ArchFamily.VIT, (32, 32), (16, 16)),
+    ],
+)
+def test_train_rejects_mismatched_input_shape_for_fixed_token_families(
+    tmp_path: Path, family: ArchFamily, arch_shape: tuple[int, int], data_shape: tuple[int, int]
+):
+    ds = _tiny_dataset(tmp_path, shape=data_shape)
+    arch = ArchitectureSpec(
+        name=f"{family.value}_bad",
+        family=family,
+        input_shape=arch_shape,
+        channels=1,
+        num_classes=2,
+        depths=[1, 1],
+        widths=[8, 16],
+    )
+    cfg = TrainingConfig(loss="cross_entropy", epochs=1, batch_size=2)
+    output_root = tmp_path / "models"
+    with pytest.raises(ValueError, match="input_shape"):
+        TorchTrainBackend(output_root=str(output_root), device="cpu").train(ds, arch, cfg)
+    assert not output_root.exists()
+
+
+@pytest.mark.parametrize("family", [ArchFamily.VIT, ArchFamily.MLPMIXER])
+def test_infer_rejects_mismatched_input_shape_for_fixed_token_families(
+    tmp_path: Path, family: ArchFamily
+):
+    (tmp_path / "train").mkdir()
+    (tmp_path / "val").mkdir()
+    train_ds = _tiny_dataset(tmp_path / "train", shape=(16, 16))
+    val_ds = _tiny_dataset(tmp_path / "val", shape=(32, 32))
+    arch = ArchitectureSpec(
+        name=f"{family.value}_ok",
+        family=family,
+        input_shape=(16, 16),
+        channels=1,
+        num_classes=2,
+        depths=[1, 1],
+        widths=[8, 16],
+    )
+    cfg = TrainingConfig(loss="cross_entropy", epochs=1, batch_size=2)
+    tr = TorchTrainBackend(output_root=str(tmp_path / "models"), device="cpu").train(
+        train_ds, arch, cfg
+    )
+    with pytest.raises(ValueError, match="input_shape"):
+        TorchInferBackend(device="cpu").infer(tr.weights_path, val_ds)
+
+
+@pytest.mark.parametrize("family", [ArchFamily.CNN, ArchFamily.RESNET])
+def test_adaptive_families_allow_mismatched_input_shape(tmp_path: Path, family: ArchFamily):
+    ds = _tiny_dataset(tmp_path, shape=(16, 16))
+    arch = ArchitectureSpec(
+        name=f"{family.value}_adaptive",
+        family=family,
+        input_shape=(32, 32),
+        channels=1,
+        num_classes=2,
+        depths=[1, 1],
+        widths=[8, 16],
+    )
+    cfg = TrainingConfig(loss="cross_entropy", epochs=1, batch_size=2)
+    tr = TorchTrainBackend(output_root=str(tmp_path / "models"), device="cpu").train(ds, arch, cfg)
+    ir = TorchInferBackend(device="cpu").infer(tr.weights_path, ds)
+    assert ir.num_samples == ds.num_samples

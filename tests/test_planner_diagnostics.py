@@ -12,6 +12,7 @@ import pytest
 from pydantic_ai.messages import ModelMessage, ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
+from dlens.agents._base import BaseAgentConfig
 from dlens.agents._experiment_loop import ExperimentLoop, compact_state
 from dlens.agents._experiment_planner import (
     ExperimentPlanner,
@@ -630,6 +631,76 @@ def test_opt_in_enables_diagnostic_guidance_and_preserves_history():
         assert parsed[key] == val
     assert "diagnostic_summary" in parsed
     assert parsed["diagnostic_summary"]["loop_context"]["available"] is False
+
+
+def _prompt_capturing_model(captured: list[tuple[str, str]]) -> FunctionModel:
+    def capture_llm(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        captured.append(_extract_system_and_raw_user(messages))
+        return ModelResponse(
+            parts=[
+                ToolCallPart(
+                    info.output_tools[0].name,
+                    {"action": "report", "rationale": "done", "updated_params": {}},
+                )
+            ]
+        )
+
+    return FunctionModel(capture_llm)
+
+
+@pytest.mark.parametrize("planner_diagnostics", [False, True])
+@pytest.mark.parametrize("switch", ["strategy", "call"])
+def test_diagnostics_switch_also_switches_prompt_guidance(planner_diagnostics, switch):
+    """Turning diagnostics on or off through the strategy or decide() matches the planner switch (#331)."""
+    captured: list[tuple[str, str]] = []
+    planner = ExperimentPlanner(
+        model=_prompt_capturing_model(captured), include_diagnostics=planner_diagnostics
+    )
+    state = ExperimentState(
+        hypothesis="Switch test",
+        current_iteration=0,
+        max_iterations=2,
+        runs=[_make_run(0, train_acc=0.80, val_acc=0.75)],
+    )
+    wanted = not planner_diagnostics
+    if switch == "strategy":
+        decide = lambda: ReActPlannerStrategy(planner, include_diagnostics=wanted).decide(state)  # noqa: E731
+    else:
+        decide = lambda: planner.decide(state, include_diagnostics=wanted)  # noqa: E731
+
+    asyncio.run(decide())
+    asyncio.run(decide())
+
+    for sys_prompt, user_raw in captured:
+        assert PLANNER_SYSTEM_PROMPT in sys_prompt
+        assert (DIAGNOSTIC_PLANNER_INSTRUCTIONS in sys_prompt) is wanted
+        assert ("diagnostic_summary" in json.loads(user_raw)) is wanted
+    assert planner._counterpart is not None
+    assert planner._counterpart.include_diagnostics is wanted
+
+
+def test_diagnostics_switch_keeps_a_custom_system_prompt():
+    """A planner built from a custom config keeps its own prompt when diagnostics are switched on."""
+    captured: list[tuple[str, str]] = []
+    config = BaseAgentConfig(
+        name="CustomPlanner",
+        description="Custom planner",
+        custom_system_prompt="CUSTOM_PROMPT_ONLY",
+        model=_prompt_capturing_model(captured),
+    )
+    state = ExperimentState(
+        hypothesis="Custom prompt",
+        current_iteration=0,
+        max_iterations=2,
+        runs=[_make_run(0, train_acc=0.80, val_acc=0.75)],
+    )
+
+    asyncio.run(ExperimentPlanner(config=config).decide(state, include_diagnostics=True))
+
+    sys_prompt, user_raw = captured[0]
+    assert "CUSTOM_PROMPT_ONLY" in sys_prompt
+    assert DIAGNOSTIC_PLANNER_INSTRUCTIONS not in sys_prompt
+    assert "diagnostic_summary" in json.loads(user_raw)
 
 
 def test_decide_with_context_strategy_without_opt_in_receives_no_context(tmp_path: Path):

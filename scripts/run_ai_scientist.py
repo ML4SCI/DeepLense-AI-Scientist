@@ -23,7 +23,7 @@ import time
 from dlens.agents._architecture_search import ArchitectureGenerator, ArchitectureJudge, ArchitectureSearch
 from dlens.agents._experiment_loop import ExperimentLoop, best_run_by_val_accuracy
 from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStrategy
-from dlens.config import DEFAULT_LLM, build_llm
+from dlens.config import DEFAULT_LLM, _llm_model_id, build_llm
 from dlens.schemas._model_design import TrainingConfig
 from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
 from dlens.tools._training import build_dataset_ref as _ref
@@ -47,17 +47,26 @@ async def main() -> int:
     p.add_argument("--tune-iterations", type=int, default=4)
     p.add_argument("--out-json", default=None)
     args = p.parse_args()
+    classes = [c.strip() for c in args.classes.split(",")]
+    if not all(classes) or len(set(classes)) != len(classes):
+        p.error("--classes must contain unique, nonempty class names")
     if args.top_k < 1:
         p.error("--top-k must be >= 1")
 
     out = args.out_json or os.path.join(args.data_root, "ai_scientist_run.json")
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
 
-    classes = args.classes.split(",")
-    train_ref = _ref(os.path.join(args.data_root, args.train_dir), classes)
-    val_ref = _ref(os.path.join(args.data_root, args.val_dir), classes)
+    train_path = os.path.join(args.data_root, args.train_dir)
+    val_path = os.path.join(args.data_root, args.val_dir)
+    if os.path.isdir(train_path) and os.path.isdir(val_path) and os.path.samefile(train_path, val_path):
+        p.error(
+            f"--train-dir ({train_path}) and --val-dir ({val_path}) must point to different directories."
+        )
+
+    train_ref = _ref(train_path, classes)
+    val_ref = _ref(val_path, classes)
     llm = build_llm(args.llm)
-    llm_id = args.llm or os.getenv("DLENS_LLM") or DEFAULT_LLM
+    llm_id = _llm_model_id(args.llm)
 
     task = (
         f"Task: {len(classes)}-class image classification of simulated strong "

@@ -1,0 +1,312 @@
+# tests/test_planner_diagnostics_cli.py
+"""Offline CLI tests for --planner-diagnostics in E1 v2 and experiment loop scripts."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+from pathlib import Path
+
+import pytest
+from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+from dlens.agents._experiment_loop import compact_state
+from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStrategy
+from dlens.prompts._planner import (
+    DIAGNOSTIC_PLANNER_INSTRUCTIONS,
+    PLANNER_SYSTEM_PROMPT,
+)
+from dlens.schemas._downstream import DatasetRef, InferResult, TrainResult
+from dlens.schemas._experiment import ExperimentState
+from scripts import run_experiment_loop, run_planner_reliability_v2
+
+
+def _capture_system_and_user(messages: list[ModelMessage]) -> tuple[str, str]:
+    sys_parts: list[str] = []
+    user_raw: str | None = None
+    for msg in messages:
+        for part in msg.parts:
+            content = getattr(part, "content", None)
+            if not isinstance(content, str):
+                continue
+            kind = getattr(part, "part_kind", "")
+            if kind == "system-prompt":
+                sys_parts.append(content)
+            elif kind == "user-prompt":
+                user_raw = content
+    assert user_raw is not None
+    return "\n".join(sys_parts), user_raw
+
+
+@pytest.mark.parametrize("enable_diag", [False, True])
+def test_e1_v2_cli_flag_default_path_metadata_and_planner_input(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    enable_diag: bool,
+):
+    captured_prompts: list[tuple[str, str]] = []
+    created_planners: list[ExperimentPlanner] = []
+
+    def fake_llm(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        captured_prompts.append(_capture_system_and_user(messages))
+        return ModelResponse(
+            parts=[
+                ToolCallPart(
+                    info.output_tools[0].name,
+                    {"action": "train", "rationale": "stub", "updated_params": {"dropout": 0.1}},
+                )
+            ]
+        )
+
+    class _FakePlanner(ExperimentPlanner):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            created_planners.append(self)
+
+    baseline_default = tmp_path / "e1_planner_v2.json"
+    diag_default = tmp_path / "e1_planner_v2_diagnostics.json"
+    monkeypatch.setattr(run_planner_reliability_v2, "DEFAULT_OUT", baseline_default)
+    monkeypatch.setattr(run_planner_reliability_v2, "DEFAULT_DIAGNOSTICS_OUT", diag_default)
+    monkeypatch.setattr(
+        "dlens.agents._models.OpenAIModel",
+        lambda model_name="gpt-5.2": FunctionModel(fake_llm),
+    )
+    monkeypatch.setattr("dlens.agents._experiment_planner.ExperimentPlanner", _FakePlanner)
+
+    argv = [
+        "run_planner_reliability_v2.py",
+        "--trials",
+        "1",
+        "--states",
+        "overfit",
+        "--model",
+        "stub-model",
+    ]
+    if enable_diag:
+        argv.append("--planner-diagnostics")
+    monkeypatch.setattr(sys, "argv", argv)
+
+    rc = asyncio.run(run_planner_reliability_v2.main())
+    assert rc == 0
+
+    assert len(created_planners) == 1
+    assert created_planners[0].include_diagnostics is enable_diag
+
+    expected_out = diag_default if enable_diag else baseline_default
+    assert expected_out.exists()
+    assert not (baseline_default if enable_diag else diag_default).exists()
+
+    written = json.loads(expected_out.read_text(encoding="utf-8"))
+    assert written["harness_version"] == "e1_v2"
+    assert written["include_diagnostics"] is enable_diag
+    assert list(written.keys())[1] == "include_diagnostics"
+
+    assert len(captured_prompts) == 1
+    sys_prompt, user_raw = captured_prompts[0]
+    overfit_state = ExperimentState.model_validate(
+        run_planner_reliability_v2.build_states()["overfit"]["state"]
+    )
+    if enable_diag:
+        assert DIAGNOSTIC_PLANNER_INSTRUCTIONS in sys_prompt
+        parsed = json.loads(user_raw)
+        assert "diagnostic_summary" in parsed
+        assert parsed["diagnostic_summary"]["loop_context"]["available"] is False
+    else:
+        assert sys_prompt == created_planners[0]._build_system_prompt(PLANNER_SYSTEM_PROMPT)
+        assert DIAGNOSTIC_PLANNER_INSTRUCTIONS not in sys_prompt
+        assert user_raw == json.dumps(compact_state(overfit_state))
+        assert "diagnostic_summary" not in user_raw
+
+
+def test_e1_v2_explicit_out_overrides_default_and_protects_published_e1(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    custom_out = tmp_path / "custom_e1_v2_diag.json"
+    monkeypatch.setattr(
+        "dlens.agents._models.OpenAIModel",
+        lambda model_name="gpt-5.2": FunctionModel(
+            lambda m, info: ModelResponse(
+                parts=[
+                    ToolCallPart(
+                        info.output_tools[0].name,
+                        {"action": "report", "rationale": "stub", "updated_params": {}},
+                    )
+                ]
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run_planner_reliability_v2.py",
+            "--out",
+            str(custom_out),
+            "--trials",
+            "1",
+            "--states",
+            "overfit",
+            "--planner-diagnostics",
+        ],
+    )
+    assert asyncio.run(run_planner_reliability_v2.main()) == 0
+    assert custom_out.exists()
+    assert json.loads(custom_out.read_text(encoding="utf-8"))["include_diagnostics"] is True
+
+    # Published E1 artifact refusal remains intact with --planner-diagnostics.
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run_planner_reliability_v2.py",
+            "--out",
+            str(run_planner_reliability_v2.PUBLISHED_E1_ARTIFACT),
+            "--planner-diagnostics",
+        ],
+    )
+    with pytest.raises(ValueError, match="published E1 artifact"):
+        asyncio.run(run_planner_reliability_v2.main())
+
+
+class _FakeTorchTrainBackend:
+    def __init__(self, output_root: str) -> None:
+        self.output_root = output_root
+        self.calls = 0
+
+    name = "fake-train"
+
+    def train(self, dataset, architecture, config) -> TrainResult:
+        self.calls += 1
+        # Iteration 0 overfits (gap > 0.06); Iteration 1 closes gap cleanly.
+        t_acc = 0.92 if self.calls == 1 else 0.84
+        return TrainResult(
+            run_id=f"run-{self.calls}",
+            weights_path="/tmp/fake.pt",
+            backend=self.name,
+            num_classes=dataset.num_classes,
+            metrics={"train_accuracy": t_acc, "final_loss": 0.25},
+            epochs_run=config.epochs,
+        )
+
+
+class _FakeTorchInferBackend:
+    def __init__(self) -> None:
+        self.calls = 0
+
+    name = "fake-infer"
+
+    def infer(self, weights_path: str, dataset) -> InferResult:
+        self.calls += 1
+        val_acc = 0.70 if self.calls == 1 else 0.82
+        n = 100
+        ok = int(round(val_acc * n))
+        return InferResult(
+            run_id=f"inf-{self.calls}",
+            num_samples=n,
+            num_classes=dataset.num_classes,
+            predictions=[0] * ok + [1] * (n - ok),
+            true_labels=[0] * n,
+            accuracy=val_acc,
+            backend=self.name,
+        )
+
+
+@pytest.mark.parametrize("enable_diag", [False, True])
+def test_run_experiment_loop_cli_flag_strategy_and_trajectory_metadata(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    enable_diag: bool,
+):
+    captured_prompts: list[tuple[str, str]] = []
+    created_planners: list[ExperimentPlanner] = []
+    created_strategies: list[ReActPlannerStrategy] = []
+
+    def fake_llm(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        captured_prompts.append(_capture_system_and_user(messages))
+        return ModelResponse(
+            parts=[
+                ToolCallPart(
+                    info.output_tools[0].name,
+                    {"action": "train", "rationale": "add dropout", "updated_params": {"dropout": 0.2}},
+                )
+            ]
+        )
+
+    class _TrackedPlanner(ExperimentPlanner):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            created_planners.append(self)
+
+    class _TrackedStrategy(ReActPlannerStrategy):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            created_strategies.append(self)
+
+    data_root = tmp_path / "data"
+    data_root.mkdir()
+    out_json = tmp_path / "traj.json"
+    ds_ref = DatasetRef(
+        root=str(data_root / "train_small"),
+        class_names=["no_sub", "cdm", "axion"],
+        image_shape=(64, 64),
+        num_samples=100,
+    )
+
+    monkeypatch.setattr(run_experiment_loop, "_ref", lambda path, classes: ds_ref)
+    monkeypatch.setattr(
+        run_experiment_loop,
+        "OpenAIModel",
+        lambda model_name="gpt-5.2": FunctionModel(fake_llm),
+    )
+    monkeypatch.setattr(run_experiment_loop, "ExperimentPlanner", _TrackedPlanner)
+    monkeypatch.setattr(run_experiment_loop, "ReActPlannerStrategy", _TrackedStrategy)
+    monkeypatch.setattr(run_experiment_loop, "TorchTrainBackend", _FakeTorchTrainBackend)
+    monkeypatch.setattr(run_experiment_loop, "TorchInferBackend", _FakeTorchInferBackend)
+
+    argv = [
+        "run_experiment_loop.py",
+        "--data-root",
+        str(data_root),
+        "--out-json",
+        str(out_json),
+        "--max-iterations",
+        "3",
+        "--epochs",
+        "2",
+    ]
+    if enable_diag:
+        argv.append("--planner-diagnostics")
+    monkeypatch.setattr(sys, "argv", argv)
+
+    rc = asyncio.run(run_experiment_loop.main())
+    assert rc == 0
+
+    assert len(created_planners) == 1
+    assert len(created_strategies) == 1
+    assert created_planners[0].include_diagnostics is enable_diag
+    assert created_strategies[0].include_diagnostics is enable_diag
+
+    # Iteration 0 triggers planner; iteration 1 closes gap and triggers [loop guard].
+    assert len(captured_prompts) == 1
+    sys_prompt, user_raw = captured_prompts[0]
+    if enable_diag:
+        assert DIAGNOSTIC_PLANNER_INSTRUCTIONS in sys_prompt
+        parsed = json.loads(user_raw)
+        assert "diagnostic_summary" in parsed
+        assert parsed["diagnostic_summary"]["loop_context"]["available"] is True
+        assert parsed["diagnostic_summary"]["loop_context"]["gap_threshold"] == pytest.approx(0.06)
+    else:
+        assert sys_prompt == created_planners[0]._build_system_prompt(PLANNER_SYSTEM_PROMPT)
+        assert DIAGNOSTIC_PLANNER_INSTRUCTIONS not in sys_prompt
+        assert "diagnostic_summary" not in user_raw
+        assert "loop_context" not in user_raw
+
+    traj = json.loads(out_json.read_text(encoding="utf-8"))
+    assert traj["include_diagnostics"] is enable_diag
+    assert len(traj["runs"]) == 2
+    assert "[loop guard]" in traj["runs"][1]["planner_decision"]["rationale"]
+    for run in traj["runs"]:
+        assert "include_diagnostics" not in run

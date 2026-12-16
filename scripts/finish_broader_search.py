@@ -71,6 +71,8 @@ async def main() -> int:
                    help="Training seed; the pilot protocol uses 0 and 1.")
     p.add_argument("--out", required=True)
     args = p.parse_args()
+    if args.stage == "tune" and not args.test_root:
+        p.error("--test-root is required for --stage tune")
 
     from dlens.agents._architecture_search import _params_m
     from dlens.schemas._model_design import TrainingConfig
@@ -126,7 +128,6 @@ async def main() -> int:
         return 0
 
     # ---------------------------------------------------------------- tune --
-    assert args.test_root, "--test-root is required for --stage tune"
     from dlens.agents._experiment_loop import ExperimentLoop
     from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStrategy
     from dlens.config import build_llm

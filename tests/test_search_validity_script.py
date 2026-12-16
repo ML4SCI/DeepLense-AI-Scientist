@@ -67,8 +67,8 @@ def _run(mode, source, tmp_path, monkeypatch, capsys):
         "--data-root", str(tmp_path), "--epochs", "1", "--out", str(out),
     ])
     code = script.main()
-    stdout = capsys.readouterr().out.replace(str(tmp_path), "<tmp>").replace("\\", "/")
-    return code, stdout, out.read_text(encoding="utf-8")
+    stdout = capsys.readouterr().out.replace(str(tmp_path), "<tmp>")
+    return code, stdout, out.read_text()
 
 
 def _rows(out):
@@ -80,9 +80,9 @@ def test_paper_run_output_is_byte_identical(mode, tmp_path, monkeypatch, capsys)
     """The published E3b/E4 source must give exactly the pre-#188 stdout and JSON."""
     code, stdout, out = _run(mode, "docs/paper_run.json", tmp_path, monkeypatch, capsys)
     assert code == 0
-    expected = (GOLDEN / f"{mode}_paper_run.stdout.txt").read_text(encoding="utf-8")
+    expected = (GOLDEN / f"{mode}_paper_run.stdout.txt").read_text()
     assert stdout == expected
-    assert out == (GOLDEN / f"{mode}_paper_run.json").read_text(encoding="utf-8")
+    assert out == (GOLDEN / f"{mode}_paper_run.json").read_text()
 
 
 @pytest.mark.parametrize("mode", ["e3b", "e4"])
@@ -90,7 +90,7 @@ def test_paper_run_selection_matches_published_artifacts(mode, tmp_path, monkeyp
     """Same candidates, order and judge ranks as the committed docs/agent_reliability runs."""
     _, _, out = _run(mode, "docs/paper_run.json", tmp_path, monkeypatch, capsys)
     published = json.loads((REPO / "docs" / "agent_reliability" / f"{mode}_paper_run.json")
-                           .read_text(encoding="utf-8"))
+                           .read_text())
     assert _rows(out) == [(r["name"], r["judge_rank"]) for r in published["results"]]
 
 
@@ -213,3 +213,57 @@ def test_multi_round_metrics_with_round_records_use_only_round_one(
         "dropped_before_judging": ["a_dup"], "later_rounds": ["e", "f", "g"],
     }
     assert "left out (later rounds): ['e', 'f', 'g']" in stdout
+
+
+def _e4_with_accuracies(short, full, tmp_path, monkeypatch, reverse=False):
+    """docs/paper_run.json with its short-budget accuracies replaced by ``short``, and the
+    stubbed retraining measuring ``full``. ``reverse`` lists the recorded shortlist backwards."""
+    record = json.loads((REPO / "docs" / "paper_run.json").read_text(encoding="utf-8"))
+    shortlist = record["search"]["rounds"][0]
+    for entry in shortlist:
+        entry["val_accuracy"] = short[entry["name"]]
+    if reverse:
+        shortlist.reverse()
+    source = tmp_path / "tied.json"
+    source.write_text(json.dumps(record), encoding="utf-8")
+
+    def infer(self, weights_path, dataset):
+        result = MockInferBackend().infer(weights_path, dataset)
+        return result.model_copy(update={"accuracy": full[weights_path]})
+
+    monkeypatch.setattr(_StubInfer, "infer", infer)
+    return source
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_e4_short_budget_tie_is_not_broken_by_list_order(reverse, tmp_path, monkeypatch, capsys):
+    """#372: two candidates tie at the top of the short budget. Tau-b is computed on the
+    accuracies, so it is the same whichever tied row is listed first, and the winner check
+    is reported as undetermined instead of following the list order."""
+    short = {"cnn_medium_s4": 0.800, "resnet_small_s4": 0.800,
+             "cnn_small_deep_s4": 0.695, "resnet_wide_shallow_s3": 0.600}
+    full = {"cnn_medium_s4": 0.820, "resnet_small_s4": 0.930,
+            "cnn_small_deep_s4": 0.700, "resnet_wide_shallow_s3": 0.650}
+    source = _e4_with_accuracies(short, full, tmp_path, monkeypatch, reverse)
+    code, stdout, out = _run("e4", source, tmp_path, monkeypatch, capsys)
+    assert code == 0
+    comparison = json.loads(out)["comparison"]
+    assert comparison["kendall_tau"] == 0.9129
+    assert comparison["winner_preserved"] is None
+    assert list(comparison["tie_at_top"]) == ["short"]
+    assert sorted(comparison["tie_at_top"]["short"]) == ["cnn_medium_s4", "resnet_small_s4"]
+    assert "  tie at the top: {'short': [" in stdout
+
+
+def test_e4_full_budget_tie_at_the_top_is_flagged(tmp_path, monkeypatch, capsys):
+    """The mirror case: a tie at the top of the full budget is flagged the same way."""
+    short = {"cnn_medium_s4": 0.80, "resnet_small_s4": 0.75,
+             "cnn_small_deep_s4": 0.70, "resnet_wide_shallow_s3": 0.60}
+    full = {"cnn_medium_s4": 0.90, "resnet_small_s4": 0.90,
+            "cnn_small_deep_s4": 0.70, "resnet_wide_shallow_s3": 0.60}
+    source = _e4_with_accuracies(short, full, tmp_path, monkeypatch)
+    _, _, out = _run("e4", source, tmp_path, monkeypatch, capsys)
+    comparison = json.loads(out)["comparison"]
+    assert comparison["winner_preserved"] is None
+    assert list(comparison["tie_at_top"]) == ["full"]
+    assert sorted(comparison["tie_at_top"]["full"]) == ["cnn_medium_s4", "resnet_small_s4"]

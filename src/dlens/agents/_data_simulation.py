@@ -120,6 +120,8 @@ class DataSimulationAgent(DLensConversationalAgent):
         # Per-session stash of the pending approval: the request, the full history
         # to resume from, and the deps and run options of the arun() that led to it.
         self._pending: dict[str, _PendingPlan] = {}
+        # Sessions with an approval or rejection currently being resumed.
+        self._resuming: set[str] = set()
         # The deps of the most recent approved run, which last_output reads.
         self._last_deps: SimDeps = self._deps
         # A default session so callers can use the agent without juggling ids.
@@ -182,6 +184,23 @@ class DataSimulationAgent(DLensConversationalAgent):
         return await self._resume(session_id or self._session, approved=False, reason=reason)
 
     async def _resume(self, session_id: str, *, approved: bool, reason: str = "") -> Any:
+        # Acquire the per-session guard before the first await.
+        if session_id in self._resuming:
+            raise RuntimeError(
+                "A decision for this session is already in progress."
+            )
+
+        self._resuming.add(session_id)
+        try:
+            return await self._resume_pending(
+                session_id, approved=approved, reason=reason
+            )
+        finally:
+            self._resuming.discard(session_id)
+
+    async def _resume_pending(
+        self, session_id: str, *, approved: bool, reason: str = ""
+    ) -> Any:
         if session_id not in self._pending:
             raise RuntimeError(
                 "No plan is awaiting approval for this session; call arun() first."

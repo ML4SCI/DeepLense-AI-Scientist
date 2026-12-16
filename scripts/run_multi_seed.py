@@ -46,7 +46,7 @@ from dlens.agents._architecture_search import (
 )
 from dlens.agents._experiment_loop import ExperimentLoop, best_run_by_val_accuracy
 from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStrategy
-from dlens.config import DEFAULT_LLM, build_llm
+from dlens.config import _llm_model_id, build_llm
 from dlens.schemas._downstream import DatasetRef
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.tools._analysis import compute_analysis
@@ -490,16 +490,22 @@ async def main() -> int:
     p.add_argument("--skip-b", action="store_true")
     p.add_argument("--tag", default="", help="Suffix for the artifact directory.")
     args = p.parse_args()
+    classes = [c.strip() for c in args.classes.split(",")]
+    if not all(classes) or len(set(classes)) != len(classes):
+        p.error("--classes must contain unique, nonempty class names")
     if args.top_k < 1:
         p.error("--top-k must be >= 1")
     args.seeds = [int(s) for s in args.seeds.split(",") if s.strip() != ""]
+    if any(s < 0 for s in args.seeds):
+        p.error("--seeds must contain only non-negative integers")
+    if len(set(args.seeds)) != len(args.seeds):
+        p.error("--seeds must contain unique integers")
 
-    classes = args.classes.split(",")
     train_ref = dataset_ref(os.path.join(args.data_root, args.train_dir), classes)
     val_ref = dataset_ref(os.path.join(args.data_root, args.val_dir), classes)
 
     llm = build_llm()  # DLENS_LLM
-    llm_id = os.getenv("DLENS_LLM") or DEFAULT_LLM
+    llm_id = _llm_model_id()
     import torch
 
     art_root = os.path.expanduser(args.artifact_root)

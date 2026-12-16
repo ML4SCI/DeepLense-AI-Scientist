@@ -84,6 +84,28 @@ class SRMetricsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "at least as large"):
             ssim_per_image(image[:, :, :8, :8], image[:, :, :8, :8])
 
+    def test_ssim_rejects_non_finite_or_non_positive_sigma(self) -> None:
+        image = torch.zeros((1, 1, 16, 16), dtype=torch.float32)
+        for sigma in (float("nan"), float("inf"), float("-inf"), 0.0, -1.0):
+            with self.subTest(sigma=sigma), self.assertRaisesRegex(ValueError, "sigma"):
+                ssim_per_image(image, image, sigma=sigma)
+
+    def test_ssim_rejects_non_finite_gaussian_window(self) -> None:
+        image = torch.zeros((1, 1, 16, 16), dtype=torch.float32)
+        # This sigma is finite and positive, but the float32 denominator rounds
+        # to zero, so the Gaussian's central weight evaluates 0 / 0.
+        with self.assertRaisesRegex(ValueError, "Gaussian window"):
+            ssim_per_image(image, image, sigma=1e-23)
+
+    def test_ssim_accepts_valid_sigma(self) -> None:
+        image = torch.rand((2, 1, 16, 16), generator=torch.Generator().manual_seed(7))
+        for sigma in (0.5, 1.5, 2.0):
+            with self.subTest(sigma=sigma):
+                torch.testing.assert_close(
+                    ssim_per_image(image, image, sigma=sigma), torch.ones(2),
+                    atol=1e-5, rtol=0,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

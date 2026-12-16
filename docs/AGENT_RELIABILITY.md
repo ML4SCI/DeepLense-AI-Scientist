@@ -160,6 +160,21 @@ DLENS_LLM=gpt-5.2 .venv/bin/python scripts/run_planner_reliability_v2.py \
     --out docs/agent_reliability/e1_planner_v2.json --trials 20
 ```
 
+- **Opt-in planner diagnostics (`--planner-diagnostics`):** Diagnostic context is
+  disabled by default (`"include_diagnostics": false`), so all published E1 and
+  baseline reliability results were produced without it. Passing
+  `--planner-diagnostics` enables `ExperimentPlanner(include_diagnostics=True)`,
+  which appends a compact `diagnostic_summary` (current state, recent metric trends,
+  and non-causal consecutive config diffs) plus diagnostic instructions to the planner
+  input. Diagnostic runs record `"include_diagnostics": true` in the output JSON and
+  default to a separate file (`docs/agent_reliability/e1_planner_v2_diagnostics.json`)
+  when `--out` is omitted so diagnostic and baseline results stay separate:
+
+```bash
+DLENS_LLM=gpt-5.2 .venv/bin/python scripts/run_planner_reliability_v2.py \
+    --planner-diagnostics --trials 20
+```
+
 ---
 
 ## 2. E2 — judge ranking stability

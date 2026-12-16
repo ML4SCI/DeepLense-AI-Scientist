@@ -279,3 +279,33 @@ def test_literal_class_name_does_not_read_glob_sibling(tmp_path):
     assert result.returncode == 0, result.stderr
     assert literal.samefile(out / "train" / "a[1]_00000.npy")
     assert len(list(out.rglob("*.npy"))) == 1
+
+
+def test_classes_with_spaces_after_commas(tmp_path):
+    src = tmp_path / "raw"
+    src.mkdir()
+    (src / "no_sub_0.npy").touch()
+    (src / "cdm_0.npy").touch()
+    out = tmp_path / "out"
+    result = subprocess.run(
+        [
+            sys.executable,
+            SCRIPT,
+            "--src",
+            src,
+            "--out",
+            out,
+            "--classes",
+            "no_sub, cdm",
+            "--val-frac",
+            "0.0",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert sorted(p.name for p in (out / "train").iterdir()) == [
+        "cdm_00000.npy",
+        "no_sub_00000.npy",
+    ]

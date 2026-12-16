@@ -260,6 +260,14 @@ class ArchitectureSearch:
             for c in proposed:
                 if not c.is_buildable():
                     continue
+                # Match TorchTrainBackend without changing the proposals kept for audit.
+                updates: dict[str, Any] = {}
+                if c.num_classes is None:
+                    updates["num_classes"] = train_ref.num_classes
+                if tuple(c.input_shape) != tuple(train_ref.image_shape):
+                    updates["input_shape"] = train_ref.image_shape
+                if updates:
+                    c = c.model_copy(update=updates)
                 key = _structure_key(c)
                 if key in evaluated or key in round_seen:
                     dropped_duplicate.append(c.name)

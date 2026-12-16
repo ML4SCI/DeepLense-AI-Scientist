@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import sys
 from pathlib import Path
 
 import pytest
+from pydantic_ai import ModelResponse, ToolCallPart
+from pydantic_ai.models.function import FunctionModel
+
+import dlens.agents._models as models
 
 from dlens.schemas._downstream import InferResult
 from dlens.schemas._experiment import ExperimentState
@@ -14,10 +20,12 @@ from dlens.tools._analysis import compute_analysis
 from scripts.run_planner_reliability_v2 import (
     AI_SCIENTIST_STATE,
     BASE_STATE,
+    DEFAULT_DIAGNOSTICS_OUT,
     DEFAULT_OUT,
     PUBLISHED_E1_ARTIFACT,
     _per_class_from_confusion,
     _prepare_verbatim_state,
+    _resolve_out_path,
     _set_metrics,
     _summary_from_metrics,
     _validate_out_path,
@@ -25,6 +33,7 @@ from scripts.run_planner_reliability_v2 import (
     judge_quality,
     knobs_of,
     leaf_names,
+    main,
 )
 
 CLASS_NAMES = ["no_sub", "cdm", "axion"]
@@ -165,6 +174,21 @@ def test_output_path_guard_follows_symlink_to_published_e1_artifact(tmp_path: Pa
         _validate_out_path(alias)
 
 
+def test_resolve_out_path_combinations_and_diagnostics_protection(tmp_path: Path):
+    assert DEFAULT_DIAGNOSTICS_OUT.name == "e1_planner_v2_diagnostics.json"
+    assert _resolve_out_path(None, include_diagnostics=False) == DEFAULT_OUT.resolve()
+    assert _resolve_out_path(None, include_diagnostics=True) == DEFAULT_DIAGNOSTICS_OUT.resolve()
+
+    explicit = tmp_path / "custom.json"
+    assert _resolve_out_path(explicit, include_diagnostics=False) == explicit.resolve()
+    assert _resolve_out_path(explicit, include_diagnostics=True) == explicit.resolve()
+
+    with pytest.raises(ValueError, match="published E1 artifact"):
+        _resolve_out_path(PUBLISHED_E1_ARTIFACT, include_diagnostics=False)
+    with pytest.raises(ValueError, match="published E1 artifact"):
+        _resolve_out_path(PUBLISHED_E1_ARTIFACT, include_diagnostics=True)
+
+
 def test_build_states_works_from_non_repo_root_cwd(tmp_path: Path):
     prev = Path.cwd()
     os.chdir(tmp_path)
@@ -267,3 +291,64 @@ def test_judge_quality_healthy_underfit_and_collapsed_scoring():
     assert judge_quality("collapsed", "train", {"learning_rate": 1e-4}) == "ok"
     assert judge_quality("collapsed", "train", {}) == "noop"
     assert judge_quality("collapsed", "train", {"architecture": None}) == "noop"
+
+
+def _no_planner(*args, **kwargs):
+    raise AssertionError("the planner model must not be built for invalid arguments")
+
+
+@pytest.mark.parametrize(
+    ("argv", "bad_arg"),
+    [
+        (["--trials", "0", "--states", "overfit"], "--trials"),
+        (["--trials", "-1", "--states", "overfit"], "--trials"),
+        (["--trials", "2", "--states", "overfit,overfitt"], "--states"),
+    ],
+    ids=["zero-trials", "negative-trials", "unknown-state"],
+)
+def test_main_rejects_invalid_trials_and_states_before_building_planner(
+    argv: list[str], bad_arg: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    out = tmp_path / "e1_v2.json"
+    monkeypatch.setattr(models, "OpenAIModel", _no_planner)
+    monkeypatch.setattr(sys, "argv", ["run_planner_reliability_v2.py", "--out", str(out), *argv])
+
+    with pytest.raises(SystemExit) as exc:
+        asyncio.run(main())
+
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert f"argument {bad_arg}" in err
+    if bad_arg == "--states":
+        assert "overfitt" in err
+        assert "valid states: overfit, healthy, underfit, collapsed" in err
+    assert not out.exists()
+
+
+def test_main_runs_valid_arguments_with_offline_planner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    calls = 0
+
+    def planner(messages, info):
+        nonlocal calls
+        calls += 1
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {
+            "action": "train", "rationale": "x", "updated_params": {"dropout": 0.2}})])
+
+    out = tmp_path / "e1_v2.json"
+    monkeypatch.setattr(models, "OpenAIModel", lambda model_name: FunctionModel(planner))
+    monkeypatch.setattr(
+        sys, "argv",
+        ["run_planner_reliability_v2.py", "--out", str(out), "--trials", "1", "--states", "overfit"],
+    )
+
+    assert asyncio.run(main()) == 0
+
+    assert calls == 1
+    result = json.loads(out.read_text(encoding="utf-8"))
+    assert "finished_utc" in result
+    assert list(result["states"]) == ["overfit"]
+    overfit = result["states"]["overfit"]
+    assert len(overfit["trials"]) == 1
+    assert overfit["summary"]["actions"] == {"train": 1}

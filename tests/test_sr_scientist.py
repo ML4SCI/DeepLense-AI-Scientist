@@ -14,7 +14,6 @@ from unittest.mock import AsyncMock, patch
 
 import torch
 from torch import nn
-from torch.nn import functional as F
 from torch.utils.data import DataLoader
 from pydantic_ai.models.test import TestModel
 
@@ -24,6 +23,7 @@ from dlens.agents._sr_scientist import (
     SREpochPlanner,
     SRJudge,
     SRPlanner,
+    _sr_model_settings,
     planner_context,
     proposal_context,
 )
@@ -37,7 +37,7 @@ from dlens.sr_losses import (
     validate_loss,
 )
 from dlens.sr_models import FAMILIES, SRArchitecture, build_sr_model
-from dlens.sr_selection import rank_runs, ranking_details
+from dlens.sr_selection import rank_runs, rank_with_fallback, ranking_details
 from dlens.sr_training import SRTrainer
 from scripts.report_sr_scientist import render
 from scripts.run_sr_scientist import (
@@ -53,6 +53,7 @@ from scripts.run_sr_scientist import (
     _next_config,
     _promotion_sources,
     _proposal_batch,
+    _rejection_reason,
     _restore_state,
     _run,
     _tuning_config,
@@ -61,14 +62,217 @@ from scripts.run_sr_scientist import (
 )
 
 
+
 class SRScientistTests(unittest.TestCase):
+
     def test_llm_output_cap_reaches_all_sr_agents(self) -> None:
-        with (patch.dict(os.environ, {"DLENS_MODEL_MAX_TOKENS": "4096"}),
-              patch("dlens.agents._sr_scientist.build_model_from_env",
-                    return_value=TestModel())):
+        with (
+            patch.dict(os.environ, {"DLENS_MODEL_MAX_TOKENS": "4096"}),
+            patch(
+                "dlens.agents._sr_scientist.build_model_from_env",
+                return_value=TestModel(),
+            ),
+        ):
             for agent_type in (SRGenerator, SRPlanner, SREpochPlanner, SRJudge):
                 with self.subTest(agent=agent_type.__name__):
-                    self.assertEqual(agent_type().model_settings, {"max_tokens": 4096})
+                    self.assertEqual(
+                        agent_type().model_settings,
+                        {"max_tokens": 4096},
+                    )
+
+    def test_apply_llm_change_rejects_invalid_proposals(self) -> None:
+        config = {
+            "family": "cnn",
+            "augment": False,
+            "learning_rate": 1e-3,
+            "width": 32,
+            "epochs": 10,
+            "loss_id": "l1_mse",
+            "loss_l1_weight": 0.1,
+        }
+
+        invalid_decisions = [
+            ("augment", "yes", "augment must be boolean"),
+            ("learning_rate", 1e-7, "learning_rate must be in"),
+            ("learning_rate", 2e-2, "learning_rate must be in"),
+            ("width", 7, "width must be an integer"),
+            ("width", 129, "width must be an integer"),
+            ("epochs", 0, "epochs must be an integer"),
+            ("epochs", 101, "epochs must be an integer"),
+            ("unknown_knob", 10, "unsupported knob"),
+            ("augment", False, "planner proposed no change"),
+        ]
+
+        for knob, value, message in invalid_decisions:
+            with self.subTest(knob=knob, value=value):
+                decision = SimpleNamespace(knob=knob, value=value)
+
+                with self.assertRaisesRegex(ValueError, message):
+                    _apply_llm_change(config, decision)
+
+        diffusion_config = {**config, "family": "sr3"}
+        decision = SimpleNamespace(knob="loss_l1_weight", value=0.5)
+
+        with self.assertRaisesRegex(
+            ValueError, "does not apply to diffusion"
+        ):
+            _apply_llm_change(diffusion_config, decision)
+
+    def test_apply_llm_change_does_not_mutate_original_config(self) -> None:
+        config = {
+            "family": "cnn",
+            "augment": False,
+            "learning_rate": 1e-3,
+            "width": 32,
+            "epochs": 10,
+            "loss_id": "l1_mse",
+            "loss_l1_weight": 0.1,
+        }
+
+        decision = SimpleNamespace(knob="augment", value=True)
+        result = _apply_llm_change(config, decision)
+
+        self.assertTrue(result["augment"])
+        self.assertFalse(config["augment"])
+
+    def test_epoch_budget_rejects_invalid_llm_responses(self) -> None:
+        invalid_responses = [
+            (
+                SimpleNamespace(
+                    epochs=2.5,
+                    reasoning="Valid explanation",
+                ),
+                "epoch planner returned",
+            ),
+            (
+                SimpleNamespace(epochs=5, reasoning="   "),
+                "no rationale",
+            ),
+        ]
+
+        for answer, message in invalid_responses:
+            with self.subTest(answer=answer):
+                with patch(
+                    "dlens.agents._sr_scientist.SREpochPlanner"
+                ) as planner:
+                    planner.return_value.decide = AsyncMock(
+                        return_value=answer
+                    )
+
+                    with self.assertRaisesRegex(ValueError, message):
+                        _epoch_budget(
+                            "screening",
+                            {},
+                            {},
+                            [],
+                            (1, 10),
+                            True,
+                        )
+
+    def test_llm_judge_rejects_invalid_selection_responses(self) -> None:
+        baseline = {"psnr_db": 30.0, "ssim": 0.8}
+
+        candidates = [
+            {
+                "id": "a",
+                "architecture": {"family": "cnn"},
+                "psnr_db": 32.0,
+                "ssim": 0.84,
+                "parameters": 100,
+            },
+            {
+                "id": "b",
+                "architecture": {"family": "vit"},
+                "psnr_db": 31.5,
+                "ssim": 0.83,
+                "parameters": 200,
+            },
+        ]
+
+        valid_reasons = {
+            "a": "Strong validation performance",
+            "b": "Good validation performance",
+        }
+
+        invalid_responses = [
+            (
+                ["a"],
+                valid_reasons,
+                "Valid overall reasoning",
+                "invalid or below-baseline IDs",
+            ),
+            (
+                ["a", "a"],
+                valid_reasons,
+                "Valid overall reasoning",
+                "invalid or below-baseline IDs",
+            ),
+            (
+                ["a", "b"],
+                {"a": "Strong validation performance"},
+                "Valid overall reasoning",
+                "did not explain every eligible candidate",
+            ),
+            (
+                ["a", "b"],
+                {"a": "   ", "b": "Good validation performance"},
+                "Valid overall reasoning",
+                "did not explain every eligible candidate",
+            ),
+            (
+                ["a", "b"],
+                valid_reasons,
+                "   ",
+                "no overall rationale",
+            ),
+        ]
+
+        for selected_ids, reasons, reasoning, message in invalid_responses:
+            answer = SimpleNamespace(
+                selected_ids=selected_ids,
+                candidate_reasons=reasons,
+                reasoning=reasoning,
+            )
+
+            with self.subTest(
+                message=message,
+                selected_ids=selected_ids,
+            ):
+                with patch(
+                    "dlens.agents._sr_scientist.SRJudge"
+                ) as judge:
+                    judge.return_value.decide = AsyncMock(
+                        return_value=answer
+                    )
+
+                    with self.assertRaisesRegex(ValueError, message):
+                        _judge_select(
+                            candidates,
+                            baseline,
+                            2,
+                            "screening",
+                            True,
+                        )
+
+    def test_sr_model_settings_blank_and_invalid_values(self) -> None:
+        env = {k: v for k, v in os.environ.items() if k != "DLENS_MODEL_MAX_TOKENS"}
+        with patch.dict(os.environ, env, clear=True):
+            self.assertIsNone(_sr_model_settings())
+        for blank in ("", "   "):
+            with self.subTest(blank=blank), patch.dict(
+                os.environ, {"DLENS_MODEL_MAX_TOKENS": blank}
+            ):
+                self.assertIsNone(_sr_model_settings())
+        with patch.dict(os.environ, {"DLENS_MODEL_MAX_TOKENS": " 4096 "}):
+            self.assertEqual(_sr_model_settings(), {"max_tokens": 4096})
+        for invalid in ("0", "-1", "abc"):
+            with self.subTest(invalid=invalid), patch.dict(
+                os.environ, {"DLENS_MODEL_MAX_TOKENS": invalid}
+            ):
+                with self.assertRaisesRegex(
+                    ValueError, "DLENS_MODEL_MAX_TOKENS must be a positive integer"
+                ):
+                    _sr_model_settings()
 
     def test_loss_menu_has_finite_gradients_and_family_guards(self) -> None:
         target = torch.rand(1, 1, 16, 16)
@@ -190,6 +394,33 @@ class SRScientistTests(unittest.TestCase):
         ]
         best = _best_per_family(runs, {"psnr_db": 30.0, "ssim": 0.8})
         self.assertEqual([run["id"] for run in best], ["cnn_2", "vit_1"])
+
+    def test_runs_sharing_an_id_keep_their_own_ranks(self) -> None:
+        """A prior run with this campaign's ID must not take over its rank (#290)."""
+        def run(run_id, width, depth, psnr, ssim, params, family="cnn"):
+            return {"id": run_id, "parameters": params, "psnr_db": psnr, "ssim": ssim,
+                    "loss_id": "l1", "architecture": {"family": family, "width": width,
+                                                      "depth": depth, "patch": 5,
+                                                      "image_size": 15}}
+
+        baseline = {"psnr_db": 30.0, "ssim": 0.80}
+        prior = [run("round_01_screen_01", 16, 1, 30.5, 0.81, 100)]
+        current = [run("round_01_screen_01", 64, 3, 33.0, 0.86, 300),
+                   run("round_01_screen_02", 32, 2, 31.0, 0.82, 200),
+                   run("round_01_screen_03", 32, 2, 34.0, 0.87, 200, family="resnet")]
+        history = prior + current
+        cnn = [run for run in history if run["architecture"]["family"] == "cnn"]
+
+        self.assertEqual([r["architecture"]["width"] for r in rank_with_fallback(cnn, baseline)],
+                         [64, 32, 16])
+        self.assertEqual([detail["rank_sum"] for detail in ranking_details(cnn, baseline)],
+                         [6, 2, 4])
+        best = {r["architecture"]["family"]: r for r in _best_per_family(history, baseline)}
+        self.assertIs(best["cnn"], current[0])
+        specs, _ = _proposal_batch(history, current[2], baseline, ["resnet", "cnn"],
+                                   2, 15, 32, 2, False)
+        self.assertEqual([(s.width, s.depth) for s in specs if s.family == "cnn"],
+                         [(64, 4), (128, 4)])
 
     def test_failed_tuning_change_does_not_accumulate_on_next_attempt(self) -> None:
         winner = {"architecture": {"family": "cnn", "width": 32, "depth": 2},
@@ -453,6 +684,54 @@ class SRScientistTests(unittest.TestCase):
                          [("srcnn", 32, 2)])
         self.assertEqual(log["rejected"][0]["loss_id"], "mse")
         self.assertEqual(len(log["loss_ids"]), 5)
+
+    def test_rejection_reason_names_each_cause(self) -> None:
+        families = ["cnn", "srcnn", "vit"]
+        measured = {("cnn", 32, 2, "l1")}
+        reserved = {("srcnn", 32, 2, "l1")}
+
+        def reason(family, width=16, loss_id="l1", epochs=5):
+            candidate = SimpleNamespace(family=family, width=width, depth=2, loss_id=loss_id)
+            return _rejection_reason(candidate, epochs, families, measured, reserved, (1, 10))
+
+        self.assertIsNone(reason("vit"))
+        self.assertEqual(reason("edsr"), "family_not_allowed")
+        self.assertEqual(reason("cnn", width=32), "already_measured")
+        self.assertEqual(reason("srcnn", width=32, loss_id="mse"), "duplicate_in_batch")
+        self.assertEqual(reason("vit", loss_id="noise_mse"), "loss_not_allowed")
+        self.assertEqual(reason("vit", epochs=0), "epochs_out_of_bounds")
+        self.assertEqual(reason("vit", epochs=5.0), "epochs_out_of_bounds")
+
+    def test_batch_records_which_proposals_came_from_the_llm(self) -> None:
+        baseline = {"psnr_db": 30.0, "ssim": 0.8}
+        families = ["cnn", "srcnn", "resnet", "vit", "edsr"]
+        measured = {"id": "round_01_screen_01", "loss_id": "l1", "psnr_db": 31.0,
+                    "ssim": 0.82, "parameters": 100,
+                    "architecture": {"family": "cnn", "width": 32, "depth": 2,
+                                     "patch": 5, "image_size": 15}}
+
+        def candidate(family, epochs=5):
+            return SimpleNamespace(family=family, width=32, depth=2, loss_id="l1",
+                                   screening_epochs=epochs, reasoning="Proposed by the LLM")
+
+        # The 4th repeats the measured configuration; the 5th asks for 0 epochs.
+        answer = SimpleNamespace(reasoning="Diverse architectures", candidates=[
+            candidate("srcnn"), candidate("resnet"), candidate("vit"),
+            candidate("cnn"), candidate("edsr", epochs=0)])
+        with patch("dlens.agents._sr_scientist.SRGenerator") as generator:
+            generator.return_value.propose_batch = AsyncMock(return_value=answer)
+            specs, log = _proposal_batch([measured], measured, baseline, families,
+                                         2, 15, 32, 2, True, screening_epoch_bounds=(1, 10))
+        self.assertEqual(len(specs), 5)
+        self.assertEqual(log["source"], "llm")
+        self.assertEqual(log["origins"], ["llm"] * 3 + ["deterministic"] * 2)
+        self.assertEqual([item["reason"] for item in log["rejected"]],
+                         ["already_measured", "epochs_out_of_bounds"])
+        self.assertEqual(len(log["candidate_reasons"]), len(log["origins"]))
+
+        _, deterministic = _proposal_batch([measured], measured, baseline, families,
+                                           2, 15, 32, 2, False)
+        self.assertEqual(deterministic["origins"], ["deterministic"] * 5)
 
     def test_epoch_planner_validates_promotion_and_tuning_budgets(self) -> None:
         candidate = {"id": "model", "architecture": {"family": "edsr"},
@@ -885,6 +1164,44 @@ class SRScientistTests(unittest.TestCase):
                         stderr.getvalue(),
                     )
 
+    def test_invalid_width_exits_before_loading_data(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            out = root / "results"
+
+            for width in (1, 7):
+                with self.subTest(width=width):
+                    command = [
+                        "run_sr_scientist.py",
+                        "--splits-root",
+                        str(root),
+                        "--out-dir",
+                        str(out),
+                        "--baseline-dir",
+                        str(root),
+                        f"--width={width}",
+                    ]
+
+                    stderr = io.StringIO()
+
+                    with (
+                        patch(
+                            "scripts.run_sr_scientist.SRPairDataset",
+                            side_effect=AssertionError("dataset should not be read"),
+                        ),
+                        patch.object(sys, "argv", command),
+                        redirect_stderr(stderr),
+                        self.assertRaises(SystemExit) as raised,
+                    ):
+                        main()
+
+                    self.assertEqual(raised.exception.code, 2)
+                    self.assertIn(
+                        "--width must be at least 8",
+                        stderr.getvalue(),
+                    )
+                    self.assertFalse(out.exists())
+
     def test_rejected_resume_preserves_existing_bicubic_csv(self) -> None:
         class Pairs:
             _pairs = [(None, None, "train")]
@@ -1046,37 +1363,64 @@ class SRScientistTests(unittest.TestCase):
                 self.assertIn("Final comparison across round winners", report)
 
     def test_run_continues_checkpoint_and_counts_additional_steps(self) -> None:
-        class Pairs(list):
-            augment = False
+        import numpy as np
+        from dlens.data.sr_dataset import SRPairDataset
+        from dlens.schemas._super_resolution import SRDatasetRef
 
-        lr = torch.rand(1, 15, 15)
-        hr = F.interpolate(lr[None], scale_factor=2, mode="bicubic",
-                           align_corners=False)[0]
-        pairs = Pairs([(lr, hr, "sample")])
         with TemporaryDirectory() as directory:
-            kwargs = {"train_set": pairs, "val_loader": DataLoader(pairs, batch_size=1),
-                      "device": torch.device("cpu"), "output": Path(directory), "epochs": 1,
-                      "batch_size": 1, "learning_rate": 3e-4, "loss_l1_weight": 1.0,
-                      "loss_id": "l1_edge",
-                      "augment": False, "max_train_batches": 1, "max_val_pairs": 1, "seed": 42}
-            spec = SRArchitecture("cnn", width=8, depth=1, image_size=15)
-            first = _run(spec, run_id="screen", **kwargs)
-            second = _run(spec, run_id="continue", stage="promotion",
-                          resume_from=first, **kwargs)
-            uninterrupted = _run(spec, run_id="two_epochs", **{**kwargs, "epochs": 2})
-            self.assertEqual(second["resumed_from"], "screen")
-            self.assertEqual(second["epochs"], 2)
-            self.assertEqual(second["optimizer_steps"], 2)
-            self.assertEqual(second["steps_this_stage"], 1)
-            checkpoint = torch.load(second["checkpoint"], weights_only=True)
-            self.assertEqual(checkpoint["epochs"], 2)
-            self.assertEqual(checkpoint["loss_config"]["loss_id"], "l1_edge")
-            self.assertIn("optimizer", checkpoint)
-            self.assertEqual(len(checkpoint["optimizer"]["state"]),
-                             len(torch.load(first["checkpoint"], weights_only=True)["optimizer"]["state"]))
-            direct = torch.load(uninterrupted["checkpoint"], weights_only=True)
-            for name, tensor in checkpoint["model"].items():
-                self.assertTrue(torch.equal(tensor, direct["model"][name]), name)
+            root = Path(directory)
+            for split in ("train", "val"):
+                (root / split / "LR").mkdir(parents=True)
+                (root / split / "HR").mkdir(parents=True)
+                for idx in range(4):
+                    lr = np.random.default_rng(idx).random((1, 15, 15)).astype(np.float32)
+                    hr = np.repeat(np.repeat(lr, 2, axis=-2), 2, axis=-1)
+                    np.save(root / split / "LR" / f"sample_{idx}.npy", lr)
+                    np.save(root / split / "HR" / f"sample_{idx}.npy", hr)
+
+            train_set = SRPairDataset(SRDatasetRef(
+                root=str(root / "train"), lr_shape=(15, 15), hr_shape=(30, 30),
+                scale_factor=2, channels=1, num_samples=4,
+            ))
+            val_loader = DataLoader(SRPairDataset(SRDatasetRef(
+                root=str(root / "val"), lr_shape=(15, 15), hr_shape=(30, 30),
+                scale_factor=2, channels=1, num_samples=4,
+            ), augment=False), batch_size=2, shuffle=False)
+
+            for family, loss_id, augment in (
+                ("cnn", "l1_edge", False),
+                ("cnn", "l1_edge", True),
+                ("sr3", "noise_mse", True),
+            ):
+                with self.subTest(family=family, loss_id=loss_id, augment=augment):
+                    out_dir = root / f"runs_{family}_{int(augment)}"
+                    kwargs = {
+                        "train_set": train_set, "val_loader": val_loader,
+                        "device": torch.device("cpu"), "output": out_dir, "epochs": 1,
+                        "batch_size": 2, "learning_rate": 3e-4, "loss_l1_weight": 1.0,
+                        "loss_id": loss_id, "augment": augment,
+                        "max_train_batches": 2, "max_val_pairs": 4, "seed": 42,
+                    }
+                    spec = SRArchitecture(family, width=8, depth=1, image_size=15)
+                    first = _run(spec, run_id="screen", **kwargs)
+                    second = _run(spec, run_id="continue", stage="promotion",
+                                  resume_from=first, **kwargs)
+                    uninterrupted = _run(spec, run_id="two_epochs", **{**kwargs, "epochs": 2})
+                    self.assertEqual(second["resumed_from"], "screen")
+                    self.assertEqual(second["epochs"], 2)
+                    self.assertEqual(second["optimizer_steps"], 4)
+                    self.assertEqual(second["steps_this_stage"], 2)
+                    checkpoint = torch.load(second["checkpoint"], weights_only=True)
+                    self.assertEqual(checkpoint["epochs"], 2)
+                    self.assertEqual(checkpoint["loss_config"]["loss_id"], loss_id)
+                    self.assertIn("optimizer", checkpoint)
+                    self.assertEqual(
+                        len(checkpoint["optimizer"]["state"]),
+                        len(torch.load(first["checkpoint"], weights_only=True)["optimizer"]["state"]),
+                    )
+                    direct = torch.load(uninterrupted["checkpoint"], weights_only=True)
+                    for name, tensor in checkpoint["model"].items():
+                        self.assertTrue(torch.equal(tensor, direct["model"][name]), name)
 
     def test_checkpoint_extra_does_not_move_discriminator(self) -> None:
         spec = SRArchitecture("realesrgan", width=8, depth=1, image_size=15)

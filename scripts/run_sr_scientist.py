@@ -46,9 +46,13 @@ def _evaluate(model: nn.Module | None, loader: DataLoader, device: torch.device,
     def predict(lr: torch.Tensor, _hr: torch.Tensor, _offset: int) -> torch.Tensor:
         return model(lr)
 
-    rows = [row for _, _, _, batch in evaluate_batches(
-        loader, device, predict if model is not None else None, max_pairs=max_pairs,
-    ) for row in batch]
+    # DataLoader iteration consumes the global CPU RNG; isolate validation so
+    # saved training checkpoints preserve the exact post-training RNG state.
+    devices = list(range(torch.cuda.device_count())) if device.type == "cuda" else []
+    with torch.random.fork_rng(devices=devices):
+        rows = [row for _, _, _, batch in evaluate_batches(
+            loader, device, predict if model is not None else None, max_pairs=max_pairs,
+        ) for row in batch]
     return rows, summarize_scores(rows)
 
 
@@ -186,6 +190,28 @@ def _next_architecture(runs: list[dict], baseline: dict,
     raise ValueError("no unmeasured architecture remains in the allowed families")
 
 
+def _rejection_reason(candidate, epochs, families: list[str],
+                      measured: set[tuple[str, int, int, str]],
+                      reserved: set[tuple[str, int, int, str]],
+                      screening_epoch_bounds: tuple[int, int]) -> str | None:
+    """Why ``_proposal_batch`` drops an LLM proposal, or None if it keeps it."""
+    signature = (candidate.family, candidate.width, candidate.depth)
+    if candidate.family not in families:
+        return "family_not_allowed"
+    if (*signature, candidate.loss_id) in measured:
+        return "already_measured"
+    # Within a batch, uniqueness is per architecture: the same
+    # (family, width, depth) with a different loss is still a duplicate.
+    if signature in {item[:3] for item in reserved}:
+        return "duplicate_in_batch"
+    if candidate.loss_id not in allowed_losses(candidate.family):
+        return "loss_not_allowed"
+    if (type(epochs) is not int or
+            not screening_epoch_bounds[0] <= epochs <= screening_epoch_bounds[1]):
+        return "epochs_out_of_bounds"
+    return None
+
+
 def _proposal_batch(history: list[dict], winner: dict | None, baseline: dict,
                     families: list[str], round_number: int, image_size: int,
                     width: int, depth: int, use_llm: bool,
@@ -219,7 +245,8 @@ def _proposal_batch(history: list[dict], winner: dict | None, baseline: dict,
                     "psnr_db": run["psnr_db"], "ssim": run["ssim"]}
                    for run in history[-72:]],
            },
-           "candidate_reasons": [], "loss_ids": [], "screening_epochs": [], "rejected": []}
+           "candidate_reasons": [], "loss_ids": [], "screening_epochs": [], "rejected": [],
+           "origins": []}
     if use_llm:
         from dlens.agents._sr_scientist import SRGenerator
 
@@ -237,20 +264,18 @@ def _proposal_batch(history: list[dict], winner: dict | None, baseline: dict,
             signature = (candidate.family, candidate.width, candidate.depth)
             experiment = (*signature, candidate.loss_id)
             epochs = getattr(candidate, "screening_epochs", screening_epoch_bounds[1])
-            # Within a batch, uniqueness is per architecture: the same
-            # (family, width, depth) with a different loss is still a duplicate.
-            if (candidate.family not in families or experiment in measured or
-                    signature in {item[:3] for item in reserved} or
-                    candidate.loss_id not in allowed_losses(candidate.family) or
-                    type(epochs) is not int or not screening_epoch_bounds[0] <= epochs <= screening_epoch_bounds[1]):
+            reason = _rejection_reason(candidate, epochs, families, measured, reserved,
+                                       screening_epoch_bounds)
+            if reason is not None:
                 log["rejected"].append({"architecture": signature,
                                         "loss_id": candidate.loss_id,
-                                        "reason": "disallowed, duplicate, or invalid screening epoch budget"})
+                                        "reason": reason})
                 continue
             chosen.append(SRArchitecture(*signature, image_size=image_size))
             log["candidate_reasons"].append(candidate.reasoning)
             log["loss_ids"].append(candidate.loss_id)
             log["screening_epochs"].append(epochs)
+            log["origins"].append("llm")
             reserved.add(experiment)
     rotation = (round_number - 1) % len(families)
     ordered = families[rotation:] + families[:rotation]
@@ -278,6 +303,7 @@ def _proposal_batch(history: list[dict], winner: dict | None, baseline: dict,
                         if loss != "l1_mse")
         log["loss_ids"].append(choices[(round_number + len(chosen) - 2) % len(choices)])
         log["screening_epochs"].append(screening_epoch_bounds[1])
+        log["origins"].append("deterministic")
         reserved.add((spec.family, spec.width, spec.depth, log["loss_ids"][-1]))
     return chosen, log
 
@@ -403,6 +429,23 @@ def _load_run_record(path: Path) -> dict:
     return record
 
 
+PRIOR_ID_PREFIX = "prior:"
+
+
+def _mark_prior_runs(runs: list[dict]) -> list[dict]:
+    """Prefix prior run IDs and their resume links so they can't clash with this campaign's."""
+    def mark(run_id: str) -> str:
+        return run_id if run_id.startswith(PRIOR_ID_PREFIX) else PRIOR_ID_PREFIX + run_id
+
+    marked = []
+    for run in runs:
+        run = {**run, "id": mark(run["id"])}
+        if run.get("resumed_from") is not None:
+            run["resumed_from"] = mark(run["resumed_from"])
+        marked.append(run)
+    return marked
+
+
 def _load_prior_history(path: Path | None, baseline: dict,
                         val_ids: list[str], baseline_name: str = "Bicubic") -> list[dict]:
     """Use prior results as LLM context only, after validation-policy checks."""
@@ -425,7 +468,7 @@ def _load_prior_history(path: Path | None, baseline: dict,
         )
     elif record["validation_sample_ids"] != val_ids:
         raise ValueError(f"prior run {path} used different validation sample IDs or order")
-    return record["runs"]
+    return _mark_prior_runs(record["runs"])
 
 
 def _promotion_sources(screened_runs: list[dict], baseline: dict,
@@ -931,11 +974,13 @@ def main() -> None:
                         help="At screening, promote promising models for more training even if below baseline; final winner still must beat it")
     args = parser.parse_args()
     if any(value < 1 for value in (args.lr_size, args.width, args.depth, args.search_epochs,
-                                  args.promotion_epochs, args.promotion_top_k,
-                                  args.special_promotion_multiplier,
-                                  args.tune_epochs, args.max_tuning_runs, args.patience,
-                                  args.batch_size)):
+                                   args.promotion_epochs, args.promotion_top_k,
+                                   args.special_promotion_multiplier,
+                                   args.tune_epochs, args.max_tuning_runs, args.patience,
+                                   args.batch_size)):
         parser.error("sizes, epochs, run limits, patience and batch size must be positive")
+    if args.width < 8:
+        parser.error("--width must be at least 8")
     if not math.isfinite(args.learning_rate) or args.learning_rate <= 0:
         parser.error("--learning-rate must be a finite positive number")
     if any(x is not None and x < 1 for x in (args.max_train_batches, args.max_val_pairs)):
@@ -1010,7 +1055,7 @@ def main() -> None:
                   "stopping": {"patience": args.patience,
                                "max_tuning_runs": args.max_tuning_runs}}
     runs = state["runs"]
-    prior_runs = state["prior_history"]
+    state["prior_history"] = prior_runs = _mark_prior_runs(state["prior_history"])
     llm_log = state["llm"]
     proposal_log = state["proposal_rounds"]
     selection_cycles = state["selection_cycles"]

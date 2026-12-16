@@ -36,6 +36,8 @@ import os
 import time
 from collections import Counter
 
+from dlens.config import _env
+
 BASE_STATE = "docs/paper_run.json"
 
 
@@ -176,7 +178,7 @@ async def main() -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--out", required=True)
     p.add_argument("--trials", type=int, default=20)
-    p.add_argument("--model", default=os.environ.get("DLENS_LLM", "gpt-5.2"))
+    p.add_argument("--model", default=_env("DLENS_LLM") or "gpt-5.2")
     p.add_argument("--states", default="overfit,healthy,underfit,collapsed")
     args = p.parse_args()
 
