@@ -41,13 +41,15 @@ _ARMS_COMPLETE = {"done": False}  # set only after both tuning arms finish
 
 def _best_val_run(state: ExperimentState):
     """Select the iteration with the best VAL accuracy (selection happens on val only)."""
-    return max(state.runs, key=lambda r: r.infer_result.accuracy or -1.0)
+    return max(state.runs, key=lambda r: r.infer_result.accuracy)
 
 
 def _print_state(tag: str, state: ExperimentState) -> None:
     for r in state.runs:
         tr = r.train_result.metrics.get("train_accuracy", float("nan"))
-        va = r.infer_result.accuracy or float("nan")
+        va = r.infer_result.accuracy
+        if va is None:
+            raise ValueError(f"Missing validation accuracy for {tag} iteration {r.iteration}.")
         d = r.planner_decision
         auc_str = (
             f"{r.analysis_result.macro_auc:.4f}"
