@@ -735,7 +735,7 @@ def test_torch_train_rejects_mse_loss(tmp_path: Path):
     assert not output_root.exists()
 
 
-def test_torch_train_respects_optimizer_and_lr_scheduler(tmp_path: Path):
+def test_torch_train_respects_optimizer_and_lr_scheduler(tmp_path: Path, monkeypatch):
     from dlens.tools._torch_backends import _build_optimizer, build_model
 
     ds = _tiny_dataset(tmp_path, n_per=8)
@@ -765,6 +765,19 @@ def test_torch_train_respects_optimizer_and_lr_scheduler(tmp_path: Path):
     w_sgd = _run("sgd", optimizer="sgd")
     w_no_sched = _run("no_sched", lr_scheduler="none")
 
+    monkeypatch.setattr(
+        "dlens.tools._torch_backends._build_optimizer",
+        lambda t, model, cfg: t.optim.AdamW(
+            model.parameters(), lr=cfg.learning_rate, weight_decay=cfg.weight_decay
+        ),
+    )
+    monkeypatch.setattr(
+        "dlens.tools._torch_backends._build_scheduler",
+        lambda t, opt, cfg: t.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=cfg.epochs),
+    )
+    w_main_path = _run("main_path")
+
+    assert torch.equal(w_default, w_main_path)
     assert torch.equal(w_default, w_explicit_default)
     assert not torch.equal(w_default, w_adam)
     assert not torch.equal(w_default, w_sgd)
