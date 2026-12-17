@@ -5,11 +5,13 @@ from __future__ import annotations
 import platform
 import re
 import subprocess
+from pathlib import Path
 
 from dlens.schemas._downstream import ProvenanceRecord
 from dlens.schemas._model_design import ArchitectureSpec, TrainingConfig
 
 _COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
+_GIT_TIMEOUT_SECONDS = 5
 
 
 def _git_commit() -> str | None:
@@ -17,14 +19,32 @@ def _git_commit() -> str | None:
     try:
         completed = subprocess.run(
             ["git", "rev-parse", "HEAD"],
+            cwd=Path(__file__).resolve().parent,
             check=True,
             capture_output=True,
             text=True,
+            timeout=_GIT_TIMEOUT_SECONDS,
         )
     except (OSError, subprocess.SubprocessError):
         return None
     commit = completed.stdout.strip().lower()
     return commit if _COMMIT_RE.fullmatch(commit) else None
+
+
+def _git_dirty() -> bool | None:
+    """Return whether the checkout has uncommitted changes, or None if unavailable."""
+    try:
+        completed = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=Path(__file__).resolve().parent,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=_GIT_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return bool(completed.stdout.strip())
 
 
 def _torch_version() -> str | None:
@@ -48,6 +68,7 @@ def make_provenance(
     """Capture reproducibility metadata without recording process secrets."""
     return ProvenanceRecord(
         git_commit=_git_commit(),
+        git_dirty=_git_dirty(),
         python_version=platform.python_version(),
         pytorch_version=_torch_version(),
         device=device,

@@ -51,6 +51,10 @@ class ProvenanceRecord(BaseModel):
     git_commit: Optional[str] = Field(
         default=None, description="Git commit hash, when the run was inside a Git checkout."
     )
+    git_dirty: Optional[bool] = Field(
+        default=None,
+        description="Whether the Git checkout has uncommitted changes, when status was available.",
+    )
     python_version: str = Field(description="Python runtime version.")
     pytorch_version: Optional[str] = Field(
         default=None, description="PyTorch version, when PyTorch was available."

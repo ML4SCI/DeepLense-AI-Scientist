@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import numpy as np
+from pathlib import Path
 
+import numpy as np
 from dlens.schemas._downstream import DatasetRef
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.tools import _provenance
@@ -29,7 +30,18 @@ def test_provenance_records_git_and_configuration(monkeypatch):
     class Completed:
         stdout = "a" * 40 + "\n"
 
-    monkeypatch.setattr(_provenance.subprocess, "run", lambda *args, **kwargs: Completed())
+    seen = {}
+
+    def git_run(*args, **kwargs):
+        command = args[0]
+        seen.setdefault("commands", []).append(command)
+        seen["cwd"] = kwargs["cwd"]
+        seen.setdefault("timeouts", []).append(kwargs["timeout"])
+        if command == ["git", "rev-parse", "HEAD"]:
+            return Completed()
+        return type("Status", (), {"stdout": " M src/dlens/tools/_provenance.py\n"})()
+
+    monkeypatch.setattr(_provenance.subprocess, "run", git_run)
     record = _provenance.make_provenance(
         backend="torch",
         device="cpu",
@@ -38,7 +50,14 @@ def test_provenance_records_git_and_configuration(monkeypatch):
         training_config=config,
     )
 
+    assert seen["cwd"] == Path(_provenance.__file__).resolve().parent
+    assert seen["commands"] == [
+        ["git", "rev-parse", "HEAD"],
+        ["git", "status", "--porcelain"],
+    ]
+    assert seen["timeouts"] == [5, 5]
     assert record.git_commit == "a" * 40
+    assert record.git_dirty is True
     assert record.device == "cpu"
     assert record.seed == 7
     assert record.architecture == arch
@@ -61,7 +80,27 @@ def test_provenance_survives_missing_git(monkeypatch):
     )
 
     assert record.git_commit is None
+    assert record.git_dirty is None
     assert record.python_version
+
+
+def test_provenance_survives_git_timeout(monkeypatch):
+    arch, config = _inputs()
+
+    def timed_out_git(*args, **kwargs):
+        raise _provenance.subprocess.TimeoutExpired(args[0], kwargs["timeout"])
+
+    monkeypatch.setattr(_provenance.subprocess, "run", timed_out_git)
+    record = _provenance.make_provenance(
+        backend="mock",
+        device="cpu",
+        seed=None,
+        architecture=arch,
+        training_config=config,
+    )
+
+    assert record.git_commit is None
+    assert record.git_dirty is None
 
 
 def test_provenance_rejects_non_commit_output(monkeypatch):
@@ -70,7 +109,12 @@ def test_provenance_rejects_non_commit_output(monkeypatch):
     class Completed:
         stdout = "TOKEN=do-not-record\n"
 
-    monkeypatch.setattr(_provenance.subprocess, "run", lambda *args, **kwargs: Completed())
+    def git_run(*args, **kwargs):
+        if args[0] == ["git", "rev-parse", "HEAD"]:
+            return Completed()
+        return type("Status", (), {"stdout": ""})()
+
+    monkeypatch.setattr(_provenance.subprocess, "run", git_run)
     record = _provenance.make_provenance(
         backend="centroid",
         device="cpu",
@@ -80,6 +124,7 @@ def test_provenance_rejects_non_commit_output(monkeypatch):
     )
 
     assert record.git_commit is None
+    assert record.git_dirty is False
     assert "TOKEN" not in record.model_dump_json()
 
 
