@@ -23,7 +23,10 @@ the default (my 168-run grounding ablation depends on its exact behavior):
 3. **`TwoStageSimulationAgent`** (`agents/_two_stage_codegen.py`): runs extraction,
    validates, retries extraction with the failure messages (bounded), then hands
    the validated set to the **unchanged** `SimulationCodegenAgent` as binding
-   constraints. Codegen never runs on unvalidated parameters.
+   constraints. Codegen never runs on unvalidated parameters. The sandbox check
+   also requires the saved image to be `numPix` x `numPix`, so a script that
+   crops or resamples the image fails, and the retry feedback gives the expected
+   and actual shape.
 4. **`compare_code_to_params`** (`tools/_code_param_check.py`) — closes the loop:
    the validated parameters used to bind only via prompt. After codegen passes the
    sandbox, this parses the lenstronomy input dicts back OUT of the generated
