@@ -498,8 +498,17 @@ async def main() -> int:
     classes = [c.strip() for c in args.classes.split(",")]
     if not all(classes) or len(set(classes)) != len(classes):
         p.error("--classes must contain unique, nonempty class names")
-    if args.top_k < 1:
-        p.error("--top-k must be >= 1")
+    for flag, val in (
+        ("--top-k", args.top_k),
+        ("--pipeline-runs", args.pipeline_runs),
+        ("--num-candidates", args.num_candidates),
+        ("--rounds", args.rounds),
+        ("--candidate-epochs", args.candidate_epochs),
+        ("--tune-epochs", args.tune_epochs),
+        ("--tune-iterations", args.tune_iterations),
+    ):
+        if val < 1:
+            p.error(f"{flag} must be >= 1")
     args.seeds = [int(s) for s in args.seeds.split(",") if s.strip() != ""]
     if any(s < 0 for s in args.seeds):
         p.error("--seeds must contain only non-negative integers")
