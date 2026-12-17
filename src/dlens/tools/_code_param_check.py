@@ -1376,6 +1376,10 @@ class _Walker:
         self._defs = 0  # function definitions seen, to refresh the cached reads
         self._reads: dict[int, tuple[int, frozenset[str]]] = {}
         self._safe_reads: dict[int, tuple[int, frozenset[str]]] = {}
+        self._own_names_cache: dict[
+            ast.FunctionDef | ast.AsyncFunctionDef,
+            tuple[frozenset[str], frozenset[str]],
+        ] = {}
         self._exc_scopes: list[_ExcScope] = []
         self._call_frames: list[tuple[frozenset[str], frozenset[str], frozenset[str], int]] = []
         self._isolated_scope_depth = 0
@@ -1384,6 +1388,18 @@ class _Walker:
     def _alloc(self) -> int:
         self._next_obj_id += 1
         return self._next_obj_id
+
+    def _own_names_cached(
+        self, fn: ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> tuple[frozenset[str], frozenset[str]]:
+        cached = self._own_names_cache.get(fn)
+        if cached is not None:
+            return cached
+
+        own, declared = _own_names(fn)
+        cached = (frozenset(own), frozenset(declared))
+        self._own_names_cache[fn] = cached
+        return cached
 
     def _record_built(self, value: Any) -> None:
         if isinstance(value, _Built):
@@ -2257,7 +2273,7 @@ class _Walker:
         todo, seen = [fn], {id(fn)}
         while todo:
             current = todo.pop()
-            own, declared = _own_names(current)
+            own, declared = self._own_names_cached(current)
             for node in ast.walk(current):
                 if isinstance(node, ast.Name):
                     if node.id in own:
@@ -2294,7 +2310,7 @@ class _Walker:
                 continue
             seen_functions.add(id(current))
 
-            own, _ = _own_names(current)
+            own, _ = self._own_names_cached(current)
             nodes = list(ast.walk(current))
             parents: dict[ast.AST, ast.AST] = {}
             loads_by_name: dict[str, list[ast.Name]] = {}
@@ -2305,6 +2321,17 @@ class _Walker:
 
                 if isinstance(parent, ast.Name) and isinstance(parent.ctx, ast.Load):
                     loads_by_name.setdefault(parent.id, []).append(parent)
+
+            def is_within(node: ast.AST, ancestor: ast.AST) -> bool:
+                current = node
+                if current is ancestor:
+                    return True
+
+                while current in parents:
+                    current = parents[current]
+                    if current is ancestor:
+                        return True
+                return False
 
             def pure_numpy_call(node: ast.Call) -> bool:
                 func = node.func
@@ -2373,7 +2400,7 @@ class _Walker:
                         value = parent.value
                         targets = parent.targets if isinstance(parent, ast.Assign) else [parent.target]
 
-                        if current_node not in ast.walk(value):
+                        if not is_within(current_node, value):
                             return False, False
 
                         if len(targets) == 1 and isinstance(targets[0], ast.Name):
