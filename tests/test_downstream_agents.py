@@ -97,6 +97,13 @@ def test_load_dataset_does_not_read_a_sibling_matching_the_root_as_a_pattern(tmp
     assert np.all(x == 1.0)
 
 
+@pytest.mark.parametrize("sample_count", [{}, {"num_samples": 10}], ids=["unknown-count", "known-count"])
+def test_dataset_ref_rejects_empty_class_names(sample_count):
+    with pytest.raises(ValidationError) as raised:
+        DatasetRef(root="data", class_names=[], image_shape=(16, 16), **sample_count)
+    assert raised.value.errors()[0]["loc"] == ("class_names",)
+
+
 def test_dataset_ref_rejects_duplicate_class_names():
     with pytest.raises(ValidationError, match="cdm"):
         DatasetRef(
@@ -223,6 +230,14 @@ def test_mock_infer_num_samples_none_uses_fallback():
     assert len(result.true_labels) == 8
     assert len(result.probabilities) == 8
     assert result.accuracy is not None
+
+
+def test_mock_infer_accepts_single_class():
+    dataset = _ref(class_names=["only"], num_samples=None)
+    result = MockInferBackend().infer("unused", dataset)
+    assert dataset.num_classes == result.num_classes == 1
+    assert result.num_samples == 4
+    assert result.predictions == result.true_labels == [0, 0, 0, 0]
 
 
 def test_mock_infer_num_samples_zero_raises():

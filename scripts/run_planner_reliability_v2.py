@@ -59,6 +59,7 @@ import asyncio
 import copy
 import json
 import math
+import sys
 import time
 from collections import Counter
 from pathlib import Path
@@ -399,11 +400,13 @@ async def main() -> int:
         qual = Counter(t["quality"] for t in ok)
         out["states"][name]["summary"] = {
             "n": len(ok),
+            "attempted": len(trials),
             "actions": dict(acts),
             "knob_sets": dict(knobsets),
             "quality": dict(qual),
-            "action_entropy_bits": round(entropy(acts), 3),
-            "knobset_entropy_bits": round(entropy(knobsets), 3),
+            # No successful trial measures nothing: null, not a perfect 0 bits.
+            "action_entropy_bits": round(entropy(acts), 3) if ok else None,
+            "knobset_entropy_bits": round(entropy(knobsets), 3) if ok else None,
             "modal_knob_set": knobsets.most_common(1)[0] if knobsets else None,
         }
         s = out["states"][name]["summary"]
@@ -419,6 +422,14 @@ async def main() -> int:
     out["finished_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     out_path.write_text(json.dumps(out, indent=2) + "\n", encoding="utf-8")
     print(f"\nartifacts -> {out_path}")
+    failed = [n for n, st in out["states"].items() if st["summary"]["n"] == 0]
+    if failed:
+        print(
+            f"error: no successful trial for state(s) {', '.join(failed)}; "
+            "see the per-trial errors in the artifact",
+            file=sys.stderr,
+        )
+        return 1
     return 0
 
 

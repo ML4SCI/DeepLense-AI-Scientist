@@ -175,17 +175,11 @@ class DatasetPlan(BaseModel):
         return [self.disk_name_for(spec) for spec in self.classes]
 
     def resolved_class_mapping(self) -> dict[str, str]:
-        """Return ``{substructure_value: disk_class_name}`` for classes in this plan."""
-        mapping: dict[str, str] = {}
-        for spec in self.classes:
-            key = spec.substructure_type.value
-            disk_name = self.disk_name_for(spec)
-            if key in mapping and mapping[key] != disk_name:
-                # Multiple specs for the same substructure with distinct disk names:
-                # keep the first here; per-chunk records still retain both.
-                continue
-            mapping[key] = disk_name
-        return mapping
+        """Return ``{disk_class_name: substructure_value}`` for classes in this plan."""
+        return {
+            self.disk_name_for(spec): spec.substructure_type.value
+            for spec in self.classes
+        }
 
     def to_sim_config(self, spec: DatasetClassSpec, *, num_images: int) -> SimConfig:
         """Build and validate a ``SimConfig`` chunk for ``spec``."""

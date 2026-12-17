@@ -65,6 +65,10 @@ COMPONENT_PROFILES: dict[str, list[str]] = {
     "source": ["SERSIC", "SERSIC_ELLIPSE", "GAUSSIAN"],
 }
 
+# Lens profiles that carry mass and can produce a strong lens on their own.
+# SHEAR is the only lens profile that is not one: it is an external field.
+MASS_PROFILES = ("SIE", "SIS", "EPL", "NFW")
+
 # The psf_type values lenstronomy's PSF accepts; anything else raises a ValueError.
 PSF_TYPES = ("GAUSSIAN", "PIXEL", "NONE")
 
@@ -404,6 +408,42 @@ def validate_parameters(
                  "positive axis ratio; use param_util.phi_q2_ellipticity with q>~1/3.")
         if not e_bad and not e_degenerate:
             ok("ellipticity")
+
+    # --- external shear (SHEAR gamma1/gamma2) --------------------------------
+    # External shear alone maps the lens plane with the Jacobian
+    # [[1 - gamma1, -gamma2], [-gamma2, 1 + gamma1]], so det = 1 - |gamma|^2 with
+    # |gamma| = sqrt(gamma1^2 + gamma2^2). At |gamma| >= 1 the determinant is zero
+    # or negative everywhere away from the main lens: the whole field would be
+    # infinitely magnified or parity-flipped, which no real lens does. As with
+    # |e|, bounding |gamma| keeps the check independent of the shear angle.
+    shears = [(i, kw.get("gamma1", 0.0), kw.get("gamma2", 0.0))
+              for i, (name, kw) in enumerate(zip(params.lens_model_list, params.kwargs_lens))
+              if name == "SHEAR"]
+    degenerate_shears = [(i, g1, g2, math.hypot(g1, g2)) for i, g1, g2 in shears
+                         if math.hypot(g1, g2) >= 1]
+    if degenerate_shears:
+        i, g1, g2, mag = degenerate_shears[0]
+        fail("shear",
+             f"kwargs_lens[{i}] SHEAR gamma1={g1}, gamma2={g2} has |gamma| = "
+             f"sqrt(gamma1^2 + gamma2^2) = {mag:.3g} >= 1, which makes det A = "
+             "1 - |gamma|^2 <= 0 across the whole field (no physical lens does "
+             "this); keep |gamma| below 1.")
+    elif shears:
+        ok("shear")
+
+    # --- at least one mass profile --------------------------------------------
+    # SHEAR only distorts the field around a lens; it has no mass of its own, so
+    # it cannot produce a strong lens or an Einstein radius. A lens list made only
+    # of SHEAR would otherwise pass, because the Einstein-radius check is skipped
+    # when no profile carries theta_E. NFW counts as a mass profile even though
+    # it is parameterised by Rs / alpha_Rs rather than theta_E.
+    if params.lens_model_list:
+        if any(name in MASS_PROFILES for name in params.lens_model_list):
+            ok("lens_mass_profile")
+        else:
+            fail("lens_mass_profile",
+                 f"lens_model_list {params.lens_model_list} has no mass profile; external "
+                 f"SHEAR alone cannot produce a strong lens. Add one of {list(MASS_PROFILES)}.")
 
     # --- Sersic index / radius ----------------------------------------------
     for kw in params.kwargs_source:

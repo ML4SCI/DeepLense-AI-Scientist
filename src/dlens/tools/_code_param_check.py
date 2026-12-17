@@ -122,12 +122,15 @@ _MUTATING_FUNCS = frozenset({
 _DYNAMIC_ESCAPE_UNAMBIGUOUS = frozenset({
     "__import__", "_getframe", "__main__", "f_globals", "f_locals", "f_builtins",
     "__globals__", "__builtins__", "__getattribute__", "__self__", "__subclasses__",
-    "__code__",
+    "__code__", "FunctionType", "CodeType", "LambdaType",
 })
 _DYNAMIC_ESCAPE_NAMES = frozenset({
     "exec", "eval", "globals", "locals", "vars", "builtins", "importlib",
     "inspect", "gc", "modules", "attrgetter", "ctypes",
 }) | _DYNAMIC_ESCAPE_UNAMBIGUOUS
+_UNSAFE_SERIALIZATION_MODULES = frozenset({
+    "pickle", "_pickle", "cPickle", "marshal", "dill", "cloudpickle", "shelve",
+})
 _IDENT_RE = re.compile(r"[A-Za-z_]\w*")
 _ALL_EXTRACTED_FIELDS = (
     "lens_model_list", "source_model_list", "kwargs_lens", "kwargs_source",
@@ -607,6 +610,64 @@ def _main_guard_constant(node: ast.AST) -> ast.Constant | None:
     return None
 
 
+def _safe_plain_dict_owners(tree: ast.Module) -> set[str]:
+    """Return variable names strictly bound to ``<name> = C(...)`` for a plain local class ``C``."""
+    binding_counts: dict[str, int] = {}
+
+    def record_binding(name: str | None) -> None:
+        if name:
+            binding_counts[name] = binding_counts.get(name, 0) + 1
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            record_binding(node.id)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            record_binding(node.name)
+        elif isinstance(node, ast.arg):
+            record_binding(node.arg)
+        elif isinstance(node, ast.alias):
+            if node.name != "*":
+                record_binding(node.asname or node.name.split(".", 1)[0])
+        elif isinstance(node, ast.ExceptHandler):
+            record_binding(node.name)
+        elif isinstance(node, (ast.MatchAs, ast.MatchStar)):
+            record_binding(node.name)
+        elif isinstance(node, ast.MatchMapping):
+            record_binding(node.rest)
+
+    plain_classes: set[str] = set()
+    for stmt in tree.body:
+        if (isinstance(stmt, ast.ClassDef)
+                and binding_counts.get(stmt.name) == 1
+                and not stmt.decorator_list
+                and not stmt.bases
+                and not stmt.keywords):
+            has_new = any(
+                isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name == "__new__"
+                for item in stmt.body
+            )
+            mentions_dict = any(
+                (isinstance(sub, ast.Attribute) and sub.attr == "__dict__")
+                or (isinstance(sub, ast.Constant) and sub.value == "__dict__")
+                for item in stmt.body
+                for sub in ast.walk(item)
+            )
+            if not has_new and not mentions_dict:
+                plain_classes.add(stmt.name)
+
+    safe_owners: set[str] = set()
+    for stmt in tree.body:
+        if (isinstance(stmt, ast.Assign)
+                and len(stmt.targets) == 1
+                and isinstance(stmt.targets[0], ast.Name)
+                and binding_counts.get(stmt.targets[0].id) == 1
+                and isinstance(stmt.value, ast.Call)
+                and isinstance(stmt.value.func, ast.Name)
+                and stmt.value.func.id in plain_classes):
+            safe_owners.add(stmt.targets[0].id)
+    return safe_owners
+
+
 def _has_dynamic_escape(tree: ast.Module) -> bool:
     """True when the script mentions dynamic execution or namespace/frame access anywhere.
 
@@ -629,35 +690,43 @@ def _has_dynamic_escape(tree: ast.Module) -> bool:
         id(const) for node in ast.walk(tree)
         if (const := _main_guard_constant(node)) is not None
     }
-    imported_names: set[str] = set()
+    safe_dict_owners = _safe_plain_dict_owners(tree)
     for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                imported_names.add(alias.asname or alias.name.split(".", 1)[0])
-        elif isinstance(node, ast.ImportFrom):
-            for alias in node.names:
-                if alias.name != "*":
-                    imported_names.add(alias.asname or alias.name)
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Name) and node.id in _DYNAMIC_ESCAPE_NAMES:
+        if isinstance(node, ast.Name) and (
+            node.id in _DYNAMIC_ESCAPE_NAMES or node.id == "compile"
+        ):
             return True
-        if isinstance(node, ast.Attribute) and node.attr in _DYNAMIC_ESCAPE_NAMES:
-            return True
-        if (isinstance(node, ast.Attribute) and node.attr == "__dict__"
-                and isinstance(node.value, ast.Name) and node.value.id in imported_names):
-            return True
+        if isinstance(node, ast.Attribute):
+            if node.attr in _DYNAMIC_ESCAPE_NAMES:
+                return True
+            if node.attr == "compile" and (
+                isinstance(node.value, ast.Name) and node.value.id == "builtins"
+            ):
+                return True
+            if node.attr == "__dict__" and not (
+                isinstance(node.value, ast.Name) and node.value.id in safe_dict_owners
+            ):
+                return True
         if isinstance(node, ast.keyword) and node.arg in _DYNAMIC_ESCAPE_NAMES:
             return True
         # An accessor referenced outside a direct call can be saved as an alias.
         if (isinstance(node, ast.Name) and node.id in dynamic_attribute_accessors
                 and id(node) not in direct_accessor_calls):
             return True
-        # getattr/setattr/delattr need a constant attribute name.
+        # getattr/setattr/delattr need a constant attribute name; __dict__ is always an escape.
         if isinstance(node, ast.Call) and _call_name(node) in dynamic_attribute_accessors:
             if (len(node.args) < 2 or not isinstance(node.args[1], ast.Constant)
                     or not isinstance(node.args[1].value, str)):
                 return True
+            if node.args[1].value == "__dict__":
+                return True
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.split(".", 1)[0] in _UNSAFE_SERIALIZATION_MODULES:
+                    return True
         if isinstance(node, ast.ImportFrom) and node.module:
+            if node.module.split(".", 1)[0] in _UNSAFE_SERIALIZATION_MODULES:
+                return True
             if any(part in _DYNAMIC_ESCAPE_NAMES for part in node.module.split(".")):
                 return True
         if isinstance(node, ast.alias):
@@ -674,12 +743,7 @@ def _has_dynamic_escape(tree: ast.Module) -> bool:
                 if isinstance(node.value, bytes)
                 else node.value
             )
-            token_set = (
-                _DYNAMIC_ESCAPE_NAMES
-                if isinstance(node.value, bytes)
-                else _DYNAMIC_ESCAPE_UNAMBIGUOUS
-            )
-            if any(tok in token_set for tok in _IDENT_RE.findall(text)):
+            if any(tok in _DYNAMIC_ESCAPE_UNAMBIGUOUS for tok in _IDENT_RE.findall(text)):
                 return True
             stripped = text.strip()
             parts = stripped.split(".")

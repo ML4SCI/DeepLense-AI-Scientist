@@ -130,10 +130,12 @@ def main() -> int:
         t0 = time.monotonic()
         tr = train_backend.train(train_ref, spec, cfg)
         ir = infer_backend.infer(tr.weights_path, val_ref)
+        val_acc = ir.accuracy
+        if val_acc is None:
+            raise ValueError(f"Missing validation accuracy for {spec.name}.")
         ar = compute_analysis(ir, val_ref.class_names)
         dt = round(time.monotonic() - t0, 1)
         train_acc = float(tr.metrics.get("train_accuracy", float("nan")))
-        val_acc = float(ir.accuracy or float("nan"))
         row = {"name": spec.name, "judge_rank": rank, "params_m": _params_m(spec),
                "train_accuracy": train_acc, "val_accuracy": val_acc,
                "gap": round(train_acc - val_acc, 4), "macro_auc": ar.macro_auc,

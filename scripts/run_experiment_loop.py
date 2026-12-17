@@ -91,8 +91,11 @@ async def main() -> int:
     print(f"{'it':>2} | {'change chosen':<38} | {'train':>6} | {'val':>6} | {'gap':>6} | {'auc':>6}")
     for run in state.runs:
         tr_acc = run.train_result.metrics.get("train_accuracy", float("nan"))
-        val_acc = run.infer_result.accuracy or float("nan")
-        auc = run.analysis_result.macro_auc or float("nan")
+        val_acc = run.infer_result.accuracy
+        if val_acc is None:
+            raise ValueError(f"Missing validation accuracy for iteration {run.iteration}.")
+        auc = run.analysis_result.macro_auc
+        auc_str = f"{auc:.4f}" if auc is not None else "nan"
         d = run.planner_decision
         change = "(baseline)" if run.iteration == 0 else "?"
         # the change shown on row i is what the PREVIOUS decision set up
@@ -100,7 +103,7 @@ async def main() -> int:
         if prev is not None:
             change = json.dumps(prev.updated_params)[:38]
         print(f"{run.iteration:>2} | {change:<38} | {tr_acc:.4f} | {val_acc:.4f} | "
-              f"{tr_acc - val_acc:.4f} | {auc:.4f}")
+              f"{tr_acc - val_acc:.4f} | {auc_str}")
         if d is not None:
             print(f"     decision: {d.action.value} {json.dumps(d.updated_params)}")
             print(f"     reasoning: {d.rationale[:220]}")

@@ -50,6 +50,7 @@ from dlens.config import _llm_model_id, build_llm
 from dlens.schemas._downstream import DatasetRef
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.tools._analysis import compute_analysis
+from dlens.tools._seed_intervals import MIN_N_FOR_INTERVAL, SEED_METRICS, summarize_seeds
 from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
 from dlens.tools._training import build_dataset_ref as dataset_ref
 
@@ -68,7 +69,7 @@ class Tee:
     """Duplicate stdout into a per-run log file (full training logs are artifacts)."""
 
     def __init__(self, path: str) -> None:
-        self._fh = open(path, "w", buffering=1)
+        self._fh = open(path, "w", buffering=1, encoding="utf-8")
         self._stdout = sys.stdout
 
     def write(self, data):
@@ -427,6 +428,28 @@ async def experiment_b(args, classes, train_ref, val_ref, llm, llm_id, art_root)
 
 
 # --------------------------------------------------------------------------- #
+# Seed-level summary (added output; manifest.json and the rest are unchanged)
+# --------------------------------------------------------------------------- #
+
+def seed_summary(manifest: dict) -> dict:
+    """Mean, per-seed values and a 95% Student-t interval for each headline metric.
+
+    Written to ``seed_summary.json`` beside ``manifest.json``. Experiment A is grouped
+    by architecture (one value per seed); experiment B pools all pipeline runs, whose
+    variation includes the LLM's sampling. See ``dlens.tools._seed_intervals`` for the
+    fields. No interval is given with fewer than ``MIN_N_FOR_INTERVAL`` values.
+    """
+    return {
+        "method": "student_t",
+        "confidence": 0.95,
+        "min_n_for_interval": MIN_N_FOR_INTERVAL,
+        "metrics": list(SEED_METRICS),
+        "experiment_a": summarize_seeds(manifest["experiment_a"], group_by="architecture"),
+        "experiment_b": summarize_seeds(manifest["experiment_b"]),
+    }
+
+
+# --------------------------------------------------------------------------- #
 
 MANIFEST_README = """# DeepLense AI-Scientist — multi-seed artifacts
 
@@ -498,8 +521,17 @@ async def main() -> int:
     classes = [c.strip() for c in args.classes.split(",")]
     if not all(classes) or len(set(classes)) != len(classes):
         p.error("--classes must contain unique, nonempty class names")
-    if args.top_k < 1:
-        p.error("--top-k must be >= 1")
+    for flag, val in (
+        ("--top-k", args.top_k),
+        ("--pipeline-runs", args.pipeline_runs),
+        ("--num-candidates", args.num_candidates),
+        ("--rounds", args.rounds),
+        ("--candidate-epochs", args.candidate_epochs),
+        ("--tune-epochs", args.tune_epochs),
+        ("--tune-iterations", args.tune_iterations),
+    ):
+        if val < 1:
+            p.error(f"{flag} must be >= 1")
     args.seeds = [int(s) for s in args.seeds.split(",") if s.strip() != ""]
     if any(s < 0 for s in args.seeds):
         p.error("--seeds must contain only non-negative integers")
@@ -574,6 +606,7 @@ async def main() -> int:
         fh.write(MANIFEST_README)
     write_json(os.path.join(art_root, "experiment_a_full.json"), rows_a)
     write_json(os.path.join(art_root, "experiment_b_full.json"), rows_b)
+    write_json(os.path.join(art_root, "seed_summary.json"), seed_summary(manifest))
 
     print(f"\n{RULE}\n  DONE in {total_s/60:.1f} min | test evaluations: "
           f"{GUARD.evaluations} | artifacts -> {art_root}\n{RULE}", flush=True)

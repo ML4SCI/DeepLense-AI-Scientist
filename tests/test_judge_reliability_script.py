@@ -122,3 +122,60 @@ def test_summary_uses_the_cleaned_rankings(monkeypatch, tmp_path, raw, expected)
     assert summary["kendall_tau_mean"] == 1.0
     assert summary["identical_rankings"] == 1
     assert summary["top_k_frequency"] == {names[i]: "2/2" for i in expected[:4]}
+
+
+def _run_e2_with(monkeypatch, tmp_path, outputs):
+    """Run E2 for len(outputs) trials; an Exception in ``outputs`` makes that trial fail."""
+    trials = list(outputs)
+    outputs = iter(trials)
+
+    class _StubJudge:
+        def __init__(self, **kwargs):
+            pass
+
+        async def arun(self, prompt):
+            item = next(outputs)
+            if isinstance(item, Exception):
+                raise item
+            return SimpleNamespace(output=SimpleNamespace(ranking=item, reasoning=""))
+
+    monkeypatch.setattr(search_module, "ArchitectureJudge", _StubJudge)
+    monkeypatch.setattr(models_module, "OpenAIModel", lambda **kwargs: None)
+    source = tmp_path / "metrics.json"
+    source.write_text(json.dumps({
+        "candidates": [{"name": f"cnn_{i}", "family": "cnn", "depths": [1, 1],
+                        "widths": [8, 8 + i]} for i in range(10)],
+        "judge_ranking": [],
+    }))
+    out = tmp_path / "e2.json"
+    monkeypatch.setattr("sys.argv", [
+        "run_judge_reliability.py", "--out", str(out), "--trials", str(len(trials)), "--source", str(source),
+    ])
+    return asyncio.run(script.main()), json.loads(out.read_text())
+
+
+def test_main_exits_1_when_every_trial_fails(monkeypatch, tmp_path, capsys):
+    down = RuntimeError("provider down")
+    code, result = _run_e2_with(monkeypatch, tmp_path, [down, down])
+    assert code == 1
+    assert "no successful trial" in capsys.readouterr().err
+    assert all("error" in r for r in result["runs"])
+    assert (result["summary"]["n_rankings"], result["summary"]["attempted"]) == (0, 2)
+    assert result["summary"]["kendall_tau_mean"] is None
+
+
+def test_main_exits_0_and_counts_attempts_when_some_trials_fail(monkeypatch, tmp_path):
+    code, result = _run_e2_with(monkeypatch, tmp_path, [RuntimeError("down"), list(range(10))])
+    assert code == 0
+    assert (result["summary"]["n_rankings"], result["summary"]["attempted"]) == (1, 2)
+
+
+def test_main_refuses_to_overwrite_the_published_e2_artifact(monkeypatch, capsys):
+    before = E2_ARTIFACT.read_bytes()
+    monkeypatch.setattr(models_module, "OpenAIModel", lambda **kwargs: pytest.fail("built"))
+    monkeypatch.setattr("sys.argv", ["run_judge_reliability.py", "--out", str(E2_ARTIFACT)])
+    with pytest.raises(SystemExit) as exc:
+        asyncio.run(script.main())
+    assert exc.value.code == 2
+    assert "refusing to overwrite the published E2 artifact" in capsys.readouterr().err
+    assert E2_ARTIFACT.read_bytes() == before

@@ -263,6 +263,79 @@ def test_validator_ellipticity_bound_ignores_rotation(component):
         assert any("sqrt(e1^2 + e2^2) = 0.6 > 0.5" in m for m in res.messages)
 
 
+def _with_shear(gamma1: float, gamma2: float) -> dict:
+    params = copy.deepcopy(GOOD_PARAMS)
+    params["lens_model_list"] = ["SIE", "SHEAR"]
+    params["kwargs_lens"].append({"gamma1": gamma1, "gamma2": gamma2})
+    return params
+
+
+@pytest.mark.parametrize("gamma1, gamma2", [(1.0, 0.0), (5.0, 0.0), (-3.0, 4.0), (0.8, 0.8)])
+def test_validator_rejects_shear_magnitude_at_or_above_one(gamma1, gamma2):
+    # det A = 1 - |gamma|^2 <= 0 everywhere once |gamma| >= 1; (0.8, 0.8) has
+    # components below 1 but |gamma| = 1.13.
+    res = validate_parameters(LensParameterSet.model_validate(_with_shear(gamma1, gamma2)))
+    assert res.passed is False
+    assert res.checks["shear"] is False
+    mag = math.hypot(gamma1, gamma2)
+    assert any(f"sqrt(gamma1^2 + gamma2^2) = {mag:.3g} >= 1" in m for m in res.messages)
+
+
+def test_validator_shear_bound_ignores_rotation():
+    # The same |gamma| = 0.99 along gamma1 alone and rotated so gamma1 = gamma2
+    # both pass, and |gamma| = 1.01 fails at both angles.
+    for mag, expected in ((0.99, True), (1.01, False)):
+        for g1, g2 in ((mag, 0.0), (mag / math.sqrt(2), mag / math.sqrt(2))):
+            res = validate_parameters(LensParameterSet.model_validate(_with_shear(g1, g2)))
+            assert res.checks["shear"] is expected, (g1, g2)
+
+
+def test_validator_accepts_ordinary_shear():
+    res = validate_parameters(LensParameterSet.model_validate(_with_shear(0.05, -0.02)))
+    assert res.passed, res.messages
+    assert res.checks["shear"] is True
+    assert res.checks["lens_mass_profile"] is True
+
+
+def test_validator_shear_check_only_runs_with_a_shear_profile():
+    res = validate_parameters(LensParameterSet.model_validate(copy.deepcopy(GOOD_PARAMS)))
+    assert "shear" not in res.checks
+
+
+def test_validator_rejects_a_lens_list_without_a_mass_profile():
+    shear_only = copy.deepcopy(GOOD_PARAMS)
+    shear_only["lens_model_list"] = ["SHEAR"]
+    shear_only["kwargs_lens"] = [{"gamma1": 0.1, "gamma2": 0.0}]
+    res = validate_parameters(LensParameterSet.model_validate(shear_only))
+    assert res.passed is False
+    assert res.checks["lens_mass_profile"] is False
+    assert any("has no mass profile" in m for m in res.messages)
+    # The Einstein-radius check is still skipped (nothing carries theta_E);
+    # the mass-profile check is what catches this set.
+    assert "einstein_radius" not in res.checks
+
+
+@pytest.mark.parametrize("profile, kwargs", [
+    ("SIE", {"theta_E": 1.0, "e1": 0.1, "e2": 0.0}),
+    ("SIS", {"theta_E": 1.0}),
+    ("EPL", {"theta_E": 1.0, "gamma": 2.0, "e1": 0.1, "e2": 0.0}),
+    ("NFW", {"Rs": 5.0, "alpha_Rs": 1.0}),
+])
+def test_validator_counts_each_mass_profile(profile, kwargs):
+    # NFW counts as a mass profile even though it has no theta_E.
+    params = copy.deepcopy(GOOD_PARAMS)
+    params["lens_model_list"] = [profile, "SHEAR"]
+    params["kwargs_lens"] = [kwargs, {"gamma1": 0.05, "gamma2": 0.0}]
+    res = validate_parameters(LensParameterSet.model_validate(params))
+    assert res.checks["lens_mass_profile"] is True
+
+
+def test_mass_profiles_cover_every_lens_profile_but_shear():
+    from dlens.tools._param_validator import COMPONENT_PROFILES, MASS_PROFILES
+
+    assert set(MASS_PROFILES) == set(COMPONENT_PROFILES["lens"]) - {"SHEAR"}
+
+
 def test_validator_snr_skipped_for_a_nonpositive_pixel_scale():
     res = validate_parameters(_params(
         kwargs_data={"numPix": 64, "deltaPix": 0.0, "exposure_time": 5400.0, "background_rms": 0.01},

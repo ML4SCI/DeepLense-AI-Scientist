@@ -213,3 +213,24 @@ def test_e4_full_budget_tie_at_the_top_is_flagged(tmp_path, monkeypatch, capsys)
     assert comparison["winner_preserved"] is None
     assert list(comparison["tie_at_top"]) == ["full"]
     assert sorted(comparison["tie_at_top"]["full"]) == ["cnn_medium_s4", "resnet_small_s4"]
+
+
+@pytest.mark.parametrize("first_accuracy", [0.0, None], ids=["zero", "missing"])
+def test_e4_validation_accuracy(tmp_path, monkeypatch, capsys, first_accuracy):
+    short = {"cnn_medium_s4": 0.80, "resnet_small_s4": 0.75,
+             "cnn_small_deep_s4": 0.70, "resnet_wide_shallow_s3": 0.60}
+    full = {**short, "cnn_medium_s4": first_accuracy}
+    source = _e4_with_accuracies(short, full, tmp_path, monkeypatch)
+
+    if first_accuracy is None:
+        with pytest.raises(ValueError, match="Missing validation accuracy for cnn_medium_s4"):
+            _run("e4", source, tmp_path, monkeypatch, capsys)
+        return
+
+    code, _, raw = _run("e4", source, tmp_path, monkeypatch, capsys)
+    assert code == 0
+    report = json.loads(raw)
+    assert "NaN" not in raw
+    assert {row["name"]: row["val_accuracy"] for row in report["results"]} == full
+    assert report["comparison"]["full_winner"] == "resnet_small_s4"
+    assert report["comparison"]["full_epoch_ranking"][-1] == "cnn_medium_s4"

@@ -20,7 +20,7 @@ from dlens.schemas import (
 )
 from dlens.tools._dataset_plan import execute_dataset_plan, load_manifest
 from dlens.tools._sim_backends import MockBackend
-from dlens.tools._sim_runner import execute_simulation, validate_images
+from dlens.tools._sim_runner import validate_images
 
 
 def _three_class_plan(*, count: int = 5, max_chunk_size: int = 100, **kw) -> DatasetPlan:
@@ -44,7 +44,7 @@ def test_default_class_mapping_uses_published_axion_layout():
     assert plan.resolved_class_mapping() == {
         "no_sub": "no_sub",
         "cdm": "cdm",
-        "vortex": "axion",
+        "axion": "vortex",
     }
 
 
@@ -57,6 +57,12 @@ def test_custom_class_name_and_mapping_overrides():
                 num_images=2,
                 class_name="vortex_custom",
             ),
+            DatasetClassSpec(
+                substructure_type=SubstructureType.VORTEX,
+                num_images=2,
+                class_name="vortex_heavy",
+                axion_mass=5e-23,
+            ),
         ],
         axion_mass=1e-23,
         class_name_map={
@@ -65,10 +71,11 @@ def test_custom_class_name_and_mapping_overrides():
             SubstructureType.VORTEX: "vortex",
         },
     )
-    assert plan.resolved_class_names() == ["smooth", "vortex_custom"]
+    assert plan.resolved_class_names() == ["smooth", "vortex_custom", "vortex_heavy"]
     assert plan.resolved_class_mapping() == {
-        "no_sub": "smooth",
-        "vortex": "vortex_custom",
+        "smooth": "no_sub",
+        "vortex_custom": "vortex",
+        "vortex_heavy": "vortex",
     }
 
 
@@ -155,7 +162,7 @@ def test_execute_dataset_plan_chunks_exceeding_100_and_writes_manifest(tmp_path:
     assert manifest.status == DatasetPlanStatus.COMPLETED
     assert manifest.image_shape == (64, 64)
     assert manifest.class_names == ["no_sub", "axion"]
-    assert manifest.class_mapping == {"no_sub": "no_sub", "vortex": "axion"}
+    assert manifest.class_mapping == {"no_sub": "no_sub", "axion": "vortex"}
     assert manifest.total_requested == 110
     assert manifest.total_generated == 110
     assert manifest.per_class_requested == {"no_sub": 105, "axion": 5}
@@ -268,22 +275,7 @@ def test_dataset_plan_and_runner_share_image_validation(tmp_path: Path, bad_imag
     assert list(plan_dir.glob("*.tmp")) == []
 
 
-def test_execute_simulation_also_rejects_nan_via_shared_validate_images(tmp_path: Path):
-    from dlens.schemas import SimConfig
-
-    class NanBackend:
-        name = "nan"
-
-        def generate(self, config):
-            arr = np.ones((64, 64))
-            arr[1, 1] = np.nan
-            return [arr]
-
-    cfg = SimConfig(substructure_type=SubstructureType.CDM, num_images=1)
-    with pytest.raises(ValueError, match="non-finite"):
-        execute_simulation(cfg, backend=NanBackend(), output_root=tmp_path, make_preview=False)
-    assert list(tmp_path.iterdir()) == []
-
+def test_validate_images_rejects_empty():
     with pytest.raises(RuntimeError, match="no images"):
         validate_images([])
 
