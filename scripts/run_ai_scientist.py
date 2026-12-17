@@ -138,7 +138,6 @@ async def main() -> int:
             "cannot select a best run."
         )
     best_train = best.train_result.metrics.get("train_accuracy", float("nan"))
-    best_val = best.infer_result.accuracy or float("nan")
     print(f"\n{RULE}\n  SUMMARY\n{RULE}")
     print(f"  winner architecture : {result.winner.name} "
           f"(family={result.winner.family.value}, depths={result.winner.depths}, "
@@ -146,11 +145,14 @@ async def main() -> int:
     print("  tuning trajectory   :")
     for r in state.runs:
         t = r.train_result.metrics.get("train_accuracy", float("nan"))
-        v = r.infer_result.accuracy if r.infer_result.accuracy is not None else float("nan")
+        v = r.infer_result.accuracy
+        if v is None:
+            raise ValueError(f"Missing validation accuracy for iteration {r.iteration}.")
         auc_r = r.analysis_result.macro_auc
         auc_s = f"{auc_r:.4f}" if auc_r is not None else "n/a"
         print(f"      it{r.iteration}: train={t:.4f} val={v:.4f} gap={t - v:+.4f} "
               f"auc={auc_s}{'   <- best' if r is best else ''}")
+    best_val = best.infer_result.accuracy
     best_auc = best.analysis_result.macro_auc
     print(f"  best (tuned)        : it{best.iteration} train={best_train:.4f} "
           f"val={best_val:.4f} gap={best_train - best_val:.4f} "
