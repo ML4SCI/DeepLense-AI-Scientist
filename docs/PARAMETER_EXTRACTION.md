@@ -130,6 +130,14 @@ real-image statistics above; `1.9.2` = introspected lenstronomy;
 | SHEAR \|γ\| = sqrt(γ1² + γ2²) | < 1 | physics: external shear has det A = 1 − \|γ\|², which is <= 0 over the whole field at \|γ\| >= 1; bounds \|γ\| rather than each component, so the check does not depend on the shear angle. A tighter maximum is still open (a methodology choice, like #142) |
 | lens mass profile | at least one of SIE, SIS, EPL, NFW | physics: SHEAR alone has no mass and cannot form a strong lens (NFW counts, though it has no theta_E) |
 | n_sersic | 0.36–8 | floor: lenstronomy numerics; upper **heuristic**; recipe fixes n=1 (lens.py:196) |
+| source light in the image | within 3 × (R_sersic or sigma) + PSF fwhm of a source centre, plus 1 × \|e\| θ_E and 1 × \|slope − 2\| θ_E (`source_margin_*`) | **heuristic**; traces image positions back to the source plane with each theta_E lens as an SIS (NFW and SHEAR exact). Calibrated per setup below on 600 random geometries each, rendered noiseless with lenstronomy 1.14.2 (64/100/150 px, 0.05–0.1", Gaussian PSF fwhm 0.15", supersampling 2); visible means a peak of at least 3 × `background_rms` (0.01) |
+| — SIE, \|e\| = 0.1 | | **heuristic**; flags 355 of 471 invisible sets, wrongly rejects 0 of 129 visible ones |
+| — SIE, \|e\| 0.3–0.5 | | **heuristic**; flags 302 of 477 invisible sets, wrongly rejects 0 of 123 visible ones |
+| — SIE, n = 4 Sersic or Gaussian source | | **heuristic**; flags 368 of 478 invisible sets, wrongly rejects 0 of 122 visible ones |
+| — EPL, slope 1.7–2.3 | | **heuristic**; flags 335 of 489 invisible sets, wrongly rejects 0 of 111 visible ones |
+| — SIE + SHEAR, \|γ\| up to 0.3 | | **heuristic**; flags 366 of 466 invisible sets, wrongly rejects 0 of 134 visible ones |
+| — two lenses, SIE + SIS | | **heuristic**; flags 393 of 497 invisible sets, wrongly rejects 0 of 103 visible ones |
+| — NFW only | | **heuristic**; flags 425 of 489 invisible sets, wrongly rejects 0 of 111 visible ones |
 | numPix | 16–1024 | guard around recipe 150 (lens.py:231) and 64 (lens.py:295) |
 | deltaPix | 0.01–0.5" | spans recipe 0.05 (lens.py:232) + 1.9.2 configs: HST 0.08, Euclid 0.101, LSST 0.2, DES 0.263 (margins **heuristic**; no Roman config exists in 1.9.2) |
 | PSF | fwhm>0, pixel_size==deltaPix | 1.9.2 API; recipe fwhm=0.087 (lens.py:233) |
