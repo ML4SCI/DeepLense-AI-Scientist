@@ -1006,6 +1006,13 @@ def main() -> None:
         parser.error("output directory has saved progress; pass --resume to continue")
     if args.resume and not has_saved_state:
         parser.error("--resume requested but sr_scientist_state.json is missing")
+    if not has_saved_state:
+        stale_trial = next(args.out_dir.glob("*/run.json"), None)
+        if stale_trial is not None:
+            parser.error(
+                f"output directory contains trial artifacts ({stale_trial}); "
+                "choose a clean output directory for a new campaign"
+            )
 
     model_settings = ModelSettings.from_env() if args.use_llm else None
     llm_identity = ({"provider": model_settings.provider, "model": model_settings.model,
@@ -1149,7 +1156,7 @@ def main() -> None:
                 raise ValueError(f"saved run {run_id} differs from the requested experiment")
             return existing
         completed_path = args.out_dir / run_id / "run.json"
-        if completed_path.is_file():
+        if has_saved_state and completed_path.is_file():
             recovered = _load_run_record(completed_path)
             expected = {"architecture": asdict(spec), "stage": kwargs["stage"],
                         "epochs_this_stage": kwargs["epochs"],

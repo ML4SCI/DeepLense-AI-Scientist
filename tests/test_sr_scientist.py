@@ -1129,6 +1129,109 @@ class SRScientistTests(unittest.TestCase):
             self.assertEqual(raised.exception.code, 2)
             self.assertEqual(csv_path.read_bytes(), original_csv)
 
+    def test_fresh_start_rejects_trial_artifacts_before_loading_data(self) -> None:
+        for complete in (False, True):
+            with self.subTest(complete_trial=complete), TemporaryDirectory() as directory:
+                root = Path(directory)
+                out = root / "results"
+                trial = out / "round_01_screen_01"
+                trial.mkdir(parents=True)
+                # The preflight must not parse old records to decide whether the
+                # directory is safe, even if an interrupted export is incomplete.
+                (trial / "run.json").write_text("{}")
+                if complete:
+                    (trial / "model.pt").write_bytes(b"old weights")
+                    (trial / "val_per_image.csv").write_text("sample_id,psnr_db,ssim\none,99,1\n")
+                (out / "bicubic_val_per_image.csv").write_bytes(b"old bicubic scores\n")
+                before = {p.relative_to(out): p.read_bytes() for p in out.rglob("*") if p.is_file()}
+                command = ["run_sr_scientist.py", "--splits-root", str(root),
+                           "--out-dir", str(out), "--baseline-dir", str(root)]
+                stderr = io.StringIO()
+                with (patch("scripts.run_sr_scientist.SRPairDataset",
+                            side_effect=AssertionError("must reject before loading data")) as dataset,
+                      patch("scripts.run_sr_scientist._evaluate") as evaluate,
+                      patch("scripts.run_sr_scientist._run") as train,
+                      patch.object(sys, "argv", command), redirect_stderr(stderr),
+                      self.assertRaises(SystemExit) as raised):
+                    main()
+                self.assertEqual(raised.exception.code, 2)
+                self.assertIn(str(trial / "run.json"), stderr.getvalue())
+                self.assertIn("clean output directory", stderr.getvalue())
+                dataset.assert_not_called()
+                evaluate.assert_not_called()
+                train.assert_not_called()
+                self.assertFalse((out / "sr_scientist_state.json").exists())
+                after = {p.relative_to(out): p.read_bytes() for p in out.rglob("*") if p.is_file()}
+                self.assertEqual(after, before)
+
+    def test_resume_recovers_completed_trial_not_yet_recorded_in_state(self) -> None:
+        class Pairs:
+            _pairs = [(None, None, "one")]
+
+        interrupted = False
+
+        def fake_run(spec, **kwargs):
+            nonlocal interrupted
+            folder = kwargs["output"] / kwargs["run_id"]
+            folder.mkdir(parents=True)
+            checkpoint = folder / "model.pt"
+            per_image = folder / "val_per_image.csv"
+            checkpoint.write_bytes(b"weights")
+            per_image.write_text("sample_id,psnr_db,ssim\none,29,0.7\n")
+            result = {"id": kwargs["run_id"], "architecture": asdict(spec),
+                      "stage": kwargs["stage"], "epochs_this_stage": kwargs["epochs"],
+                      "learning_rate": kwargs["learning_rate"], "loss_id": kwargs["loss_id"],
+                      "loss_l1_weight": kwargs["loss_l1_weight"], "augment": kwargs["augment"],
+                      "resumed_from": None, "parameters": 100, "psnr_db": 29.0, "ssim": 0.7,
+                      "checkpoint": str(checkpoint), "per_image_csv": str(per_image)}
+            (folder / "run.json").write_text(json.dumps(result))
+            if not interrupted:
+                interrupted = True
+                raise RuntimeError("interrupted after exporting the completed trial")
+            return result
+
+        baseline_rows = [{"sample_id": "one", "psnr_db": 28.0, "ssim": 0.6}]
+        baseline_stats = {"psnr_db": {"mean": 28.0}, "ssim": {"mean": 0.6}}
+        with TemporaryDirectory() as directory:
+            out = Path(directory) / "results"
+            out.mkdir()  # An existing empty directory is valid for a fresh campaign.
+            command = ["run_sr_scientist.py", "--splits-root", directory,
+                       "--out-dir", str(out), "--baseline-dir", directory,
+                       "--proposal-rounds", "1", "--device", "cpu"]
+            with (patch("scripts.run_sr_scientist.SRPairDataset", return_value=Pairs()),
+                  patch("scripts.run_sr_scientist.DataLoader", return_value=object()),
+                  patch("scripts.run_sr_scientist._evaluate",
+                        return_value=(baseline_rows, baseline_stats)),
+                  patch("scripts.run_sr_scientist.load_baseline",
+                        return_value=({"psnr_db": 30.0, "ssim": 0.8},
+                                      {"name": "Iterative Auto Encoder"})),
+                  patch("scripts.run_sr_scientist.render_comparison"),
+                  patch("scripts.run_sr_scientist._run", side_effect=fake_run) as trainer):
+                with (patch.object(sys, "argv", command),
+                      self.assertRaisesRegex(RuntimeError, "interrupted after exporting")):
+                    main()
+                trial_id = "round_01_screen_01"
+                state_path = out / "sr_scientist_state.json"
+                state = json.loads(state_path.read_text())
+                self.assertEqual(state["runs"], [])
+                self.assertEqual(state["active_round"]["screened_ids"], [])
+                trial = out / trial_id
+                artifacts = {p.name: p.read_bytes() for p in trial.iterdir()}
+                self.assertEqual(set(artifacts), {"run.json", "model.pt", "val_per_image.csv"})
+                with patch.object(sys, "argv", command + ["--resume"]):
+                    main()
+                state = json.loads(state_path.read_text())
+                self.assertEqual(state["status"], "complete")
+                self.assertEqual(len(state["runs"]), PROPOSALS_PER_ROUND)
+                recovered = [run for run in state["runs"] if run["id"] == trial_id]
+                self.assertEqual(len(recovered), 1)
+                self.assertEqual(recovered[0]["psnr_db"], 29.0)
+                self.assertEqual(recovered[0]["ssim"], 0.7)
+                trained_ids = [call.kwargs["run_id"] for call in trainer.call_args_list]
+                self.assertEqual(trained_ids.count(trial_id), 1)
+                self.assertEqual(trainer.call_count, PROPOSALS_PER_ROUND)
+                self.assertEqual({p.name: p.read_bytes() for p in trial.iterdir()}, artifacts)
+
     def test_non_finite_or_non_positive_learning_rate_exits_before_loading_data(
         self,
     ) -> None:
