@@ -89,6 +89,12 @@ def validate_output(
         checks["matches_requested_size"] = tuple(arr.shape) == tuple(expected_shape)
     passed = result.ok and all(checks.values())
     failed = [k for k, v in checks.items() if not v]
+    if "matches_requested_size" in failed:
+        # The message is the retry feedback, so say which size was wanted.
+        failed[failed.index("matches_requested_size")] = (
+            f"matches_requested_size (expected shape {tuple(expected_shape)}, "
+            f"got {image_shape})"
+        )
     return ValidationResult(
         passed=passed,
         checks=checks,
