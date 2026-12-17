@@ -16,29 +16,28 @@ Thanks for helping. This page covers how to pick up work and what a pull request
 
 ## Getting the code
 
-- Fork the repo to your profile
-- Copy link of your fork repo and clone on your terminal using command in whichever folder you want:
+1. Fork the repository on GitHub, then clone your fork:
 
-```bash
-git clone <Your link>
-cd <repo-name>
-```
+   ```bash
+   git clone https://github.com/<your-username>/DeepLense-AI-Scientist.git
+   cd DeepLense-AI-Scientist
+   ```
 
-- Add the original repo as `upstream`:
+2. Add the original repository as `upstream`:
 
-```bash
-git remote add upstream https://github.com/ML4SCI/DeepLense-AI-Scientist.git
-```
+   ```bash
+   git remote add upstream https://github.com/ML4SCI/DeepLense-AI-Scientist.git
+   ```
 
-- Create a branch from an up-to-date main:
+3. Create a branch from an up-to-date `main`:
 
-```bash
-git checkout main
-git pull upstream main
-git checkout -b <your-branch-name>
-```
+   ```bash
+   git checkout main
+   git pull upstream main
+   git checkout -b <your-branch-name>
+   ```
 
-- Install `uv` and the dependencies by following the install steps in the [README](README.md#quick-start). Skip its `git clone` command, since you already cloned your fork.
+4. Install `uv` and the dependencies with the README's [Quick start](README.md#quick-start), skipping its `git clone` step.
 
 ## Setup and checks
 
