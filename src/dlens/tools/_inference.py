@@ -109,20 +109,28 @@ def get_infer_backend(name: str = "auto") -> InferBackend:
 class InferDeps:
     backend: InferBackend
     last_result: InferResult | None = None
+    weights_path: str | None = None
+    dataset: DatasetRef | None = None
 
 
 def register_infer_tool(agent: Agent) -> None:
     """Register the ``run_inference`` tool onto ``agent``."""
 
     @agent.tool
-    def run_inference(ctx: RunContext[InferDeps], weights_path: str, dataset: DatasetRef) -> dict:
-        """Score ``dataset`` with the trained model at ``weights_path``.
+    def run_inference(
+        ctx: RunContext[InferDeps],
+        weights_path: str | None = None,
+        dataset: DatasetRef | None = None,
+    ) -> dict:
+        """Score caller-pinned inputs; optional legacy arguments are ignored.
 
         Returns a compact summary (run id, sample/class counts, accuracy). The full
         prediction arrays are kept on deps (``InferDeps.last_result``) — they are too
         large to round-trip through the model context.
         """
-        result = ctx.deps.backend.infer(weights_path, dataset)
+        if ctx.deps.weights_path is None or ctx.deps.dataset is None:
+            raise RuntimeError("Inference inputs are not configured for this run.")
+        result = ctx.deps.backend.infer(ctx.deps.weights_path, ctx.deps.dataset)
         ctx.deps.last_result = result
         return {
             "run_id": result.run_id,

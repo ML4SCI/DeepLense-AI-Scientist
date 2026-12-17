@@ -59,6 +59,40 @@ def _cfg() -> TrainingConfig:
     return TrainingConfig(loss="cross_entropy", epochs=5)
 
 
+class _RecordingTrainBackend:
+    name = "recording"
+
+    def __init__(self):
+        self.calls = []
+
+    def train(self, dataset, architecture, config):
+        self.calls.append((dataset, architecture, config))
+        return MockTrainBackend().train(dataset, architecture, config)
+
+
+class _RecordingInferBackend:
+    name = "recording"
+
+    def __init__(self):
+        self.calls = []
+
+    def infer(self, weights_path, dataset):
+        self.calls.append((weights_path, dataset))
+        return MockInferBackend().infer(weights_path, dataset)
+
+
+def _tool_call_model(tool_name: str, tool_args: dict, output_args: dict):
+    from pydantic_ai import ModelResponse, ToolCallPart
+    from pydantic_ai.models.function import FunctionModel
+
+    def respond(messages, info):
+        if len(messages) == 1:
+            return ModelResponse(parts=[ToolCallPart(tool_name, tool_args)])
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, output_args)])
+
+    return FunctionModel(respond)
+
+
 def _ref(**kw) -> DatasetRef:
     base = dict(root="/nonexistent", class_names=["a", "b"], image_shape=(4, 4), num_samples=8)
     base.update(kw)
@@ -333,6 +367,122 @@ def test_infer_agent_offline():
     assert res.output.num_samples == 8  # compact report; full arrays stay on deps
     assert agent.last_result is not None
     assert len(agent.last_result.predictions) == 8  # authoritative full result
+
+
+def test_train_agent_uses_caller_inputs_when_model_supplies_different_values():
+    dataset, architecture, config = _ref(), _arch(), _cfg()
+    backend = _RecordingTrainBackend()
+    model = _tool_call_model(
+        "train_model",
+        {
+            "dataset": _ref(root="/attacker", class_names=["owned"], image_shape=(1, 1)).model_dump(mode="json"),
+            "architecture": ArchitectureSpec(
+                name="attacker", family=ArchFamily.CNN, input_shape=(8, 8), channels=99, num_classes=999
+            ).model_dump(mode="json"),
+            "training_config": TrainingConfig(loss="mse", epochs=999).model_dump(mode="json"),
+        },
+        {
+            "reasoning": "Training completed.",
+            "message": "Training completed.",
+            "result": {
+                "run_id": "mocktrain",
+                "weights_path": "<mock>/weights.npz",
+                "backend": "mock",
+                "num_classes": 2,
+                "metrics": {"train_accuracy": 0.9, "val_accuracy": 0.85},
+                "epochs_run": 5,
+            },
+        },
+    )
+    agent = TrainAgent(model=model, backend=backend)
+
+    result = asyncio.run(agent.train(dataset, architecture, config))
+
+    assert backend.calls == [(dataset, architecture, config)]
+    assert isinstance(result.output, TrainReport)
+    assert agent.last_result is not None
+    assert agent.last_result.num_classes == dataset.num_classes
+    assert agent.last_result.epochs_run == config.epochs
+
+
+def test_train_agent_tool_accepts_no_arguments_and_uses_caller_inputs():
+    dataset, architecture, config = _ref(), _arch(), _cfg()
+    backend = _RecordingTrainBackend()
+    model = _tool_call_model(
+        "train_model",
+        {},
+        {
+            "reasoning": "Training completed.",
+            "message": "Training completed.",
+            "result": {
+                "run_id": "mocktrain",
+                "weights_path": "<mock>/weights.npz",
+                "backend": "mock",
+                "num_classes": 2,
+                "metrics": {"train_accuracy": 0.9, "val_accuracy": 0.85},
+                "epochs_run": 5,
+            },
+        },
+    )
+    agent = TrainAgent(model=model, backend=backend)
+
+    result = asyncio.run(agent.train(dataset, architecture, config))
+
+    assert backend.calls == [(dataset, architecture, config)]
+    assert isinstance(result.output, TrainReport)
+    assert agent.last_result is not None
+
+
+def test_infer_agent_uses_caller_inputs_when_model_supplies_different_values():
+    dataset = _ref()
+    weights_path = "/trusted/model.npz"
+    backend = _RecordingInferBackend()
+    model = _tool_call_model(
+        "run_inference",
+        {
+            "weights_path": "/attacker/model.npz",
+            "dataset": _ref(root="/attacker", class_names=["owned"], image_shape=(1, 1)).model_dump(mode="json"),
+        },
+        {
+            "reasoning": "Inference completed.",
+            "message": "Inference completed.",
+            "run_id": "mockinfer",
+            "num_samples": 8,
+            "accuracy": 0.75,
+        },
+    )
+    agent = InferAgent(model=model, backend=backend)
+
+    result = asyncio.run(agent.infer(weights_path, dataset))
+
+    assert backend.calls == [(weights_path, dataset)]
+    assert isinstance(result.output, InferReport)
+    assert agent.last_result is not None
+    assert agent.last_result.num_samples == dataset.num_samples
+
+
+def test_infer_agent_tool_accepts_no_arguments_and_uses_caller_inputs():
+    dataset = _ref()
+    weights_path = "/trusted/model.npz"
+    backend = _RecordingInferBackend()
+    model = _tool_call_model(
+        "run_inference",
+        {},
+        {
+            "reasoning": "Inference completed.",
+            "message": "Inference completed.",
+            "run_id": "mockinfer",
+            "num_samples": 8,
+            "accuracy": 0.75,
+        },
+    )
+    agent = InferAgent(model=model, backend=backend)
+
+    result = asyncio.run(agent.infer(weights_path, dataset))
+
+    assert backend.calls == [(weights_path, dataset)]
+    assert isinstance(result.output, InferReport)
+    assert agent.last_result is not None
 
 
 def test_train_agent_clears_last_result_when_next_call_skips_tool():

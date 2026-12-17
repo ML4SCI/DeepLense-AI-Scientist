@@ -183,6 +183,9 @@ def get_train_backend(name: str = "auto", *, output_root: str = "models") -> Tra
 class TrainDeps:
     backend: TrainBackend
     last_result: TrainResult | None = None
+    dataset: DatasetRef | None = None
+    architecture: ArchitectureSpec | None = None
+    training_config: TrainingConfig | None = None
 
 
 def register_train_tool(agent: Agent) -> None:
@@ -191,11 +194,19 @@ def register_train_tool(agent: Agent) -> None:
     @agent.tool
     def train_model(
         ctx: RunContext[TrainDeps],
-        dataset: DatasetRef,
-        architecture: ArchitectureSpec,
-        training_config: TrainingConfig,
+        dataset: DatasetRef | None = None,
+        architecture: ArchitectureSpec | None = None,
+        training_config: TrainingConfig | None = None,
     ) -> dict:
-        """Train a classification model on the dataset and return run id, weights path, metrics."""
-        result = ctx.deps.backend.train(dataset, architecture, training_config)
+        """Train using caller-pinned inputs; optional legacy arguments are ignored."""
+        if (
+            ctx.deps.dataset is None
+            or ctx.deps.architecture is None
+            or ctx.deps.training_config is None
+        ):
+            raise RuntimeError("Training inputs are not configured for this run.")
+        result = ctx.deps.backend.train(
+            ctx.deps.dataset, ctx.deps.architecture, ctx.deps.training_config
+        )
         ctx.deps.last_result = result
         return result.model_dump(mode="json")
