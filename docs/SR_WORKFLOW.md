@@ -77,6 +77,12 @@ python scripts/run_sr_scientist.py \
 
 The runner verifies validation IDs, order, metric settings, and per-image bicubic scores before using the selected baseline. By default, the planner and selection are deterministic. To enable LLM proposals and judging, configure `DLENS_MODEL_PROVIDER` and `DLENS_MODEL` (see `.env.example`) and add `--use-llm`. The runner saves its state as it progresses; use `--resume` with the same output directory after an interruption. Run one round at a time with `--rounds-this-run 1` if desired.
 
+A fresh campaign refuses an output directory containing old trial records (`*/run.json`)
+when there is no saved campaign state, before loading data or writing files. Choose a
+new output directory rather than deleting the state file to restart. Trial recovery is
+only enabled when resuming a validated saved campaign; a trial exported just before an
+interruption is then reused without retraining.
+
 Campaign state records the full ordered `validation_sample_ids` actually scored (including
 any `--max-val-pairs` limit). Resume requires the same IDs in the same order and rejects
 changes before writing campaign output. This checks sample identities, not image-content
