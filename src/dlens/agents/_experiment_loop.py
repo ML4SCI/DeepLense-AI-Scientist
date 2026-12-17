@@ -200,8 +200,11 @@ class ExperimentLoop:
                 decision = await decide_with_context(state, loop_context)
             else:
                 decision = await self.strategy.decide(state)
-            if decision.source != "planner":
-                decision = decision.model_copy(update={"source": "planner"})
+            # Attribute decisions to the strategy, never to a model-supplied source.
+            is_random = getattr(self.strategy, "decision_source", None) == "random_search"
+            source = "random_search" if is_random else "planner"
+            if decision.source != source:
+                decision = decision.model_copy(update={"source": source})
             run.planner_decision = decision
             print(f"    planner[{self.strategy.name}]: {decision.action.value} "
                   f"{decision.updated_params}\n    reasoning: {decision.rationale[:300]}",
