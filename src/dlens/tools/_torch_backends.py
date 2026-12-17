@@ -371,6 +371,7 @@ class TorchTrainBackend:
         model.train()
         final_loss = 0.0
         best_acc, best_state, since_best = -1.0, None, 0
+        best_loss, best_epoch = 0.0, 0
         epochs_run = 0
         for epoch in range(config.epochs):
             tot, correct, loss_sum = 0, 0, 0.0
@@ -397,6 +398,7 @@ class TorchTrainBackend:
                 if hold_acc > best_acc + 1e-4:
                     best_acc, since_best = hold_acc, 0
                     best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+                    best_loss, best_epoch = final_loss, epochs_run
                 else:
                     since_best += 1
             print(line, flush=True)
@@ -404,7 +406,11 @@ class TorchTrainBackend:
                 print(f"    early stop at epoch {epochs_run} (best holdout={best_acc:.4f})", flush=True)
                 break
         if best_state is not None:
+            # Report the loss of the epoch whose weights are restored and saved,
+            # not the last epoch that ran (same reason train_accuracy is
+            # recomputed below). epochs_run stays the number of epochs trained.
             model.load_state_dict(best_state)
+            final_loss = best_loss
 
         # Evaluate the final/restored checkpoint on non-augmented training inputs
         # in eval mode so train_accuracy matches validation inference semantics.
@@ -435,6 +441,8 @@ class TorchTrainBackend:
         metrics = {"train_accuracy": round(eval_train_acc, 4), "final_loss": round(final_loss, 4)}
         if best_acc >= 0:
             metrics["holdout_accuracy"] = round(best_acc, 4)
+        if best_state is not None:
+            metrics["best_epoch"] = float(best_epoch)
         return TrainResult(
             run_id=run_id,
             weights_path=weights_path,

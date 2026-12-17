@@ -259,6 +259,53 @@ def test_train_accuracy_reflects_restored_checkpoint_with_early_stopping(tmp_pat
     assert tr.metrics["train_accuracy"] == pytest.approx(expected_acc)
 
 
+def test_final_loss_reflects_restored_checkpoint_with_early_stopping(tmp_path: Path, capsys):
+    import re
+
+    ds = _tiny_dataset(tmp_path, n_per=20)
+    arch = ArchitectureSpec(
+        name="resnet18", family=ArchFamily.RESNET, input_shape=(16, 16), channels=1, num_classes=2
+    )
+    cfg = TrainingConfig(
+        loss="cross_entropy", epochs=25, batch_size=8, learning_rate=5e-2, early_stop_patience=2
+    )
+
+    tr = TorchTrainBackend(output_root=str(tmp_path / "m"), device="cpu", seed=0).train(ds, arch, cfg)
+
+    epochs = [
+        (int(m[1]), float(m[2]), float(m[3]))
+        for m in re.finditer(r"epoch (\d+)/\d+\s+loss=([\d.]+).*holdout=([\d.]+)", capsys.readouterr().out)
+    ]
+    # Same rule as the trainer: the first epoch whose holdout beats every earlier one by > 1e-4.
+    best_epoch, best_loss, best_hold = 0, 0.0, -1.0
+    for epoch, loss, hold in epochs:
+        if hold > best_hold + 1e-4:
+            best_epoch, best_loss, best_hold = epoch, loss, hold
+
+    assert tr.epochs_run == len(epochs)
+    assert best_epoch < tr.epochs_run, "early stopping should restore an earlier epoch"
+    assert tr.metrics["final_loss"] == pytest.approx(best_loss, abs=1e-4)
+    assert tr.metrics["final_loss"] != pytest.approx(epochs[-1][1], abs=1e-4)
+    assert tr.metrics["best_epoch"] == best_epoch
+
+
+def test_final_loss_is_last_epoch_without_early_stopping(tmp_path: Path, capsys):
+    import re
+
+    ds = _tiny_dataset(tmp_path)
+    arch = ArchitectureSpec(
+        name="resnet18", family=ArchFamily.RESNET, input_shape=(16, 16), channels=1, num_classes=2
+    )
+    cfg = TrainingConfig(loss="cross_entropy", epochs=3, batch_size=4, early_stop_patience=0)
+
+    tr = TorchTrainBackend(output_root=str(tmp_path / "m"), device="cpu", seed=0).train(ds, arch, cfg)
+
+    losses = [float(m[1]) for m in re.finditer(r"loss=([\d.]+)", capsys.readouterr().out)]
+    assert tr.epochs_run == 3
+    assert "best_epoch" not in tr.metrics
+    assert tr.metrics["final_loss"] == pytest.approx(losses[-1], abs=1e-4)
+
+
 @pytest.mark.parametrize("scale", [1.0, 1e20, float(np.finfo(np.float32).max)])
 def test_torch_normalization_preserves_finite_inputs(tmp_path: Path, monkeypatch, scale):
     # Uneven class sizes also exercise overflow during centering at the float32 limit.
