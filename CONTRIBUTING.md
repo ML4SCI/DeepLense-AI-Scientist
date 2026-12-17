@@ -14,7 +14,7 @@ Thanks for helping. This page covers how to pick up work and what a pull request
 - If two pull requests fix the same thing, the earlier one gets priority.
 - Open an issue to discuss first before changing behavior, the methodology or dependencies.
 
-## Forking
+## Getting the code
 
 - Fork the repo to your profile
 - Copy link of your fork repo and clone on your terminal using command in whichever folder you want:
@@ -23,7 +23,22 @@ Thanks for helping. This page covers how to pick up work and what a pull request
 git clone <Your link>
 cd <repo-name>
 ```
-- Now you can open the cloned folder with your IDE(VS Code) and contribute.
+
+- Add the original repo as `upstream`:
+
+```bash
+git remote add upstream https://github.com/ML4SCI/DeepLense-AI-Scientist.git
+```
+
+- Create a branch from an up-to-date main:
+
+```bash
+git checkout main
+git pull upstream main
+git checkout -b <your-branch-name>
+```
+
+- Install `uv` and the dependencies by following the install steps in the [README](README.md#quick-start). Skip its `git clone` command, since you already cloned your fork.
 
 ## Setup and checks
 
