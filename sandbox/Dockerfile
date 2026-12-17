@@ -22,13 +22,9 @@ ARG COLOSSUS_VERSION=1.4.2
 ARG PYHALO_COMMIT=64582dbd2342c31f6f40c5b4657955ad483e78e7
 ARG DEEPLENSESIM_COMMIT=a0c01910820a1c30593c56e728c7fdb3ac3701b4
 
-# Core scientific stack + lenstronomy (era-matched pins; see NOTE above).
+# Core scientific stack + lenstronomy (exact versions verified against the baseline render).
 RUN pip install --no-cache-dir \
         --timeout 120 --retries 5 \
-        "numpy<2" "scipy<1.14" "astropy<6" "colossus==${COLOSSUS_VERSION}" "lenstronomy==1.9.2"
-
-# Clamp the scientific runtime to the versions verified against the baseline render.
-RUN pip install --no-cache-dir --timeout 120 --retries 5 --no-deps \
         "numpy==1.26.4" "scipy==1.13.1" "astropy==5.3.4" "pyerfa==2.0.1.5" \
         "colossus==${COLOSSUS_VERSION}" "lenstronomy==1.9.2"
 
