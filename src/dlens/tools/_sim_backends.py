@@ -17,6 +17,7 @@ the mock when DeepLenseSim isn't importable).
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Protocol, runtime_checkable
@@ -49,33 +50,72 @@ class SimBackend(Protocol):
         ...
 
 
-def image_seed(base_seed: int, index: int) -> int:
-    """Return the 32-bit seed for image ``index`` of a run seeded with ``base_seed``.
+# Each image seed is 4 x 32 = 128 bits. With one 32-bit word, two images among
+# 50,000 share a seed with about a 25% chance (birthday bound); with 128 bits
+# that chance is negligible.
+_IMAGE_SEED_WORDS = 4
 
-    ``SeedSequence([base_seed, index])`` gives every image its own independent
-    stream (with ``base_seed + index``, runs with neighbouring base seeds would
-    share most of their images), and image ``i`` can be regenerated from the
-    base seed and its index alone. One 32-bit word is taken because
-    ``np.random.seed`` only accepts values up to ``2**32 - 1``.
+# How image seeds are derived, written to seed.json so a run can be regenerated.
+IMAGE_SEED_RULE = (
+    f"numpy.random.SeedSequence([seed, index]).generate_state({_IMAGE_SEED_WORDS})"
+)
+
+# NumPy's global random state is shared by every thread in the process.
+_GLOBAL_STATE_LOCK = threading.Lock()
+
+
+def image_seed(base_seed: int, index: int) -> np.ndarray:
+    """Return the seed for image ``index`` of a run seeded with ``base_seed``.
+
+    The seed is ``SeedSequence([base_seed, index]).generate_state(4)``: four
+    32-bit words (128 bits). ``SeedSequence([base_seed, index])`` gives every
+    image its own independent stream (with ``base_seed + index``, runs with
+    neighbouring base seeds would share most of their images), and image ``i``
+    can be regenerated from the base seed and its index alone.
+    ``np.random.seed`` rejects a single integer above ``2**32 - 1`` but accepts
+    an array of 32-bit words and uses all of them, and so does
+    ``np.random.default_rng``.
+
+    To regenerate image ``i`` of a seeded run, read ``seed`` from its
+    ``seed.json`` and either:
+
+    * call ``backend.generate(config, seed=seed)`` with ``num_images = i + 1``
+      and keep the last image (image ``i`` depends only on the seed and ``i``,
+      so the earlier images do not change it), or
+    * render one image directly: ``DeepLensBackend`` seeds the global state
+      with ``np.random.seed(image_seed(seed, i))`` and runs the DeepLenseSim
+      call sequence once; ``MockBackend`` draws image ``i`` from
+      ``np.random.default_rng(image_seed(seed, i))``.
+
+    Use the same ``SimConfig`` (from ``metadata.json``) and backend, and the
+    same DeepLenseSim, lenstronomy and pyHalo versions.
     """
-    return int(np.random.SeedSequence([base_seed, index]).generate_state(1)[0])
+    return np.random.SeedSequence([base_seed, index]).generate_state(_IMAGE_SEED_WORDS)
 
 
 @contextmanager
-def _seeded_global_state(seed: int) -> Iterator[None]:
+def _seeded_global_state(seed: np.ndarray) -> Iterator[None]:
     """Seed NumPy's global random state for the block, then restore it.
 
     DeepLenseSim and pyHalo draw from ``np.random.*`` (the global state), so
     seeding it is what makes a render reproducible. The saved state is put back
-    in ``finally``, so the seed never leaks into the rest of the process, even
-    when the render raises.
+    in ``finally``, even when the render raises, so code that runs afterwards
+    sees the same state as before.
+
+    The module-level lock is held for the whole block, so two seeded renders in
+    different threads run one after the other instead of reseeding each
+    other's state. It does not stop other code from drawing from ``np.random``
+    in another thread during the block: such draws would change the render and
+    use up some of its seeded numbers. The lock is not re-entrant, so the block
+    must not be nested.
     """
-    saved = np.random.get_state()
-    np.random.seed(seed)
-    try:
-        yield
-    finally:
-        np.random.set_state(saved)
+    with _GLOBAL_STATE_LOCK:
+        saved = np.random.get_state()
+        np.random.seed(seed)
+        try:
+            yield
+        finally:
+            np.random.set_state(saved)
 
 
 def deeplense_available() -> bool:

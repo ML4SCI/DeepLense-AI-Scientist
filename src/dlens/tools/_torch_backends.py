@@ -208,6 +208,31 @@ def _validate_input_shape(arch: ArchitectureSpec, dataset: DatasetRef) -> None:
         )
 
 
+def _build_optimizer(torch, model, config: TrainingConfig):
+    """Build the PyTorch optimizer configured on ``TrainingConfig``."""
+    kwargs = {"lr": config.learning_rate, "weight_decay": config.weight_decay}
+    if config.optimizer == "adamw":
+        return torch.optim.AdamW(model.parameters(), **kwargs)
+    if config.optimizer == "adam":
+        return torch.optim.Adam(model.parameters(), **kwargs)
+    if config.optimizer == "sgd":
+        return torch.optim.SGD(model.parameters(), momentum=0.9, **kwargs)
+    raise ValueError(
+        f"Unsupported optimizer {config.optimizer!r}; expected one of 'adamw', 'adam', 'sgd'."
+    )
+
+
+def _build_scheduler(torch, optimizer, config: TrainingConfig):
+    """Build the PyTorch learning-rate scheduler configured on ``TrainingConfig``."""
+    if config.lr_scheduler == "cosine":
+        return torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=config.epochs)
+    if config.lr_scheduler == "none":
+        return None
+    raise ValueError(
+        f"Unsupported lr_scheduler {config.lr_scheduler!r}; expected 'cosine' or 'none'."
+    )
+
+
 class TorchTrainBackend:
     """Real CNN training driven by ArchitectureSpec + TrainingConfig."""
 
@@ -240,6 +265,11 @@ class TorchTrainBackend:
                 f"dataset.num_classes ({dataset.num_classes})"
             )
         _validate_input_shape(architecture, dataset)
+        if config.loss != "cross_entropy":
+            raise ValueError(
+                "TorchTrainBackend only supports 'cross_entropy' loss for classification "
+                f"(got {config.loss!r})."
+            )
 
         torch = _require_torch()
         from torch import nn
@@ -300,9 +330,7 @@ class TorchTrainBackend:
             es_x = _normalize_images(es_x, mean, std)
 
         model = _build_resnet(architecture, dropout=config.dropout).to(device)
-        opt = torch.optim.AdamW(
-            model.parameters(), lr=config.learning_rate, weight_decay=config.weight_decay
-        )
+        opt = _build_optimizer(torch, model, config)
         # BatchNorm can't train on a one-sample batch (#227): drop a single-sample
         # last batch, but only when at least one full batch remains.
         single_last = len(y) % config.batch_size == 1
@@ -315,10 +343,7 @@ class TorchTrainBackend:
             TensorDataset(torch.from_numpy(x), torch.from_numpy(y)),
             batch_size=config.batch_size, shuffle=True, drop_last=single_last,
         )
-        sched = (
-            torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=config.epochs)
-            if config.lr_scheduler == "cosine" else None
-        )
+        sched = _build_scheduler(torch, opt, config)
         loss_fn = nn.CrossEntropyLoss()
 
         def _augment(xb):

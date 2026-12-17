@@ -1,4 +1,4 @@
-"""Seeded simulation runs (#422, milestone 1): fully offline.
+"""Seeded simulation runs (#422, milestones 1 and 2): fully offline.
 
 The real DeepLenseSim is never imported here. ``DeepLensBackend`` is driven
 through a small fake ``deeplense.lens`` module that, like the real one, draws
@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
+import time
 import types
 from pathlib import Path
 
@@ -17,7 +19,9 @@ import pytest
 
 from dlens.schemas import SimConfig, SimModelConfig, SubstructureType
 from dlens.tools._sim_backends import (
+    _GLOBAL_STATE_LOCK,
     _SHAPE_BY_MODEL,
+    IMAGE_SEED_RULE,
     DeepLensBackend,
     MockBackend,
     image_seed,
@@ -34,13 +38,29 @@ def _cfg(**kw):
 # --- image_seed -------------------------------------------------------------
 
 
-def test_image_seed_is_deterministic_32_bit_and_depends_on_base_and_index():
-    assert image_seed(7, 0) == image_seed(7, 0)
-    seeds = {image_seed(base, i) for base in (0, 1, 7) for i in range(4)}
+def test_image_seed_is_deterministic_128_bit_and_depends_on_base_and_index():
+    assert np.array_equal(image_seed(7, 0), image_seed(7, 0))
+    seeds = {tuple(image_seed(base, i)) for base in (0, 1, 7) for i in range(4)}
     assert len(seeds) == 12  # no collisions across bases or indices
-    assert all(isinstance(s, int) and 0 <= s <= 2**32 - 1 for s in seeds)
+    s = image_seed(7, 0)
+    assert s.dtype == np.uint32 and s.shape == (4,)  # 4 x 32 = 128 bits
+    assert np.array_equal(s, np.random.SeedSequence([7, 0]).generate_state(4))
     # SeedSequence, not base + index: (base 7, image 1) is not (base 8, image 0).
-    assert image_seed(7, 1) != image_seed(8, 0)
+    assert not np.array_equal(image_seed(7, 1), image_seed(8, 0))
+
+
+def test_np_random_seed_uses_every_word_of_the_image_seed():
+    # A single int above 2**32 - 1 is rejected, but an array of 32-bit words is
+    # accepted, and changing only the last word changes the stream.
+    with pytest.raises(ValueError):
+        np.random.seed(2**32)
+    s = image_seed(7, 0)
+    t = s.copy()
+    t[-1] ^= 1
+    np.random.seed(s)
+    a = np.random.random(4)
+    np.random.seed(t)
+    assert not np.array_equal(a, np.random.random(4))
 
 
 # --- MockBackend ------------------------------------------------------------
@@ -97,12 +117,15 @@ class _FakeDeepLens:
     """Mimics the DeepLens call sequence; every draw uses global np.random."""
 
     fail_in_simple_sim = False
+    pause = 0.0  # seconds to sleep between draws, to let threads interleave
+    lock_held = []  # whether the global-state lock was held during each render
 
     def __init__(self, **kwargs):
         self.offset = 0.0
 
     def make_single_halo(self, halo_mass):
         self.offset += np.random.uniform(0, 1)
+        time.sleep(self.pause)
 
     def make_no_sub(self):
         pass
@@ -117,6 +140,7 @@ class _FakeDeepLens:
         self.offset += np.random.uniform(-0.35, 0.35)
 
     def simple_sim(self):
+        _FakeDeepLens.lock_held.append(_GLOBAL_STATE_LOCK.locked())
         if self.fail_in_simple_sim:
             raise RuntimeError("render failed")
         self.image_real = np.random.poisson(np.full((8, 8), 50.0 + self.offset))
@@ -132,6 +156,8 @@ def fake_deeplense(monkeypatch):
     monkeypatch.setitem(sys.modules, "deeplense", pkg)
     monkeypatch.setitem(sys.modules, "deeplense.lens", lens_mod)
     monkeypatch.setattr(_FakeDeepLens, "fail_in_simple_sim", False)
+    monkeypatch.setattr(_FakeDeepLens, "pause", 0.0)
+    monkeypatch.setattr(_FakeDeepLens, "lock_held", [])
     return _FakeDeepLens
 
 
@@ -173,6 +199,36 @@ def test_deeplens_global_state_restored_when_render_raises(fake_deeplense, monke
     after = np.random.random(3)
     np.random.seed(2024)
     assert np.array_equal(after, np.random.random(3))
+    assert not _GLOBAL_STATE_LOCK.locked()  # released even when the render raises
+
+
+def test_deeplens_seeded_render_holds_the_lock_and_unseeded_does_not(fake_deeplense):
+    DeepLensBackend().generate(_model_i(), seed=11)
+    DeepLensBackend().generate(_model_i(num_images=1))
+    assert fake_deeplense.lock_held == [True, True, True, False]
+    assert not _GLOBAL_STATE_LOCK.locked()
+
+
+def test_deeplens_concurrent_seeded_runs_match_sequential_runs(fake_deeplense, monkeypatch):
+    expected = DeepLensBackend().generate(_model_i(), seed=11)
+    # The pause lets threads switch mid-render. Without the lock, one thread
+    # would reseed the global state while another is still drawing from it.
+    monkeypatch.setattr(_FakeDeepLens, "pause", 0.005)
+    results = [None] * 4
+    start = threading.Barrier(len(results))
+
+    def run(k):
+        start.wait()
+        results[k] = DeepLensBackend().generate(_model_i(), seed=11)
+
+    threads = [threading.Thread(target=run, args=(k,)) for k in range(len(results))]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    for got in results:
+        for x, y in zip(got, expected, strict=True):
+            assert np.array_equal(x, y)
 
 
 def test_deeplens_unseeded_never_reseeds_global_state(fake_deeplense, monkeypatch):
@@ -221,8 +277,8 @@ def test_runner_same_seed_writes_identical_images(tmp_path: Path):
 
 
 def test_runner_seed_does_not_change_metadata_fields(tmp_path: Path):
-    # Milestone 1 only passes the seed through; recording it is milestone 2.
-    # metadata.json must keep exactly the same keys with or without a seed.
+    # The seed is recorded in seed.json, never in metadata.json, so
+    # metadata.json keeps exactly the same keys with or without a seed.
     plain = execute_simulation(_cfg(), backend=MockBackend(), output_root=tmp_path,
                                make_preview=False)
     seeded = execute_simulation(_cfg(), backend=MockBackend(), output_root=tmp_path,
@@ -232,3 +288,50 @@ def test_runner_seed_does_not_change_metadata_fields(tmp_path: Path):
     assert meta_plain.keys() == meta_seeded.keys()
     assert meta_plain["config"] == meta_seeded["config"]
     assert "seed" not in meta_plain and "seed" not in meta_plain["config"]
+
+
+def test_runner_writes_seed_json_only_when_seeded(tmp_path: Path):
+    plain = execute_simulation(_cfg(), backend=MockBackend(), output_root=tmp_path / "a",
+                               make_preview=False)
+    # seed=0 is a real seed, not "no seed".
+    seeded = execute_simulation(_cfg(), backend=MockBackend(), output_root=tmp_path / "b",
+                                make_preview=False, seed=0)
+    # An unseeded run writes exactly the files it wrote before #422.
+    assert sorted(p.name for p in Path(plain.output_dir).iterdir()) == sorted(
+        plain.filenames + ["metadata.json"]
+    )
+    assert sorted(p.name for p in Path(seeded.output_dir).iterdir()) == sorted(
+        seeded.filenames + ["metadata.json", "seed.json"]
+    )
+    record = json.loads((Path(seeded.output_dir) / "seed.json").read_text())
+    assert record == {"seed": 0, "image_seed": IMAGE_SEED_RULE}
+    assert IMAGE_SEED_RULE == "numpy.random.SeedSequence([seed, index]).generate_state(4)"
+
+
+def test_runner_seed_json_regenerates_the_run_and_a_single_image(tmp_path: Path):
+    cfg = _cfg(num_images=4)
+    first = execute_simulation(cfg, backend=MockBackend(), output_root=tmp_path / "a",
+                               make_preview=False, seed=5)
+    seed = json.loads((Path(first.output_dir) / "seed.json").read_text())["seed"]
+    again = execute_simulation(cfg, backend=MockBackend(), output_root=tmp_path / "b",
+                               make_preview=False, seed=seed)
+    for name in first.filenames:
+        assert np.array_equal(np.load(Path(first.output_dir) / name),
+                              np.load(Path(again.output_dir) / name))
+    # Image 2 alone, as documented in image_seed: a run of i + 1 images, last one.
+    i = 2
+    one = MockBackend().generate(_cfg(num_images=i + 1), seed=seed)[-1]
+    assert np.array_equal(one, np.load(Path(first.output_dir) / first.filenames[i]))
+
+
+def test_runner_leaves_no_seed_json_when_the_backend_fails(tmp_path: Path):
+    class _Failing:
+        name = "failing"
+
+        def generate(self, config, **kwargs):
+            raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError, match="boom"):
+        execute_simulation(_cfg(), backend=_Failing(), output_root=tmp_path,
+                           make_preview=False, seed=5)
+    assert list(tmp_path.iterdir()) == []

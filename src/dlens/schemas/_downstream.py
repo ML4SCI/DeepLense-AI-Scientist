@@ -8,6 +8,7 @@ the next stage's input) and that populate the train/infer/analysis slots of an
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Optional
 
 from pydantic import BaseModel, Field, field_validator
@@ -29,6 +30,13 @@ class DatasetRef(BaseModel):
     @field_validator("class_names")
     @classmethod
     def validate_unique_class_names(cls, class_names: list[str]) -> list[str]:
+        invalid_names = [name for name in class_names if Path(name).name != name]
+        if invalid_names:
+            raise ValueError(
+                f"class_names must contain single path component names; "
+                f"invalid: {invalid_names}"
+            )
+
         duplicates = sorted(
             {name for name in class_names if class_names.count(name) > 1}
         )
