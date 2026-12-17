@@ -352,3 +352,61 @@ def test_main_runs_valid_arguments_with_offline_planner(
     overfit = result["states"]["overfit"]
     assert len(overfit["trials"]) == 1
     assert overfit["summary"]["actions"] == {"train": 1}
+
+
+def _planner_failing_on(failing_calls: set[int]):
+    calls = 0
+
+    def planner(messages, info):
+        nonlocal calls
+        calls += 1
+        if calls in failing_calls:
+            raise RuntimeError("provider down")
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {
+            "action": "train", "rationale": "x", "updated_params": {"dropout": 0.2}})])
+
+    return planner
+
+
+def test_main_exits_1_with_null_entropy_when_every_trial_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    out = tmp_path / "e1_v2.json"
+    monkeypatch.setattr(
+        models, "OpenAIModel", lambda model_name: FunctionModel(_planner_failing_on({1, 2}))
+    )
+    monkeypatch.setattr(
+        sys, "argv",
+        ["run_planner_reliability_v2.py", "--out", str(out), "--trials", "2", "--states", "overfit"],
+    )
+
+    assert asyncio.run(main()) == 1
+
+    assert "no successful trial for state(s) overfit" in capsys.readouterr().err
+    result = json.loads(out.read_text(encoding="utf-8"))
+    assert "finished_utc" in result
+    overfit = result["states"]["overfit"]
+    assert all("error" in t for t in overfit["trials"])
+    summary = overfit["summary"]
+    assert (summary["n"], summary["attempted"]) == (0, 2)
+    assert summary["action_entropy_bits"] is None
+    assert summary["knobset_entropy_bits"] is None
+
+
+def test_main_exits_0_and_counts_attempts_when_some_trials_fail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    out = tmp_path / "e1_v2.json"
+    monkeypatch.setattr(
+        models, "OpenAIModel", lambda model_name: FunctionModel(_planner_failing_on({1}))
+    )
+    monkeypatch.setattr(
+        sys, "argv",
+        ["run_planner_reliability_v2.py", "--out", str(out), "--trials", "2", "--states", "overfit"],
+    )
+
+    assert asyncio.run(main()) == 0
+
+    summary = json.loads(out.read_text(encoding="utf-8"))["states"]["overfit"]["summary"]
+    assert (summary["n"], summary["attempted"]) == (1, 2)
+    assert summary["action_entropy_bits"] == 0.0

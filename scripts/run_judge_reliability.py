@@ -13,7 +13,10 @@ candidate lands in the top-4 (the cut that actually matters, since only the top-
 are trained), and the full reasoning text for every trial.
 
     DLENS_LLM=gpt-5.2 .venv/bin/python scripts/run_judge_reliability.py \\
-        --out docs/agent_reliability/e2_judge.json --trials 20
+        --out /tmp/e2_judge.json --trials 20
+
+Refuses to write over the published ``docs/agent_reliability/e2_judge.json``:
+trials are written as they finish, so a failed run would replace it at once.
 """
 
 from __future__ import annotations
@@ -24,14 +27,19 @@ import itertools
 import json
 import os
 import statistics
+import sys
 import time
 from collections import Counter
+from pathlib import Path
 
 from dlens.config import _env
 from dlens.tools._rank_validity import kendall_tau_b
 
 PILOT = os.path.expanduser(
     "~/GSoC/deeplense_artifacts/pilot/experiment_b/expB_run0_seed0/metrics.json"
+)
+PUBLISHED_E2_ARTIFACT = (
+    Path(__file__).resolve().parent.parent / "docs" / "agent_reliability" / "e2_judge.json"
 )
 TASK = (
     "Classify 150x150 grayscale strong-lensing images into 3 dark-matter "
@@ -70,6 +78,11 @@ async def main() -> int:
     p.add_argument("--top-k", type=int, default=4)
     p.add_argument("--source", default=PILOT)
     args = p.parse_args()
+    if Path(args.out).expanduser().resolve() == PUBLISHED_E2_ARTIFACT.resolve():
+        p.error(
+            f"argument --out: refusing to overwrite the published E2 artifact "
+            f"{PUBLISHED_E2_ARTIFACT}; pass a separate output path"
+        )
 
     from dlens.agents._architecture_search import ArchitectureJudge, _params_m
     from dlens.agents._models import OpenAIModel
@@ -124,6 +137,7 @@ async def main() -> int:
     name = {i: c.name for i, c in enumerate(specs)}
     out["summary"] = {
         "n_rankings": len(rankings),
+        "attempted": args.trials,
         "n_pairs": len(taus),
         "kendall_tau_mean": round(statistics.mean(taus), 4) if taus else None,
         "kendall_tau_min": round(min(taus), 4) if taus else None,
@@ -145,6 +159,10 @@ async def main() -> int:
     print(f"  top-{args.top_k} frequency: {s['top_k_frequency']}")
     print(f"  ranked #1 frequency: {s['rank1_frequency']}")
     print(f"\nartifacts -> {args.out}")
+    if not rankings:
+        print("error: no successful trial; see the per-trial errors in the artifact",
+              file=sys.stderr)
+        return 1
     return 0
 
 
