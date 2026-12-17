@@ -309,6 +309,23 @@ class SRScientistTests(unittest.TestCase):
                 result.mean().backward()
                 self.assertTrue(any(p.grad is not None for p in model.parameters()))
 
+    def test_token_families_reject_an_input_grid_other_than_image_size(self) -> None:
+        for family in ("vit", "mlpmixer", "hybrid"):
+            model = build_sr_model(SRArchitecture(
+                family, width=8, depth=1, patch=5, image_size=75))
+            with self.subTest(family=family, size=64):
+                with self.assertRaisesRegex(
+                    ValueError,
+                    rf"{family} was built for image_size=75 \(15x15 patch grid with patch=5\), "
+                    r"got a 64x64 input \(13x13 grid\)",
+                ):
+                    model(torch.rand(1, 1, 64, 64))
+            # 71-74 pad to the same 15x15 grid as 75, so they keep working.
+            for size in (71, 74, 75):
+                with self.subTest(family=family, size=size):
+                    result = model(torch.rand(1, 1, size, size))
+                    self.assertEqual(tuple(result.shape), (1, 1, 2 * size, 2 * size))
+
     def test_srcnn_refines_the_upscaled_image(self) -> None:
         model = build_sr_model(SRArchitecture("srcnn", width=16, depth=2))
         convolutions = [layer for layer in model.features.modules()
