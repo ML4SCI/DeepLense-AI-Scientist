@@ -1371,3 +1371,35 @@ def test_checkpoint_without_rng_isolation_field_remains_loadable(tmp_path: Path)
 
     assert ProvenanceRecord.model_validate(ckpt["provenance"]).rng_isolation is False
     assert TorchInferBackend(device="cpu").infer(str(legacy_ckpt_path), ds).num_samples == ds.num_samples
+
+
+def test_torch_train_respects_epoch_deadline(tmp_path: Path, monkeypatch):
+    from types import SimpleNamespace
+
+    ds = _tiny_dataset(tmp_path, n_per=8)
+    arch = ArchitectureSpec(
+        name="cnn_deadline",
+        family=ArchFamily.CNN,
+        input_shape=(16, 16),
+        channels=1,
+        num_classes=2,
+        depths=[1, 1],
+        widths=[8, 8],
+    )
+    cfg = TrainingConfig(loss="cross_entropy", epochs=5, batch_size=8, learning_rate=1e-3)
+
+    # Without deadline, runs all 5 epochs and omits timed_out from metrics.
+    full = TorchTrainBackend(output_root=str(tmp_path / "full"), device="cpu").train(ds, arch, cfg)
+    assert full.epochs_run == 5
+    assert "timed_out" not in full.metrics
+
+    # Advance clock past deadline=10.0 on the 2nd epoch boundary check.
+    ticks = iter([1.0, 12.0])
+    monkeypatch.setattr("dlens.tools._torch_backends.time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    capped = TorchTrainBackend(output_root=str(tmp_path / "capped"), device="cpu").train(
+        ds, arch, cfg, deadline=10.0
+    )
+    assert capped.epochs_run == 2
+    assert capped.metrics["timed_out"] == 1.0
+    ir = TorchInferBackend(device="cpu").infer(capped.weights_path, ds)
+    assert ir.accuracy is not None and 0.0 <= ir.accuracy <= 1.0

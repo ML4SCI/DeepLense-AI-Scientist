@@ -904,7 +904,11 @@ def test_search_default_matches_baseline_arch_search_result(monkeypatch):
 
     assert result.round_records[0].explored is None
     assert all(ev.source is None for ev in result.round_records[0].evals)
+    assert all(ev.timed_out is None for ev in result.round_records[0].evals)
+    assert all(ev.epochs_completed is None for ev in result.round_records[0].evals)
     assert result.winner_eval.source is None
+    assert result.winner_eval.timed_out is None
+    assert result.winner_eval.epochs_completed is None
 
     expected_eval_0 = {
         "name": "c2",
@@ -969,8 +973,13 @@ def test_search_default_matches_baseline_arch_search_result(monkeypatch):
     ):
         assert dumped == expected_dump
         assert "explored" not in dumped["round_records"][0]
-        assert all("source" not in ev for ev in dumped["round_records"][0]["evals"])
+        assert all(
+            "source" not in ev and "timed_out" not in ev and "epochs_completed" not in ev
+            for ev in dumped["round_records"][0]["evals"]
+        )
         assert "source" not in dumped["winner_eval"]
+        assert "timed_out" not in dumped["winner_eval"]
+        assert "epochs_completed" not in dumped["winner_eval"]
     assert "explored" not in result.round_records[0].model_dump()
     assert ArchSearchResult.model_validate(result.model_dump(mode="json")) == result
 
@@ -1152,3 +1161,229 @@ def test_search_exploration_caps_when_explore_k_exceeds_remaining(monkeypatch):
     assert [ev.source for ev in rec.evals] == ["judge", "explore", "explore"]
     assert result.winner.name == rec.explored[1]
     assert result.winner_eval.val_accuracy == 0.75
+
+
+@pytest.mark.parametrize("bad_cap", [0, 0.0, -1.5, float("nan"), float("inf"), False, True])
+def test_search_rejects_invalid_time_cap_s(bad_cap):
+    with pytest.raises(ValueError, match="time_cap_s"):
+        ArchitectureSearch(
+            generator=object(),
+            judge=object(),
+            train_backend=_MetricTrainBackend(),
+            infer_backend=_MetricInferBackend([]),
+            time_cap_s=bad_cap,
+        )
+
+
+def test_search_rejects_non_bool_probe_cost():
+    with pytest.raises(ValueError, match="probe_cost"):
+        ArchitectureSearch(
+            generator=object(),
+            judge=object(),
+            train_backend=_MetricTrainBackend(),
+            infer_backend=_MetricInferBackend([]),
+            probe_cost=1,  # type: ignore[arg-type]
+        )
+
+
+class _TimedMockTrainBackend:
+    name = "timed-mock"
+
+    def __init__(self, timings_by_name: dict[str, tuple[float, bool]], clock_ref: list[float]) -> None:
+        self._timings_by_name = timings_by_name
+        self._clock = clock_ref
+        self.calls: list[tuple[str, int, float | None]] = []
+
+    def train(self, dataset, architecture, config, *, deadline=None):
+        duration, cap_hit = self._timings_by_name[architecture.name]
+        self.calls.append((architecture.name, config.epochs, deadline))
+        self._clock[0] += duration
+        metrics = {"train_accuracy": 0.6}
+        epochs_run = 1 if cap_hit else config.epochs
+        if cap_hit:
+            metrics["timed_out"] = 1.0
+        return TrainResult(
+            run_id=architecture.name,
+            weights_path=f"/tmp/{architecture.name}/best.pt",
+            backend=self.name,
+            num_classes=dataset.num_classes,
+            metrics=metrics,
+            epochs_run=epochs_run,
+        )
+
+
+class _NamedValInferBackend:
+    name = "named-val"
+
+    def __init__(self, acc_by_name: dict[str, float]) -> None:
+        self._acc_by_name = acc_by_name
+
+    def infer(self, weights_path, dataset):
+        name = Path(weights_path).parent.name
+        acc = self._acc_by_name[name]
+        preds = [0, 0, 1, 1] if acc == 1.0 else ([0, 1, 1, 0] if acc == 0.5 else [1, 1, 0, 0])
+        return InferResult(
+            run_id="infer",
+            num_samples=4,
+            num_classes=2,
+            predictions=preds,
+            true_labels=[0, 0, 1, 1],
+            accuracy=acc,
+            backend=self.name,
+        )
+
+
+def test_search_time_cap_excludes_capped_candidate_and_annotates_history(monkeypatch):
+    from types import SimpleNamespace
+
+    seen_gen_prompts: list[str] = []
+
+    class RecordingGen(ArchitectureGenerator):
+        async def arun(self, prompt, *a, **kw):  # type: ignore[override]
+            seen_gen_prompts.append(prompt)
+            return await super().arun(prompt, *a, **kw)
+
+    clock = [0.0]
+    monkeypatch.setattr("dlens.agents._architecture_search.time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+
+    batch1 = [_cand("slow_high", "equivariant"), _cand("fast_ok", "cnn", [1, 1], [8, 16])]
+    batch2 = [_cand("slow_high", "equivariant"), _cand("fast_r2", "cnn", [1, 2], [8, 16])]
+    backend = _TimedMockTrainBackend(
+        {"slow_high": (8.0, True), "fast_ok": (1.0, False), "fast_r2": (1.0, False)},
+        clock,
+    )
+    infer = _NamedValInferBackend({"slow_high": 1.0, "fast_ok": 0.5, "fast_r2": 0.5})
+    search = ArchitectureSearch(
+        generator=RecordingGen(model=make_scripted_generator([batch1, batch2])),
+        judge=ArchitectureJudge(model=make_scripted_judge([0, 1])),
+        train_backend=backend,
+        infer_backend=infer,
+        num_candidates=2,
+        top_k=2,
+        rounds=2,
+        candidate_epochs=4,
+        time_cap_s=5.0,
+    )
+    dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(16, 16), num_samples=4)
+    result = asyncio.run(search.search(task_description="cap test", train_ref=dataset, val_ref=dataset))
+
+    r1, r2 = result.round_records
+    assert r1.evals[0].timed_out is True and r1.evals[0].epochs_completed == 1
+    assert r1.evals[1].timed_out is False and r1.evals[1].epochs_completed == 4
+    assert r1.round_winner == "fast_ok"
+    assert result.winner.name == "fast_ok"
+    assert result.winner_eval.timed_out is False
+    assert "[TIMED OUT after 1/4 epochs" in seen_gen_prompts[1]
+    assert "fast_ok" in seen_gen_prompts[1] and "[TIMED OUT" not in seen_gen_prompts[1].split("fast_ok")[1].splitlines()[0]
+    assert r2.dropped_duplicate == ["slow_high"]
+    assert all(call[2] is not None for call in backend.calls)
+
+
+def test_search_time_cap_preserves_incumbent_when_later_round_all_timed_out(monkeypatch):
+    from types import SimpleNamespace
+
+    clock = [0.0]
+    monkeypatch.setattr("dlens.agents._architecture_search.time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+
+    batch1 = [_cand("r1_winner", "cnn")]
+    batch2 = [_cand("r2_slow_a", "equivariant"), _cand("r2_slow_b", "equivariant", [1, 2], [8, 16])]
+    backend = _TimedMockTrainBackend(
+        {"r1_winner": (1.0, False), "r2_slow_a": (9.0, True), "r2_slow_b": (9.0, True)},
+        clock,
+    )
+    infer = _NamedValInferBackend({"r1_winner": 0.5, "r2_slow_a": 1.0, "r2_slow_b": 1.0})
+    search = ArchitectureSearch(
+        generator=ArchitectureGenerator(model=make_scripted_generator([batch1, batch2])),
+        judge=ArchitectureJudge(model=make_scripted_judge([0, 1])),
+        train_backend=backend,
+        infer_backend=infer,
+        num_candidates=2,
+        top_k=2,
+        rounds=2,
+        candidate_epochs=4,
+        time_cap_s=5.0,
+    )
+    dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(16, 16), num_samples=4)
+    result = asyncio.run(search.search(task_description="all capped r2", train_ref=dataset, val_ref=dataset))
+
+    r1, r2 = result.round_records
+    assert r1.round_winner == "r1_winner"
+    assert r2.round_winner == ""
+    assert all(ev.timed_out is True for ev in r2.evals)
+    assert result.winner.name == "r1_winner"
+    assert result.winner_eval.timed_out is False
+
+
+def test_search_time_cap_raises_when_no_round_finishes_any_candidate(monkeypatch):
+    from types import SimpleNamespace
+
+    clock = [0.0]
+    monkeypatch.setattr("dlens.agents._architecture_search.time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+
+    batch1 = [_cand("slow1", "equivariant")]
+    batch2 = [_cand("slow2", "equivariant", [1, 2], [8, 16])]
+    backend = _TimedMockTrainBackend({"slow1": (10.0, True), "slow2": (10.0, True)}, clock)
+    infer = _NamedValInferBackend({"slow1": 1.0, "slow2": 1.0})
+    search = ArchitectureSearch(
+        generator=ArchitectureGenerator(model=make_scripted_generator([batch1, batch2])),
+        judge=ArchitectureJudge(model=make_scripted_judge([0])),
+        train_backend=backend,
+        infer_backend=infer,
+        num_candidates=1,
+        top_k=1,
+        rounds=2,
+        candidate_epochs=4,
+        time_cap_s=2.0,
+    )
+    dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(16, 16), num_samples=4)
+    with pytest.raises(RuntimeError, match="no evaluable candidate"):
+        asyncio.run(search.search(task_description="all timed out", train_ref=dataset, val_ref=dataset))
+
+
+def test_search_probe_cost_shows_epoch_time_to_judge_only_when_enabled(monkeypatch):
+    from types import SimpleNamespace
+
+    def _run_probe(probe_cost: bool):
+        clock = [0.0]
+        seen_judge_prompts: list[str] = []
+
+        class RecordingJudge(ArchitectureJudge):
+            async def arun(self, prompt, *a, **kw):  # type: ignore[override]
+                seen_judge_prompts.append(prompt)
+                return await super().arun(prompt, *a, **kw)
+
+        monkeypatch.setattr(
+            "dlens.agents._architecture_search.time", SimpleNamespace(monotonic=lambda: clock[0])
+        )
+        monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+        batch = [_cand("fast_net", "cnn"), _cand("slow_eq", "equivariant", [1, 2], [8, 16])]
+        backend = _TimedMockTrainBackend({"fast_net": (0.125, False), "slow_eq": (2.5, False)}, clock)
+        infer = _NamedValInferBackend({"fast_net": 0.5, "slow_eq": 0.5})
+        search = ArchitectureSearch(
+            generator=ArchitectureGenerator(model=make_scripted_generator([batch])),
+            judge=RecordingJudge(model=make_scripted_judge([0, 1])),
+            train_backend=backend,
+            infer_backend=infer,
+            num_candidates=2,
+            top_k=1,
+            rounds=1,
+            candidate_epochs=4,
+            probe_cost=probe_cost,
+        )
+        dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(16, 16), num_samples=4)
+        res = asyncio.run(search.search(task_description="probe", train_ref=dataset, val_ref=dataset))
+        return res, seen_judge_prompts[0], backend.calls
+
+    res_off, prompt_off, calls_off = _run_probe(False)
+    assert "round1_probe_s" not in res_off.timings
+    assert "est_epoch_s=" not in prompt_off
+    assert len(calls_off) == 1  # top_k=1 only
+
+    res_on, prompt_on, calls_on = _run_probe(True)
+    assert res_on.timings["round1_probe_s"] == 2.6
+    assert "est_epoch_s=0.125s" in prompt_on
+    assert "est_epoch_s=2.500s" in prompt_on
+    assert [c[1] for c in calls_on] == [1, 1, 4]  # 2x 1-epoch probes + 1 full candidate eval

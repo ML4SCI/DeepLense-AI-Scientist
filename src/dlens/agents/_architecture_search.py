@@ -27,6 +27,7 @@ Every phase is timed (``timings``) for the demo-runtime estimate.
 
 from __future__ import annotations
 
+import inspect
 import math
 import random
 import time
@@ -71,12 +72,15 @@ class CandidateEval(BaseModel):
     macro_auc: Optional[float]
     train_seconds: float
     source: Optional[Literal["judge", "explore"]] = None
+    timed_out: Optional[bool] = None
+    epochs_completed: Optional[int] = None
 
     @model_serializer(mode="wrap")
     def _serialize(self, handler: Any) -> dict[str, Any]:
         data = handler(self)
-        if self.source is None:
-            data.pop("source", None)
+        for field in ("source", "timed_out", "epochs_completed"):
+            if getattr(self, field) is None:
+                data.pop(field, None)
         return data
 
 
@@ -216,6 +220,8 @@ class ArchitectureSearch:
         candidate_epochs: int = 4,
         explore_k: int = 0,
         explore_seed: int | None = None,
+        time_cap_s: float | None = None,
+        probe_cost: bool = False,
     ) -> None:
         for name, value in (
             ("top_k", top_k),
@@ -228,6 +234,17 @@ class ArchitectureSearch:
             raise ValueError(f"explore_k must be >= 0, got {explore_k!r}")
         if explore_seed is not None and isinstance(explore_seed, bool):
             raise ValueError(f"explore_seed must be an int or None, got {explore_seed!r}")
+        if time_cap_s is not None and (
+            isinstance(time_cap_s, bool)
+            or not isinstance(time_cap_s, (int, float))
+            or not math.isfinite(time_cap_s)
+            or time_cap_s <= 0
+        ):
+            raise ValueError(
+                f"time_cap_s must be a positive finite number or None, got {time_cap_s!r}"
+            )
+        if not isinstance(probe_cost, bool):
+            raise ValueError(f"probe_cost must be a bool, got {probe_cost!r}")
         self.generator = generator or ArchitectureGenerator()
         self.judge = judge or ArchitectureJudge()
         self.train_backend = train_backend
@@ -239,6 +256,45 @@ class ArchitectureSearch:
         self.candidate_epochs = candidate_epochs
         self.explore_k = explore_k
         self.explore_seed = explore_seed
+        self.time_cap_s = float(time_cap_s) if time_cap_s is not None else None
+        self.probe_cost = probe_cost
+
+    def _train_with_cap(
+        self,
+        dataset: DatasetRef,
+        spec: ArchitectureSpec,
+        config: TrainingConfig,
+        deadline: float | None,
+    ):
+        if deadline is None:
+            return self.train_backend.train(dataset, spec, config)
+        try:
+            params = inspect.signature(self.train_backend.train).parameters
+        except (TypeError, ValueError):
+            params = {}
+        accepts_deadline = "deadline" in params or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+        )
+        if accepts_deadline:
+            return self.train_backend.train(dataset, spec, config, deadline=deadline)
+        return self.train_backend.train(dataset, spec, config)
+
+    def _probe_candidates(
+        self,
+        candidates: list[ArchitectureSpec],
+        train_ref: DatasetRef,
+        timings: dict[str, float],
+        rnd: int,
+    ) -> list[float]:
+        probe_cfg = TrainingConfig(loss="cross_entropy", epochs=1, batch_size=32)
+        probe_times: list[float] = []
+        for spec in candidates:
+            p0 = time.monotonic()
+            deadline = p0 + self.time_cap_s if self.time_cap_s is not None else None
+            self._train_with_cap(train_ref, spec, probe_cfg, deadline)
+            probe_times.append(round(time.monotonic() - p0, 3))
+        timings[f"round{rnd}_probe_s"] = round(sum(probe_times), 1)
+        return probe_times
 
     async def search(
         self, *, task_description: str, train_ref: DatasetRef, val_ref: DatasetRef
@@ -263,13 +319,19 @@ class ArchitectureSearch:
             # --- GENERATE ---
             prompt = f"{task_description}\nPropose exactly {self.num_candidates} candidates."
             if history:
-                table = "\n".join(
-                    f"- {sp.name} (family={sp.family.value}, depths={sp.depths}, "
-                    f"widths={sp.widths}, {ev.params_m}M params): "
-                    f"val_accuracy={ev.val_accuracy:.4f}, train_accuracy={ev.train_accuracy:.4f}, "
-                    f"gap={ev.gap:+.4f}"
-                    for sp, ev in history
-                )
+                lines: list[str] = []
+                for sp, ev in history:
+                    line = (
+                        f"- {sp.name} (family={sp.family.value}, depths={sp.depths}, "
+                        f"widths={sp.widths}, {ev.params_m}M params): "
+                        f"val_accuracy={ev.val_accuracy:.4f}, train_accuracy={ev.train_accuracy:.4f}, "
+                        f"gap={ev.gap:+.4f}"
+                    )
+                    if ev.timed_out:
+                        ep = ev.epochs_completed if ev.epochs_completed is not None else "?"
+                        line += f" [TIMED OUT after {ep}/{self.candidate_epochs} epochs in {ev.train_seconds}s]"
+                    lines.append(line)
+                table = "\n".join(lines)
                 prompt = f"{task_description}" + ARCH_GENERATOR_ITERATIVE_SUFFIX.format(
                     history=table, n=self.num_candidates
                 )
@@ -316,16 +378,33 @@ class ArchitectureSearch:
                 print("[search] no usable candidates this round; stopping early", flush=True)
                 break
 
-            # --- JUDGE ---
+            # --- PROBE + JUDGE ---
+            probe_times: list[float] | None = None
+            if self.probe_cost:
+                probe_times = self._probe_candidates(candidates, train_ref, timings, rnd)
+
             t0 = time.monotonic()
-            listing = "\n".join(
-                f"[{i}] name={c.name} family={c.family.value} depths={c.depths} "
-                f"widths={c.widths} params={_params_m(c)}M"
-                for i, c in enumerate(candidates)
-            )
-            verdict = await self.judge.arun(
-                f"{task_description}\n\nCandidates:\n{listing}\n\nRank all candidate indices."
-            )
+            if probe_times is None:
+                listing = "\n".join(
+                    f"[{i}] name={c.name} family={c.family.value} depths={c.depths} "
+                    f"widths={c.widths} params={_params_m(c)}M"
+                    for i, c in enumerate(candidates)
+                )
+                judge_prompt = (
+                    f"{task_description}\n\nCandidates:\n{listing}\n\nRank all candidate indices."
+                )
+            else:
+                listing = "\n".join(
+                    f"[{i}] name={c.name} family={c.family.value} depths={c.depths} "
+                    f"widths={c.widths} params={_params_m(c)}M est_epoch_s={probe_times[i]:.3f}s"
+                    for i, c in enumerate(candidates)
+                )
+                judge_prompt = (
+                    f"{task_description}\n\n"
+                    f"Candidates (est_epoch_s = measured 1-epoch training time):\n{listing}\n\n"
+                    f"Rank all candidate indices."
+                )
+            verdict = await self.judge.arun(judge_prompt)
             ranking = list(dict.fromkeys(i for i in verdict.output.ranking if 0 <= i < len(candidates)))
             # The judge may omit indices; append anything it left out so the
             # shortlist is always well defined.
@@ -358,16 +437,33 @@ class ArchitectureSearch:
             history.extend(zip(pool, evals))
             evaluated.update(_structure_key(c) for c in pool)
 
-            round_spec, round_eval = self._best(pool, evals)
-            if (
-                best_eval is None
-                or not math.isfinite(best_eval.val_accuracy)
-                or round_eval.val_accuracy > best_eval.val_accuracy
-            ):
-                best_spec, best_eval = round_spec, round_eval
-            print(f"[search] round-{rnd} winner: {round_eval.name} "
-                  f"(val={round_eval.val_accuracy:.4f}); best so far: {best_eval.name} "
-                  f"(val={best_eval.val_accuracy:.4f})", flush=True)
+            if any(math.isfinite(ev.val_accuracy) and not ev.timed_out for ev in evals):
+                round_spec, round_eval = self._best(pool, evals)
+                round_winner_name = round_eval.name
+                if (
+                    best_eval is None
+                    or not math.isfinite(best_eval.val_accuracy)
+                    or round_eval.val_accuracy > best_eval.val_accuracy
+                ):
+                    best_spec, best_eval = round_spec, round_eval
+                print(
+                    f"[search] round-{rnd} winner: {round_eval.name} "
+                    f"(val={round_eval.val_accuracy:.4f}); best so far: {best_eval.name} "
+                    f"(val={best_eval.val_accuracy:.4f})",
+                    flush=True,
+                )
+            else:
+                round_winner_name = ""
+                best_summary = (
+                    f"{best_eval.name} (val={best_eval.val_accuracy:.4f})"
+                    if best_eval is not None
+                    else "none"
+                )
+                print(
+                    f"[search] round-{rnd} winner: none (all candidates timed out); "
+                    f"best so far: {best_summary}",
+                    flush=True,
+                )
 
             records.append(RoundRecord(
                 round_index=rnd, proposed=proposed,
@@ -376,7 +472,7 @@ class ArchitectureSearch:
                 shortlist=[c.name for c in top],
                 explored=[c.name for c in explored] if self.explore_k > 0 else None,
                 evals=evals,
-                round_winner=round_eval.name,
+                round_winner=round_winner_name,
                 generate_s=generate_s, judge_s=judge_s, train_s=train_s,
             ))
 
@@ -408,7 +504,9 @@ class ArchitectureSearch:
         evals: list[CandidateEval] = []
         for idx, spec in enumerate(specs):
             t0 = time.monotonic()
-            tr = self.train_backend.train(train_ref, spec, cfg)
+            deadline = t0 + self.time_cap_s if self.time_cap_s is not None else None
+            tr = self._train_with_cap(train_ref, spec, cfg, deadline)
+            train_elapsed = time.monotonic() - t0 if self.time_cap_s is not None else None
             ir = self.infer_backend.infer(tr.weights_path, val_ref)
             ar = compute_analysis(ir, val_ref.class_names)
             dt = round(time.monotonic() - t0, 1)
@@ -418,11 +516,20 @@ class ArchitectureSearch:
                 raise ValueError(
                     f"candidate {spec.name!r} produced a non-finite validation accuracy"
                 )
+            timed_out: Optional[bool] = None
+            epochs_completed: Optional[int] = None
+            if self.time_cap_s is not None:
+                timed_out = bool(tr.metrics.get("timed_out")) or (
+                    train_elapsed is not None and train_elapsed > self.time_cap_s
+                )
+                epochs_completed = tr.epochs_run
             evals.append(CandidateEval(
                 name=spec.name, params_m=_params_m(spec),
                 train_accuracy=train_acc, val_accuracy=val_acc,
                 gap=round(train_acc - val_acc, 4), macro_auc=ar.macro_auc,
                 train_seconds=dt,
+                timed_out=timed_out,
+                epochs_completed=epochs_completed,
             ))
             timings[f"{tag}_c{idx}_{spec.name}_s"] = dt
             auc = (
@@ -430,8 +537,9 @@ class ArchitectureSearch:
                 if ar.macro_auc is None
                 else f"{ar.macro_auc:.4f}" if math.isfinite(ar.macro_auc) else "invalid"
             )
+            cap_note = " [TIMED OUT]" if timed_out else ""
             print(f"    [{tag}] {spec.name:<18} val={val_acc:.4f} gap={train_acc - val_acc:+.4f} "
-                  f"auc={auc} ({dt}s)", flush=True)
+                  f"auc={auc} ({dt}s){cap_note}", flush=True)
         return evals
 
     @staticmethod
@@ -442,8 +550,11 @@ class ArchitectureSearch:
             raise ValueError("architecture selection requires at least one candidate")
         if len(specs) != len(evals):
             raise ValueError("architecture specifications and evaluations must have the same length")
-        valid = [i for i, ev in enumerate(evals) if math.isfinite(ev.val_accuracy)]
+        valid = [
+            i for i, ev in enumerate(evals)
+            if math.isfinite(ev.val_accuracy) and not ev.timed_out
+        ]
         if not valid:
-            raise ValueError("architecture selection requires at least one finite validation score")
+            raise ValueError("architecture selection requires at least one finite uncapped validation score")
         idx = max(valid, key=lambda i: evals[i].val_accuracy)
         return specs[idx], evals[idx]
