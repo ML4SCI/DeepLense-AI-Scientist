@@ -28,6 +28,7 @@ import json
 import math
 import os
 import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -44,10 +45,20 @@ from dlens.schemas._model_design import (
     TrainingConfig,
 )
 from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
+from dlens.tools._training import _iter_class_files
 from dlens.tools._training import build_dataset_ref as _ref
 
 RULE = "-" * 68
 _PROB_SUM_TOL = 1e-3
+
+
+def _sample_filenames_for_dataset(dataset: DatasetRef, classes: Sequence[str]) -> list[str]:
+    """Return per-sample basenames in exact inference discovery order."""
+    return [
+        os.path.basename(fp)
+        for _, files in _iter_class_files(dataset.root, classes)
+        for fp in files
+    ]
 
 
 def _probabilities_output_path(out_path: str | Path) -> Path:
@@ -67,6 +78,7 @@ def _build_probabilities_payload(
     classes: list[str],
     model_name: str,
     split: str = "validation",
+    sample_filenames: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Validate and assemble the per-sample probability artifact payload."""
     if infer_result is None:
@@ -140,8 +152,32 @@ def _build_probabilities_payload(
             )
         validated_probs.append(row_floats)
 
+    filenames = (
+        list(sample_filenames)
+        if sample_filenames is not None
+        else _sample_filenames_for_dataset(dataset, classes)
+    )
+    if len(filenames) != num_samples:
+        raise ValueError(
+            f"Cannot save probabilities: expected {num_samples} sample_filenames, "
+            f"got {len(filenames)}."
+        )
+    validated_filenames: list[str] = []
+    for idx, name in enumerate(filenames):
+        if (
+            not isinstance(name, str)
+            or not name.strip()
+            or os.path.basename(name) != name
+            or "/" in name
+            or "\\" in name
+        ):
+            raise ValueError(
+                f"Cannot save probabilities: invalid sample filename {name!r} at index {idx}."
+            )
+        validated_filenames.append(name)
+
     return {
-        "schema_version": 1,
+        "schema_version": 2,
         "run_metadata": {
             "training_run_id": train_result.run_id,
             "inference_run_id": infer_result.run_id,
@@ -159,6 +195,7 @@ def _build_probabilities_payload(
             "image_shape": list(dataset.image_shape),
         },
         "sample_indices": list(range(num_samples)),
+        "sample_filenames": validated_filenames,
         "probabilities": validated_probs,
         "predictions": [int(p) for p in infer_result.predictions],
         "true_labels": [int(t) for t in infer_result.true_labels],
@@ -250,7 +287,18 @@ async def main() -> int:
         print(f"    {name:<8} P={m['precision']:.3f} R={m['recall']:.3f} F1={m['f1']:.3f} n={int(m['support'])}")
     print(f"    agent message: {report.output.message}")
 
-    prob_payload: dict[str, Any] | None = None
+    payload = {
+        "dataset": {"train": train_ref.num_samples, "val": val_ref.num_samples,
+                     "classes": classes, "image_shape": list(train_ref.image_shape)},
+        "design": design.output.model_dump(mode="json"),
+        "train": tr.model_dump(mode="json"),
+        "infer_summary": {"num_samples": ir.num_samples, "accuracy": ir.accuracy},
+        "analysis": ar.model_dump(mode="json"),
+    }
+    with open(out, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh, indent=2)
+    print(f"\nresults -> {out}")
+
     if args.save_probabilities:
         prob_payload = _build_probabilities_payload(
             infer_result=ir,
@@ -260,21 +308,8 @@ async def main() -> int:
             dataset=val_ref,
             classes=classes,
             model_name=args.model,
+            sample_filenames=_sample_filenames_for_dataset(val_ref, classes),
         )
-
-    payload = {
-        "dataset": {"train": train_ref.num_samples, "val": val_ref.num_samples,
-                     "classes": classes, "image_shape": list(train_ref.image_shape)},
-        "design": design.output.model_dump(mode="json"),
-        "train": tr.model_dump(mode="json"),
-        "infer_summary": {"num_samples": ir.num_samples, "accuracy": ir.accuracy},
-        "analysis": ar.model_dump(mode="json"),
-    }
-    out = args.out_json or os.path.join(args.data_root, "pipeline_results.json")
-    with open(out, "w") as fh:
-        json.dump(payload, fh, indent=2)
-    print(f"\nresults -> {out}")
-    if prob_payload is not None:
         prob_out = _save_probabilities_json(out, prob_payload)
         print(f"probabilities -> {prob_out}")
     print(RULE)
