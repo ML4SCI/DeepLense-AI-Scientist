@@ -416,6 +416,26 @@ def test_loop_gain_above_min_delta_resets_patience():
     assert state.runs[1].planner_decision.action == PlannerAction.TRAIN
 
 
+@pytest.mark.parametrize(
+    "val_acc, expected_runs",
+    [(0.705, 3), (0.704, 3), (0.703, 4)],
+)
+def test_loop_decimal_regression_limit(val_acc, expected_runs):
+    # 804 -> 704 correct out of 1000 is exactly the default 0.10 drop.
+    state = _run_scripted(
+        train_accs=[0.95, 0.95, 0.74, 0.85],
+        val_accs=[0.800, 0.804, val_acc, 0.840],
+        decisions=[*_DECISIONS, _DECISIONS[0]],
+        val_ref=_ref3(n=1000), patience=3, max_iterations=4,
+    )
+    assert len(state.runs) == expected_runs
+    decision = state.runs[2].planner_decision
+    if expected_runs == 3:
+        assert "gap closed" in decision.rationale
+    else:
+        assert decision.action == PlannerAction.TRAIN
+
+
 def test_loop_drop_exactly_at_regression_limit_allows_convergence():
     # Binary-exact values isolate the strict comparison at the boundary.
     state = _run_scripted(
