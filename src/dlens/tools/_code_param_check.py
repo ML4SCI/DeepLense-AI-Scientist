@@ -1858,10 +1858,16 @@ class _Walker:
             seen_functions.add(id(current))
 
             own, _ = _own_names(current)
+            nodes = list(ast.walk(current))
             parents: dict[ast.AST, ast.AST] = {}
-            for parent in ast.walk(current):
+            loads_by_name: dict[str, list[ast.Name]] = {}
+
+            for parent in nodes:
                 for child in ast.iter_child_nodes(parent):
                     parents[child] = parent
+
+                if isinstance(parent, ast.Name) and isinstance(parent.ctx, ast.Load):
+                    loads_by_name.setdefault(parent.id, []).append(parent)
 
             def pure_numpy_call(node: ast.Call) -> bool:
                 func = node.func
@@ -1887,12 +1893,7 @@ class _Walker:
                 if name in active:
                     return True, False
 
-                loads = [
-                    node for node in ast.walk(current)
-                    if isinstance(node, ast.Name)
-                    and isinstance(node.ctx, ast.Load)
-                    and node.id == name
-                ]
+                loads = loads_by_name.get(name, [])
                 if not loads:
                     return False, False
 
@@ -1949,7 +1950,7 @@ class _Walker:
 
                 return False, False
 
-            for node in ast.walk(current):
+            for node in nodes:
                 if not isinstance(node, ast.Name) or not isinstance(node.ctx, ast.Load):
                     continue
                 if node.id in own:
