@@ -364,3 +364,16 @@ def test_classes_with_spaces_after_commas(tmp_path):
         "cdm_00000.npy",
         "no_sub_00000.npy",
     ]
+
+
+def test_val_count_is_not_cut_short_by_float_rounding(tmp_path):
+    # 100 * 0.29 is 28.999999999999996 in floating point, which int() truncates to 28.
+    src = tmp_path / "src"
+    src.mkdir()
+    for i in range(100):
+        (src / f"no_sub_{i}.npy").touch()
+    out = tmp_path / "out"
+    result = run(src, out, frac="0.29")
+    assert result.returncode == 0, result.stderr
+    assert "no_sub: 71 train / 29 val" in result.stdout
+    assert len(list((out / "val").glob("*.npy"))) == 29
