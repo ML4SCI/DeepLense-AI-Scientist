@@ -14,6 +14,31 @@ Thanks for helping. This page covers how to pick up work and what a pull request
 - If two pull requests fix the same thing, the earlier one gets priority.
 - Open an issue to discuss first before changing behavior, the methodology or dependencies.
 
+## Getting the code
+
+1. Fork the repository on GitHub, then clone your fork:
+
+   ```bash
+   git clone https://github.com/<your-username>/DeepLense-AI-Scientist.git
+   cd DeepLense-AI-Scientist
+   ```
+
+2. Add the original repository as `upstream`:
+
+   ```bash
+   git remote add upstream https://github.com/ML4SCI/DeepLense-AI-Scientist.git
+   ```
+
+3. Create a branch from an up-to-date `main`:
+
+   ```bash
+   git checkout main
+   git pull upstream main
+   git checkout -b <your-branch-name>
+   ```
+
+4. Install `uv` and the dependencies with the README's [Quick start](README.md#quick-start), skipping its `git clone` step.
+
 ## Setup and checks
 
 Run what CI runs (CI uses Python 3.12):
