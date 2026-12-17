@@ -40,8 +40,14 @@ def _sample_objects(
         image_shape=(32, 32),
         num_samples=6,
     )
+    val_dir = tmp_path / "val"
+    val_dir.mkdir(parents=True, exist_ok=True)
+    for idx in range(num_samples):
+        cname = class_list[idx % k]
+        (val_dir / f"{cname}_{idx:02d}.npy").write_bytes(b"")
+
     val_ref = DatasetRef(
-        root=str(tmp_path / "val"),
+        root=str(val_dir),
         class_names=class_list,
         image_shape=(32, 32),
         num_samples=num_samples,
@@ -77,15 +83,15 @@ def _sample_objects(
     )
     default_probs = [
         [0.80, 0.15, 0.05],
+        [0.70, 0.20, 0.10],
         [0.10, 0.75, 0.15],
-        [0.05, 0.20, 0.75],
         [0.70, 0.20, 0.10],
     ]
     infer_result = InferResult(
         run_id="infer456",
         num_samples=num_samples,
         num_classes=k,
-        predictions=predictions if predictions is not None else [0, 1, 2, 0],
+        predictions=predictions if predictions is not None else [0, 0, 1, 0],
         probabilities=probabilities if probabilities is not None else default_probs,
         true_labels=true_labels,
         accuracy=0.75,
@@ -189,7 +195,7 @@ def test_run_classification_default_omits_probabilities_artifact(
 ):
     data_root = tmp_path / "data"
     data_root.mkdir()
-    bundle = _sample_objects(tmp_path, true_labels=[0, 1, 2, 0])
+    bundle = _sample_objects(tmp_path, true_labels=[0, 0, 1, 2])
     _patch_pipeline(monkeypatch, bundle)
 
     monkeypatch.setattr(
@@ -225,7 +231,7 @@ def test_run_classification_save_probabilities_writes_complete_artifact_once(
 ):
     data_root = tmp_path / "data"
     data_root.mkdir()
-    bundle = _sample_objects(tmp_path, true_labels=[0, 1, 2, 1])
+    bundle = _sample_objects(tmp_path, true_labels=[0, 0, 1, 2])
     infer_calls: list[int] = []
     _patch_pipeline(monkeypatch, bundle, infer_calls=infer_calls)
 
@@ -257,7 +263,7 @@ def test_run_classification_save_probabilities_writes_complete_artifact_once(
 
     prob_json = json.loads(prob_out.read_text(encoding="utf-8"))
     ir = bundle["infer_result"]
-    assert prob_json["schema_version"] == 1
+    assert prob_json["schema_version"] == 2
     assert prob_json["run_metadata"] == {
         "training_run_id": "train123",
         "inference_run_id": "infer456",
@@ -275,9 +281,17 @@ def test_run_classification_save_probabilities_writes_complete_artifact_once(
         "image_shape": [32, 32],
     }
     assert prob_json["sample_indices"] == [0, 1, 2, 3]
+    assert prob_json["sample_filenames"] == [
+        "no_sub_00.npy",
+        "no_sub_03.npy",
+        "cdm_01.npy",
+        "axion_02.npy",
+    ]
     assert prob_json["probabilities"] == ir.probabilities
     assert prob_json["predictions"] == ir.predictions
-    assert prob_json["true_labels"] == [0, 1, 2, 1]
+    assert prob_json["true_labels"] == [0, 0, 1, 2]
+    for fname, label in zip(prob_json["sample_filenames"], prob_json["true_labels"]):
+        assert fname.startswith(f"{prob_json['dataset']['class_names'][label]}_")
 
 
 def test_run_classification_custom_out_json_places_probabilities_beside_it(
@@ -287,7 +301,7 @@ def test_run_classification_custom_out_json_places_probabilities_beside_it(
     data_root = tmp_path / "data"
     data_root.mkdir()
     custom_out = tmp_path / "custom_dir" / "experiment.json"
-    bundle = _sample_objects(tmp_path, true_labels=[0, 1, 2, 0])
+    bundle = _sample_objects(tmp_path, true_labels=[0, 0, 1, 2])
     _patch_pipeline(monkeypatch, bundle)
 
     monkeypatch.setattr(
@@ -313,10 +327,11 @@ def test_run_classification_custom_out_json_places_probabilities_beside_it(
 def test_run_classification_missing_probabilities_raises_and_writes_no_prob_file(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ):
     data_root = tmp_path / "data"
     data_root.mkdir()
-    bundle = _sample_objects(tmp_path, true_labels=[0, 1, 2, 0])
+    bundle = _sample_objects(tmp_path, true_labels=[0, 0, 1, 2])
     _patch_pipeline(monkeypatch, bundle, override_probs=None)
 
     monkeypatch.setattr(
@@ -331,6 +346,8 @@ def test_run_classification_missing_probabilities_raises_and_writes_no_prob_file
     )
     with pytest.raises(ValueError, match="probabilities is None"):
         asyncio.run(run_classification.main())
+    assert (data_root / "pipeline_results.json").exists()
+    assert f"results -> {data_root / 'pipeline_results.json'}" in capsys.readouterr().out
     assert not (data_root / "pipeline_results_probabilities.json").exists()
 
 
@@ -408,7 +425,7 @@ def test_build_probabilities_payload_rejects_invalid_data(
     mutated_fields: dict,
     err_match: str,
 ):
-    bundle = _sample_objects(tmp_path, true_labels=[0, 1, 2, 0])
+    bundle = _sample_objects(tmp_path, true_labels=[0, 0, 1, 2])
     bad_ir = bundle["infer_result"].model_copy(update=mutated_fields)
     with pytest.raises(ValueError, match=err_match):
         run_classification._build_probabilities_payload(
@@ -432,3 +449,120 @@ def test_probabilities_output_path_derivation():
     assert run_classification._probabilities_output_path("/tmp/run/results.json") == Path(
         "/tmp/run/results_probabilities.json"
     )
+
+
+def test_sample_filenames_respect_class_order_prefix_exclusion_and_glob_escaping(tmp_path: Path):
+    val_dir = tmp_path / "val[1]"
+    val_dir.mkdir()
+    for fname in ("sub_b.npy", "sub_a.npy", "sub_halo_01.npy"):
+        (val_dir / fname).write_bytes(b"")
+
+    ref = DatasetRef(
+        root=str(val_dir),
+        class_names=["sub", "sub_halo"],
+        image_shape=(8, 8),
+        num_samples=3,
+    )
+    assert run_classification._sample_filenames_for_dataset(ref, ["sub", "sub_halo"]) == [
+        "sub_a.npy",
+        "sub_b.npy",
+        "sub_halo_01.npy",
+    ]
+
+
+def test_build_probabilities_payload_rejects_sample_filename_mismatch_or_path(tmp_path: Path):
+    bundle = _sample_objects(tmp_path, true_labels=[0, 0, 1, 2])
+    with pytest.raises(ValueError, match="expected 4 sample_filenames, got 2"):
+        run_classification._build_probabilities_payload(
+            infer_result=bundle["infer_result"],
+            train_result=bundle["train_result"],
+            architecture=bundle["arch"],
+            training_config=bundle["cfg"],
+            dataset=bundle["val_ref"],
+            classes=bundle["classes"],
+            model_name="stub-gpt",
+            sample_filenames=["a.npy", "b.npy"],
+        )
+
+    with pytest.raises(ValueError, match="invalid sample filename"):
+        run_classification._build_probabilities_payload(
+            infer_result=bundle["infer_result"],
+            train_result=bundle["train_result"],
+            architecture=bundle["arch"],
+            training_config=bundle["cfg"],
+            dataset=bundle["val_ref"],
+            classes=bundle["classes"],
+            model_name="stub-gpt",
+            sample_filenames=["sub/a.npy", "b.npy", "c.npy", "d.npy"],
+        )
+
+    with pytest.raises(ValueError, match="does not match true_labels"):
+        run_classification._build_probabilities_payload(
+            infer_result=bundle["infer_result"],
+            train_result=bundle["train_result"],
+            architecture=bundle["arch"],
+            training_config=bundle["cfg"],
+            dataset=bundle["val_ref"],
+            classes=bundle["classes"],
+            model_name="stub-gpt",
+            sample_filenames=["cdm_00.npy", "no_sub_03.npy", "cdm_01.npy", "axion_02.npy"],
+        )
+
+
+@pytest.mark.parametrize(
+    ("bad_labels", "err_match"),
+    [
+        ([-1, 0, 1, 2], r"outside \[0, 3\)"),
+        ([0, 0, 1, 3], r"outside \[0, 3\)"),
+        ([True, 0, 1, 2], "must be an integer"),
+    ],
+)
+def test_build_probabilities_payload_validates_labels_before_filename_check(
+    tmp_path: Path,
+    bad_labels: list,
+    err_match: str,
+):
+    bundle = _sample_objects(tmp_path, true_labels=[0, 0, 1, 2])
+    bad_ir = bundle["infer_result"].model_copy(update={"true_labels": bad_labels})
+    with pytest.raises(ValueError, match=err_match):
+        run_classification._build_probabilities_payload(
+            infer_result=bad_ir,
+            train_result=bundle["train_result"],
+            architecture=bundle["arch"],
+            training_config=bundle["cfg"],
+            dataset=bundle["val_ref"],
+            classes=bundle["classes"],
+            model_name="stub-gpt",
+        )
+
+
+def test_save_probabilities_filename_mismatch_preserves_main_results_json(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    data_root = tmp_path / "data"
+    data_root.mkdir()
+    bundle = _sample_objects(tmp_path, true_labels=[0, 0, 1, 2])
+    # Remove one .npy file so discovered count (3) mismatches InferResult.num_samples (4)
+    (tmp_path / "val" / "axion_02.npy").unlink()
+    _patch_pipeline(monkeypatch, bundle)
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run_classification.py",
+            "--data-root",
+            str(data_root),
+            "--save-probabilities",
+        ],
+    )
+    with pytest.raises(ValueError, match="expected 4 sample_filenames, got 3"):
+        asyncio.run(run_classification.main())
+
+    main_out = data_root / "pipeline_results.json"
+    prob_out = data_root / "pipeline_results_probabilities.json"
+    assert main_out.exists()
+    assert f"results -> {main_out}" in capsys.readouterr().out
+    assert not prob_out.exists()
