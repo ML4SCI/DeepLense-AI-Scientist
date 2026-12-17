@@ -868,3 +868,287 @@ def test_search_timings_multi_round_with_repeated_names(monkeypatch):
         "round2_c2_generate_s": 4.5,
         "search_total_s": 23.0,
     }
+
+
+def test_search_default_matches_baseline_arch_search_result(monkeypatch):
+    import json
+
+    from dlens.agents._architecture_search import ArchSearchResult
+    from dlens.tools._inference import MockInferBackend
+    from dlens.tools._training import MockTrainBackend
+
+    batch = [
+        _cand("c0", "cnn", [1, 1], [8, 8]),
+        _cand("c1", "cnn", [1, 1], [8, 16]),
+        _cand("c2", "cnn", [1, 2], [8, 16]),
+    ]
+    search = ArchitectureSearch(
+        generator=ArchitectureGenerator(model=make_scripted_generator([batch])),
+        judge=ArchitectureJudge(model=make_scripted_judge([2, 0, 1])),
+        train_backend=MockTrainBackend(),
+        infer_backend=MockInferBackend(),
+        num_candidates=3,
+        top_k=2,
+        rounds=1,
+        candidate_epochs=1,
+    )
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+    monkeypatch.setattr(
+        "dlens.agents._architecture_search.time", _clock_for_rounds([(1.0, 1.0, [2.0, 3.0])])
+    )
+    dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(16, 16), num_samples=8)
+
+    result = asyncio.run(
+        search.search(task_description="default baseline", train_ref=dataset, val_ref=dataset)
+    )
+
+    assert result.round_records[0].explored is None
+    assert all(ev.source is None for ev in result.round_records[0].evals)
+    assert result.winner_eval.source is None
+
+    expected_eval_0 = {
+        "name": "c2",
+        "params_m": 0.1,
+        "train_accuracy": result.rounds[0][0].train_accuracy,
+        "val_accuracy": result.rounds[0][0].val_accuracy,
+        "gap": result.rounds[0][0].gap,
+        "macro_auc": result.rounds[0][0].macro_auc,
+        "train_seconds": 2.0,
+    }
+    expected_eval_1 = {
+        "name": "c0",
+        "params_m": 0.1,
+        "train_accuracy": result.rounds[0][1].train_accuracy,
+        "val_accuracy": result.rounds[0][1].val_accuracy,
+        "gap": result.rounds[0][1].gap,
+        "macro_auc": result.rounds[0][1].macro_auc,
+        "train_seconds": 3.0,
+    }
+    expected_dump = {
+        "proposed": [ArchitectureSpec.model_validate(c).model_dump(mode="json") for c in batch],
+        "dropped_unbuildable": [],
+        "judge_ranking": [2, 0, 1],
+        "judge_reasoning": "scripted ranking",
+        "rounds": [[expected_eval_0, expected_eval_1]],
+        "round_records": [
+            {
+                "round_index": 1,
+                "proposed": [
+                    ArchitectureSpec.model_validate(c).model_dump(mode="json") for c in batch
+                ],
+                "dropped_unbuildable": [],
+                "dropped_duplicate": [],
+                "judge_ranking": [2, 0, 1],
+                "judge_reasoning": "scripted ranking",
+                "shortlist": ["c2", "c0"],
+                "evals": [expected_eval_0, expected_eval_1],
+                "round_winner": result.round_records[0].round_winner,
+                "generate_s": 1.0,
+                "judge_s": 1.0,
+                "train_s": 5.0,
+            }
+        ],
+        "winner": result.winner.model_dump(mode="json"),
+        "winner_eval": dict(
+            expected_eval_0
+            if result.winner.name == expected_eval_0["name"]
+            else expected_eval_1
+        ),
+        "timings": {
+            "round1_generate_s": 1.0,
+            "round1_judge_s": 1.0,
+            "round1_c0_c2_s": 2.0,
+            "round1_c1_c0_s": 3.0,
+            "search_total_s": 7.0,
+        },
+    }
+
+    for dumped in (
+        result.model_dump(mode="json"),
+        json.loads(result.model_dump_json()),
+    ):
+        assert dumped == expected_dump
+        assert "explored" not in dumped["round_records"][0]
+        assert all("source" not in ev for ev in dumped["round_records"][0]["evals"])
+        assert "source" not in dumped["winner_eval"]
+    assert "explored" not in result.round_records[0].model_dump()
+    assert ArchSearchResult.model_validate(result.model_dump(mode="json")) == result
+
+
+def test_search_exploration_recovers_candidate_outside_shortlist(monkeypatch):
+    import random
+
+    from dlens.tools._rank_validity import judge_ranks
+
+    batch = [
+        _cand("c0", "cnn", [1, 1], [8, 8]),
+        _cand("c1", "cnn", [1, 1], [8, 16]),
+        _cand("c2", "cnn", [1, 2], [8, 16]),
+        _cand("c3", "cnn", [2, 2], [8, 16]),
+    ]
+    # Judge puts c0, c1 at top_k=2 and leaves [c2, c3] unshortlisted; c2/c3 score higher.
+    scores_by_name = {"c0": 0.25, "c1": 0.25, "c2": 0.75, "c3": 0.75}
+
+    class NamedInfer:
+        name = "named-metric"
+
+        def infer(self, weights_path, dataset):
+            acc = scores_by_name[Path(weights_path).parent.name]
+            preds = [0, 0, 1, 1] if acc == 0.75 else [0, 1, 1, 1]
+            if acc == 0.25:
+                preds = [1, 1, 1, 0]
+            return InferResult(
+                run_id="infer", num_samples=4, num_classes=2,
+                predictions=preds, true_labels=[0, 0, 1, 1],
+                accuracy=acc, backend=self.name,
+            )
+
+    class NamedTrain:
+        name = "named-train"
+
+        def train(self, dataset, architecture, config):
+            return TrainResult(
+                run_id=architecture.name,
+                weights_path=f"/tmp/{architecture.name}/best.pt",
+                num_classes=dataset.num_classes,
+                epochs_completed=1,
+                metrics={"train_accuracy": 0.5},
+                backend=self.name,
+            )
+
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+    dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(16, 16), num_samples=4)
+
+    random.seed(12345)
+    before_state = random.getstate()
+
+    def run_once():
+        search = ArchitectureSearch(
+            generator=ArchitectureGenerator(model=make_scripted_generator([batch])),
+            judge=ArchitectureJudge(model=make_scripted_judge([0, 1, 2, 3])),
+            train_backend=NamedTrain(),
+            infer_backend=NamedInfer(),
+            num_candidates=4,
+            top_k=2,
+            rounds=1,
+            candidate_epochs=1,
+            explore_k=1,
+            explore_seed=7,
+        )
+        return asyncio.run(search.search(task_description="explore", train_ref=dataset, val_ref=dataset))
+
+    res1 = run_once()
+    res2 = run_once()
+    assert random.getstate() == before_state
+
+    rec1, rec2 = res1.round_records[0], res2.round_records[0]
+    assert rec1.shortlist == ["c0", "c1"]
+    assert rec1.explored is not None and len(rec1.explored) == 1
+    assert rec1.explored == rec2.explored
+    assert rec1.explored[0] in {"c2", "c3"}
+    assert [ev.source for ev in rec1.evals] == ["judge", "judge", "explore"]
+    assert res1.winner.name == rec1.explored[0]
+    assert res1.winner_eval.source == "explore"
+    assert res1.winner_eval.val_accuracy == 1.0
+    assert judge_ranks(res1.model_dump(mode="json")) == {"c0": 1, "c1": 2, "c2": 3, "c3": 4}
+
+
+def test_search_exploration_records_history_and_deduplicates_across_rounds(monkeypatch):
+    seen_prompts: list[str] = []
+
+    class RecordingGenerator:
+        def __init__(self, inner):
+            self._inner = inner
+
+        async def arun(self, prompt: str):
+            seen_prompts.append(prompt)
+            return await self._inner.arun(prompt)
+
+    batch1 = [
+        _cand("picked", "cnn", [1, 1], [8, 8]),
+        _cand("explored_cand", "cnn", [1, 1], [8, 16]),
+    ]
+    batch2 = [
+        _cand("explored_cand", "cnn", [1, 1], [8, 16]),
+        _cand("round2_new", "cnn", [1, 2], [8, 16]),
+    ]
+    inner_gen = ArchitectureGenerator(model=make_scripted_generator([batch1, batch2]))
+    search = ArchitectureSearch(
+        generator=RecordingGenerator(inner_gen),
+        judge=ArchitectureJudge(model=make_scripted_judge([0, 1])),
+        train_backend=_MetricTrainBackend(),
+        infer_backend=_MetricInferBackend([0.5, 0.75, 0.5]),
+        num_candidates=2,
+        top_k=1,
+        rounds=2,
+        candidate_epochs=1,
+        explore_k=1,
+        explore_seed=0,
+    )
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+    dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(16, 16), num_samples=4)
+
+    result = asyncio.run(search.search(task_description="multi", train_ref=dataset, val_ref=dataset))
+
+    r1, r2 = result.round_records
+    assert r1.shortlist == ["picked"]
+    assert r1.explored == ["explored_cand"]
+    assert "explored_cand" in seen_prompts[1]
+    assert r2.dropped_duplicate == ["explored_cand"]
+    assert r2.shortlist == ["round2_new"]
+    assert r2.explored == []
+    assert [ev.source for ev in r2.evals] == ["judge"]
+    assert result.winner.name == "explored_cand"
+
+
+@pytest.mark.parametrize("bad_explore_k", [-1, -3, False, True])
+def test_search_rejects_invalid_explore_k(bad_explore_k):
+    with pytest.raises(ValueError, match="explore_k"):
+        ArchitectureSearch(
+            generator=object(),
+            judge=object(),
+            train_backend=_MetricTrainBackend(),
+            infer_backend=_MetricInferBackend([]),
+            explore_k=bad_explore_k,
+        )
+
+
+def test_search_rejects_bool_explore_seed():
+    with pytest.raises(ValueError, match="explore_seed"):
+        ArchitectureSearch(
+            generator=object(),
+            judge=object(),
+            train_backend=_MetricTrainBackend(),
+            infer_backend=_MetricInferBackend([]),
+            explore_seed=True,
+        )
+
+
+def test_search_exploration_caps_when_explore_k_exceeds_remaining(monkeypatch):
+    batch = [
+        _cand("c0", "cnn", [1, 1], [8, 8]),
+        _cand("c1", "cnn", [1, 1], [8, 16]),
+        _cand("c2", "cnn", [1, 2], [8, 16]),
+    ]
+    search = ArchitectureSearch(
+        generator=ArchitectureGenerator(model=make_scripted_generator([batch])),
+        judge=ArchitectureJudge(model=make_scripted_judge([0, 1, 2])),
+        train_backend=_MetricTrainBackend(),
+        infer_backend=_MetricInferBackend([0.5, 0.25, 0.75]),
+        num_candidates=3,
+        top_k=1,
+        rounds=1,
+        candidate_epochs=1,
+        explore_k=5,
+        explore_seed=0,
+    )
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+    dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(16, 16), num_samples=4)
+
+    result = asyncio.run(search.search(task_description="cap", train_ref=dataset, val_ref=dataset))
+    rec = result.round_records[0]
+    assert rec.shortlist == ["c0"]
+    assert sorted(rec.explored) == ["c1", "c2"]
+    assert [ev.source for ev in rec.evals] == ["judge", "explore", "explore"]
+    assert result.winner.name == rec.explored[1]
+    assert result.winner_eval.val_accuracy == 0.75
