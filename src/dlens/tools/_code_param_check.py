@@ -1840,7 +1840,9 @@ class _Walker:
                 if name in _CONVENTIONAL:
                     scope.conflicted_found.add(f"assigned:{_CONVENTIONAL[name]}")
 
-    def _apply_with_conflicts(self, scope: _ExcScope, state: _State) -> None:
+    def _apply_with_conflicts(
+        self, scope: _ExcScope, state: _State, *, notify: bool = True
+    ) -> None:
         """Apply Option B conflict-only merge from a non-raising ``with`` scope onto ``state``."""
         conflicted_symbols = set(scope.conflicted_symbols)
         conflicted_found = set(scope.conflicted_found)
@@ -1871,7 +1873,8 @@ class _Walker:
                 cur_vids = _all_tracked_ids(state.symbols.get(k))
                 if merged_vids and (not cur_vids or not merged_vids <= cur_vids):
                     state.value_aliases[k] = merged_vids
-        self._record_exc_point(state)
+        if notify:
+            self._record_exc_point(state)
 
     def delete(self, target: ast.AST, state: _State) -> None:
         if isinstance(target, ast.Name):
@@ -2261,6 +2264,24 @@ class _Walker:
         state.take(_merge(post))
         return False
 
+    def _merge_final_effects(
+        self,
+        dst: _State,
+        effects: list[tuple[dict[str, Any], dict[str, Any], set[int]]],
+    ) -> None:
+        """Fold state changes performed by ``finally`` on conflicted exception states into ``dst``."""
+        for changed_syms, changed_found, final_mut in effects:
+            if final_mut:
+                self._invalidate_in_place(final_mut - dst.mutated, dst)
+            for k, v in changed_syms.items():
+                if k not in dst.symbols or dst.symbols[k] != v:
+                    dst.symbols[k] = UNRESOLVED
+                    if k in _CONVENTIONAL:
+                        dst.found[f"assigned:{_CONVENTIONAL[k]}"] = UNRESOLVED
+            for k, v in changed_found.items():
+                if k not in dst.found or dst.found[k] != v:
+                    dst.found[k] = UNRESOLVED
+
     def attempt(self, node: ast.AST, state: _State) -> bool:
         """try/except/else/finally: handlers see any point in body; finally runs on non-hard exits."""
         before = state.copy()
@@ -2268,14 +2289,17 @@ class _Walker:
         brk_start = len(self.loop_breaks[-1]) if self.loop_breaks else 0
         cont_start = len(self.loop_continues[-1]) if self.loop_continues else 0
         exit_start = len(self.program_exits)
+        hard_start = len(self.hard_exits)
         raises_before = self._raises
+        has_finally = bool(node.finalbody)
+        can_swallow = has_finally and _finalbody_can_swallow(node.finalbody)
 
         body_state = state.copy()
         body_scope = _ExcScope(
             before,
             len(self._call_frames),
             self._isolated_scope_depth,
-            track_conflicts=bool(node.finalbody),
+            track_conflicts=has_finally,
         )
         self._exc_scopes.append(body_scope)
         try:
@@ -2284,15 +2308,22 @@ class _Walker:
             self._exc_scopes.pop()
         self._fold_into_scope(body_scope, body_state, None)
         body_exc = body_scope.full
+        body_clause_raised = self._raises != raises_before
 
         paths: list[_State] = []
         exc_states: list[_State] = [body_exc]
+        final_scopes: list[tuple[_ExcScope, _State, bool]] = (
+            [(body_scope, body_state, body_clause_raised)] if has_finally else []
+        )
         if not body_ended:
             else_state = body_state.copy()
             else_raises = self._raises
-            if node.finalbody:
+            if has_finally:
                 else_scope = _ExcScope(
-                    else_state.copy(), len(self._call_frames), self._isolated_scope_depth
+                    else_state.copy(),
+                    len(self._call_frames),
+                    self._isolated_scope_depth,
+                    track_conflicts=True,
                 )
                 self._exc_scopes.append(else_scope)
                 try:
@@ -2300,9 +2331,11 @@ class _Walker:
                 finally:
                     self._exc_scopes.pop()
                 self._fold_into_scope(else_scope, else_state, None)
+                else_clause_raised = self._raises != else_raises
+                final_scopes.append((else_scope, else_state, else_clause_raised))
                 if not else_ended:
                     paths.append(else_state)
-                if self._raises != else_raises or _finalbody_can_swallow(node.finalbody):
+                if else_clause_raised or can_swallow:
                     exc_states.append(else_scope.full)
             else:
                 if not self.block(node.orelse, else_state):
@@ -2317,9 +2350,12 @@ class _Walker:
                 path.value_aliases.pop(handler.name, None)
                 self._record_exc_point(path)
             h_raises = self._raises
-            if node.finalbody:
+            if has_finally:
                 h_scope = _ExcScope(
-                    path.copy(), len(self._call_frames), self._isolated_scope_depth
+                    path.copy(),
+                    len(self._call_frames),
+                    self._isolated_scope_depth,
+                    track_conflicts=True,
                 )
                 self._exc_scopes.append(h_scope)
                 try:
@@ -2327,9 +2363,11 @@ class _Walker:
                 finally:
                     self._exc_scopes.pop()
                 self._fold_into_scope(h_scope, path, None)
+                h_clause_raised = self._raises != h_raises
+                final_scopes.append((h_scope, path, h_clause_raised))
                 if not h_ended:
                     paths.append(path)
-                if self._raises != h_raises or _finalbody_can_swallow(node.finalbody):
+                if h_clause_raised or can_swallow:
                     exc_states.append(h_scope.full)
             else:
                 if not self.block(handler.body, path):
@@ -2338,7 +2376,7 @@ class _Walker:
                     exc_states.append(path)
 
         body_raised = self._raises != raises_before
-        if not node.finalbody:
+        if not has_finally:
             if paths:
                 state.take(_merge(paths))
                 self._record_exc_point(state)
@@ -2362,48 +2400,75 @@ class _Walker:
                 del queue[start:]
 
         raised_in_finally: list[_State] = []
+        queued_out: list[_State] = []
         for queue, snaps in queued:
             snap = _merge(snaps)
             f_raises = self._raises
             if not self.block(node.finalbody, snap):
                 queue.append(snap)
+                queued_out.append(snap)
             elif self._raises != f_raises:
                 raised_in_finally.append(snap)
 
-        conflict_final: _State | None = None
+        has_any_conflict = any(
+            not clause_raised and (
+                sc.conflicted_symbols
+                or sc.conflicted_found
+                or (sc.mutated - sc.before.mutated)
+            )
+            for sc, _, clause_raised in final_scopes
+        )
         if body_raised:
             # An unhandled raise from try/else/except still runs finally; if finally
             # returns/breaks/continues/exits, self.block() records that overriding exit.
             exc_snap = _merge(exc_states)
             self.block(node.finalbody, exc_snap)
             raised_in_finally.append(exc_snap)
-        elif paths and _finalbody_can_swallow(node.finalbody):
+        elif can_swallow and (paths or queued or (has_any_conflict and len(self.hard_exits) > hard_start)):
             # A runtime exception inside try/else/except can be swallowed by abrupt control
             # flow in finally; walk finally on the accumulated exception state without faking a raise.
             exc_snap = _merge(exc_states)
             saved_raises = self._raises
             self.block(node.finalbody, exc_snap)
             self._raises = saved_raises
-        elif paths and (
-            body_scope.conflicted_symbols
-            or body_scope.conflicted_found
-            or (body_scope.mutated - before.mutated)
-        ):
-            # Mid-try conflicts can reach finally on a runtime exception (e.g. finally rendering
-            # a transiently rebound parameter); walk finally on the conflict-marked state too.
-            conflict_final = _merge(paths)
-            self._apply_with_conflicts(body_scope, conflict_final)
-            saved_raises = self._raises
-            self.block(node.finalbody, conflict_final)
-            self._raises = saved_raises
+
+        conflict_effects: list[tuple[dict[str, Any], dict[str, Any], set[int]]] = []
+        if not can_swallow:
+            for sc, end_state, clause_raised in final_scopes:
+                if clause_raised or not (
+                    sc.conflicted_symbols
+                    or sc.conflicted_found
+                    or (sc.mutated - sc.before.mutated)
+                ):
+                    continue
+                # Mid-body/else/except conflicts can reach finally on a runtime exception even
+                # when that clause ends in return/break/continue/exit or another clause raised.
+                c_snap = end_state.copy()
+                self._apply_with_conflicts(sc, c_snap, notify=False)
+                pre_sym = dict(c_snap.symbols)
+                pre_found = dict(c_snap.found)
+                pre_mut = set(c_snap.mutated)
+                saved_raises = self._raises
+                self.block(node.finalbody, c_snap)
+                self._raises = saved_raises
+                changed_syms = {k: v for k, v in c_snap.symbols.items() if pre_sym.get(k, _ABSENT) != v}
+                changed_found = {k: v for k, v in c_snap.found.items() if pre_found.get(k, _ABSENT) != v}
+                final_mut = c_snap.mutated - pre_mut
+                if changed_syms or changed_found or final_mut:
+                    conflict_effects.append((changed_syms, changed_found, final_mut))
+
+        if conflict_effects:
+            for snap in queued_out:
+                self._merge_final_effects(snap, conflict_effects)
+            for snap in self.hard_exits[hard_start:]:
+                self._merge_final_effects(snap, conflict_effects)
 
         if paths:
             fallthrough = _merge(paths)
             f_raises = self._raises
             if not self.block(node.finalbody, fallthrough):
-                if conflict_final is not None:
-                    fallthrough.found = _merge([fallthrough, conflict_final]).found
-                    self._invalidate_in_place(conflict_final.mutated - fallthrough.mutated, fallthrough)
+                if conflict_effects:
+                    self._merge_final_effects(fallthrough, conflict_effects)
                 state.take(fallthrough)
                 self._record_exc_point(state)
                 return False
