@@ -22,6 +22,7 @@ from pydantic_ai import Agent, RunContext
 
 from dlens.schemas._downstream import DatasetRef, TrainResult
 from dlens.schemas._model_design import ArchitectureSpec, TrainingConfig
+from dlens.tools._npy import load_npy
 from dlens.tools._provenance import make_provenance
 
 
@@ -58,7 +59,9 @@ def build_dataset_ref(root: str, class_names: Sequence[str]) -> DatasetRef:
             f"(requested classes={classes})."
         )
     first_file = per_class[0][1][0]
-    sample = np.load(first_file)
+    sample = load_npy(first_file)
+    if sample.dtype == object:  # official axion files store [image, axion_mass]
+        sample = np.asarray(sample[0])
     total = sum(len(files) for _, files in per_class)
     return DatasetRef(
         root=root,
