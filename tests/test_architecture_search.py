@@ -189,6 +189,44 @@ def test_search_resolves_input_shape_before_deduplication_and_eval(tmp_path: Pat
     assert result.winner.input_shape == (16, 16)
 
 
+def test_search_normalizes_mismatched_num_classes_and_channels_before_dedup(tmp_path: Path):
+    from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
+
+    refs = _dataset(tmp_path, num_classes=3)
+    mismatched = _cand("mismatched", family="cnn", widths=[8, 16])
+    mismatched["num_classes"] = 2
+    mismatched["channels"] = 3
+    matched = dict(mismatched, name="matched", num_classes=3, channels=1)
+    novel = _cand("novel", family="cnn", widths=[16, 16])
+    novel["num_classes"] = 2
+    novel["channels"] = 3
+
+    batches = [
+        [mismatched, matched],
+        [dict(matched, name="repeat"), novel],
+    ]
+    search = ArchitectureSearch(
+        generator=ArchitectureGenerator(model=make_scripted_generator(batches)),
+        judge=ArchitectureJudge(model=make_scripted_judge([0, 1])),
+        train_backend=TorchTrainBackend(output_root=str(tmp_path / "m"), device="cpu"),
+        infer_backend=TorchInferBackend(device="cpu"),
+        num_candidates=2, top_k=2, rounds=2, candidate_epochs=1,
+    )
+    result = asyncio.run(search.search(
+        task_description="3-class lensing", train_ref=refs["train"], val_ref=refs["val"],
+    ))
+
+    first, second = result.round_records
+    assert first.dropped_duplicate == ["matched"]
+    assert first.shortlist == ["mismatched"]
+    assert second.dropped_duplicate == ["repeat"]
+    assert second.shortlist == ["novel"]
+    assert first.proposed[0].num_classes == 2
+    assert first.proposed[0].channels == 3
+    assert result.winner.num_classes == 3
+    assert result.winner.channels == 1
+
+
 def test_search_feeds_history_into_later_rounds(tmp_path: Path):
     """Round 2's generator prompt must carry round 1's measured results."""
     from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend

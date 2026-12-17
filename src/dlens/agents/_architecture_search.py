@@ -262,10 +262,12 @@ class ArchitectureSearch:
                     continue
                 # Match TorchTrainBackend without changing the proposals kept for audit.
                 updates: dict[str, Any] = {}
-                if c.num_classes is None:
+                if c.num_classes != train_ref.num_classes:
                     updates["num_classes"] = train_ref.num_classes
                 if tuple(c.input_shape) != tuple(train_ref.image_shape):
                     updates["input_shape"] = train_ref.image_shape
+                if c.channels != 1:
+                    updates["channels"] = 1
                 if updates:
                     c = c.model_copy(update=updates)
                 key = _structure_key(c)
