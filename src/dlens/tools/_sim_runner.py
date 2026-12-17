@@ -35,6 +35,7 @@ def execute_simulation(
     backend: SimBackend | None = None,
     output_root: str | os.PathLike[str] = "simulations",
     make_preview: bool = True,
+    seed: int | None = None,
 ) -> SimOutput:
     """Run ``config`` through ``backend`` and persist images + metadata.
 
@@ -43,6 +44,11 @@ def execute_simulation(
         backend: Simulation backend; defaults to ``get_backend("auto")``.
         output_root: Base directory under which a per-run folder is created.
         make_preview: If True, write a ``preview.png`` grid (best-effort).
+        seed: Optional base seed (#422). When set, it is passed to
+            ``backend.generate`` and image ``i`` is drawn from
+            ``image_seed(seed, i)``. When ``None``, the backend is called
+            exactly as before, so unseeded runs, and custom backends that take
+            no seed, are unchanged.
 
     Returns:
         A :class:`SimOutput` (also serialized to ``metadata.json``).
@@ -67,7 +73,10 @@ def execute_simulation(
         )
 
     try:
-        images = backend.generate(config)
+        if seed is None:
+            images = backend.generate(config)
+        else:
+            images = backend.generate(config, seed=seed)
         if not images:
             raise RuntimeError("Backend returned no images.")
 

@@ -17,6 +17,8 @@ the mock when DeepLenseSim isn't importable).
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Protocol, runtime_checkable
 
 import numpy as np
@@ -37,9 +39,43 @@ class SimBackend(Protocol):
 
     name: str
 
-    def generate(self, config: SimConfig) -> list[np.ndarray]:
-        """Return ``config.num_images`` 2-D image arrays."""
+    def generate(self, config: SimConfig, *, seed: int | None = None) -> list[np.ndarray]:
+        """Return ``config.num_images`` 2-D image arrays.
+
+        ``seed`` is optional (#422). When it is set, image ``i`` is drawn from
+        ``image_seed(seed, i)``. When it is ``None``, the backend behaves
+        exactly as it did before seeding existed.
+        """
         ...
+
+
+def image_seed(base_seed: int, index: int) -> int:
+    """Return the 32-bit seed for image ``index`` of a run seeded with ``base_seed``.
+
+    ``SeedSequence([base_seed, index])`` gives every image its own independent
+    stream (with ``base_seed + index``, runs with neighbouring base seeds would
+    share most of their images), and image ``i`` can be regenerated from the
+    base seed and its index alone. One 32-bit word is taken because
+    ``np.random.seed`` only accepts values up to ``2**32 - 1``.
+    """
+    return int(np.random.SeedSequence([base_seed, index]).generate_state(1)[0])
+
+
+@contextmanager
+def _seeded_global_state(seed: int) -> Iterator[None]:
+    """Seed NumPy's global random state for the block, then restore it.
+
+    DeepLenseSim and pyHalo draw from ``np.random.*`` (the global state), so
+    seeding it is what makes a render reproducible. The saved state is put back
+    in ``finally``, so the seed never leaks into the rest of the process, even
+    when the render raises.
+    """
+    saved = np.random.get_state()
+    np.random.seed(seed)
+    try:
+        yield
+    finally:
+        np.random.set_state(saved)
 
 
 def deeplense_available() -> bool:
@@ -69,51 +105,60 @@ class DeepLensBackend:
 
     name = "deeplense"
 
-    def generate(self, config: SimConfig) -> list[np.ndarray]:
+    def generate(self, config: SimConfig, *, seed: int | None = None) -> list[np.ndarray]:
         from deeplense.lens import DeepLens  # lazy: heavy scientific deps
 
         images: list[np.ndarray] = []
-        for _ in range(config.num_images):
-            kwargs = {
-                "H0": config.cosmology.H0,
-                "Om0": config.cosmology.Om0,
-                "Ob0": config.cosmology.Ob0,
-                "z_halo": config.z_halo,
-                "z_gal": config.z_source,
-            }
-            if config.axion_mass is not None:
-                kwargs["axion_mass"] = config.axion_mass
-
-            lens = DeepLens(**kwargs)
-            lens.make_single_halo(config.halo_mass)
-
-            if config.substructure_type == SubstructureType.NO_SUBSTRUCTURE:
-                lens.make_no_sub()
-            elif config.substructure_type == SubstructureType.CDM:
-                lens.make_old_cdm()
-            elif config.substructure_type == SubstructureType.VORTEX:
-                lens.make_vortex(config.vortex_mass)
-
-            if config.model_config_name == SimModelConfig.MODEL_I:
-                lens.make_source_light()
-                lens.simple_sim()
-            elif config.model_config_name == SimModelConfig.MODEL_II:
-                lens.set_instrument("Euclid")
-                lens.make_source_light_mag()
-                lens.simple_sim_2()
-            elif config.model_config_name == SimModelConfig.MODEL_III:
-                # set_instrument('hst') no-ops upstream; configure the band
-                # directly (F160W + Gaussian PSF, mirroring the euclid branch).
-                from lenstronomy.SimulationAPI.ObservationConfig.HST import HST
-
-                lens.kwargs_single_band = HST(
-                    band="WFC3_F160W", psf_type="GAUSSIAN"
-                ).kwargs_single_band()
-                lens.make_source_light_mag()
-                lens.simple_sim_2()
-
-            images.append(np.asarray(lens.image_real))
+        for i in range(config.num_images):
+            if seed is None:
+                images.append(self._render_one(config, DeepLens))
+            else:
+                with _seeded_global_state(image_seed(seed, i)):
+                    images.append(self._render_one(config, DeepLens))
         return images
+
+    @staticmethod
+    def _render_one(config: SimConfig, DeepLens: type) -> np.ndarray:
+        """Render one image with the call sequence in the class docstring."""
+        kwargs = {
+            "H0": config.cosmology.H0,
+            "Om0": config.cosmology.Om0,
+            "Ob0": config.cosmology.Ob0,
+            "z_halo": config.z_halo,
+            "z_gal": config.z_source,
+        }
+        if config.axion_mass is not None:
+            kwargs["axion_mass"] = config.axion_mass
+
+        lens = DeepLens(**kwargs)
+        lens.make_single_halo(config.halo_mass)
+
+        if config.substructure_type == SubstructureType.NO_SUBSTRUCTURE:
+            lens.make_no_sub()
+        elif config.substructure_type == SubstructureType.CDM:
+            lens.make_old_cdm()
+        elif config.substructure_type == SubstructureType.VORTEX:
+            lens.make_vortex(config.vortex_mass)
+
+        if config.model_config_name == SimModelConfig.MODEL_I:
+            lens.make_source_light()
+            lens.simple_sim()
+        elif config.model_config_name == SimModelConfig.MODEL_II:
+            lens.set_instrument("Euclid")
+            lens.make_source_light_mag()
+            lens.simple_sim_2()
+        elif config.model_config_name == SimModelConfig.MODEL_III:
+            # set_instrument('hst') no-ops upstream; configure the band
+            # directly (F160W + Gaussian PSF, mirroring the euclid branch).
+            from lenstronomy.SimulationAPI.ObservationConfig.HST import HST
+
+            lens.kwargs_single_band = HST(
+                band="WFC3_F160W", psf_type="GAUSSIAN"
+            ).kwargs_single_band()
+            lens.make_source_light_mag()
+            lens.simple_sim_2()
+
+        return np.asarray(lens.image_real)
 
 
 class MockBackend:
@@ -130,10 +175,18 @@ class MockBackend:
     def __init__(self, seed: int = 0) -> None:
         self._seed = seed
 
-    def generate(self, config: SimConfig) -> list[np.ndarray]:
+    def generate(self, config: SimConfig, *, seed: int | None = None) -> list[np.ndarray]:
         n = _SHAPE_BY_MODEL[config.model_config_name]
-        rng = np.random.default_rng(self._seed)
-        return [self._one(config, n, rng) for _ in range(config.num_images)]
+        if seed is None:
+            # Unseeded: one stream from the constructor seed, as before #422.
+            rng = np.random.default_rng(self._seed)
+            return [self._one(config, n, rng) for _ in range(config.num_images)]
+        # Seeded: each image gets its own stream, so image i depends only on (seed, i).
+        # The mock uses its own Generator, never the global state, so nothing to restore.
+        return [
+            self._one(config, n, np.random.default_rng(image_seed(seed, i)))
+            for i in range(config.num_images)
+        ]
 
     def _one(self, config: SimConfig, n: int, rng: np.random.Generator) -> np.ndarray:
         yy, xx = np.mgrid[0:n, 0:n].astype(float)
