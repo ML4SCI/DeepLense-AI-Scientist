@@ -57,6 +57,11 @@ legacy resume, both checkpoint files record the current IDs for subsequent check
 this does not retroactively verify the earlier data. Incomplete or malformed ID metadata
 is rejected rather than treated as a legacy checkpoint.
 
+Baseline evaluation also checks the full ordered validation IDs against the checkpoint
+passed to `--checkpoint` before scoring or writing results. An ID or ordering mismatch
+is rejected. Legacy checkpoints without validation IDs still evaluate with a warning
+that the original validation split cannot be verified; evaluation does not modify them.
+
 Validation caps per-image PSNR at 150 dB so exact matches have finite values in CSV summaries and rankings. The standalone bicubic command accepts `--lr-size N` for square inputs other than 75×75. The iterative comparison script reads image sizes from the split and uses the inference steps recorded in the baseline summary.
 
 ## 2. Run the scientist
