@@ -12,7 +12,10 @@ import pytest
 from dlens.tools._calibration import (
     DEFAULT_NUM_BINS,
     MIN_BOOTSTRAP_SAMPLES,
+    MIN_TEMPERATURE_FIT_SAMPLES,
     SMALL_SAMPLE_WARNING_THRESHOLD,
+    TEMPERATURE_BOUND_LOG_TOL,
+    _temperature_boundary_status,
     bootstrap_calibration_intervals,
     build_calibration_report,
     compute_ece,
@@ -76,7 +79,9 @@ def _artifact_payload(
         "true_labels": labels.tolist(),
     }
     if include_filenames:
-        payload["sample_filenames"] = [f"sample_{i:03d}.npy" for i in range(n_samples)]
+        payload["sample_filenames"] = [
+            f"{names[int(labels[i])]}_{i:03d}.npy" for i in range(n_samples)
+        ]
     return payload
 
 
@@ -223,9 +228,158 @@ def test_temperature_scaling_reduces_nll_and_refits_inside_bootstrap(mismatch: f
         probs, labels, n_replicates=40, seed=3, refit_temperature=True
     )
     assert boot["available"] is True
+    assert boot["post_scaling"]["in_sample"] is True
     assert boot["post_scaling"]["refitted_per_replicate"] is True
     t_lo, t_hi = boot["post_scaling"]["temperature"]["ci95"]
     assert t_lo < t_hi
+    assert ts["boundary_hit"] is None
+    assert ts["warnings"] == []
+
+
+def test_paired_bootstrap_invariant_fails_if_unpaired():
+    # Every sample is perfectly correlated with its own label:
+    # first 6 are [0.9, 0.1] with label 0; next 6 are [0.1, 0.9] with label 1.
+    # Under paired resampling, every replicate preserves accuracy=1.0, ece=0.1, brier=0.02.
+    # Under independent resampling of probs and labels, accuracy drops ~0.5 and breaks these bounds.
+    probs = np.array([[0.9, 0.1]] * 6 + [[0.1, 0.9]] * 6)
+    labels = np.array([0] * 6 + [1] * 6)
+    boot = bootstrap_calibration_intervals(probs, labels, n_replicates=80, seed=0)
+    assert boot["available"] is True
+    assert boot["accuracy"]["ci95"] == pytest.approx([1.0, 1.0], abs=1e-12)
+    assert boot["ece"]["ci95"] == pytest.approx([0.1, 0.1], abs=1e-12)
+    assert boot["brier"]["ci95"] == pytest.approx([0.02, 0.02], abs=1e-12)
+    expected_nll = -math.log(0.9)
+    assert boot["nll"]["ci95"] == pytest.approx([expected_nll, expected_nll], abs=1e-12)
+
+
+def test_paired_bootstrap_known_answer_and_seed_sensitivity():
+    # Heterogeneous dataset where sample-level accuracy/loss differs cleanly across the two halves:
+    # - Indices 0..5: probs=[0.8, 0.2], label=0 -> acc=1.0, brier=0.08, nll=-log(0.8)
+    # - Indices 6..11: probs=[0.7, 0.3], label=1 -> acc=0.0, brier=0.98, nll=-log(0.3)
+    probs = np.array([[0.8, 0.2]] * 6 + [[0.7, 0.3]] * 6)
+    labels = np.array([0] * 6 + [1] * 6)
+    n_samples = len(labels)
+    seed = 42
+    reps = 15
+
+    # Compute exact reference quantiles independently from np.random.default_rng(seed)
+    rng = np.random.default_rng(seed)
+    ref_brier = []
+    ref_acc = []
+    ref_nll = []
+    ref_ece = []
+    for _ in range(reps):
+        idx = rng.integers(0, n_samples, size=n_samples)
+        p_b = probs[idx]
+        y_b = labels[idx]
+        correct = (p_b.argmax(axis=1) == y_b).astype(float)
+        ref_acc.append(float(correct.mean()))
+        ref_brier.append(float(compute_multiclass_brier(p_b, y_b)))
+        ref_nll.append(float(compute_nll(p_b, y_b)))
+        ref_ece.append(float(compute_ece(p_b, y_b)))
+
+    boot = bootstrap_calibration_intervals(probs, labels, n_replicates=reps, seed=seed)
+    assert boot["accuracy"]["ci95"] == pytest.approx(np.quantile(ref_acc, [0.025, 0.975]).tolist(), abs=1e-12)
+    assert boot["brier"]["ci95"] == pytest.approx(np.quantile(ref_brier, [0.025, 0.975]).tolist(), abs=1e-12)
+    assert boot["nll"]["ci95"] == pytest.approx(np.quantile(ref_nll, [0.025, 0.975]).tolist(), abs=1e-12)
+    assert boot["ece"]["ci95"] == pytest.approx(np.quantile(ref_ece, [0.025, 0.975]).tolist(), abs=1e-12)
+
+    # Distinct seeds must change CI bounds deterministically beyond rounding noise
+    boot_s0 = bootstrap_calibration_intervals(probs, labels, n_replicates=40, seed=0)
+    boot_s5 = bootstrap_calibration_intervals(probs, labels, n_replicates=40, seed=5)
+    assert boot_s0["brier"]["ci95"] != pytest.approx(boot_s5["brier"]["ci95"], abs=1e-4)
+
+
+def test_bootstrap_confidence_level_derives_ci_key():
+    probs, labels = _make_synthetic_dataset(50, seed=21)
+    boot90 = bootstrap_calibration_intervals(probs, labels, n_replicates=60, seed=0, confidence_level=0.90)
+    assert boot90["confidence_level"] == 0.90
+    assert boot90["ci_key"] == "ci90"
+    assert "ci90" in boot90["ece"]
+    assert "ci95" not in boot90["ece"]
+
+
+def test_temperature_scaling_minimum_sample_guard():
+    probs, labels = _make_synthetic_dataset(MIN_TEMPERATURE_FIT_SAMPLES - 1, seed=8)
+    ts = fit_temperature_scaling(probs, labels, split="validation")
+    assert ts["enabled"] is True
+    assert ts["available"] is False
+    assert ts["temperature"] is None
+    assert ts["post_scaling"] is None
+    assert "MIN_TEMPERATURE_FIT_SAMPLES" in ts["reason"]
+    assert ts["warnings"][0]["code"] == "insufficient_samples"
+
+    # Bootstrap with refit_temperature=True must not produce a post-scaling temperature estimate below threshold
+    boot = bootstrap_calibration_intervals(probs, labels, n_replicates=20, seed=0, refit_temperature=True)
+    assert boot["available"] is True  # MIN_BOOTSTRAP_SAMPLES (10) <= n < MIN_TEMPERATURE_FIT_SAMPLES (20)
+    assert boot["post_scaling"]["available"] is False
+    assert boot["post_scaling"]["in_sample"] is True
+    assert boot["post_scaling"]["temperature"]["estimate"] is None
+    assert boot["post_scaling"]["temperature"]["ci95"] is None
+
+
+def test_temperature_scaling_detects_lower_and_upper_bound_fits():
+    # Lower bound: perfectly classified dataset with finite confidence drives T -> lower bound
+    n = 36
+    labels = np.array([i % 3 for i in range(n)])
+    perfect_probs = np.full((n, 3), 0.05)
+    perfect_probs[np.arange(n), labels] = 0.90
+    payload_low = _artifact_payload(perfect_probs, labels, schema_version=2, split="validation")
+    report_low = build_calibration_report(payload_low, fit_temperature=True, bootstrap_replicates=20, seed=1)
+    serialized_low = json.loads(json.dumps(report_low, allow_nan=False))
+
+    ts_low = serialized_low["temperature_scaling"]
+    assert ts_low["available"] is True
+    assert ts_low["boundary_hit"] == "lower"
+    assert len(ts_low["warnings"]) == 1
+    assert ts_low["warnings"][0]["code"] == "temperature_lower_bound"
+    assert ts_low["warnings"][0]["bound"] == "lower"
+    assert serialized_low["bootstrap"]["post_scaling"]["in_sample"] is True
+
+    # Upper bound: confidently wrong predictions push T -> upper bound (softening toward uniform)
+    wrong_labels = (labels + 1) % 3
+    wrong_probs = np.full((n, 3), 0.02)
+    wrong_probs[np.arange(n), wrong_labels] = 0.96
+    ts_high = fit_temperature_scaling(wrong_probs, labels, split="validation")
+    assert ts_high["available"] is True
+    assert ts_high["boundary_hit"] == "upper"
+    assert len(ts_high["warnings"]) == 1
+    assert ts_high["warnings"][0]["code"] == "temperature_upper_bound"
+    assert ts_high["warnings"][0]["bound"] == "upper"
+
+    # Proximity detection works near the bound even without exact equality
+    near_low_temp = math.exp(-5.0 + TEMPERATURE_BOUND_LOG_TOL * 0.5)
+    bound_l, warns_l = _temperature_boundary_status(near_low_temp)
+    assert bound_l == "lower"
+    assert warns_l[0]["bound"] == "lower"
+
+    near_high_temp = math.exp(5.0 - TEMPERATURE_BOUND_LOG_TOL * 0.5)
+    bound_h, warns_h = _temperature_boundary_status(near_high_temp)
+    assert bound_h == "upper"
+    assert warns_h[0]["bound"] == "upper"
+
+
+def test_build_calibration_report_fits_full_temperature_once_while_refitting_bootstrap(monkeypatch):
+    import dlens.tools._calibration as cal_mod
+
+    probs, labels = _make_synthetic_dataset(50, seed=11, temperature_mismatch=2.5)
+    payload = _artifact_payload(probs, labels, schema_version=2, split="validation")
+    calls: list[int] = []
+    orig_opt = cal_mod._optimize_temperature_from_logits
+
+    def _spy(logits, y, **kwargs):
+        calls.append(len(y))
+        return orig_opt(logits, y, **kwargs)
+
+    monkeypatch.setattr(cal_mod, "_optimize_temperature_from_logits", _spy)
+    reps = 10
+    report = cal_mod.build_calibration_report(payload, fit_temperature=True, bootstrap_replicates=reps, seed=0)
+
+    # Exactly 1 full-dataset optimization + reps bootstrap replicate optimizations
+    assert len(calls) == 1 + reps
+    assert report["bootstrap"]["post_scaling"]["in_sample"] is True
+    assert report["bootstrap"]["post_scaling"]["refitted_per_replicate"] is True
+    assert report["temperature_scaling"]["in_sample"] is True
 
 
 @pytest.mark.parametrize("bad_split", ["test", "train", "holdout", "", None])
@@ -281,6 +435,25 @@ def test_schema_v1_and_v2_validation_and_report_excludes_probability_matrix(tmp_
     v2_short["sample_filenames"] = v2_short["sample_filenames"][:-1]
     with pytest.raises(ValueError, match="sample_filenames length"):
         validate_probabilities_payload(v2_short)
+
+    # Schema v2 filename prefix mismatched with true_labels -> rejected without reordering
+    v2_mismatch = _artifact_payload(
+        probs,
+        labels,
+        schema_version=2,
+        class_names=["no_sub", "cdm", "axion"],
+        include_filenames=True,
+    )
+    wrong_cls = "cdm" if labels[0] == 0 else "no_sub"
+    v2_mismatch["sample_filenames"][0] = f"{wrong_cls}_000.npy"
+    with pytest.raises(ValueError, match="does not match true_labels"):
+        validate_probabilities_payload(v2_mismatch)
+
+    # Schema v2 filename with path separator -> rejected
+    v2_path = _artifact_payload(probs, labels, schema_version=2, include_filenames=True)
+    v2_path["sample_filenames"][0] = f"subdir/{v2_path['sample_filenames'][0]}"
+    with pytest.raises(ValueError, match="non-empty basename"):
+        validate_probabilities_payload(v2_path)
 
 
 @pytest.mark.parametrize(

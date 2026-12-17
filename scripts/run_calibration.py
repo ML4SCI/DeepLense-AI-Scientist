@@ -46,9 +46,9 @@ def default_calibration_output_path(probabilities_path: str | Path) -> Path:
     return path.with_name(f"{base}_calibration{suffix}")
 
 
-def _format_ci(entry: dict[str, Any]) -> str:
+def _format_ci(entry: dict[str, Any], ci_key: str = "ci95") -> str:
     est = f"{entry['estimate']:.4f}"
-    ci = entry.get("ci95")
+    ci = entry.get(ci_key)
     if ci is None:
         return f"{est} (95% CI: n/a)"
     return f"{est} (95% CI: [{ci[0]:.4f}, {ci[1]:.4f}])"
@@ -116,12 +116,13 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     summary = report["summary"]
     boot = report["bootstrap"]
+    ci_key = boot.get("ci_key", "ci95")
     print(RULE)
     print(f"  calibration report: {summary['num_samples']} samples, {summary['num_classes']} classes")
-    print(f"  accuracy : {_format_ci(boot['accuracy'])}")
-    print(f"  ECE (10b): {_format_ci(boot['ece'])}")
-    print(f"  Brier    : {_format_ci(boot['brier'])}")
-    print(f"  NLL      : {_format_ci(boot['nll'])}")
+    print(f"  accuracy : {_format_ci(boot['accuracy'], ci_key)}")
+    print(f"  ECE (10b): {_format_ci(boot['ece'], ci_key)}")
+    print(f"  Brier    : {_format_ci(boot['brier'], ci_key)}")
+    print(f"  NLL      : {_format_ci(boot['nll'], ci_key)}")
     if not boot["available"] and "reason" in boot:
         print(f"  bootstrap note: {boot['reason']}")
     elif "warning" in boot:
@@ -129,15 +130,20 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     ts = report["temperature_scaling"]
     if ts.get("enabled"):
-        pre = ts["pre_scaling"]
-        post = ts["post_scaling"]
-        print(
-            f"  temperature scaling: T={ts['temperature']:.4f} | "
-            f"NLL {pre['nll']:.4f} -> {post['nll']:.4f} | "
-            f"ECE {pre['ece']:.4f} -> {post['ece']:.4f} | "
-            f"Brier {pre['brier']:.4f} -> {post['brier']:.4f}"
-        )
-        print(f"  caveat: {ts['caveat']}")
+        if not ts.get("available", True):
+            print(f"  temperature scaling: unavailable ({ts['reason']})")
+        else:
+            pre = ts["pre_scaling"]
+            post = ts["post_scaling"]
+            print(
+                f"  temperature scaling: T={ts['temperature']:.4f} | "
+                f"NLL {pre['nll']:.4f} -> {post['nll']:.4f} | "
+                f"ECE {pre['ece']:.4f} -> {post['ece']:.4f} | "
+                f"Brier {pre['brier']:.4f} -> {post['brier']:.4f}"
+            )
+            for warn in ts.get("warnings", []):
+                print(f"  temperature warning [{warn['code']}]: {warn['message']}")
+            print(f"  caveat: {ts['caveat']}")
 
     print(f"calibration -> {out_path}")
     print(RULE)

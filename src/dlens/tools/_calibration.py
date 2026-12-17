@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,10 @@ DEFAULT_SEED = 0
 DEFAULT_CONFIDENCE_LEVEL = 0.95
 MIN_BOOTSTRAP_SAMPLES = 10
 SMALL_SAMPLE_WARNING_THRESHOLD = 30
+# Minimum validation sample count required to fit post-hoc scalar temperature scaling.
+MIN_TEMPERATURE_FIT_SAMPLES = 20
+# Tolerance in log(T) space around _LOG_TEMP_BOUNDS for reporting boundary-saturated fits.
+TEMPERATURE_BOUND_LOG_TOL = 0.05
 _PROB_SUM_TOL = 1e-3
 _LOG_TEMP_BOUNDS = (-5.0, 5.0)
 _ALLOWED_TEMPERATURE_SPLITS = frozenset({"val", "validation"})
@@ -262,9 +267,21 @@ def validate_probabilities_payload(payload: Mapping[str, Any]) -> dict[str, Any]
             )
         parsed_names: list[str] = []
         for idx, name in enumerate(raw_filenames):
-            if not isinstance(name, str) or not name.strip():
+            if (
+                not isinstance(name, str)
+                or not name.strip()
+                or os.path.basename(name) != name
+                or "/" in name
+                or "\\" in name
+            ):
                 raise ValueError(
-                    f"sample_filenames[{idx}] must be a non-empty string."
+                    f"sample_filenames[{idx}] must be a non-empty basename, got {name!r}."
+                )
+            expected_prefix = f"{class_names[int(labels[idx])]}_"
+            if not name.startswith(expected_prefix):
+                raise ValueError(
+                    f"sample_filenames[{idx}]={name!r} does not match true_labels[{idx}]="
+                    f"{int(labels[idx])} (expected prefix {expected_prefix!r})."
                 )
             parsed_names.append(name)
         sample_filenames = parsed_names
@@ -494,10 +511,58 @@ def _optimize_temperature_from_logits(
 
     best_u = 0.5 * (a + b)
     best_nll = _obj(best_u)
+    lo_nll = _obj(lo_u)
+    if lo_nll <= best_nll:
+        best_u, best_nll = lo_u, lo_nll
+    hi_nll = _obj(hi_u)
+    if hi_nll < best_nll:
+        best_u, best_nll = hi_u, hi_nll
     nll_at_one = _obj(0.0)
     if best_nll >= nll_at_one:
         return 1.0
     return float(math.exp(best_u))
+
+
+def _temperature_boundary_status(
+    temperature: float,
+    *,
+    log_temp_bounds: tuple[float, float] = _LOG_TEMP_BOUNDS,
+    log_tol: float = TEMPERATURE_BOUND_LOG_TOL,
+) -> tuple[str | None, list[dict[str, Any]]]:
+    """Detect if fitted ``temperature`` reached or approached optimization bounds in log-space."""
+    lo_u, hi_u = float(log_temp_bounds[0]), float(log_temp_bounds[1])
+    log_t = math.log(temperature)
+    if log_t - lo_u <= log_tol:
+        return "lower", [
+            {
+                "code": "temperature_lower_bound",
+                "bound": "lower",
+                "log_temperature": float(log_t),
+                "bound_value": lo_u,
+                "tolerance": float(log_tol),
+                "message": (
+                    f"Fitted temperature T={temperature:.6g} (log_T={log_t:.4f}) reached or approached "
+                    f"the lower optimization bound log_T={lo_u:.4f}; data may be separable or near-perfectly "
+                    "classified, making post-hoc temperature scaling ill-conditioned."
+                ),
+            }
+        ]
+    if hi_u - log_t <= log_tol:
+        return "upper", [
+            {
+                "code": "temperature_upper_bound",
+                "bound": "upper",
+                "log_temperature": float(log_t),
+                "bound_value": hi_u,
+                "tolerance": float(log_tol),
+                "message": (
+                    f"Fitted temperature T={temperature:.6g} (log_T={log_t:.4f}) reached or approached "
+                    f"the upper optimization bound log_T={hi_u:.4f}; predictions are severely miscalibrated "
+                    "toward uniform probabilities."
+                ),
+            }
+        ]
+    return None, []
 
 
 def fit_temperature_scaling(
@@ -508,12 +573,15 @@ def fit_temperature_scaling(
     require_validation_split: bool = True,
     log_eps: float = DEFAULT_LOG_EPS,
     num_bins: int = DEFAULT_NUM_BINS,
+    _pre_metrics: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Fit post-hoc scalar temperature ``T > 0`` minimizing validation NLL.
 
     When ``require_validation_split=True``, refuses splits other than
     ``"val"`` / ``"validation"`` to prevent fitting temperature on training or
-    test splits.
+    test splits. When sample count is below ``MIN_TEMPERATURE_FIT_SAMPLES``,
+    returns ``available=False`` with ``temperature=None`` rather than emitting an
+    unreliable estimate.
     """
     if require_validation_split:
         normalized_split = split.strip().lower() if isinstance(split, str) else ""
@@ -528,7 +596,60 @@ def fit_temperature_scaling(
         raise ValueError(f"log_eps must lie strictly in (0, 1), got {log_eps!r}.")
     eps = float(log_eps)
 
-    pre = _compute_core_metrics(probs, labels, num_bins=num_bins, log_eps=eps)
+    pre = (
+        _pre_metrics
+        if _pre_metrics is not None
+        else _compute_core_metrics(probs, labels, num_bins=num_bins, log_eps=eps)
+    )
+    pre_payload = {
+        "nll": pre["nll"],
+        "ece": pre["ece"],
+        "brier": pre["brier"],
+        "accuracy": pre["accuracy"],
+        "mean_confidence": pre["mean_confidence"],
+        "reliability_diagram": pre["reliability"],
+    }
+
+    n_samples = probs.shape[0]
+    if n_samples < MIN_TEMPERATURE_FIT_SAMPLES:
+        reason = (
+            f"Sample count ({n_samples}) is below MIN_TEMPERATURE_FIT_SAMPLES "
+            f"({MIN_TEMPERATURE_FIT_SAMPLES}); omitting temperature scaling to avoid "
+            "unreliable parameter estimates."
+        )
+        return {
+            "enabled": True,
+            "available": False,
+            "method": "scalar_temperature_scaling",
+            "split_verified": split,
+            "log_floor_eps": eps,
+            "min_samples": MIN_TEMPERATURE_FIT_SAMPLES,
+            "reason": reason,
+            "temperature": None,
+            "log_temperature": None,
+            "log_temperature_bounds": [float(_LOG_TEMP_BOUNDS[0]), float(_LOG_TEMP_BOUNDS[1])],
+            "boundary_log_tolerance": float(TEMPERATURE_BOUND_LOG_TOL),
+            "boundary_hit": None,
+            "warnings": [
+                {
+                    "code": "insufficient_samples",
+                    "bound": None,
+                    "sample_count": int(n_samples),
+                    "min_samples": MIN_TEMPERATURE_FIT_SAMPLES,
+                    "message": reason,
+                }
+            ],
+            "in_sample": True,
+            "in_sample_diagnostic_only": True,
+            "caveat": (
+                "Temperature scaling requires at least MIN_TEMPERATURE_FIT_SAMPLES validation samples "
+                "and is evaluated in-sample when fitted."
+            ),
+            "pre_scaling": pre_payload,
+            "post_scaling": None,
+            "_scaled_probabilities": None,
+        }
+
     logits = _logits_from_probabilities(probs, eps)
     temperature = _optimize_temperature_from_logits(logits, labels)
     scaled_probs, scaled_nll = _softmax_and_nll_from_logits(logits, labels, temperature)
@@ -539,27 +660,29 @@ def fit_temperature_scaling(
         scaled_probs = probs.copy()
 
     post = _compute_core_metrics(scaled_probs, labels, num_bins=num_bins, log_eps=eps)
+    boundary_hit, warnings_list = _temperature_boundary_status(temperature)
 
     return {
         "enabled": True,
+        "available": True,
         "method": "scalar_temperature_scaling",
         "split_verified": split,
         "log_floor_eps": eps,
+        "min_samples": MIN_TEMPERATURE_FIT_SAMPLES,
         "temperature": float(temperature),
+        "log_temperature": float(math.log(temperature)),
+        "log_temperature_bounds": [float(_LOG_TEMP_BOUNDS[0]), float(_LOG_TEMP_BOUNDS[1])],
+        "boundary_log_tolerance": float(TEMPERATURE_BOUND_LOG_TOL),
+        "boundary_hit": boundary_hit,
+        "warnings": warnings_list,
+        "in_sample": True,
         "in_sample_diagnostic_only": True,
         "caveat": (
             "Temperature scaling was fitted and evaluated on the same validation split; "
             "post-scaling metrics are in-sample diagnostics and should be verified on a "
             "separate held-out split."
         ),
-        "pre_scaling": {
-            "nll": pre["nll"],
-            "ece": pre["ece"],
-            "brier": pre["brier"],
-            "accuracy": pre["accuracy"],
-            "mean_confidence": pre["mean_confidence"],
-            "reliability_diagram": pre["reliability"],
-        },
+        "pre_scaling": pre_payload,
         "post_scaling": {
             "nll": post["nll"],
             "ece": post["ece"],
@@ -570,6 +693,13 @@ def fit_temperature_scaling(
         },
         "_scaled_probabilities": scaled_probs,
     }
+
+
+def _ci_field_name(confidence_level: float) -> str:
+    pct = round(confidence_level * 100.0, 6)
+    if abs(pct - round(pct)) < 1e-6:
+        return f"ci{int(round(pct))}"
+    return f"ci{pct:g}"
 
 
 def _percentile_ci(values: np.ndarray, confidence_level: float) -> list[float]:
@@ -589,11 +719,15 @@ def bootstrap_calibration_intervals(
     num_bins: int = DEFAULT_NUM_BINS,
     log_eps: float = DEFAULT_LOG_EPS,
     refit_temperature: bool = False,
+    _base_metrics: dict[str, Any] | None = None,
+    _full_temperature_fit: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Compute paired sample bootstrap percentile CIs locally (fixed bin edges).
 
-    Returns ``available=False`` with ``ci95=None`` when ``n_samples < MIN_BOOTSTRAP_SAMPLES``
-    or ``n_replicates == 0`` instead of emitting misleading bounds.
+    Returns ``available=False`` with ``ci95=None`` (or ``ci<level>=None``) when
+    ``n_samples < MIN_BOOTSTRAP_SAMPLES`` or ``n_replicates == 0`` instead of
+    emitting misleading bounds. When ``refit_temperature=True``, post-scaling
+    bootstrap intervals are explicitly marked ``in_sample=True``.
     """
     if not _is_int(n_replicates) or int(n_replicates) < 0:
         raise ValueError(
@@ -610,38 +744,71 @@ def bootstrap_calibration_intervals(
     n_samples = probs.shape[0]
     reps = int(n_replicates)
     conf_level = float(confidence_level)
+    ci_key = _ci_field_name(conf_level)
 
-    base = _compute_core_metrics(probs, labels, num_bins=num_bins, log_eps=log_eps)
+    base = (
+        _base_metrics
+        if _base_metrics is not None
+        else _compute_core_metrics(probs, labels, num_bins=num_bins, log_eps=log_eps)
+    )
+
+    def _get_full_ts() -> Mapping[str, Any]:
+        if _full_temperature_fit is not None:
+            return _full_temperature_fit
+        return fit_temperature_scaling(
+            probs,
+            labels,
+            require_validation_split=False,
+            log_eps=log_eps,
+            num_bins=num_bins,
+            _pre_metrics=base,
+        )
+
+    def _unavailable_post_scaling(ts_full: Mapping[str, Any], *, reason: str | None = None) -> dict[str, Any]:
+        if not ts_full.get("available", True):
+            return {
+                "available": False,
+                "in_sample": True,
+                "in_sample_diagnostic_only": True,
+                "refitted_per_replicate": False,
+                "reason": reason or ts_full.get("reason"),
+                "temperature": {"estimate": None, ci_key: None},
+                "ece": {"estimate": None, ci_key: None},
+                "brier": {"estimate": None, ci_key: None},
+                "nll": {"estimate": None, ci_key: None},
+                "accuracy": {"estimate": None, ci_key: None},
+            }
+        post = ts_full["post_scaling"]
+        return {
+            "available": False,
+            "in_sample": True,
+            "in_sample_diagnostic_only": True,
+            "refitted_per_replicate": False,
+            "reason": reason,
+            "temperature": {"estimate": ts_full["temperature"], ci_key: None},
+            "ece": {"estimate": post["ece"], ci_key: None},
+            "brier": {"estimate": post["brier"], ci_key: None},
+            "nll": {"estimate": post["nll"], ci_key: None},
+            "accuracy": {"estimate": post["accuracy"], ci_key: None},
+        }
 
     def _unavailable(reason: str) -> dict[str, Any]:
         out: dict[str, Any] = {
             "method": "paired_sample_bootstrap",
             "confidence_level": conf_level,
+            "ci_key": ci_key,
             "n_replicates": reps,
             "seed": int(seed),
             "available": False,
             "reason": reason,
-            "ece": {"estimate": base["ece"], "ci95": None},
-            "brier": {"estimate": base["brier"], "ci95": None},
-            "nll": {"estimate": base["nll"], "ci95": None},
-            "accuracy": {"estimate": base["accuracy"], "ci95": None},
+            "ece": {"estimate": base["ece"], ci_key: None},
+            "brier": {"estimate": base["brier"], ci_key: None},
+            "nll": {"estimate": base["nll"], ci_key: None},
+            "accuracy": {"estimate": base["accuracy"], ci_key: None},
         }
         if refit_temperature:
-            ts = fit_temperature_scaling(
-                probs,
-                labels,
-                require_validation_split=False,
-                log_eps=log_eps,
-                num_bins=num_bins,
-            )
-            post = ts["post_scaling"]
-            out["post_scaling"] = {
-                "temperature": {"estimate": ts["temperature"], "ci95": None},
-                "ece": {"estimate": post["ece"], "ci95": None},
-                "brier": {"estimate": post["brier"], "ci95": None},
-                "nll": {"estimate": post["nll"], "ci95": None},
-                "accuracy": {"estimate": post["accuracy"], "ci95": None},
-            }
+            ts_full = _get_full_ts()
+            out["post_scaling"] = _unavailable_post_scaling(ts_full, reason=reason)
         return out
 
     if reps == 0:
@@ -652,13 +819,15 @@ def bootstrap_calibration_intervals(
             "omitting percentile bootstrap intervals to avoid misleading bounds."
         )
 
+    can_refit_temp = bool(refit_temperature and n_samples >= MIN_TEMPERATURE_FIT_SAMPLES)
+
     rng = np.random.default_rng(int(seed))
     ece_reps = np.empty(reps, dtype=np.float64)
     brier_reps = np.empty(reps, dtype=np.float64)
     nll_reps = np.empty(reps, dtype=np.float64)
     acc_reps = np.empty(reps, dtype=np.float64)
 
-    if refit_temperature:
+    if can_refit_temp:
         post_ece_reps = np.empty(reps, dtype=np.float64)
         post_brier_reps = np.empty(reps, dtype=np.float64)
         post_nll_reps = np.empty(reps, dtype=np.float64)
@@ -676,7 +845,7 @@ def bootstrap_calibration_intervals(
         nll_reps[r] = m["nll"]
         acc_reps[r] = m["accuracy"]
 
-        if refit_temperature:
+        if can_refit_temp:
             l_b = logits[idx]
             t_b = _optimize_temperature_from_logits(l_b, y_b)
             scaled_p_b, scaled_nll_b = _softmax_and_nll_from_logits(l_b, y_b, t_b)
@@ -700,61 +869,63 @@ def bootstrap_calibration_intervals(
     result: dict[str, Any] = {
         "method": "paired_sample_bootstrap",
         "confidence_level": conf_level,
+        "ci_key": ci_key,
         "n_replicates": reps,
         "seed": int(seed),
         "available": True,
         "ece": {
             "estimate": base["ece"],
-            "ci95": _percentile_ci(ece_reps, conf_level),
+            ci_key: _percentile_ci(ece_reps, conf_level),
         },
         "brier": {
             "estimate": base["brier"],
-            "ci95": _percentile_ci(brier_reps, conf_level),
+            ci_key: _percentile_ci(brier_reps, conf_level),
         },
         "nll": {
             "estimate": base["nll"],
-            "ci95": _percentile_ci(nll_reps, conf_level),
+            ci_key: _percentile_ci(nll_reps, conf_level),
         },
         "accuracy": {
             "estimate": base["accuracy"],
-            "ci95": _percentile_ci(acc_reps, conf_level),
+            ci_key: _percentile_ci(acc_reps, conf_level),
         },
     }
     if warning is not None:
         result["warning"] = warning
 
     if refit_temperature:
-        ts_full = fit_temperature_scaling(
-            probs,
-            labels,
-            require_validation_split=False,
-            log_eps=log_eps,
-            num_bins=num_bins,
-        )
-        post_full = ts_full["post_scaling"]
-        result["post_scaling"] = {
-            "refitted_per_replicate": True,
-            "temperature": {
-                "estimate": ts_full["temperature"],
-                "ci95": _percentile_ci(temp_reps, conf_level),
-            },
-            "ece": {
-                "estimate": post_full["ece"],
-                "ci95": _percentile_ci(post_ece_reps, conf_level),
-            },
-            "brier": {
-                "estimate": post_full["brier"],
-                "ci95": _percentile_ci(post_brier_reps, conf_level),
-            },
-            "nll": {
-                "estimate": post_full["nll"],
-                "ci95": _percentile_ci(post_nll_reps, conf_level),
-            },
-            "accuracy": {
-                "estimate": post_full["accuracy"],
-                "ci95": _percentile_ci(post_acc_reps, conf_level),
-            },
-        }
+        ts_full = _get_full_ts()
+        if not can_refit_temp or not ts_full.get("available", True):
+            result["post_scaling"] = _unavailable_post_scaling(ts_full)
+        else:
+            post_full = ts_full["post_scaling"]
+            result["post_scaling"] = {
+                "available": True,
+                "in_sample": True,
+                "in_sample_diagnostic_only": True,
+                "refitted_per_replicate": True,
+                "caveat": ts_full.get("caveat"),
+                "temperature": {
+                    "estimate": ts_full["temperature"],
+                    ci_key: _percentile_ci(temp_reps, conf_level),
+                },
+                "ece": {
+                    "estimate": post_full["ece"],
+                    ci_key: _percentile_ci(post_ece_reps, conf_level),
+                },
+                "brier": {
+                    "estimate": post_full["brier"],
+                    ci_key: _percentile_ci(post_brier_reps, conf_level),
+                },
+                "nll": {
+                    "estimate": post_full["nll"],
+                    ci_key: _percentile_ci(post_nll_reps, conf_level),
+                },
+                "accuracy": {
+                    "estimate": post_full["accuracy"],
+                    ci_key: _percentile_ci(post_acc_reps, conf_level),
+                },
+            }
 
     return result
 
@@ -766,6 +937,7 @@ def build_calibration_report(
     fit_temperature: bool = False,
     bootstrap_replicates: int = DEFAULT_BOOTSTRAP_REPLICATES,
     seed: int = DEFAULT_SEED,
+    confidence_level: float = DEFAULT_CONFIDENCE_LEVEL,
     num_bins: int = DEFAULT_NUM_BINS,
     log_eps: float = DEFAULT_LOG_EPS,
 ) -> dict[str, Any]:
@@ -777,6 +949,7 @@ def build_calibration_report(
 
     core = _compute_core_metrics(probs, labels, num_bins=num_bins, log_eps=log_eps)
 
+    ts_raw: dict[str, Any] | None = None
     if fit_temperature:
         ts_raw = fit_temperature_scaling(
             probs,
@@ -785,6 +958,7 @@ def build_calibration_report(
             require_validation_split=True,
             log_eps=log_eps,
             num_bins=num_bins,
+            _pre_metrics=core,
         )
         temperature_section = {k: v for k, v in ts_raw.items() if k != "_scaled_probabilities"}
     else:
@@ -795,9 +969,12 @@ def build_calibration_report(
         labels,
         n_replicates=bootstrap_replicates,
         seed=seed,
+        confidence_level=confidence_level,
         num_bins=num_bins,
         log_eps=log_eps,
         refit_temperature=fit_temperature,
+        _base_metrics=core,
+        _full_temperature_fit=ts_raw,
     )
 
     provenance: dict[str, Any] = {

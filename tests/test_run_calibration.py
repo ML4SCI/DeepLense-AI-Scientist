@@ -63,7 +63,9 @@ def _write_probabilities_artifact(
         "true_labels": labels.tolist(),
     }
     if schema_version == 2:
-        payload["sample_filenames"] = [f"val_{i:03d}.npy" for i in range(n_samples)]
+        payload["sample_filenames"] = [
+            f"{classes[int(labels[i])]}_{i:03d}.npy" for i in range(n_samples)
+        ]
     path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     return path
 
@@ -169,8 +171,90 @@ def test_run_calibration_fit_temperature_and_seed_reproducibility(tmp_path: Path
     report = json.loads(out1.read_text(encoding="utf-8"))
     ts = report["temperature_scaling"]
     assert ts["enabled"] is True
+    assert ts["available"] is True
+    assert ts["in_sample"] is True
     assert ts["post_scaling"]["nll"] <= ts["pre_scaling"]["nll"]
+    assert report["bootstrap"]["post_scaling"]["in_sample"] is True
     assert report["bootstrap"]["post_scaling"]["refitted_per_replicate"] is True
+
+
+def test_run_calibration_cli_surfaces_boundary_warning_and_insufficient_sample_guard(
+    tmp_path: Path,
+    capsys,
+):
+    # 1. Boundary fit warning visible in both report JSON and CLI stdout
+    n = 30
+    classes = ["no_sub", "cdm", "axion"]
+    labels = [i % 3 for i in range(n)]
+    perfect_probs = []
+    for lbl in labels:
+        row = [0.05, 0.05, 0.05]
+        row[lbl] = 0.90
+        perfect_probs.append(row)
+    perfect_path = tmp_path / "perfect_probabilities.json"
+    perfect_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "dataset": {
+                    "split": "validation",
+                    "num_samples": n,
+                    "num_classes": 3,
+                    "class_names": classes,
+                    "class_to_index": {c: i for i, c in enumerate(classes)},
+                    "image_shape": [32, 32],
+                },
+                "sample_indices": list(range(n)),
+                "sample_filenames": [f"{classes[lbl]}_{i:03d}.npy" for i, lbl in enumerate(labels)],
+                "probabilities": perfect_probs,
+                "predictions": labels,
+                "true_labels": labels,
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert run_calibration.main(
+        [
+            "--probabilities-json",
+            str(perfect_path),
+            "--fit-temperature",
+            "--bootstrap-replicates",
+            "20",
+            "--seed",
+            "0",
+        ]
+    ) == 0
+    stdout_low = capsys.readouterr().out
+    assert "temperature warning [temperature_lower_bound]:" in stdout_low
+    low_report = json.loads((tmp_path / "perfect_calibration.json").read_text(encoding="utf-8"))
+    assert low_report["temperature_scaling"]["boundary_hit"] == "lower"
+    assert low_report["temperature_scaling"]["warnings"][0]["code"] == "temperature_lower_bound"
+    assert low_report["bootstrap"]["post_scaling"]["in_sample"] is True
+
+    # 2. Below MIN_TEMPERATURE_FIT_SAMPLES -> CLI reports unavailable cleanly instead of spurious T
+    small_path = _write_probabilities_artifact(
+        tmp_path / "small_probabilities.json",
+        schema_version=2,
+        n_samples=12,
+    )
+    assert run_calibration.main(
+        [
+            "--probabilities-json",
+            str(small_path),
+            "--fit-temperature",
+            "--bootstrap-replicates",
+            "20",
+            "--seed",
+            "0",
+        ]
+    ) == 0
+    stdout_small = capsys.readouterr().out
+    assert "temperature scaling: unavailable" in stdout_small
+    small_report = json.loads((tmp_path / "small_calibration.json").read_text(encoding="utf-8"))
+    assert small_report["temperature_scaling"]["available"] is False
+    assert small_report["temperature_scaling"]["temperature"] is None
+    assert small_report["bootstrap"]["post_scaling"]["available"] is False
+    assert small_report["bootstrap"]["post_scaling"]["in_sample"] is True
 
 
 def test_run_calibration_refuses_temperature_scaling_on_non_validation_split(tmp_path: Path):

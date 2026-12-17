@@ -124,6 +124,18 @@ def _build_probabilities_payload(
             f"Cannot save probabilities: expected {num_samples} true_labels, got {got_labels}."
         )
 
+    validated_labels: list[int] = []
+    for idx, t in enumerate(infer_result.true_labels):
+        if isinstance(t, bool) or not isinstance(t, int):
+            raise ValueError(
+                f"Cannot save probabilities: true_labels[{idx}] must be an integer, got {t!r}."
+            )
+        if t < 0 or t >= num_classes:
+            raise ValueError(
+                f"Cannot save probabilities: true_labels[{idx}]={t} is outside [0, {num_classes})."
+            )
+        validated_labels.append(int(t))
+
     validated_probs: list[list[float]] = []
     for row_idx, row in enumerate(probs):
         if len(row) != num_classes:
@@ -174,6 +186,12 @@ def _build_probabilities_payload(
             raise ValueError(
                 f"Cannot save probabilities: invalid sample filename {name!r} at index {idx}."
             )
+        expected_prefix = f"{classes[validated_labels[idx]]}_"
+        if not name.startswith(expected_prefix):
+            raise ValueError(
+                f"Cannot save probabilities: sample_filenames[{idx}]={name!r} does not "
+                f"match true_labels[{idx}]={validated_labels[idx]} (expected prefix {expected_prefix!r})."
+            )
         validated_filenames.append(name)
 
     return {
@@ -198,7 +216,7 @@ def _build_probabilities_payload(
         "sample_filenames": validated_filenames,
         "probabilities": validated_probs,
         "predictions": [int(p) for p in infer_result.predictions],
-        "true_labels": [int(t) for t in infer_result.true_labels],
+        "true_labels": validated_labels,
     }
 
 
