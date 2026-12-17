@@ -168,6 +168,10 @@ def test_validate_output_size_check():
     bad = validate_output(r, expected_shape=(150, 150))
     assert not bad.passed
     assert bad.checks["matches_requested_size"] is False
+    # the message is the retry feedback, so it names both shapes
+    assert bad.message == (
+        "failed checks: matches_requested_size (expected shape (150, 150), got (64, 64))"
+    )
     # without an expected shape the check is absent (structural checks only)
     assert "matches_requested_size" not in validate_output(r).checks
 def test_exit_zero_but_no_output_reports_ran_true():

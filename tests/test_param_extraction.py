@@ -460,10 +460,71 @@ def test_two_stage_happy_path():
     assert res.ok
     assert res.param_validation.passed and res.extraction_attempts == 1
     assert res.codegen is not None and res.codegen.ok
+    assert res.codegen.validation.checks["matches_requested_size"] is True
     # The generated script verifiably used the validated parameters.
     assert res.code_param_comparison is not None and res.code_param_comparison.passed
     # The validated parameters are injected verbatim into the codegen spec seam.
     assert "theta_E" in params_to_codegen_notes(res.params)
+
+
+def _wrong_size_program() -> str:
+    # Declares the validated numPix, but saves only every second pixel.
+    good = render_offline_program(GOOD_PARAMS)
+    small = good.replace(
+        "np.save(os.environ['DLENS_OUTPUT'], image)",
+        "np.save(os.environ['DLENS_OUTPUT'], image[::2, ::2])",
+    )
+    assert small != good
+    return small
+
+
+def test_two_stage_rejects_image_of_the_wrong_size():
+    agent = TwoStageSimulationAgent(
+        extractor=ParamExtractionAgent(model=make_scripted_extraction_model()),
+        codegen=SimulationCodegenAgent(
+            model=make_scripted_codegen_model(code=_wrong_size_program()),
+            sandbox=LocalSandbox(),
+            max_retries=2,
+        ),
+    )
+    res = asyncio.run(agent.run(SimSpec(description="x")))
+    assert not res.ok
+    assert res.codegen is not None and not res.codegen.ok
+    assert res.codegen.attempts == 2
+    assert res.codegen.validation.image_shape == (32, 32)
+    assert res.codegen.validation.checks["matches_requested_size"] is False
+    assert "expected shape (64, 64), got (32, 32)" in res.codegen.validation.message
+    # The pass ends at the size check, before the AST comparison.
+    assert res.code_param_comparison is None
+    assert len(res.codegen_pass_log) == 1
+    assert res.codegen_pass_log[0].comparison is None
+    assert not res.codegen_pass_log[0].accepted
+
+
+def test_two_stage_retries_codegen_when_image_size_is_wrong():
+    from pydantic_ai import ModelResponse, ToolCallPart
+    from pydantic_ai.models.function import FunctionModel
+
+    responses = iter([_wrong_size_program(), render_offline_program(GOOD_PARAMS)])
+    prompts = []
+
+    def respond(messages, info):
+        prompts.append(str(messages[-1]))
+        return ModelResponse(parts=[ToolCallPart(
+            info.output_tools[0].name,
+            {"reasoning": "scripted", "code": next(responses)},
+        )])
+
+    agent = TwoStageSimulationAgent(
+        extractor=ParamExtractionAgent(model=make_scripted_extraction_model()),
+        codegen=SimulationCodegenAgent(model=FunctionModel(respond), sandbox=LocalSandbox()),
+    )
+    res = asyncio.run(agent.run(SimSpec(description="x")))
+    assert res.ok
+    assert res.codegen.attempts == 2
+    assert res.codegen.validation.image_shape == (64, 64)
+    assert "matches_requested_size" not in prompts[0]
+    assert "expected shape (64, 64), got (32, 32)" in prompts[1]
 
 
 def test_two_stage_retries_extraction_on_validation_failure():
