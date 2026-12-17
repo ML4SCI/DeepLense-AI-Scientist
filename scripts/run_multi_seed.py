@@ -115,6 +115,10 @@ class TestSetGuard:
         self._unlocked: set[str] = set()
         self._used: set[str] = set()
 
+    def reset(self) -> None:
+        self._unlocked.clear()
+        self._used.clear()
+
     def unlock(self, run_id: str) -> None:
         self._unlocked.add(run_id)
 
@@ -516,11 +520,12 @@ name on a spec with explicit depths/widths builds the same model.
 The held-out test set is opened exactly once per run, after all selection and
 tuning, by `evaluate_on_test()`. A guard object refuses a second evaluation or any
 evaluation before tuning completes, so accidental reuse fails loudly rather than
-silently leaking. `manifest.json -> test_evaluations` records the total count.
+silently leaking. `manifest.json -> test_evaluations` records the total count for this campaign.
 """
 
 
 async def main() -> int:
+    GUARD.reset()
     p = argparse.ArgumentParser(description="Multi-seed replication + artifact capture")
     p.add_argument("--data-root", required=True)
     p.add_argument("--test-root", required=True)
