@@ -17,7 +17,8 @@ adds the deferred-tool resume cycle that the base class does not expose.
 
 from __future__ import annotations
 
-from typing import Any, NamedTuple, Optional
+from dataclasses import dataclass
+from typing import Any, Optional
 
 from pydantic import Field
 from pydantic_ai import DeferredToolRequests, DeferredToolResults, ToolDenied
@@ -64,13 +65,16 @@ _NOT_SHOWN_REASON = (
 )
 
 
-class _PendingPlan(NamedTuple):
+@dataclass
+class _PendingPlan:
     """A proposed plan waiting for approve()/reject(), with what resuming it needs."""
 
     requests: DeferredToolRequests
     history: list[ModelMessage]
     deps: SimDeps
     run_kwargs: dict[str, Any]
+    # Only the call approved for execution can produce a cached simulation.
+    cache_key: str | None = None
 
 
 class DataSimulationAgent(DLensConversationalAgent):
@@ -223,16 +227,22 @@ class DataSimulationAgent(DLensConversationalAgent):
                 results.approvals[call.tool_call_id] = ToolDenied(reason)
             elif shown is not None and call.tool_call_id == shown.tool_call_id:
                 results.approvals[call.tool_call_id] = True
+                pending.cache_key = call.tool_call_id
             else:
                 results.approvals[call.tool_call_id] = ToolDenied(_NOT_SHOWN_REASON)
         # Resume with the deps and options of the arun() that proposed the plan,
         # not the agent's own: the simulation runs here, not in arun() (#147).
-        result = await self._agent.run(
-            message_history=pending.history,
-            deferred_tool_results=results,
-            deps=pending.deps,
-            **pending.run_kwargs,
-        )
+        try:
+            result = await self._agent.run(
+                message_history=pending.history,
+                deferred_tool_results=results,
+                deps=pending.deps,
+                **pending.run_kwargs,
+            )
+        finally:
+            # A failure before the tool ran leaves no result to protect.
+            if pending.cache_key not in pending.deps.completed_tool_calls:
+                pending.cache_key = None
 
         # Clear cached results only after a successful resume.
         for call in pending.requests.approvals:
@@ -261,13 +271,28 @@ class DataSimulationAgent(DLensConversationalAgent):
                 result.output, result.all_messages(), deps, run_kwargs
             )
 
+    def clear_session(self, session_id: str) -> None:
+        """Discard this session's history and pending plan, keeping the last output."""
+        if session_id in self._resuming:
+            raise RuntimeError("Cannot clear a session while a decision is in progress.")
+
+        super().clear_session(session_id)
+        pending = self._pending.pop(session_id, None)
+        if pending is not None:
+            # Different deps can share the same cache and models can reuse call IDs.
+            cache = pending.deps.completed_tool_calls
+            protected = {
+                other.cache_key
+                for other in self._pending.values()
+                if other.deps.completed_tool_calls is cache
+            }
+            for call in pending.requests.approvals:
+                if call.tool_call_id not in protected:
+                    cache.pop(call.tool_call_id, None)
+
     def reset(self) -> None:
         """Clear the default session, pending plan, and last output (handy in tests)."""
         self.clear_session(self._session)
-        pending = self._pending.pop(self._session, None)
-        if pending is not None:
-            for call in pending.requests.approvals:
-                pending.deps.completed_tool_calls.pop(call.tool_call_id, None)
         self._deps.last_output = None
         self._last_deps = self._deps
         self._session = self.create_session()

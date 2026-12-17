@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -699,6 +700,132 @@ def test_reset_default_session_preserves_other_session_retry_cache(
         assert len(_sim_dirs(tmp_path)) == 1, (
             "Resetting another session cleared the completed tool result"
         )
+
+    asyncio.run(run())
+
+
+def test_clear_session_discards_pending_plan(tmp_path: Path):
+    async def run():
+        agent = _agent(tmp_path)
+        sid = agent.create_session()
+        await agent.arun("Generate some lensing images.", session_id=sid)
+        turn = await agent.arun("CDM, Euclid, 4 images.", session_id=sid)
+        assert isinstance(turn.output, DeferredToolRequests)
+
+        agent.clear_session(sid)
+        assert not agent._session_store.get_history(sid)
+        with pytest.raises(RuntimeError, match="No plan is awaiting approval"):
+            await agent.approve(session_id=sid)
+        assert not _sim_dirs(tmp_path)
+
+        fresh = await agent.arun("Generate some lensing images.", session_id=sid)
+        assert isinstance(fresh.output, SimClarification)
+
+    asyncio.run(run())
+
+
+def test_clear_session_preserves_other_retries_and_last_output(tmp_path: Path):
+    """A proposed call can reuse another session's ID without owning its result."""
+
+    async def run():
+        fail = False
+        reuse_id = None
+
+        def respond(messages, info):
+            if not _sim_returns(messages):
+                plan = _propose("no_sub", "Model_I")
+                if reuse_id is not None:
+                    plan.parts[0].tool_call_id = reuse_id
+                return plan
+            if fail:
+                raise RuntimeError("post-tool failure")
+            return _report(info)
+
+        agent = _agent(tmp_path, model=FunctionModel(respond))
+        deps = SimDeps(backend=MockBackend(), output_root=str(tmp_path), make_preview=False)
+        await agent.arun("Smooth lens, 2 images.", deps=deps)
+        await agent.approve()  # Establish caller deps as the source of last_output.
+
+        async def failed_approval(session):
+            turn = await agent.arun("Smooth lens, 2 images.", session_id=session, deps=deps)
+            with pytest.raises(RuntimeError, match="post-tool failure"):
+                await agent.approve(session_id=session)
+            return turn.output.approvals[0].tool_call_id
+
+        fail = True
+        sid, other = agent.create_session(), agent.create_session()
+        sid_id = await failed_approval(sid)
+        other_id = await failed_approval(other)
+        cached = deps.completed_tool_calls[other_id]
+        assert len(deps.completed_tool_calls) == 2
+        output = agent.last_output
+        assert output is not None
+
+        # Clear an unstarted plan, then clear the owner of a different cached result.
+        fresh = agent.create_session()
+        reuse_id = other_id
+        # A shallow copy of the deps still shares the retry cache.
+        await agent.arun("Smooth lens, 2 images.", session_id=fresh, deps=replace(deps))
+        agent.clear_session(fresh)
+        assert deps.completed_tool_calls[other_id] is cached
+        reuse_id = sid_id
+        await agent.arun("Smooth lens, 2 images.", session_id=fresh, deps=deps)
+        agent.clear_session(sid)
+        assert deps.completed_tool_calls == {other_id: cached}
+        assert agent._last_deps is deps and agent.last_output is output
+
+        fail = False
+        final = await agent.approve(session_id=other)
+        assert isinstance(final.output, SimReport)
+        assert len(_sim_dirs(tmp_path)) == 3
+        await agent.approve(session_id=fresh)
+        assert len(_sim_dirs(tmp_path)) == 4
+
+    asyncio.run(run())
+
+
+def test_clear_session_refused_during_approval(tmp_path: Path):
+    async def run():
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def pause_after_tool(messages, info):
+            if not _sim_returns(messages):
+                plan = _propose("no_sub", "Model_I")
+                plan.parts[0].tool_call_id = "shared-id"
+                return plan
+            entered.set()
+            await release.wait()
+            return _report(info)
+
+        agent = _agent(tmp_path, model=FunctionModel(pause_after_tool))
+        sid, other = agent.create_session(), agent.create_session()
+        for session in (sid, other):
+            await agent.arun("Smooth lens, 2 images.", session_id=session)
+
+        approval = asyncio.create_task(agent.approve(session_id=sid))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=5)
+            history = agent._session_store.get_history(sid)
+            pending = agent._pending[sid]
+            cached = pending.deps.completed_tool_calls.copy()
+            output = agent.last_output
+            assert history and cached and output is not None
+
+            with pytest.raises(RuntimeError, match="in progress"):
+                agent.clear_session(sid)
+            agent.clear_session(other)
+            assert other not in agent._pending
+            assert not agent._session_store.get_history(other)
+            assert agent._session_store.get_history(sid) == history
+            assert agent._pending[sid] is pending
+            assert pending.deps.completed_tool_calls == cached
+            assert agent.last_output is output
+        finally:
+            release.set()
+            final = await approval
+        assert isinstance(final.output, SimReport)
+        assert sid not in agent._pending
+        assert len(_sim_dirs(tmp_path)) == 1
 
     asyncio.run(run())
 
