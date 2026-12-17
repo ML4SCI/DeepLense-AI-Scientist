@@ -7,6 +7,7 @@ calls, but it can be used directly too. Output layout per run:
     <output_root>/<run_id>/
         <substructure>_0000.npy ... _NNNN.npy
         metadata.json
+        seed.json              (only when a seed is set; see ``image_seed``)
         preview.png            (best-effort; skipped if matplotlib is unavailable)
 """
 
@@ -22,7 +23,7 @@ from pathlib import Path
 import numpy as np
 
 from dlens.schemas import SimConfig, SimOutput
-from dlens.tools._sim_backends import SimBackend, get_backend
+from dlens.tools._sim_backends import IMAGE_SEED_RULE, SimBackend, get_backend
 
 # 8-hex-char run ids are convenient to type but not collision-proof; a handful
 # of fresh draws is plenty (collisions are ~1-in-4e9 per draw).
@@ -45,10 +46,11 @@ def execute_simulation(
         output_root: Base directory under which a per-run folder is created.
         make_preview: If True, write a ``preview.png`` grid (best-effort).
         seed: Optional base seed (#422). When set, it is passed to
-            ``backend.generate`` and image ``i`` is drawn from
-            ``image_seed(seed, i)``. When ``None``, the backend is called
-            exactly as before, so unseeded runs, and custom backends that take
-            no seed, are unchanged.
+            ``backend.generate``, image ``i`` is drawn from
+            ``image_seed(seed, i)``, and the seed is recorded in ``seed.json``.
+            When ``None``, the backend is called exactly as before and no
+            ``seed.json`` is written, so unseeded runs, and custom backends
+            that take no seed, are unchanged.
 
     Returns:
         A :class:`SimOutput` (also serialized to ``metadata.json``).
@@ -104,6 +106,12 @@ def execute_simulation(
         (output_dir / "metadata.json").write_text(
             json.dumps(output.model_dump(mode="json"), indent=2, default=str)
         )
+        if seed is not None:
+            # Kept out of metadata.json, so unseeded runs write the same files
+            # as before #422.
+            (output_dir / "seed.json").write_text(
+                json.dumps({"seed": seed, "image_seed": IMAGE_SEED_RULE}, indent=2)
+            )
     except BaseException:
         try:
             shutil.rmtree(output_dir)
