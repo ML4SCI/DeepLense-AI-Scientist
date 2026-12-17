@@ -97,6 +97,78 @@ def test_partial_rest_fn_resolves_string_annotations():
     assert schema["required"] == ["url", "params"]
 
 
+def test_unresolvable_annotation_keeps_the_rest_fn_parameters():
+    def get_moon(name: "Planet", craters: bool = False) -> dict:  # noqa: F821
+        """Look up a moon."""
+        return {"name": name, "craters": craters}
+
+    mcp = FastMCP("test")
+    mcp_rest_tool(mcp=mcp, name="get_moon", rest_fn=get_moon)
+
+    schema = _only_tool(mcp).inputSchema
+
+    assert set(schema["properties"]) == {"name", "craters"}
+    assert schema["properties"]["craters"]["type"] == "boolean"
+    assert schema["required"] == ["name"]
+    assert json.loads(_call(mcp, "get_moon", {"name": "io"})) == {
+        "name": "io",
+        "craters": False,
+    }
+
+
+def _postponed_module(source: str) -> dict:
+    """A namespace compiled with postponed annotations, so every annotation is a string."""
+    namespace: dict = {}
+    exec(compile("from __future__ import annotations\n" + source, "<fixture>", "exec"), namespace)
+
+    return namespace
+
+
+def test_resolvable_annotations_keep_their_type_beside_an_unresolvable_one():
+    namespace = _postponed_module(
+        "def lookup(name: Planet, limit: int = 3) -> dict:\n"
+        "    'Look something up.'\n"
+        "    return {'name': name, 'limit': limit}\n"
+    )
+
+    mcp = FastMCP("test")
+    mcp_rest_tool(mcp=mcp, name="lookup", rest_fn=namespace["lookup"])
+
+    schema = _only_tool(mcp).inputSchema
+
+    assert schema["properties"]["limit"]["type"] == "integer"
+    assert "type" not in schema["properties"]["name"]
+    assert json.loads(_call(mcp, "lookup", {"name": "mars", "limit": 2})) == {
+        "name": "mars",
+        "limit": 2,
+    }
+
+
+def test_partial_annotations_resolve_against_the_wrapped_function():
+    namespace = _postponed_module(
+        "def lookup(client: Planet, name: str, limit: int = 3) -> dict:\n"
+        "    'Look something up.'\n"
+        "    return {'name': name, 'limit': limit}\n"
+    )
+
+    mcp = FastMCP("test")
+    mcp_rest_tool(
+        mcp=mcp, name="lookup", rest_fn=functools.partial(namespace["lookup"], client=None)
+    )
+
+    schema = _only_tool(mcp).inputSchema
+
+    assert schema["properties"]["limit"]["type"] == "integer"
+    assert schema["properties"]["name"]["type"] == "string"
+
+
+def test_a_callable_without_a_signature_is_not_registered():
+    mcp = FastMCP("test")
+
+    with pytest.raises(ValueError):
+        mcp_rest_tool(mcp=mcp, name="make_range", rest_fn=range)
+
+
 def test_async_callable_object_is_awaited():
     import asyncio
     import warnings

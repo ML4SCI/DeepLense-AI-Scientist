@@ -88,20 +88,21 @@ def _run(spec: SRArchitecture, *, train_set: SRPairDataset, val_loader: DataLoad
     started = time.perf_counter()
     for epoch in range(epochs):
         model.train()
-        total = count = 0
+        total = count = samples = 0
         steps_per_epoch = min(len(train_loader), max_train_batches or len(train_loader))
         for lr, hr, _ in train_loader:
             lr, hr = lr.to(device), hr.to(device)
-            total += trainer.step(lr, hr, loss_l1_weight)
+            total += trainer.step(lr, hr, loss_l1_weight) * lr.shape[0]
             count += 1
+            samples += lr.shape[0]
             stage_steps += 1
             stage_samples += lr.shape[0]
             if count == 1 or count % 10 == 0 or count == steps_per_epoch:
                 print(f"{run_id}: epoch {epoch + 1}/{epochs} batch "
-                      f"{count}/{steps_per_epoch} loss={total / count:.6f}", flush=True)
+                      f"{count}/{steps_per_epoch} loss={total / samples:.6f}", flush=True)
             if max_train_batches is not None and count >= max_train_batches:
                 break
-        losses.append(total / count)
+        losses.append(total / samples)
         print(f"{run_id}: epoch {epoch + 1}/{epochs} loss={losses[-1]:.6f}", flush=True)
     train_seconds = time.perf_counter() - started
     rows, stats = _evaluate(model, val_loader, device, max_val_pairs)
@@ -1005,6 +1006,13 @@ def main() -> None:
         parser.error("output directory has saved progress; pass --resume to continue")
     if args.resume and not has_saved_state:
         parser.error("--resume requested but sr_scientist_state.json is missing")
+    if not has_saved_state:
+        stale_trial = next(args.out_dir.glob("*/run.json"), None)
+        if stale_trial is not None:
+            parser.error(
+                f"output directory contains trial artifacts ({stale_trial}); "
+                "choose a clean output directory for a new campaign"
+            )
 
     model_settings = ModelSettings.from_env() if args.use_llm else None
     llm_identity = ({"provider": model_settings.provider, "model": model_settings.model,
@@ -1148,7 +1156,7 @@ def main() -> None:
                 raise ValueError(f"saved run {run_id} differs from the requested experiment")
             return existing
         completed_path = args.out_dir / run_id / "run.json"
-        if completed_path.is_file():
+        if has_saved_state and completed_path.is_file():
             recovered = _load_run_record(completed_path)
             expected = {"architecture": asdict(spec), "stage": kwargs["stage"],
                         "epochs_this_stage": kwargs["epochs"],

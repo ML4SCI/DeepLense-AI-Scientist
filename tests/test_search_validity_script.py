@@ -67,8 +67,8 @@ def _run(mode, source, tmp_path, monkeypatch, capsys):
         "--data-root", str(tmp_path), "--epochs", "1", "--out", str(out),
     ])
     code = script.main()
-    stdout = capsys.readouterr().out.replace(str(tmp_path), "<tmp>")
-    return code, stdout, out.read_text()
+    stdout = capsys.readouterr().out.replace(str(tmp_path), "<tmp>").replace("\\", "/")
+    return code, stdout, out.read_text(encoding="utf-8")
 
 
 def _rows(out):
@@ -80,15 +80,17 @@ def test_paper_run_output_is_byte_identical(mode, tmp_path, monkeypatch, capsys)
     """The published E3b/E4 source must give exactly the pre-#188 stdout and JSON."""
     code, stdout, out = _run(mode, "docs/paper_run.json", tmp_path, monkeypatch, capsys)
     assert code == 0
-    assert stdout == (GOLDEN / f"{mode}_paper_run.stdout.txt").read_text()
-    assert out == (GOLDEN / f"{mode}_paper_run.json").read_text()
+    assert stdout == (GOLDEN / f"{mode}_paper_run.stdout.txt").read_text(encoding="utf-8")
+    assert out == (GOLDEN / f"{mode}_paper_run.json").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("mode", ["e3b", "e4"])
 def test_paper_run_selection_matches_published_artifacts(mode, tmp_path, monkeypatch, capsys):
     """Same candidates, order and judge ranks as the committed docs/agent_reliability runs."""
     _, _, out = _run(mode, "docs/paper_run.json", tmp_path, monkeypatch, capsys)
-    published = json.loads((REPO / "docs" / "agent_reliability" / f"{mode}_paper_run.json").read_text())
+    published = json.loads(
+        (REPO / "docs" / "agent_reliability" / f"{mode}_paper_run.json").read_text(encoding="utf-8")
+    )
     assert _rows(out) == [(r["name"], r["judge_rank"]) for r in published["results"]]
 
 
@@ -211,3 +213,24 @@ def test_e4_full_budget_tie_at_the_top_is_flagged(tmp_path, monkeypatch, capsys)
     assert comparison["winner_preserved"] is None
     assert list(comparison["tie_at_top"]) == ["full"]
     assert sorted(comparison["tie_at_top"]["full"]) == ["cnn_medium_s4", "resnet_small_s4"]
+
+
+@pytest.mark.parametrize("first_accuracy", [0.0, None], ids=["zero", "missing"])
+def test_e4_validation_accuracy(tmp_path, monkeypatch, capsys, first_accuracy):
+    short = {"cnn_medium_s4": 0.80, "resnet_small_s4": 0.75,
+             "cnn_small_deep_s4": 0.70, "resnet_wide_shallow_s3": 0.60}
+    full = {**short, "cnn_medium_s4": first_accuracy}
+    source = _e4_with_accuracies(short, full, tmp_path, monkeypatch)
+
+    if first_accuracy is None:
+        with pytest.raises(ValueError, match="Missing validation accuracy for cnn_medium_s4"):
+            _run("e4", source, tmp_path, monkeypatch, capsys)
+        return
+
+    code, _, raw = _run("e4", source, tmp_path, monkeypatch, capsys)
+    assert code == 0
+    report = json.loads(raw)
+    assert "NaN" not in raw
+    assert {row["name"]: row["val_accuracy"] for row in report["results"]} == full
+    assert report["comparison"]["full_winner"] == "resnet_small_s4"
+    assert report["comparison"]["full_epoch_ranking"][-1] == "cnn_medium_s4"

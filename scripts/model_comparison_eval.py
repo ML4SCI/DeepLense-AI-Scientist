@@ -17,8 +17,9 @@ import argparse
 import ast
 import asyncio
 import json
-import time
+import math
 import os
+import time
 
 from dlens.agents._models import OpenAIModel
 from dlens.agents._simulation_codegen import SimulationCodegenAgent, validate_output
@@ -87,11 +88,18 @@ async def eval_prompt(agent: SimulationCodegenAgent, spec: SimSpec, max_retries:
 async def main() -> int:
     p = argparse.ArgumentParser(description="V2 code-gen model comparison")
     p.add_argument("--models", required=True, help="Comma-separated OpenAI model ids.")
-    p.add_argument("--sandbox", default="docker", choices=["docker", "local"])
+    p.add_argument("--sandbox", default="docker", choices=["docker"])
     p.add_argument("--out", default="docs/model_comparison_results.json")
     p.add_argument("--max-retries", type=int, default=3)
     p.add_argument("--timeout", type=float, default=240.0)
     args = p.parse_args()
+
+    if args.max_retries < 1:
+        p.error(f"argument --max-retries: must be at least 1 (got {args.max_retries})")
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        p.error(
+            f"argument --timeout: must be a finite positive number (got {args.timeout})"
+        )
 
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
 

@@ -9,7 +9,7 @@ from one or more ``SimOutput`` batches produced by the Simulation Agent.
 from __future__ import annotations
 
 from enum import Enum
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -123,8 +123,12 @@ class ArchitectureSpec(BaseModel):
 class TrainingConfig(BaseModel):
     """Training hyperparameters (the ``training_config`` slot)."""
 
-    loss: str = Field(description="Loss function, e.g. 'cross_entropy' or 'mse'.")
-    optimizer: str = Field(default="adamw", description="Optimizer.")
+    loss: Literal["cross_entropy", "mse"] = Field(
+        description="Loss function ('cross_entropy' or 'mse')."
+    )
+    optimizer: Literal["adamw", "adam", "sgd"] = Field(
+        default="adamw", description="Optimizer."
+    )
     learning_rate: float = Field(
         default=3e-4,
         gt=0,
@@ -139,7 +143,9 @@ class TrainingConfig(BaseModel):
         allow_inf_nan=False,
         description="Weight decay.",
     )
-    lr_scheduler: str = Field(default="cosine", description="LR schedule.")
+    lr_scheduler: Literal["cosine", "none"] = Field(
+        default="cosine", description="LR schedule."
+    )
     # Regularization knobs (available to the experiment planner):
     dropout: float = Field(default=0.0, ge=0, lt=1, description="Dropout before the classifier head.")
     augment: bool = Field(default=False, description="Random flip/90-degree-rotation augmentation.")

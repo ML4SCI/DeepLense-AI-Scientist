@@ -7,6 +7,15 @@ extraction/validation schemas.
 """
 
 from dlens.schemas._codegen import CodegenResult, SimSpec, ValidationResult
+from dlens.schemas._dataset_plan import (
+    DEFAULT_CLASS_NAME_MAP,
+    ChunkRecord,
+    ChunkStatus,
+    DatasetClassSpec,
+    DatasetManifest,
+    DatasetPlan,
+    DatasetPlanStatus,
+)
 from dlens.schemas._lens_params import (
     CodeParamComparison,
     FieldComparison,
@@ -32,6 +41,14 @@ __all__ = [
     "CosmologyParams",
     "SimConfig",
     "SimOutput",
+    # Multi-class dataset plans (#423)
+    "DEFAULT_CLASS_NAME_MAP",
+    "ChunkRecord",
+    "ChunkStatus",
+    "DatasetClassSpec",
+    "DatasetManifest",
+    "DatasetPlan",
+    "DatasetPlanStatus",
     # V2 code generation
     "SimSpec",
     "ValidationResult",

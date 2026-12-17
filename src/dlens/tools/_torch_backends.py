@@ -3,7 +3,7 @@
 
 Builds a genuine CNN from the Model Design agent's ``ArchitectureSpec`` (a
 from-scratch ResNet — no torchvision dependency, single-channel friendly), trains
-it with the ``TrainingConfig`` hyperparameters on MPS (Apple Silicon) or CPU, and
+it with the ``TrainingConfig`` hyperparameters on CUDA, MPS (Apple Silicon), or CPU, and
 runs held-out inference from the saved checkpoint.
 
 torch is imported lazily so the framework (and the offline test suite) works
@@ -22,6 +22,7 @@ import numpy as np
 from dlens.schemas._downstream import DatasetRef, InferResult, TrainResult
 from dlens.schemas._model_design import ArchitectureSpec, TrainingConfig
 from dlens.tools._npy import load_npy
+from dlens.tools._provenance import make_provenance
 
 _BLOCKS_BY_NAME = {"resnet18": (2, 2, 2, 2), "resnet34": (3, 4, 6, 3)}
 
@@ -40,8 +41,21 @@ def _require_torch():
 
 
 def _device(torch):
-    if torch.backends.mps.is_available():
-        return torch.device("mps")
+    """Select best available device: CUDA -> MPS -> CPU."""
+    try:
+        if hasattr(torch, "cuda") and torch.cuda.is_available():
+            return torch.device("cuda")
+    except Exception:
+        pass
+    try:
+        if (
+            hasattr(torch, "backends")
+            and hasattr(torch.backends, "mps")
+            and torch.backends.mps.is_available()
+        ):
+            return torch.device("mps")
+    except Exception:
+        pass
     return torch.device("cpu")
 
 
@@ -195,6 +209,31 @@ def _validate_input_shape(arch: ArchitectureSpec, dataset: DatasetRef) -> None:
         )
 
 
+def _build_optimizer(torch, model, config: TrainingConfig):
+    """Build the PyTorch optimizer configured on ``TrainingConfig``."""
+    kwargs = {"lr": config.learning_rate, "weight_decay": config.weight_decay}
+    if config.optimizer == "adamw":
+        return torch.optim.AdamW(model.parameters(), **kwargs)
+    if config.optimizer == "adam":
+        return torch.optim.Adam(model.parameters(), **kwargs)
+    if config.optimizer == "sgd":
+        return torch.optim.SGD(model.parameters(), momentum=0.9, **kwargs)
+    raise ValueError(
+        f"Unsupported optimizer {config.optimizer!r}; expected one of 'adamw', 'adam', 'sgd'."
+    )
+
+
+def _build_scheduler(torch, optimizer, config: TrainingConfig):
+    """Build the PyTorch learning-rate scheduler configured on ``TrainingConfig``."""
+    if config.lr_scheduler == "cosine":
+        return torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=config.epochs)
+    if config.lr_scheduler == "none":
+        return None
+    raise ValueError(
+        f"Unsupported lr_scheduler {config.lr_scheduler!r}; expected 'cosine' or 'none'."
+    )
+
+
 class TorchTrainBackend:
     """Real CNN training driven by ArchitectureSpec + TrainingConfig."""
 
@@ -227,6 +266,11 @@ class TorchTrainBackend:
                 f"dataset.num_classes ({dataset.num_classes})"
             )
         _validate_input_shape(architecture, dataset)
+        if config.loss != "cross_entropy":
+            raise ValueError(
+                "TorchTrainBackend only supports 'cross_entropy' loss for classification "
+                f"(got {config.loss!r})."
+            )
 
         torch = _require_torch()
         from torch import nn
@@ -287,9 +331,7 @@ class TorchTrainBackend:
             es_x = _normalize_images(es_x, mean, std)
 
         model = _build_resnet(architecture, dropout=config.dropout).to(device)
-        opt = torch.optim.AdamW(
-            model.parameters(), lr=config.learning_rate, weight_decay=config.weight_decay
-        )
+        opt = _build_optimizer(torch, model, config)
         # BatchNorm can't train on a one-sample batch (#227): drop a single-sample
         # last batch, but only when at least one full batch remains.
         single_last = len(y) % config.batch_size == 1
@@ -302,10 +344,7 @@ class TorchTrainBackend:
             TensorDataset(torch.from_numpy(x), torch.from_numpy(y)),
             batch_size=config.batch_size, shuffle=True, drop_last=single_last,
         )
-        sched = (
-            torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=config.epochs)
-            if config.lr_scheduler == "cosine" else None
-        )
+        sched = _build_scheduler(torch, opt, config)
         loss_fn = nn.CrossEntropyLoss()
 
         def _augment(xb):
@@ -332,6 +371,7 @@ class TorchTrainBackend:
         model.train()
         final_loss = 0.0
         best_acc, best_state, since_best = -1.0, None, 0
+        best_loss, best_epoch = 0.0, 0
         epochs_run = 0
         for epoch in range(config.epochs):
             tot, correct, loss_sum = 0, 0, 0.0
@@ -358,6 +398,7 @@ class TorchTrainBackend:
                 if hold_acc > best_acc + 1e-4:
                     best_acc, since_best = hold_acc, 0
                     best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+                    best_loss, best_epoch = final_loss, epochs_run
                 else:
                     since_best += 1
             print(line, flush=True)
@@ -365,12 +406,23 @@ class TorchTrainBackend:
                 print(f"    early stop at epoch {epochs_run} (best holdout={best_acc:.4f})", flush=True)
                 break
         if best_state is not None:
+            # Report the loss of the epoch whose weights are restored and saved,
+            # not the last epoch that ran (same reason train_accuracy is
+            # recomputed below). epochs_run stays the number of epochs trained.
             model.load_state_dict(best_state)
+            final_loss = best_loss
 
         # Evaluate the final/restored checkpoint on non-augmented training inputs
         # in eval mode so train_accuracy matches validation inference semantics.
         eval_train_acc = _eval_acc(x, y)
 
+        provenance = make_provenance(
+            backend=self.name,
+            device=str(device),
+            seed=self._seed,
+            architecture=architecture,
+            training_config=config,
+        )
         run_id = str(uuid.uuid4())[:8]
         out_dir = Path(self._output_root) / run_id
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -382,12 +434,15 @@ class TorchTrainBackend:
                 "dropout": config.dropout,
                 "mean": mean, "std": std,
                 "class_names": dataset.class_names,
+                "provenance": provenance.model_dump(mode="json"),
             },
             weights_path,
         )
         metrics = {"train_accuracy": round(eval_train_acc, 4), "final_loss": round(final_loss, 4)}
         if best_acc >= 0:
             metrics["holdout_accuracy"] = round(best_acc, 4)
+        if best_state is not None:
+            metrics["best_epoch"] = float(best_epoch)
         return TrainResult(
             run_id=run_id,
             weights_path=weights_path,
@@ -395,6 +450,7 @@ class TorchTrainBackend:
             num_classes=dataset.num_classes,
             metrics=metrics,
             epochs_run=epochs_run,
+            provenance=provenance,
         )
 
 

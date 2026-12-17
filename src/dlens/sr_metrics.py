@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Iterable, Iterator, Sequence
 
 import numpy as np
@@ -33,7 +34,9 @@ def psnr_per_image(
     """Return PSNR in dB for every NCHW image; perfect matches return +inf."""
     _check_images(prediction, target, data_range)
     mse = _mse_per_image(prediction, target)
-    return 10.0 * torch.log10((data_range * data_range) / mse)
+    # Split the log so a very large (or very small) data_range is never squared,
+    # which would overflow to inf (or underflow to 0) before the log is taken.
+    return 20.0 * math.log10(data_range) - 10.0 * torch.log10(mse)
 
 
 def _mse_per_image(prediction: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
@@ -55,6 +58,15 @@ def ssim_per_image(
     spatial positions and channels.
     """
     _check_images(prediction, target, data_range)
+    # Promote inputs before constructing the Gaussian window.
+    if prediction.is_floating_point() and target.is_floating_point():
+        dtype = torch.promote_types(prediction.dtype, target.dtype)
+    else:
+        dtype = torch.float64
+
+    prediction = prediction.to(dtype=dtype)
+    target = target.to(dtype=dtype)
+
     if not np.isfinite(sigma) or sigma <= 0:
         raise ValueError("sigma must be finite and positive")
     if window_size < 3 or window_size % 2 == 0:

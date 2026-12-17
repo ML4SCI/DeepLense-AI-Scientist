@@ -168,6 +168,10 @@ def test_validate_output_size_check():
     bad = validate_output(r, expected_shape=(150, 150))
     assert not bad.passed
     assert bad.checks["matches_requested_size"] is False
+    # the message is the retry feedback, so it names both shapes
+    assert bad.message == (
+        "failed checks: matches_requested_size (expected shape (150, 150), got (64, 64))"
+    )
     # without an expected shape the check is absent (structural checks only)
     assert "matches_requested_size" not in validate_output(r).checks
 def test_exit_zero_but_no_output_reports_ran_true():
@@ -215,6 +219,26 @@ def test_docker_job_root_defaults_under_home(monkeypatch, tmp_path):
     assert _docker_job_root() == str(tmp_path / "shared")
 
 
+def _fake_completed_process(cmd, returncode, *, stdout="", stderr="", kwargs=None):
+    """CompletedProcess for a fake Docker run under host-side capture redirection.
+
+    The capped sandbox passes binary file handles as ``stdout``/``stderr`` instead
+    of capturing pipes, so fakes write their fake output into those handles and
+    return a process without streams. When no handles are passed (the old pipe
+    interface), the fake output is returned as strings instead, which keeps these
+    fakes working against the old sandbox while the new tests run red.
+    """
+    kwargs = kwargs or {}
+    if kwargs.get("stdout") is not None or kwargs.get("stderr") is not None:
+        for key, text in (("stdout", stdout), ("stderr", stderr)):
+            handle = kwargs.get(key)
+            if handle is not None and text and hasattr(handle, "write"):
+                handle.write(text.encode("utf-8"))
+                handle.flush()
+        return subprocess.CompletedProcess(cmd, returncode)
+    return subprocess.CompletedProcess(cmd, returncode, stdout=stdout, stderr=stderr)
+
+
 def _fake_docker_run(seen):
     """Stand-in for `docker run`: records the bind-mounted job dir and writes the image."""
 
@@ -223,7 +247,7 @@ def _fake_docker_run(seen):
         seen["job_dir"] = job_dir
         seen["prog_written"] = os.path.exists(os.path.join(job_dir, "prog.py"))
         np.save(os.path.join(job_dir, "output.npy"), np.arange(64.0).reshape(8, 8))
-        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        return _fake_completed_process(cmd, 0, kwargs=kwargs)
 
     return run
 
@@ -242,6 +266,40 @@ def test_docker_sandbox_mounts_a_job_dir_under_the_job_root(monkeypatch, tmp_pat
     assert np.load(io.BytesIO(r.output)).shape == (8, 8)
     assert validate_output(r).passed
     assert list(tmp_path.iterdir()) == []
+
+
+def test_docker_sandbox_sets_isolation_flags(monkeypatch, tmp_path):
+    from dlens.tools import _sandbox
+
+    monkeypatch.setenv("DLENS_SANDBOX_DIR", str(tmp_path))
+    seen = {}
+    base_run = _fake_docker_run(seen)
+
+    def fake_run(cmd, **kwargs):
+        seen["cmd"] = cmd
+        return base_run(cmd, **kwargs)
+
+    monkeypatch.setattr(_sandbox.subprocess, "run", fake_run)
+    r = DockerSandbox().run(_GOOD)
+    assert r.ok
+    for flag in ("--network=none", "--memory=2g", "--cpus=1", "--pids-limit=256"):
+        assert flag in seen["cmd"]
+
+
+def test_docker_sandbox_reports_missing_docker_binary(monkeypatch, tmp_path):
+    from dlens.tools import _sandbox
+
+    monkeypatch.setenv("DLENS_SANDBOX_DIR", str(tmp_path))
+
+    def raise_not_found(cmd, **kwargs):
+        raise FileNotFoundError("docker")
+
+    monkeypatch.setattr(_sandbox.subprocess, "run", raise_not_found)
+    r = DockerSandbox().run(_GOOD)
+    assert not r.ok
+    assert r.returncode == -1
+    assert r.output is None
+    assert r.error == "docker not found on PATH"
 
 
 def test_local_sandbox_replaces_non_utf8_output():
@@ -366,7 +424,7 @@ def test_docker_sandbox_rejects_symlink_output(monkeypatch, tmp_path):
     def fake_run(cmd, **kwargs):
         job_dir = cmd[cmd.index("-v") + 1].removesuffix(":/work")
         os.symlink(canary, os.path.join(job_dir, "output.npy"))
-        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        return _fake_completed_process(cmd, 0, kwargs=kwargs)
 
     monkeypatch.setattr(_sandbox.subprocess, "run", fake_run)
     r = DockerSandbox().run("pass\n")
@@ -441,6 +499,94 @@ def test_read_output_rejects_sparse_file_over_limit(tmp_path):
     with path.open("wb") as fh:
         fh.truncate(_MAX_OUTPUT_BYTES + 1)  # sparse: instantly over the real cap
     assert _read_output(str(path)) is None
+
+
+# Must match _TRUNCATED_OUTPUT_MARKER in dlens.tools._sandbox; kept as a literal
+# here to pin the user-visible wording that lands in retry feedback.
+_EXPECTED_TRUNCATION_MARKER = "\n... [truncated: middle omitted] ...\n"
+_OVERSIZED_STDOUT = "OUTHEAD-" + "o" * 4000 + "p" * 4000 + "out-tail-end\n"
+_OVERSIZED_STDERR = "ERRHEAD-" + "e" * 4000 + "f" * 4000 + "\nlast-line-marker\n"
+_OVERSIZED_STREAM_PROGRAM = (
+    f"import sys\nsys.stdout.write({_OVERSIZED_STDOUT!r})\nsys.stderr.write({_OVERSIZED_STDERR!r})\n"
+)
+
+
+def test_local_sandbox_caps_oversized_stdout_and_stderr(monkeypatch):
+    monkeypatch.setattr("dlens.tools._sandbox._MAX_STREAM_BYTES", 4096)
+    r = LocalSandbox().run(_OVERSIZED_STREAM_PROGRAM)
+    assert r.ok, r.stderr[-500:]
+    assert r.stdout == _OVERSIZED_STDOUT[:2048] + _EXPECTED_TRUNCATION_MARKER + _OVERSIZED_STDOUT[-2048:]
+    assert r.stderr == _OVERSIZED_STDERR[:2048] + _EXPECTED_TRUNCATION_MARKER + _OVERSIZED_STDERR[-2048:]
+    assert len(r.stdout) <= 4096 + len(_EXPECTED_TRUNCATION_MARKER)
+    assert len(r.stderr) <= 4096 + len(_EXPECTED_TRUNCATION_MARKER)
+    # Retry feedback reads the first 2000 chars of stderr and two scripts read
+    # its last line, so both ends must survive truncation.
+    assert r.stderr.startswith(_OVERSIZED_STDERR[:2000])
+    assert r.stderr.strip().splitlines()[-1] == "last-line-marker"
+    assert "o" * 4000 not in r.stdout
+
+
+def test_docker_sandbox_caps_oversized_stdout_and_stderr(monkeypatch, tmp_path):
+    from dlens.tools import _sandbox
+
+    monkeypatch.setenv("DLENS_SANDBOX_DIR", str(tmp_path))
+    monkeypatch.setattr("dlens.tools._sandbox._MAX_STREAM_BYTES", 4096)
+    real_run = subprocess.run
+
+    def fake_run(cmd, **kwargs):
+        # Run the bind-mounted prog.py with a host Python, forwarding the
+        # caller's capture handles through to the real subprocess.
+        job_dir = cmd[cmd.index("-v") + 1].removesuffix(":/work")
+        env = {**os.environ, "DLENS_OUTPUT": os.path.join(job_dir, "output.npy")}
+        return real_run(
+            [sys.executable, os.path.join(job_dir, "prog.py")], env=env, cwd=job_dir, **kwargs
+        )
+
+    monkeypatch.setattr(_sandbox.subprocess, "run", fake_run)
+    r = DockerSandbox().run(_OVERSIZED_STREAM_PROGRAM)
+    assert r.ok, r.stderr[-500:]
+    assert r.stdout == _OVERSIZED_STDOUT[:2048] + _EXPECTED_TRUNCATION_MARKER + _OVERSIZED_STDOUT[-2048:]
+    assert r.stderr == _OVERSIZED_STDERR[:2048] + _EXPECTED_TRUNCATION_MARKER + _OVERSIZED_STDERR[-2048:]
+    assert len(r.stdout) <= 4096 + len(_EXPECTED_TRUNCATION_MARKER)
+    assert len(r.stderr) <= 4096 + len(_EXPECTED_TRUNCATION_MARKER)
+    assert r.stderr.startswith(_OVERSIZED_STDERR[:2000])
+    assert r.stderr.strip().splitlines()[-1] == "last-line-marker"
+    assert "o" * 4000 not in r.stdout
+
+
+def test_local_sandbox_returns_under_cap_streams_unchanged(monkeypatch):
+    monkeypatch.setattr("dlens.tools._sandbox._MAX_STREAM_BYTES", 64)
+    code = "import sys\nsys.stdout.buffer.write(b'out-line\\n')\nsys.stderr.buffer.write(b'err \\xff line\\n')\n"
+    r = LocalSandbox().run(code)
+    assert r.ok
+    assert r.stdout == "out-line\n"
+    assert r.stderr == "err \ufffd line\n"
+    assert _EXPECTED_TRUNCATION_MARKER not in r.stdout
+    assert _EXPECTED_TRUNCATION_MARKER not in r.stderr
+
+
+def test_docker_sandbox_returns_under_cap_streams_unchanged(monkeypatch, tmp_path):
+    from dlens.tools import _sandbox
+
+    monkeypatch.setenv("DLENS_SANDBOX_DIR", str(tmp_path))
+    monkeypatch.setattr("dlens.tools._sandbox._MAX_STREAM_BYTES", 64)
+    real_run = subprocess.run
+
+    def fake_run(cmd, **kwargs):
+        job_dir = cmd[cmd.index("-v") + 1].removesuffix(":/work")
+        env = {**os.environ, "DLENS_OUTPUT": os.path.join(job_dir, "output.npy")}
+        return real_run(
+            [sys.executable, os.path.join(job_dir, "prog.py")], env=env, cwd=job_dir, **kwargs
+        )
+
+    monkeypatch.setattr(_sandbox.subprocess, "run", fake_run)
+    code = "import sys\nsys.stdout.buffer.write(b'out-line\\n')\nsys.stderr.buffer.write(b'err \\xff line\\n')\n"
+    r = DockerSandbox().run(code)
+    assert r.ok
+    assert r.stdout == "out-line\n"
+    assert r.stderr == "err \ufffd line\n"
+    assert _EXPECTED_TRUNCATION_MARKER not in r.stdout
+    assert _EXPECTED_TRUNCATION_MARKER not in r.stderr
 
 
 def test_validate_output_rejects_npz_archive():
@@ -526,35 +672,49 @@ def test_docker_sandbox_reports_in_container_timeout(monkeypatch, tmp_path):
     from dlens.tools import _sandbox
 
     monkeypatch.setenv("DLENS_SANDBOX_DIR", str(tmp_path))
+    seen = {}
 
     def fake_run(cmd, **kwargs):
-        return subprocess.CompletedProcess(cmd, 124, stdout="", stderr="")
+        if cmd[:3] == ["docker", "rm", "-f"]:
+            seen["cleanup_cmd"] = cmd
+            return _fake_completed_process(cmd, 0, kwargs=kwargs)
+        seen["run_cmd"] = cmd
+        return _fake_completed_process(cmd, 124, kwargs=kwargs)
 
     monkeypatch.setattr(_sandbox.subprocess, "run", fake_run)
     r = DockerSandbox().run("import time; time.sleep(5)\n", timeout=1)
     assert not r.ok
     assert r.returncode == 124
     assert r.error == "timed out after 1s"
+    container_name = seen["run_cmd"][seen["run_cmd"].index("--name") + 1]
+    assert seen["cleanup_cmd"] == ["docker", "rm", "-f", container_name]
 
 
 def test_docker_sandbox_reports_sigkill(monkeypatch, tmp_path):
     from dlens.tools import _sandbox
 
     monkeypatch.setenv("DLENS_SANDBOX_DIR", str(tmp_path))
+    seen = {}
 
     def fake_run(cmd, **kwargs):
-        return subprocess.CompletedProcess(cmd, 137, stdout="", stderr="")
+        if cmd[:3] == ["docker", "rm", "-f"]:
+            seen["cleanup_cmd"] = cmd
+            return _fake_completed_process(cmd, 0, kwargs=kwargs)
+        seen["run_cmd"] = cmd
+        return _fake_completed_process(cmd, 137, kwargs=kwargs)
 
     monkeypatch.setattr(_sandbox.subprocess, "run", fake_run)
     r = DockerSandbox().run("x = [0] * 10**9\n", timeout=1)
     assert not r.ok
     assert r.returncode == 137
     assert r.error == "killed (exit code 137, possibly out of memory; the container is limited to 2 GB)"
+    container_name = seen["run_cmd"][seen["run_cmd"].index("--name") + 1]
+    assert seen["cleanup_cmd"] == ["docker", "rm", "-f", container_name]
 
 
 @pytest.mark.parametrize(
     ("timeout", "expected_limit"),
-    [(0.5, "1"), (1.0, "1"), (1.2, "2"), (0, "1")],
+    [(0.5, "1"), (1.0, "1"), (1.2, "2")],
 )
 def test_docker_sandbox_rounds_container_timeout_up(
     monkeypatch, tmp_path, timeout, expected_limit
@@ -566,12 +726,140 @@ def test_docker_sandbox_rounds_container_timeout_up(
 
     def fake_run(cmd, **kwargs):
         seen["cmd"] = cmd
-        return subprocess.CompletedProcess(cmd, 2, stdout="", stderr="boom")
+        return _fake_completed_process(cmd, 2, stderr="boom", kwargs=kwargs)
 
     monkeypatch.setattr(_sandbox.subprocess, "run", fake_run)
     r = DockerSandbox().run("pass\n", timeout=timeout)
     i = seen["cmd"].index("timeout")
-    assert seen["cmd"][i : i + 2] == ["timeout", expected_limit]
+    assert seen["cmd"][i : i + 4] == ["timeout", "-k", "5", expected_limit]
     assert not r.ok
     assert r.returncode == 2
+    assert r.stderr == "boom"
     assert r.error == "docker run exited with code 2"
+
+
+_INVALID_TIMEOUTS = [
+    pytest.param(float("nan"), id="nan"),
+    pytest.param(float("inf"), id="inf"),
+    pytest.param(float("-inf"), id="minus-inf"),
+    pytest.param(0, id="zero"),
+    pytest.param(-1, id="negative"),
+    pytest.param(None, id="none"),
+    pytest.param("5", id="string"),
+    pytest.param(True, id="bool"),
+]
+
+
+@pytest.mark.parametrize("timeout", _INVALID_TIMEOUTS)
+def test_local_sandbox_rejects_invalid_timeout(timeout):
+    with pytest.raises(ValueError, match="positive finite"):
+        LocalSandbox().run("pass\n", timeout=timeout)
+
+
+@pytest.mark.parametrize("timeout", _INVALID_TIMEOUTS)
+def test_docker_sandbox_rejects_invalid_timeout(monkeypatch, tmp_path, timeout):
+    from dlens.tools import _sandbox
+
+    monkeypatch.setenv("DLENS_SANDBOX_DIR", str(tmp_path))
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        seen["called"] = True
+        return _fake_completed_process(cmd, 0, kwargs=kwargs)
+
+    monkeypatch.setattr(_sandbox.subprocess, "run", fake_run)
+    with pytest.raises(ValueError, match="positive finite"):
+        DockerSandbox().run("pass\n", timeout=timeout)
+    assert not seen.get("called")
+
+
+def test_docker_sandbox_removes_container_after_host_timeout(monkeypatch, tmp_path):
+    from dlens.tools import _sandbox
+
+    monkeypatch.setenv("DLENS_SANDBOX_DIR", str(tmp_path))
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        if cmd[:3] == ["docker", "rm", "-f"]:
+            seen["cleanup_cmd"] = cmd
+            return _fake_completed_process(cmd, 0, kwargs=kwargs)
+        seen["run_cmd"] = cmd
+        raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout"))
+
+    monkeypatch.setattr(_sandbox.subprocess, "run", fake_run)
+    r = DockerSandbox().run("pass\n", timeout=1)
+    assert not r.ok
+    assert r.returncode == -1
+    assert r.error == "timed out after 1s"
+    container_name = seen["run_cmd"][seen["run_cmd"].index("--name") + 1]
+    assert seen["cleanup_cmd"] == ["docker", "rm", "-f", container_name]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="RLIMIT_FSIZE preexec requires POSIX")
+def test_local_sandbox_stops_program_exceeding_capture_file_cap(monkeypatch):
+    monkeypatch.setattr("dlens.tools._sandbox._MAX_CAPTURE_FILE_BYTES", 4096)
+    code = "for _ in range(1000):\n    print('x' * 100)\n"
+    r = LocalSandbox().run(code, timeout=30)
+    assert not r.ok
+    assert r.returncode != 0
+
+
+@pytest.mark.skipif(os.name != "posix", reason="RLIMIT_FSIZE preexec requires POSIX")
+def test_docker_sandbox_passes_capture_file_limit_hook(monkeypatch, tmp_path):
+    from dlens.tools import _sandbox
+
+    monkeypatch.setenv("DLENS_SANDBOX_DIR", str(tmp_path))
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        seen["kwargs"] = kwargs
+        return _fake_completed_process(cmd, 0, kwargs=kwargs)
+
+    monkeypatch.setattr(_sandbox.subprocess, "run", fake_run)
+    r = DockerSandbox().run("pass\n")
+    assert r.ok
+    assert callable(seen["kwargs"].get("preexec_fn"))
+
+
+def test_docker_sandbox_removes_container_when_host_process_dies_by_signal(
+    monkeypatch, tmp_path
+):
+    from dlens.tools import _sandbox
+
+    monkeypatch.setenv("DLENS_SANDBOX_DIR", str(tmp_path))
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        if cmd[:3] == ["docker", "rm", "-f"]:
+            seen["cleanup_cmd"] = cmd
+            return _fake_completed_process(cmd, 0, kwargs=kwargs)
+        seen["run_cmd"] = cmd
+        return _fake_completed_process(cmd, -25, kwargs=kwargs)
+
+    monkeypatch.setattr(_sandbox.subprocess, "run", fake_run)
+    r = DockerSandbox().run("pass\n", timeout=1)
+    assert not r.ok
+    assert r.returncode == -25
+    assert r.error == "docker run exited with code -25"
+    container_name = seen["run_cmd"][seen["run_cmd"].index("--name") + 1]
+    assert seen["cleanup_cmd"] == ["docker", "rm", "-f", container_name]
+
+
+def test_docker_sandbox_ignores_container_cleanup_failure(monkeypatch, tmp_path):
+    from dlens.tools import _sandbox
+
+    monkeypatch.setenv("DLENS_SANDBOX_DIR", str(tmp_path))
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        if cmd[:3] == ["docker", "rm", "-f"]:
+            seen["cleanup_cmd"] = cmd
+            raise OSError("docker rm failed")
+        raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout"))
+
+    monkeypatch.setattr(_sandbox.subprocess, "run", fake_run)
+    r = DockerSandbox().run("pass\n", timeout=1)
+    assert not r.ok
+    assert r.returncode == -1
+    assert r.error == "timed out after 1s"
+    assert seen["cleanup_cmd"][:3] == ["docker", "rm", "-f"]

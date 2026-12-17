@@ -8,9 +8,12 @@ the next stage's input) and that populate the train/infer/analysis slots of an
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Optional
 
 from pydantic import BaseModel, Field, field_validator
+
+from dlens.schemas._model_design import ArchitectureSpec, TrainingConfig
 
 
 class DatasetRef(BaseModel):
@@ -22,13 +25,20 @@ class DatasetRef(BaseModel):
     """
 
     root: str = Field(description="Directory containing <class>_*.npy image arrays.")
-    class_names: list[str] = Field(description="Class names, in label order.")
+    class_names: list[str] = Field(min_length=1, description="Class names, in label order.")
     image_shape: tuple[int, int] = Field(description="(H, W) of each image.")
     num_samples: Optional[int] = Field(default=None, description="Total samples, if known.")
 
     @field_validator("class_names")
     @classmethod
     def validate_unique_class_names(cls, class_names: list[str]) -> list[str]:
+        invalid_names = [name for name in class_names if Path(name).name != name]
+        if invalid_names:
+            raise ValueError(
+                f"class_names must contain single path component names; "
+                f"invalid: {invalid_names}"
+            )
+
         duplicates = sorted(
             {name for name in class_names if class_names.count(name) > 1}
         )
@@ -43,6 +53,27 @@ class DatasetRef(BaseModel):
         return len(self.class_names)
 
 
+class ProvenanceRecord(BaseModel):
+    """Reproducibility metadata captured for a training run."""
+
+    git_commit: Optional[str] = Field(
+        default=None, description="Git commit hash, when the run was inside a Git checkout."
+    )
+    git_dirty: Optional[bool] = Field(
+        default=None,
+        description="Whether the Git checkout has uncommitted changes, when status was available.",
+    )
+    python_version: str = Field(description="Python runtime version.")
+    pytorch_version: Optional[str] = Field(
+        default=None, description="PyTorch version, when PyTorch was available."
+    )
+    device: str = Field(description="Effective device used for training.")
+    seed: Optional[int] = Field(default=None, description="Random seed used by training.")
+    backend: str = Field(description="Training backend used.")
+    architecture: ArchitectureSpec = Field(description="Architecture configuration.")
+    training_config: TrainingConfig = Field(description="Training configuration.")
+
+
 class TrainResult(BaseModel):
     """Output of the Train stage: a trained model and its training metrics."""
 
@@ -54,6 +85,9 @@ class TrainResult(BaseModel):
         default_factory=dict, description="Training metrics (e.g. train_accuracy)."
     )
     epochs_run: int = Field(default=1, description="Number of epochs/passes run.")
+    provenance: Optional[ProvenanceRecord] = Field(
+        default=None, description="Reproducibility metadata captured for this result."
+    )
 
 
 class InferResult(BaseModel):

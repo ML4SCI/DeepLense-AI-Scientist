@@ -1,0 +1,250 @@
+"""Campaign-scoped held-out test guard for scripts/run_multi_seed.py."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+
+def _install_fake_backends(monkeypatch, script):
+    class FakeTrainBackend:
+        def __init__(self, output_root, seed):
+            self.output_root = output_root
+            self.seed = seed
+            self.calls = 0
+
+        def train(self, train_ref, architecture, training_config):
+            self.calls += 1
+            run_dir = Path(self.output_root) / f"iteration-{self.calls}"
+            run_dir.mkdir(parents=True, exist_ok=True)
+            weights_path = run_dir / "model.pt"
+            weights_path.write_bytes(b"fake checkpoint")
+            return SimpleNamespace(
+                weights_path=str(weights_path),
+                metrics={"train_accuracy": 0.9},
+            )
+
+    class FakeInferBackend:
+        def infer(self, weights_path, dataset_ref):
+            return SimpleNamespace(
+                accuracy=0.8,
+                predictions=[0],
+                probabilities=[[0.8, 0.2]],
+                true_labels=[0],
+            )
+
+    class FakeExperimentLoop:
+        def __init__(self, strategy, train_backend, infer_backend):
+            self.train_backend = train_backend
+            self.infer_backend = infer_backend
+
+        async def run(
+            self, *, train_ref, val_ref, architecture, training_config, **kwargs
+        ):
+            trained = self.train_backend.train(
+                train_ref, architecture, training_config
+            )
+            inferred = self.infer_backend.infer(trained.weights_path, val_ref)
+            run = SimpleNamespace(
+                iteration=0,
+                train_result=trained,
+                infer_result=inferred,
+                analysis_result=SimpleNamespace(
+                    accuracy=inferred.accuracy,
+                    macro_auc=0.7,
+                    confusion_matrix=[[1]],
+                ),
+                architecture=architecture,
+                planner_decision=None,
+            )
+            return SimpleNamespace(runs=[run])
+
+    monkeypatch.setattr(
+        script,
+        "dataset_ref",
+        lambda root, classes: SimpleNamespace(
+            image_shape=(8, 8), num_samples=4
+        ),
+    )
+    monkeypatch.setattr(
+        script, "build_llm", lambda: SimpleNamespace(model_name="test-model")
+    )
+    monkeypatch.setattr(script, "_llm_model_id", lambda: "test-model")
+    monkeypatch.setattr(script, "TorchTrainBackend", FakeTrainBackend)
+    monkeypatch.setattr(script, "TorchInferBackend", FakeInferBackend)
+    monkeypatch.setattr(script, "ExperimentLoop", FakeExperimentLoop)
+    monkeypatch.setattr(script, "ExperimentPlanner", lambda **kwargs: object())
+    monkeypatch.setattr(script, "ReActPlannerStrategy", lambda planner: object())
+    monkeypatch.setattr(
+        script,
+        "compute_analysis",
+        lambda infer_result, classes: SimpleNamespace(
+            macro_auc=0.7,
+            per_class={},
+            confusion_matrix=[[1]],
+        ),
+    )
+    monkeypatch.setattr(script, "trajectory_json", lambda state: [])
+    monkeypatch.setattr(script, "stop_reason_of", lambda state: None)
+
+
+def _run_campaign(monkeypatch, script, seed, artifact_root, *, include_b=False):
+    argv = [
+        "run_multi_seed.py",
+        "--data-root",
+        "unused",
+        "--test-root",
+        "unused",
+        "--artifact-root",
+        str(artifact_root),
+        "--seeds",
+        str(seed),
+    ]
+    if not include_b:
+        argv.append("--skip-b")
+    else:
+        argv.extend(["--pipeline-runs", "1"])
+    monkeypatch.setattr(sys, "argv", argv)
+    return asyncio.run(script.main())
+
+
+@pytest.mark.parametrize("second_seed", [7, 8], ids=["same-seed", "different-seed"])
+def test_main_uses_fresh_guard_for_each_campaign(
+    monkeypatch, tmp_path, second_seed
+):
+    from scripts import run_multi_seed as script
+
+    _install_fake_backends(monkeypatch, script)
+    campaign_guard = script.TestSetGuard()
+    monkeypatch.setattr(script, "GUARD", campaign_guard)
+    first_root = tmp_path / "first"
+    second_root = tmp_path / "second"
+
+    assert _run_campaign(monkeypatch, script, 7, first_root) == 0
+    first_manifest = json.loads((first_root / "manifest.json").read_text())
+    assert len(first_manifest["experiment_a"]) == 2
+    assert first_manifest["test_evaluations"] == 2
+
+    assert _run_campaign(monkeypatch, script, second_seed, second_root) == 0
+    second_manifest = json.loads((second_root / "manifest.json").read_text())
+    assert len(second_manifest["experiment_a"]) == 2
+    assert second_manifest["test_evaluations"] == 2
+    assert script.GUARD is campaign_guard
+
+
+def test_experiments_share_guard_within_campaign(monkeypatch, tmp_path):
+    from scripts import run_multi_seed as script
+
+    _install_fake_backends(monkeypatch, script)
+    campaign_guard = script.TestSetGuard()
+    monkeypatch.setattr(script, "GUARD", campaign_guard)
+    observed_guards = []
+    evaluate_on_test = script.evaluate_on_test
+
+    def record_guard(*args, **kwargs):
+        observed_guards.append(script.GUARD)
+        return evaluate_on_test(*args, **kwargs)
+
+    class FakeArchitectureSearch:
+        def __init__(self, **kwargs):
+            pass
+
+        async def search(self, **kwargs):
+            winner = script.spec_of(
+                script.CNN_MEDIUM_S4, kwargs["train_ref"].image_shape, 3
+            )
+            return SimpleNamespace(
+                winner=winner,
+                winner_eval=SimpleNamespace(params_m=0.1, val_accuracy=0.8),
+                proposed=[winner],
+                model_dump=lambda mode="json": {},
+            )
+
+    monkeypatch.setattr(script, "evaluate_on_test", record_guard)
+    monkeypatch.setattr(script, "ArchitectureGenerator", lambda **kwargs: None)
+    monkeypatch.setattr(script, "ArchitectureJudge", lambda **kwargs: None)
+    monkeypatch.setattr(script, "ArchitectureSearch", FakeArchitectureSearch)
+
+    artifact_root = tmp_path / "both-experiments"
+    assert _run_campaign(
+        monkeypatch, script, 7, artifact_root, include_b=True
+    ) == 0
+
+    manifest = json.loads((artifact_root / "manifest.json").read_text())
+    assert manifest["test_evaluations"] == 3
+    assert len(observed_guards) == 3
+    assert all(guard is campaign_guard for guard in observed_guards)
+
+
+def test_failed_campaign_does_not_contaminate_next_invocation(
+    monkeypatch, tmp_path
+):
+    from scripts import run_multi_seed as script
+
+    _install_fake_backends(monkeypatch, script)
+    campaign_guard = script.TestSetGuard()
+    monkeypatch.setattr(script, "GUARD", campaign_guard)
+    original_experiment_b = script.experiment_b
+
+    async def fail_after_experiment_a(*args, **kwargs):
+        raise RuntimeError("simulated Experiment B failure")
+
+    monkeypatch.setattr(script, "experiment_b", fail_after_experiment_a)
+    with pytest.raises(RuntimeError, match="simulated Experiment B failure"):
+        _run_campaign(
+            monkeypatch, script, 7, tmp_path / "failed", include_b=True
+        )
+    assert campaign_guard.evaluations == 2
+
+    monkeypatch.setattr(script, "experiment_b", original_experiment_b)
+    assert _run_campaign(monkeypatch, script, 7, tmp_path / "retry") == 0
+    manifest = json.loads((tmp_path / "retry" / "manifest.json").read_text())
+    assert manifest["test_evaluations"] == 2
+
+
+def test_duplicate_test_evaluation_is_rejected_within_campaign(
+    monkeypatch,
+):
+    from scripts import run_multi_seed as script
+
+    guard = script.TestSetGuard()
+    monkeypatch.setattr(script, "GUARD", guard)
+    monkeypatch.setattr(
+        script,
+        "dataset_ref",
+        lambda root, classes: SimpleNamespace(num_samples=1),
+    )
+    monkeypatch.setattr(
+        script,
+        "TorchInferBackend",
+        lambda: SimpleNamespace(
+            infer=lambda weights_path, test_ref: SimpleNamespace(
+                accuracy=0.8,
+                predictions=[0],
+                probabilities=[[0.8, 0.2]],
+                true_labels=[0],
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        script,
+        "compute_analysis",
+        lambda infer_result, classes: SimpleNamespace(
+            macro_auc=0.7,
+            per_class={},
+            confusion_matrix=[[1]],
+        ),
+    )
+
+    with pytest.raises(AssertionError, match="selection/tuning not complete"):
+        script.evaluate_on_test("run-1", "weights.pt", "test", ["a", "b"])
+
+    guard.unlock("run-1")
+    script.evaluate_on_test("run-1", "weights.pt", "test", ["a", "b"])
+    with pytest.raises(AssertionError, match="already evaluated once"):
+        script.evaluate_on_test("run-1", "weights.pt", "test", ["a", "b"])

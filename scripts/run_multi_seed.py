@@ -43,6 +43,7 @@ from dlens.agents._architecture_search import (
     ArchitectureJudge,
     ArchitectureSearch,
     _params_m,
+    _structure_key,
 )
 from dlens.agents._experiment_loop import ExperimentLoop, best_run_by_val_accuracy
 from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStrategy
@@ -50,6 +51,7 @@ from dlens.config import _llm_model_id, build_llm
 from dlens.schemas._downstream import DatasetRef
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.tools._analysis import compute_analysis
+from dlens.tools._seed_intervals import MIN_N_FOR_INTERVAL, SEED_METRICS, summarize_seeds
 from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
 from dlens.tools._training import build_dataset_ref as dataset_ref
 
@@ -68,7 +70,7 @@ class Tee:
     """Duplicate stdout into a per-run log file (full training logs are artifacts)."""
 
     def __init__(self, path: str) -> None:
-        self._fh = open(path, "w", buffering=1)
+        self._fh = open(path, "w", buffering=1, encoding="utf-8")
         self._stdout = sys.stdout
 
     def write(self, data):
@@ -112,6 +114,10 @@ class TestSetGuard:
     def __init__(self) -> None:
         self._unlocked: set[str] = set()
         self._used: set[str] = set()
+
+    def reset(self) -> None:
+        self._unlocked.clear()
+        self._used.clear()
 
     def unlock(self, run_id: str) -> None:
         self._unlocked.add(run_id)
@@ -226,6 +232,12 @@ def trajectory_json(state) -> list[dict]:
             "planner_action": d.action.value if d else None,
             "planner_reasoning": d.rationale if d else None,
             "planner_updated_params": d.updated_params if d else None,
+            "planner_source": d.source if d else None,
+            "planner_decision": (
+                d.planner_decision.model_dump(mode="json")
+                if d and d.planner_decision
+                else None
+            ),
         })
     return out
 
@@ -273,6 +285,16 @@ async def tune_and_test(*, run_id: str, run_dir: str, arch: ArchitectureSpec,
     best_val = best.infer_result.accuracy
     print(f"    best-val iteration: it{best.iteration} val={best_val:.4f} "
           f"(of {len(state.runs)} iterations, {tune_s/60:.1f} min)", flush=True)
+    # The planner may switch the architecture while tuning (design_model), so the
+    # reported run is not always the starting one. Compare the built model, not the
+    # name: a family-only switch keeps the name, and a new name on a searched spec
+    # (explicit depths/widths) builds the same model.
+    best_arch = best.architecture
+    architecture_changed = _structure_key(best_arch) != _structure_key(arch)
+    if architecture_changed:
+        print(f"    note: the best-val run trained '{best_arch.name}' "
+              f"({best_arch.family.value}), a different model from the starting "
+              f"'{arch.name}' ({arch.family.value})", flush=True)
 
     # Selection and tuning are done -> the test set may be opened, once.
     GUARD.unlock(run_id)
@@ -290,6 +312,9 @@ async def tune_and_test(*, run_id: str, run_dir: str, arch: ArchitectureSpec,
         "tuning_seconds": round(tune_s, 1),
         "iterations": len(state.runs),
         "best_iteration": best.iteration,
+        "best_architecture": best_arch.name,
+        "best_architecture_spec": best_arch.model_dump(mode="json"),
+        "architecture_changed": architecture_changed,
         "val_accuracy": best_val,
         "val_macro_auc": best.analysis_result.macro_auc,
         "train_accuracy": best.train_result.metrics.get("train_accuracy"),
@@ -421,6 +446,28 @@ async def experiment_b(args, classes, train_ref, val_ref, llm, llm_id, art_root)
 
 
 # --------------------------------------------------------------------------- #
+# Seed-level summary (added output; manifest.json and the rest are unchanged)
+# --------------------------------------------------------------------------- #
+
+def seed_summary(manifest: dict) -> dict:
+    """Mean, per-seed values and a 95% Student-t interval for each headline metric.
+
+    Written to ``seed_summary.json`` beside ``manifest.json``. Experiment A is grouped
+    by architecture (one value per seed); experiment B pools all pipeline runs, whose
+    variation includes the LLM's sampling. See ``dlens.tools._seed_intervals`` for the
+    fields. No interval is given with fewer than ``MIN_N_FOR_INTERVAL`` values.
+    """
+    return {
+        "method": "student_t",
+        "confidence": 0.95,
+        "min_n_for_interval": MIN_N_FOR_INTERVAL,
+        "metrics": list(SEED_METRICS),
+        "experiment_a": summarize_seeds(manifest["experiment_a"], group_by="architecture"),
+        "experiment_b": summarize_seeds(manifest["experiment_b"]),
+    }
+
+
+# --------------------------------------------------------------------------- #
 
 MANIFEST_README = """# DeepLense AI-Scientist — multi-seed artifacts
 
@@ -459,16 +506,26 @@ the planner saw (`train_accuracy`, `val_accuracy`, `gap`, `val_macro_auc`,
 `planner_updated_params`) and its stated `planner_reasoning`. `stop_reason` records
 why the loop terminated.
 
+`architecture` names the run's starting architecture (its arm). The reported
+val/test numbers come from the best-val iteration (`best_iteration`), and
+`best_architecture` (with `best_architecture_spec` in `metrics.json`) is the
+architecture that iteration trained. `architecture_changed` is true when that
+iteration built a different model from the starting one, which happens when the
+planner switched the architecture while tuning (`design_model`). It compares the
+built models, not the names: a switch of `family` alone keeps the name, and a new
+name on a spec with explicit depths/widths builds the same model.
+
 ## Test-set discipline
 
 The held-out test set is opened exactly once per run, after all selection and
 tuning, by `evaluate_on_test()`. A guard object refuses a second evaluation or any
 evaluation before tuning completes, so accidental reuse fails loudly rather than
-silently leaking. `manifest.json -> test_evaluations` records the total count.
+silently leaking. `manifest.json -> test_evaluations` records the total count for this campaign.
 """
 
 
 async def main() -> int:
+    GUARD.reset()
     p = argparse.ArgumentParser(description="Multi-seed replication + artifact capture")
     p.add_argument("--data-root", required=True)
     p.add_argument("--test-root", required=True)
@@ -492,8 +549,17 @@ async def main() -> int:
     classes = [c.strip() for c in args.classes.split(",")]
     if not all(classes) or len(set(classes)) != len(classes):
         p.error("--classes must contain unique, nonempty class names")
-    if args.top_k < 1:
-        p.error("--top-k must be >= 1")
+    for flag, val in (
+        ("--top-k", args.top_k),
+        ("--pipeline-runs", args.pipeline_runs),
+        ("--num-candidates", args.num_candidates),
+        ("--rounds", args.rounds),
+        ("--candidate-epochs", args.candidate_epochs),
+        ("--tune-epochs", args.tune_epochs),
+        ("--tune-iterations", args.tune_iterations),
+    ):
+        if val < 1:
+            p.error(f"{flag} must be >= 1")
     args.seeds = [int(s) for s in args.seeds.split(",") if s.strip() != ""]
     if any(s < 0 for s in args.seeds):
         p.error("--seeds must contain only non-negative integers")
@@ -546,7 +612,8 @@ async def main() -> int:
         "total_seconds": round(total_s, 1),
         "test_evaluations": GUARD.evaluations,
         "experiment_a": [
-            {k: r.get(k) for k in ("run_id", "architecture", "seed", "iterations",
+            {k: r.get(k) for k in ("run_id", "architecture", "best_architecture",
+                                   "architecture_changed", "seed", "iterations",
                                    "best_iteration", "val_accuracy", "val_macro_auc",
                                    "gap", "stop_reason", "tuning_seconds")}
             | {"test_accuracy": r["test"]["test_accuracy"],
@@ -554,7 +621,8 @@ async def main() -> int:
             for r in rows_a
         ],
         "experiment_b": [
-            {k: r.get(k) for k in ("run_id", "architecture", "winner_params_m", "seed",
+            {k: r.get(k) for k in ("run_id", "architecture", "best_architecture",
+                                   "architecture_changed", "winner_params_m", "seed",
                                    "iterations", "best_iteration", "val_accuracy",
                                    "val_macro_auc", "gap", "stop_reason",
                                    "search_seconds", "tuning_seconds")}
@@ -568,6 +636,7 @@ async def main() -> int:
         fh.write(MANIFEST_README)
     write_json(os.path.join(art_root, "experiment_a_full.json"), rows_a)
     write_json(os.path.join(art_root, "experiment_b_full.json"), rows_b)
+    write_json(os.path.join(art_root, "seed_summary.json"), seed_summary(manifest))
 
     print(f"\n{RULE}\n  DONE in {total_s/60:.1f} min | test evaluations: "
           f"{GUARD.evaluations} | artifacts -> {art_root}\n{RULE}", flush=True)

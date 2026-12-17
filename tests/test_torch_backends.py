@@ -16,9 +16,11 @@ from dlens.tools._inference import get_infer_backend  # noqa: E402
 from dlens.tools._torch_backends import (  # noqa: E402
     TorchInferBackend,
     TorchTrainBackend,
+    _device,
     _load_images,
 )
 from dlens.tools._training import get_train_backend  # noqa: E402
+from unittest.mock import MagicMock, patch  # noqa: E402
 
 
 def _tiny_dataset(
@@ -43,8 +45,18 @@ def test_torch_train_and_infer_roundtrip(tmp_path: Path):
 
     tr = TorchTrainBackend(output_root=str(tmp_path / "m"), device="cpu").train(ds, arch, cfg)
     assert tr.backend == "torch" and tr.epochs_run == 2
+    assert tr.provenance is not None
+    assert tr.provenance.device == "cpu"
+    assert tr.provenance.seed == 0
+    assert tr.provenance.architecture == arch
+    assert tr.provenance.training_config == cfg
     assert Path(tr.weights_path).exists()
     assert "train_accuracy" in tr.metrics
+    checkpoint = torch.load(tr.weights_path, map_location="cpu", weights_only=False)
+    assert checkpoint["provenance"]["device"] == "cpu"
+    assert checkpoint["provenance"]["seed"] == 0
+    assert checkpoint["provenance"]["architecture"] == arch.model_dump(mode="json")
+    assert checkpoint["provenance"]["training_config"] == cfg.model_dump(mode="json")
 
     ir = TorchInferBackend(device="cpu").infer(tr.weights_path, ds)
     assert ir.backend == "torch"
@@ -245,6 +257,53 @@ def test_train_accuracy_reflects_restored_checkpoint_with_early_stopping(tmp_pat
         preds = model(torch.from_numpy(x[keep])).argmax(1).numpy()
     expected_acc = round(float((preds == y[keep]).mean()), 4)
     assert tr.metrics["train_accuracy"] == pytest.approx(expected_acc)
+
+
+def test_final_loss_reflects_restored_checkpoint_with_early_stopping(tmp_path: Path, capsys):
+    import re
+
+    ds = _tiny_dataset(tmp_path, n_per=20)
+    arch = ArchitectureSpec(
+        name="resnet18", family=ArchFamily.RESNET, input_shape=(16, 16), channels=1, num_classes=2
+    )
+    cfg = TrainingConfig(
+        loss="cross_entropy", epochs=25, batch_size=8, learning_rate=5e-2, early_stop_patience=2
+    )
+
+    tr = TorchTrainBackend(output_root=str(tmp_path / "m"), device="cpu", seed=0).train(ds, arch, cfg)
+
+    epochs = [
+        (int(m[1]), float(m[2]), float(m[3]))
+        for m in re.finditer(r"epoch (\d+)/\d+\s+loss=([\d.]+).*holdout=([\d.]+)", capsys.readouterr().out)
+    ]
+    # Same rule as the trainer: the first epoch whose holdout beats every earlier one by > 1e-4.
+    best_epoch, best_loss, best_hold = 0, 0.0, -1.0
+    for epoch, loss, hold in epochs:
+        if hold > best_hold + 1e-4:
+            best_epoch, best_loss, best_hold = epoch, loss, hold
+
+    assert tr.epochs_run == len(epochs)
+    assert best_epoch < tr.epochs_run, "early stopping should restore an earlier epoch"
+    assert tr.metrics["final_loss"] == pytest.approx(best_loss, abs=1e-4)
+    assert tr.metrics["final_loss"] != pytest.approx(epochs[-1][1], abs=1e-4)
+    assert tr.metrics["best_epoch"] == best_epoch
+
+
+def test_final_loss_is_last_epoch_without_early_stopping(tmp_path: Path, capsys):
+    import re
+
+    ds = _tiny_dataset(tmp_path)
+    arch = ArchitectureSpec(
+        name="resnet18", family=ArchFamily.RESNET, input_shape=(16, 16), channels=1, num_classes=2
+    )
+    cfg = TrainingConfig(loss="cross_entropy", epochs=3, batch_size=4, early_stop_patience=0)
+
+    tr = TorchTrainBackend(output_root=str(tmp_path / "m"), device="cpu", seed=0).train(ds, arch, cfg)
+
+    losses = [float(m[1]) for m in re.finditer(r"loss=([\d.]+)", capsys.readouterr().out)]
+    assert tr.epochs_run == 3
+    assert "best_epoch" not in tr.metrics
+    assert tr.metrics["final_loss"] == pytest.approx(losses[-1], abs=1e-4)
 
 
 @pytest.mark.parametrize("scale", [1.0, 1e20, float(np.finfo(np.float32).max)])
@@ -630,3 +689,160 @@ def test_adaptive_families_allow_mismatched_input_shape(tmp_path: Path, family: 
     tr = TorchTrainBackend(output_root=str(tmp_path / "models"), device="cpu").train(ds, arch, cfg)
     ir = TorchInferBackend(device="cpu").infer(tr.weights_path, ds)
     assert ir.num_samples == ds.num_samples
+
+
+def test_device_selection_precedence():
+    mock_torch = MagicMock()
+    mock_torch.device = lambda d: f"device:{d}"
+
+    # 1. CUDA takes top precedence even if MPS is also available
+    mock_torch.cuda.is_available.return_value = True
+    mock_torch.backends.mps.is_available.return_value = True
+    assert _device(mock_torch) == "device:cuda"
+
+    # 2. When CUDA is unavailable and MPS is available, fallback to MPS
+    mock_torch.cuda.is_available.return_value = False
+    mock_torch.backends.mps.is_available.return_value = True
+    assert _device(mock_torch) == "device:mps"
+
+    # 3. When both CUDA and MPS are unavailable, fallback to CPU
+    mock_torch.cuda.is_available.return_value = False
+    mock_torch.backends.mps.is_available.return_value = False
+    assert _device(mock_torch) == "device:cpu"
+
+
+def test_device_selection_safe_on_missing_or_faulty_backends():
+    # If torch is missing cuda/backends attributes or is_available raises
+    faulty_torch = MagicMock()
+    faulty_torch.device = lambda d: f"device:{d}"
+    faulty_torch.cuda.is_available.side_effect = RuntimeError("CUDA driver error")
+    faulty_torch.backends.mps.is_available.side_effect = AttributeError("No MPS")
+    assert _device(faulty_torch) == "device:cpu"
+
+
+def test_backends_use_automatic_device_and_preserve_override(tmp_path: Path):
+    ds = _tiny_dataset(tmp_path, n_per=4)
+    arch = ArchitectureSpec(
+        name="resnet18", family=ArchFamily.RESNET, input_shape=(16, 16), channels=1, num_classes=2
+    )
+    cfg = TrainingConfig(loss="cross_entropy", epochs=1, batch_size=4, learning_rate=1e-3)
+
+    # Automatic device selection is invoked when device=None
+    with patch("dlens.tools._torch_backends._device", return_value=torch.device("cpu")) as mock_dev:
+        train_be = TorchTrainBackend(output_root=str(tmp_path / "auto_m"), device=None)
+        tr = train_be.train(ds, arch, cfg)
+        mock_dev.assert_called_once()
+
+    with patch("dlens.tools._torch_backends._device", return_value=torch.device("cpu")) as mock_dev:
+        infer_be = TorchInferBackend(device=None)
+        ir = infer_be.infer(tr.weights_path, ds)
+        mock_dev.assert_called_once()
+        assert ir.backend == "torch"
+
+    # Explicit override preserves specified device without calling _device
+    with patch("dlens.tools._torch_backends._device") as mock_dev:
+        train_override = TorchTrainBackend(output_root=str(tmp_path / "ovr_m"), device="cpu")
+        tr_ovr = train_override.train(ds, arch, cfg)
+        mock_dev.assert_not_called()
+
+    with patch("dlens.tools._torch_backends._device") as mock_dev:
+        infer_override = TorchInferBackend(device="cpu")
+        ir_ovr = infer_override.infer(tr_ovr.weights_path, ds)
+        mock_dev.assert_not_called()
+        assert ir_ovr.backend == "torch"
+
+
+def test_training_config_validates_optimizer_scheduler_and_loss():
+    from pydantic import ValidationError
+
+    for opt in ("adamw", "adam", "sgd"):
+        for sched in ("cosine", "none"):
+            for loss in ("cross_entropy", "mse"):
+                cfg = TrainingConfig(loss=loss, optimizer=opt, lr_scheduler=sched)
+                assert cfg.optimizer == opt
+                assert cfg.lr_scheduler == sched
+                assert cfg.loss == loss
+
+    for bad_kwargs in (
+        {"loss": "focal"},
+        {"loss": "cross_entropy", "optimizer": "rmsprop"},
+        {"loss": "cross_entropy", "lr_scheduler": "step"},
+    ):
+        with pytest.raises(ValidationError):
+            TrainingConfig(**bad_kwargs)
+
+
+def test_torch_train_rejects_mse_loss(tmp_path: Path):
+    ds = _tiny_dataset(tmp_path, n_per=2)
+    arch = ArchitectureSpec(
+        name="cnn_tiny",
+        family=ArchFamily.CNN,
+        input_shape=(16, 16),
+        channels=1,
+        num_classes=2,
+        depths=[1, 1],
+        widths=[8, 8],
+    )
+    cfg = TrainingConfig(loss="mse", epochs=1, batch_size=2, learning_rate=1e-3)
+    output_root = tmp_path / "models"
+
+    with pytest.raises(ValueError, match="cross_entropy"):
+        TorchTrainBackend(output_root=str(output_root), device="cpu").train(ds, arch, cfg)
+
+    assert not output_root.exists()
+
+
+def test_torch_train_respects_optimizer_and_lr_scheduler(tmp_path: Path, monkeypatch):
+    from dlens.tools._torch_backends import _build_optimizer, build_model
+
+    ds = _tiny_dataset(tmp_path, n_per=8)
+    arch = ArchitectureSpec(
+        name="cnn_tiny",
+        family=ArchFamily.CNN,
+        input_shape=(16, 16),
+        channels=1,
+        num_classes=2,
+        depths=[1, 1],
+        widths=[8, 8],
+    )
+
+    def _run(tag: str, **cfg_kw):
+        cfg = TrainingConfig(
+            loss="cross_entropy", epochs=2, batch_size=8, learning_rate=1e-2, **cfg_kw
+        )
+        tr = TorchTrainBackend(output_root=str(tmp_path / tag), device="cpu", seed=0).train(
+            ds, arch, cfg
+        )
+        sd = torch.load(tr.weights_path, map_location="cpu", weights_only=True)["state_dict"]
+        return torch.cat([v.flatten() for v in sd.values() if hasattr(v, "flatten")])
+
+    w_default = _run("default")
+    w_explicit_default = _run("explicit", optimizer="adamw", lr_scheduler="cosine")
+    w_adam = _run("adam", optimizer="adam")
+    w_sgd = _run("sgd", optimizer="sgd")
+    w_no_sched = _run("no_sched", lr_scheduler="none")
+
+    monkeypatch.setattr(
+        "dlens.tools._torch_backends._build_optimizer",
+        lambda t, model, cfg: t.optim.AdamW(
+            model.parameters(), lr=cfg.learning_rate, weight_decay=cfg.weight_decay
+        ),
+    )
+    monkeypatch.setattr(
+        "dlens.tools._torch_backends._build_scheduler",
+        lambda t, opt, cfg: t.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=cfg.epochs),
+    )
+    w_main_path = _run("main_path")
+
+    assert torch.equal(w_default, w_main_path)
+    assert torch.equal(w_default, w_explicit_default)
+    assert not torch.equal(w_default, w_adam)
+    assert not torch.equal(w_default, w_sgd)
+    assert not torch.equal(w_adam, w_sgd)
+    assert not torch.equal(w_default, w_no_sched)
+
+    sgd_opt = _build_optimizer(
+        torch, build_model(arch), TrainingConfig(loss="cross_entropy", optimizer="sgd")
+    )
+    assert isinstance(sgd_opt, torch.optim.SGD)
+    assert sgd_opt.defaults["momentum"] == 0.9

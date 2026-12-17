@@ -22,6 +22,7 @@ from pydantic_ai import Agent, RunContext
 
 from dlens.schemas._downstream import DatasetRef, TrainResult
 from dlens.schemas._model_design import ArchitectureSpec, TrainingConfig
+from dlens.tools._provenance import make_provenance
 
 
 def _iter_class_files(root: str, class_names: Sequence[str]) -> list[tuple[str, list[str]]]:
@@ -145,6 +146,13 @@ class CentroidTrainBackend:
             num_classes=k,
             metrics={"train_accuracy": acc},
             epochs_run=config.epochs,
+            provenance=make_provenance(
+                backend=self.name,
+                device="cpu",
+                seed=None,
+                architecture=architecture,
+                training_config=config,
+            ),
         )
 
 
@@ -163,6 +171,13 @@ class MockTrainBackend:
             num_classes=dataset.num_classes,
             metrics={"train_accuracy": 0.9, "val_accuracy": 0.85},
             epochs_run=config.epochs,
+            provenance=make_provenance(
+                backend=self.name,
+                device="cpu",
+                seed=None,
+                architecture=architecture,
+                training_config=config,
+            ),
         )
 
 
@@ -183,6 +198,9 @@ def get_train_backend(name: str = "auto", *, output_root: str = "models") -> Tra
 class TrainDeps:
     backend: TrainBackend
     last_result: TrainResult | None = None
+    dataset: DatasetRef | None = None
+    architecture: ArchitectureSpec | None = None
+    training_config: TrainingConfig | None = None
 
 
 def register_train_tool(agent: Agent) -> None:
@@ -191,11 +209,19 @@ def register_train_tool(agent: Agent) -> None:
     @agent.tool
     def train_model(
         ctx: RunContext[TrainDeps],
-        dataset: DatasetRef,
-        architecture: ArchitectureSpec,
-        training_config: TrainingConfig,
+        dataset: DatasetRef | None = None,
+        architecture: ArchitectureSpec | None = None,
+        training_config: TrainingConfig | None = None,
     ) -> dict:
-        """Train a classification model on the dataset and return run id, weights path, metrics."""
-        result = ctx.deps.backend.train(dataset, architecture, training_config)
+        """Train using caller-pinned inputs; optional legacy arguments are ignored."""
+        if (
+            ctx.deps.dataset is None
+            or ctx.deps.architecture is None
+            or ctx.deps.training_config is None
+        ):
+            raise RuntimeError("Training inputs are not configured for this run.")
+        result = ctx.deps.backend.train(
+            ctx.deps.dataset, ctx.deps.architecture, ctx.deps.training_config
+        )
         ctx.deps.last_result = result
         return result.model_dump(mode="json")

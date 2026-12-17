@@ -15,9 +15,10 @@ import argparse
 import ast
 import asyncio
 import json
+import math
+import os
 import re
 import time
-import os
 
 from dlens.agents._models import OpenAIModel
 from dlens.agents._simulation_codegen import SimulationCodegenAgent, validate_output
@@ -96,6 +97,15 @@ async def main() -> int:
     p.add_argument("--timeout", type=float, default=240.0)
     p.add_argument("--out", required=True)
     args = p.parse_args()
+
+    if args.repeats < 1:
+        p.error(f"argument --repeats: must be at least 1 (got {args.repeats})")
+    if args.max_retries < 1:
+        p.error(f"argument --max-retries: must be at least 1 (got {args.max_retries})")
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        p.error(
+            f"argument --timeout: must be a finite positive number (got {args.timeout})"
+        )
 
     arms = [arm.strip() for arm in args.arms.split(",")]
     if (
