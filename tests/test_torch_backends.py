@@ -693,3 +693,99 @@ def test_backends_use_automatic_device_and_preserve_override(tmp_path: Path):
         ir_ovr = infer_override.infer(tr_ovr.weights_path, ds)
         mock_dev.assert_not_called()
         assert ir_ovr.backend == "torch"
+
+
+def test_training_config_validates_optimizer_scheduler_and_loss():
+    from pydantic import ValidationError
+
+    for opt in ("adamw", "adam", "sgd"):
+        for sched in ("cosine", "none"):
+            for loss in ("cross_entropy", "mse"):
+                cfg = TrainingConfig(loss=loss, optimizer=opt, lr_scheduler=sched)
+                assert cfg.optimizer == opt
+                assert cfg.lr_scheduler == sched
+                assert cfg.loss == loss
+
+    for bad_kwargs in (
+        {"loss": "focal"},
+        {"loss": "cross_entropy", "optimizer": "rmsprop"},
+        {"loss": "cross_entropy", "lr_scheduler": "step"},
+    ):
+        with pytest.raises(ValidationError):
+            TrainingConfig(**bad_kwargs)
+
+
+def test_torch_train_rejects_mse_loss(tmp_path: Path):
+    ds = _tiny_dataset(tmp_path, n_per=2)
+    arch = ArchitectureSpec(
+        name="cnn_tiny",
+        family=ArchFamily.CNN,
+        input_shape=(16, 16),
+        channels=1,
+        num_classes=2,
+        depths=[1, 1],
+        widths=[8, 8],
+    )
+    cfg = TrainingConfig(loss="mse", epochs=1, batch_size=2, learning_rate=1e-3)
+    output_root = tmp_path / "models"
+
+    with pytest.raises(ValueError, match="cross_entropy"):
+        TorchTrainBackend(output_root=str(output_root), device="cpu").train(ds, arch, cfg)
+
+    assert not output_root.exists()
+
+
+def test_torch_train_respects_optimizer_and_lr_scheduler(tmp_path: Path, monkeypatch):
+    from dlens.tools._torch_backends import _build_optimizer, build_model
+
+    ds = _tiny_dataset(tmp_path, n_per=8)
+    arch = ArchitectureSpec(
+        name="cnn_tiny",
+        family=ArchFamily.CNN,
+        input_shape=(16, 16),
+        channels=1,
+        num_classes=2,
+        depths=[1, 1],
+        widths=[8, 8],
+    )
+
+    def _run(tag: str, **cfg_kw):
+        cfg = TrainingConfig(
+            loss="cross_entropy", epochs=2, batch_size=8, learning_rate=1e-2, **cfg_kw
+        )
+        tr = TorchTrainBackend(output_root=str(tmp_path / tag), device="cpu", seed=0).train(
+            ds, arch, cfg
+        )
+        sd = torch.load(tr.weights_path, map_location="cpu", weights_only=True)["state_dict"]
+        return torch.cat([v.flatten() for v in sd.values() if hasattr(v, "flatten")])
+
+    w_default = _run("default")
+    w_explicit_default = _run("explicit", optimizer="adamw", lr_scheduler="cosine")
+    w_adam = _run("adam", optimizer="adam")
+    w_sgd = _run("sgd", optimizer="sgd")
+    w_no_sched = _run("no_sched", lr_scheduler="none")
+
+    monkeypatch.setattr(
+        "dlens.tools._torch_backends._build_optimizer",
+        lambda t, model, cfg: t.optim.AdamW(
+            model.parameters(), lr=cfg.learning_rate, weight_decay=cfg.weight_decay
+        ),
+    )
+    monkeypatch.setattr(
+        "dlens.tools._torch_backends._build_scheduler",
+        lambda t, opt, cfg: t.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=cfg.epochs),
+    )
+    w_main_path = _run("main_path")
+
+    assert torch.equal(w_default, w_main_path)
+    assert torch.equal(w_default, w_explicit_default)
+    assert not torch.equal(w_default, w_adam)
+    assert not torch.equal(w_default, w_sgd)
+    assert not torch.equal(w_adam, w_sgd)
+    assert not torch.equal(w_default, w_no_sched)
+
+    sgd_opt = _build_optimizer(
+        torch, build_model(arch), TrainingConfig(loss="cross_entropy", optimizer="sgd")
+    )
+    assert isinstance(sgd_opt, torch.optim.SGD)
+    assert sgd_opt.defaults["momentum"] == 0.9
