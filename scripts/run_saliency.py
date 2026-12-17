@@ -5,6 +5,15 @@ as a cross-check) and the randomised-weights sanity check. One number per image,
 summarised per class: the share of absolute attribution inside an annulus around
 the Einstein ring. See ``dlens.tools._saliency`` for the methods.
 
+Reading the annulus share. IG is zero wherever the raw pixel equals the blank
+baseline (zero counts), so a map follows the light even for a random model. The
+null is ``input_share``, the share of ``|x - baseline|`` in the same annulus, and
+``ig_over_input`` is the IG share divided by it: above 1 means the model puts more
+weight on the ring than the light does. ``random_ig_share`` is the same number for
+the randomised model. Two annulus widths are reported (±0.25″ and ±0.5″ by default):
+the narrow one sits on the ring, the wide one also holds the arc light of sources
+offset from the caustic centre.
+
 Image sets:
 
 * ``--manifest``: a manifest.json (v2) written by
@@ -16,15 +25,24 @@ Image sets:
   laid out (``--files`` picks named files). Give the ring radius with
   ``--ring-radius-arcsec``.
 
-The label of each image is its true class, and attributions are taken for that
-class. The IG baseline is a blank (zero-count) image, normalised like the inputs.
+Images are read and normalised exactly as ``TorchInferBackend`` does (axion object
+arrays give element 0; non-finite pixels are rejected). Attributions are taken for
+the true class. The IG baseline is a blank (zero-count) image, normalised like the
+inputs.
 
-Outputs in ``--output`` (the directory must not already hold a saliency.json):
+The randomised model's seed defaults to one derived from the checkpoint's SHA-256,
+so it cannot coincide with the small integer seed the checkpoint was trained from
+(``TorchTrainBackend`` seeds torch and then builds the model, so seed ``s`` would
+reproduce run ``s``'s initial weights). The seed used is recorded.
 
-* ``saliency.json``: settings, one row per image and ``per_class`` (and
-  ``per_condition``) means of the annulus share.
-* ``maps.npz``: float32 maps per row, ``ig_<i>``, ``ig_random_<i>`` and, for
-  cnn/resnet, ``gradcam_<i>``.
+Outputs in ``--output`` (neither file may exist yet; each is written to a temporary
+file and renamed, maps first, so a failed run leaves nothing behind):
+
+* ``saliency.json``: settings, the SHA-256 of the checkpoint (and manifest), one row
+  per image keyed by ``sample_id`` (the file stem, as in #360's evaluation), and
+  ``per_class`` / ``per_condition`` means for each annulus width.
+* ``maps.npz``: float32 maps ``ig_<sample_id>``, ``ig_random_<sample_id>`` and, for
+  cnn/resnet, ``gradcam_<sample_id>``.
 
     uv run python scripts/run_saliency.py --checkpoint run/model.pt \\
         --manifest ~/model1-benchmark/manifest.json --output saliency_out
@@ -34,37 +52,37 @@ from __future__ import annotations
 
 import argparse
 import glob
-import hashlib
 import json
 import os
 import statistics
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Optional
 
 import numpy as np
 
-from dlens.tools._npy import load_npy
 from dlens.tools._saliency import (
     GRADCAM_FAMILIES,
     annulus_mask,
     annulus_share,
+    file_sha256,
     grad_cam,
     gradcam_layer,
     integrated_gradients,
     load_checkpoint,
+    load_image,
     map_similarity,
     randomized_model,
+    seed_from_digest,
 )
-from dlens.tools._torch_backends import build_model
+from dlens.tools._torch_backends import _normalize_images, build_model
 
 AGREED_GROUPS = (0, 50, 99)
 PIXEL_SCALE = 0.05  # arcsec per pixel in the Model I simulations
-
-
-def _sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+HALFWIDTHS = (0.25, 0.5)  # annulus half-widths in arcsec
+OUTPUTS = ("saliency.json", "maps.npz")
 
 
 def images_from_manifest(
@@ -91,7 +109,7 @@ def images_from_manifest(
         if r["group"] not in groups or (conditions and r["condition"] not in conditions):
             continue
         path = manifest_path.parent / r["path"]
-        if _sha256(path) != r["sha256"]:
+        if file_sha256(path) != r["sha256"]:
             raise ValueError(f"{path}: SHA-256 does not match the manifest")
         ring = radius.get(r["group"], ring_radius_arcsec)
         if ring is None:
@@ -140,17 +158,49 @@ def _mean(values: list[Optional[float]]) -> Optional[float]:
     return statistics.fmean(kept) if kept else None
 
 
-def summarize(rows: list[dict[str, Any]], key: str) -> dict[str, Any]:
-    """Mean annulus share and enrichment of ``rows[*][key]`` per class."""
+def _ratio(a: Optional[float], b: Optional[float]) -> Optional[float]:
+    return a / b if a is not None and b else None
+
+
+def _finite_or_none(v: float) -> Optional[float]:
+    return v if v == v else None  # nan -> None for strict JSON
+
+
+def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Per annulus width and class: ``n`` and the mean of each annulus number."""
+    out: dict[str, Any] = {}
+    widths = list(rows[0]["annuli"]) if rows else []
+    for width in widths:
+        out[width] = {}
+        for label in dict.fromkeys(r["label"] for r in rows):
+            members = [r["annuli"][width] for r in rows if r["label"] == label]
+            out[width][label] = {"n": len(members)} | {
+                f"mean_{key}": _mean([m[key] for m in members])
+                for key in members[0] if key != "area_fraction"
+            }
+    return out
+
+
+def summarize_sanity(rows: list[dict[str, Any]]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for label in dict.fromkeys(r["label"] for r in rows):
-        members = [r[key] for r in rows if r["label"] == label]
-        out[label] = {
-            "n": len(members),
-            "mean_share": _mean([m["share"] for m in members]),
-            "mean_enrichment": _mean([m["enrichment"] for m in members]),
+        members = [r["sanity"] for r in rows if r["label"] == label]
+        out[label] = {"n": len(members)} | {
+            f"mean_{key}": _mean([m[key] for m in members]) for key in members[0]
         }
     return out
+
+
+def _write_atomic(path: Path, write) -> None:
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            write(fh)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
 
 
 def run(args) -> dict[str, Any]:
@@ -161,6 +211,7 @@ def run(args) -> dict[str, Any]:
     if not classes:
         raise ValueError("checkpoint has no class_names")
     family = arch.family.value
+    ckpt_sha = file_sha256(args.checkpoint)
 
     if args.manifest:
         images = images_from_manifest(args.manifest, args.groups, args.conditions,
@@ -168,37 +219,44 @@ def run(args) -> dict[str, Any]:
     else:
         images = images_from_dir(args.image_dir, classes, args.files,
                                  args.ring_radius_arcsec)
+    ids = [Path(img["path"]).stem for img in images]
+    if len(set(ids)) != len(ids):
+        raise ValueError("sample ids (file stems) must be unique")
 
     shape = tuple(arch.input_shape)
     mean, std = info["mean"], info["std"]
-    baseline = (np.zeros(shape, dtype=np.float32) - mean) / std
+    blank = _normalize_images(np.zeros((1, 1, *shape), dtype=np.float32), mean, std)[0, 0]
     layer = gradcam_layer(model, family) if family in GRADCAM_FAMILIES else None
-    random_model = None
+    random_model = random_layer = None
+    sanity_seed = None
     if not args.no_sanity:
+        sanity_seed = (args.sanity_seed if args.sanity_seed is not None
+                       else seed_from_digest(ckpt_sha))
         random_model = randomized_model(
-            lambda: build_model(arch, dropout=info["dropout"]), seed=args.sanity_seed
+            lambda: build_model(arch, dropout=info["dropout"]), seed=sanity_seed
         ).to(args.device)
         random_layer = gradcam_layer(random_model, family) if layer is not None else None
 
     rows, maps = [], {}
     t0 = time.monotonic()
-    for i, img in enumerate(images):
+    for i, (sample_id, img) in enumerate(zip(ids, images)):
         if img["label"] not in classes:
             raise ValueError(f"{img['path']}: label {img['label']!r} not in {classes}")
         target = classes.index(img["label"])
-        raw = np.asarray(load_npy(str(img["file"])), dtype=np.float32)
-        if raw.shape != shape:
-            raise ValueError(f"{img['path']}: expected shape {shape}, got {raw.shape}")
-        x = (raw - mean) / std
+        raw = load_image(img["file"], shape)
+        x = _normalize_images(raw[None, None], mean, std)[0, 0]
+        signal = x != blank  # IG is exactly zero elsewhere
         radius_px = img["ring_radius_arcsec"] / args.pixel_scale
-        mask = annulus_mask(shape, radius_px, args.annulus_halfwidth_arcsec / args.pixel_scale)
+        masks = {f"{w:g}": annulus_mask(shape, radius_px, w / args.pixel_scale)
+                 for w in args.annulus_halfwidths}
 
-        ig, ig_info = integrated_gradients(model, x, target, baseline=baseline,
+        ig, ig_info = integrated_gradients(model, x, target, baseline=blank,
                                            steps=args.steps, batch_size=args.batch_size)
+        maps[f"ig_{sample_id}"] = ig.astype(np.float32)
         with torch.no_grad():
             probs = torch.softmax(model(torch.as_tensor(x[None, None], device=args.device)), 1)
         row: dict[str, Any] = {
-            "index": i,
+            "sample_id": sample_id,
             "path": img["path"],
             "group": img["group"],
             "condition": img["condition"],
@@ -207,72 +265,93 @@ def run(args) -> dict[str, Any]:
             "probabilities": [float(p) for p in probs[0]],
             "ring_radius_arcsec": img["ring_radius_arcsec"],
             "ring_radius_px": radius_px,
-            "ig": annulus_share(ig, mask) | ig_info,
+            "signal_pixel_fraction": float(signal.mean()),
+            "ig": ig_info,
         }
-        maps[f"ig_{i}"] = ig.astype(np.float32)
+        annuli = {}
+        for width, mask in masks.items():
+            input_share = annulus_share(x - blank, mask)["share"]
+            ig_share = annulus_share(ig, mask)["share"]
+            annuli[width] = {
+                "area_fraction": float(mask.mean()),
+                "input_share": input_share,
+                "ig_share": ig_share,
+                "ig_over_input": _ratio(ig_share, input_share),
+            }
+
         if layer is not None:
             cam = grad_cam(model, x, target, layer)
-            maps[f"gradcam_{i}"] = cam.astype(np.float32)
-            row["gradcam"] = annulus_share(cam, mask) | {
-                "spearman_with_ig": _finite_or_none(map_similarity(ig, cam))
+            maps[f"gradcam_{sample_id}"] = cam.astype(np.float32)
+            row["gradcam"] = {
+                "spearman_with_ig_signal_pixels": _finite_or_none(
+                    map_similarity(ig, cam, where=signal)),
             }
+            for width, mask in masks.items():
+                annuli[width]["gradcam_share"] = annulus_share(cam, mask)["share"]
+
         if random_model is not None:
-            ig_r, _ = integrated_gradients(random_model, x, target, baseline=baseline,
+            ig_r, _ = integrated_gradients(random_model, x, target, baseline=blank,
                                            steps=args.steps, batch_size=args.batch_size)
-            maps[f"ig_random_{i}"] = ig_r.astype(np.float32)
-            sanity = annulus_share(ig_r, mask) | {
-                "spearman_with_trained": _finite_or_none(map_similarity(ig, ig_r))
+            maps[f"ig_random_{sample_id}"] = ig_r.astype(np.float32)
+            sanity = {
+                "spearman_signal_pixels": _finite_or_none(
+                    map_similarity(ig, ig_r, where=signal)),
+                "spearman_all_pixels": _finite_or_none(map_similarity(ig, ig_r)),
             }
             if random_layer is not None:
-                sanity["gradcam_spearman_with_trained"] = _finite_or_none(
-                    map_similarity(cam, grad_cam(random_model, x, target, random_layer))
-                )
+                sanity["gradcam_spearman_all_pixels"] = _finite_or_none(
+                    map_similarity(cam, grad_cam(random_model, x, target, random_layer)))
             row["sanity"] = sanity
+            for width, mask in masks.items():
+                annuli[width]["random_ig_share"] = annulus_share(ig_r, mask)["share"]
+
+        row["annuli"] = annuli
         rows.append(row)
-        print(f"  [{i + 1}/{len(images)}] {img['path']}: IG annulus share "
-              f"{_fmt(row['ig']['share'])}", flush=True)
+        first = annuli[next(iter(annuli))]
+        print(f"  [{i + 1}/{len(images)}] {sample_id}: IG/input annulus share "
+              f"{_fmt(first['ig_over_input'])}", flush=True)
 
     result: dict[str, Any] = {
         "checkpoint": str(args.checkpoint),
+        "checkpoint_sha256": ckpt_sha,
         "architecture": arch.model_dump(mode="json"),
         "class_names": classes,
-        "image_set": ({"manifest": str(args.manifest), "groups": args.groups,
-                       "conditions": args.conditions} if args.manifest
+        "image_set": ({"manifest": str(args.manifest),
+                       "manifest_sha256": file_sha256(args.manifest),
+                       "groups": args.groups, "conditions": args.conditions}
+                      if args.manifest
                       else {"image_dir": str(args.image_dir), "files": args.files}),
         "settings": {
             "ig_steps": args.steps,
             "ig_baseline": "blank image (zero counts), normalised",
             "ig_target": "true-class logit",
             "pixel_scale_arcsec": args.pixel_scale,
-            "annulus_halfwidth_arcsec": args.annulus_halfwidth_arcsec,
-            "annulus_center": "image centre",
+            "annulus_halfwidths_arcsec": list(args.annulus_halfwidths),
+            "annulus_center_px": [(shape[0] - 1) / 2, (shape[1] - 1) / 2],
+            "annulus_null": "input_share: share of |x - baseline| in the annulus",
             "gradcam": layer is not None,
-            "sanity_seed": None if args.no_sanity else args.sanity_seed,
+            "sanity_seed": sanity_seed,
+            "sanity_seed_source": (None if sanity_seed is None
+                                   else "--sanity-seed" if args.sanity_seed is not None
+                                   else "checkpoint SHA-256"),
         },
         "seconds": round(time.monotonic() - t0, 1),
-        "per_class": summarize(rows, "ig"),
+        "per_class": summarize(rows),
         "per_condition": {
-            cond: summarize([r for r in rows if r["condition"] == cond], "ig")
+            cond: summarize([r for r in rows if r["condition"] == cond])
             for cond in dict.fromkeys(r["condition"] for r in rows)
             if cond is not None
         },
         "images": rows,
     }
-    if layer is not None:
-        result["per_class_gradcam"] = summarize(rows, "gradcam")
     if random_model is not None:
-        result["per_class_random"] = summarize(rows, "sanity")
+        result["per_class_sanity"] = summarize_sanity(rows)
 
     args.output.mkdir(parents=True, exist_ok=True)
-    with open(args.output / "saliency.json", "w", encoding="utf-8") as fh:
-        json.dump(result, fh, indent=2, allow_nan=False)
-        fh.write("\n")
-    np.savez_compressed(args.output / "maps.npz", **maps)
+    _write_atomic(args.output / "maps.npz", lambda fh: np.savez_compressed(fh, **maps))
+    text = json.dumps(result, indent=2, allow_nan=False) + "\n"
+    _write_atomic(args.output / "saliency.json", lambda fh: fh.write(text.encode("utf-8")))
     return result
-
-
-def _finite_or_none(v: float) -> Optional[float]:
-    return v if v == v else None  # nan -> None for strict JSON
 
 
 def _fmt(v: Optional[float]) -> str:
@@ -281,6 +360,10 @@ def _fmt(v: Optional[float]) -> str:
 
 def _ints(text: str) -> list[int]:
     return [int(s) for s in text.split(",") if s.strip()]
+
+
+def _floats(text: str) -> list[float]:
+    return [float(s) for s in text.split(",") if s.strip()]
 
 
 def _names(text: str) -> list[str]:
@@ -300,24 +383,33 @@ def parse_args(argv: Optional[list[str]] = None):
     p.add_argument("--files", type=_names, default=None, help="files in --image-dir")
     p.add_argument("--ring-radius-arcsec", type=float, default=None,
                    help="ring radius when the image set does not give one")
-    p.add_argument("--annulus-halfwidth-arcsec", type=float, default=0.25)
+    p.add_argument("--annulus-halfwidths", type=_floats, default=list(HALFWIDTHS),
+                   help="annulus half-widths in arcsec (default 0.25,0.5)")
     p.add_argument("--pixel-scale", type=float, default=PIXEL_SCALE)
     p.add_argument("--steps", type=int, default=64, help="Integrated Gradients steps")
     p.add_argument("--batch-size", type=int, default=16)
     p.add_argument("--no-sanity", action="store_true",
                    help="skip the randomised-weights check")
-    p.add_argument("--sanity-seed", type=int, default=0)
+    p.add_argument("--sanity-seed", type=int, default=None,
+                   help="seed of the randomised model (default: from the checkpoint's "
+                        "SHA-256, so it never equals a training seed)")
     p.add_argument("--device", default="cpu")
     p.add_argument("--output", type=Path, required=True)
     args = p.parse_args(argv)
     if args.steps < 1 or args.batch_size < 1:
         p.error("--steps and --batch-size must be >= 1")
-    if not args.pixel_scale > 0 or not args.annulus_halfwidth_arcsec > 0:
-        p.error("--pixel-scale and --annulus-halfwidth-arcsec must be > 0")
+    if not args.pixel_scale > 0:
+        p.error("--pixel-scale must be > 0")
+    widths = args.annulus_halfwidths
+    if not widths or not all(w > 0 for w in widths) or len({f"{w:g}" for w in widths}) != len(widths):
+        p.error("--annulus-halfwidths must be distinct numbers > 0")
     if args.ring_radius_arcsec is not None and not args.ring_radius_arcsec >= 0:
         p.error("--ring-radius-arcsec must be >= 0")
-    if (args.output / "saliency.json").exists():
-        p.error(f"{args.output / 'saliency.json'} already exists")
+    if args.sanity_seed is not None and args.sanity_seed < 0:
+        p.error("--sanity-seed must be >= 0")
+    existing = [name for name in OUTPUTS if (args.output / name).exists()]
+    if existing:
+        p.error(f"{args.output} already holds {', '.join(existing)}")
     return args
 
 

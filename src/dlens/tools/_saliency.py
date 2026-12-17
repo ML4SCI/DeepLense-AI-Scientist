@@ -13,14 +13,22 @@ Hand-written on top of torch autograd, with no saliency library.
   maps are coarse (the last feature map is upsampled), and it is not defined in a
   comparable way for the other families. :func:`gradcam_layer` picks the layer.
 * :func:`annulus_mask` and :func:`annulus_share` give one number per image: the share
-  of absolute attribution inside an annulus around the Einstein ring, with the
-  annulus's own share of the image area for comparison (``enrichment`` is their
-  ratio; 1 means no more than a uniform map).
+  of absolute attribution inside an annulus around the Einstein ring.
 * :func:`randomized_model` and :func:`map_similarity` implement the
   randomised-weights sanity check (Adebayo et al., 2018): the same architecture with
   freshly initialised weights should give a different map. A high rank correlation
   between the trained and randomised maps means the map reflects the input or the
   architecture more than what the model learned.
+
+The null for the annulus share is the input, not a uniform map. IG multiplies the
+path gradient by ``x - baseline``, so with a blank baseline every zero-count pixel
+gets exactly zero attribution, and any IG map, even a random model's, follows where
+the light is. The reference for an image is therefore the share of
+``|x - baseline|`` inside the same annulus (``annulus_share(x - baseline, mask)``);
+attribution concentrated on the ring beyond that is what the model adds. For the
+same reason, compare maps by rank correlation over the pixels where
+``x != baseline`` (``map_similarity(a, b, where=...)``): over all pixels the shared
+zero set alone makes two unrelated maps look similar.
 
 Inputs here are already normalised the way the model was trained
 (``(image - mean) / std`` from the checkpoint); :func:`load_checkpoint` returns that
@@ -29,6 +37,7 @@ mean and std.
 
 from __future__ import annotations
 
+import hashlib
 import math
 from collections.abc import Callable
 from typing import Any, Optional
@@ -63,6 +72,12 @@ def _device_of(model) -> Any:
         return "cpu"
 
 
+def _check_eval(model) -> None:
+    if model.training:
+        raise ValueError("model must be in eval mode (call model.eval()): BatchNorm and "
+                         "dropout would otherwise change the map")
+
+
 def _check_target(target: int, logits) -> None:
     n = logits.shape[1]
     if not isinstance(target, int) or isinstance(target, bool) or not 0 <= target < n:
@@ -87,11 +102,12 @@ def integrated_gradients(
 
     ``baseline`` defaults to all zeros (in the model's normalised input space); pass
     the normalised blank image to start from an empty sky instead. The model must be
-    in eval mode. Returns the ``(H, W)`` attribution map and a dict with
+    in eval mode (``ValueError`` otherwise). Returns the ``(H, W)`` attribution map and a dict with
     ``score`` (target logit at the image), ``baseline_score`` and
     ``completeness_gap`` (``sum(attribution) - (score - baseline_score)``).
     """
     torch = _require_torch()
+    _check_eval(model)
     if not isinstance(steps, int) or isinstance(steps, bool) or steps < 1:
         raise ValueError(f"steps must be a positive integer, got {steps!r}")
     if not isinstance(batch_size, int) or isinstance(batch_size, bool) or batch_size < 1:
@@ -146,8 +162,12 @@ def gradcam_layer(model, family: str):
 
 
 def grad_cam(model, image: Any, target: int, layer) -> np.ndarray:
-    """Grad-CAM map of the ``target`` logit, upsampled bilinearly to ``(H, W)``."""
+    """Grad-CAM map of the ``target`` logit, upsampled bilinearly to ``(H, W)``.
+
+    The model must be in eval mode.
+    """
     torch = _require_torch()
+    _check_eval(model)
     x = _as_input(torch, image, _device_of(model)).requires_grad_(True)
     captured: dict[str, Any] = {}
     handle = layer.register_forward_hook(lambda _m, _i, out: captured.__setitem__("a", out))
@@ -194,10 +214,11 @@ def annulus_mask(
 
 
 def annulus_share(attribution: Any, mask: np.ndarray) -> dict[str, Optional[float]]:
-    """Share of absolute attribution inside ``mask``, against the mask's area share.
+    """Share of absolute attribution inside ``mask``, and the mask's share of the area.
 
-    Returns ``share``, ``area_fraction`` and ``enrichment`` (``share /
-    area_fraction``). ``share`` and ``enrichment`` are ``None`` for an all-zero map.
+    Returns ``share`` (``None`` for an all-zero map) and ``area_fraction``. Compare
+    ``share`` with the same quantity for ``x - baseline``, not with
+    ``area_fraction``: see the module docstring.
     """
     a = np.abs(np.asarray(attribution, dtype=np.float64))
     if a.shape != mask.shape:
@@ -207,8 +228,7 @@ def annulus_share(attribution: Any, mask: np.ndarray) -> dict[str, Optional[floa
     area = float(mask.mean())
     total = float(a.sum())
     share = float(a[mask].sum()) / total if total > 0 else None
-    enrichment = share / area if share is not None and area > 0 else None
-    return {"share": share, "area_fraction": area, "enrichment": enrichment}
+    return {"share": share, "area_fraction": area}
 
 
 # --------------------------------------------------------------------------- #
@@ -229,16 +249,64 @@ def randomized_model(build: Callable[[], Any], seed: int):
     return model.eval()
 
 
-def map_similarity(a: Any, b: Any) -> float:
+def map_similarity(a: Any, b: Any, where: Any = None) -> float:
     """Spearman rank correlation between the absolute values of two maps.
 
-    ``nan`` when either map is constant.
+    ``where`` (a boolean array of the same shape) restricts it to those pixels, e.g.
+    ``x != baseline``. ``nan`` when either map is constant there or fewer than two
+    pixels are selected.
     """
-    x = np.abs(np.asarray(a, dtype=np.float64)).ravel()
-    y = np.abs(np.asarray(b, dtype=np.float64)).ravel()
+    x = np.abs(np.asarray(a, dtype=np.float64))
+    y = np.abs(np.asarray(b, dtype=np.float64))
     if x.shape != y.shape:
-        raise ValueError(f"maps differ in size: {x.size} and {y.size}")
-    return spearman_rho(x.tolist(), y.tolist())
+        raise ValueError(f"maps differ in shape: {x.shape} and {y.shape}")
+    if where is not None:
+        keep = np.asarray(where, dtype=bool)
+        if keep.shape != x.shape:
+            raise ValueError(f"where has shape {keep.shape}, maps have {x.shape}")
+        x, y = x[keep], y[keep]
+    return spearman_rho(x.ravel().tolist(), y.ravel().tolist())
+
+
+def seed_from_digest(sha256_hex: str) -> int:
+    """A 60-bit seed from a SHA-256 hex digest (e.g. of the checkpoint file).
+
+    Training seeds are small integers, so this practically never equals the seed a
+    checkpoint was trained with: comparing a model with its own initial weights would
+    make the check meaningless.
+    """
+    if len(sha256_hex) != 64:
+        raise ValueError("expected a SHA-256 hex digest")
+    return int(sha256_hex[:15], 16)
+
+
+def file_sha256(path: Any) -> str:
+    """SHA-256 of a file, read in chunks."""
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def load_image(path: Any, shape: tuple[int, int]) -> np.ndarray:
+    """Read one image as ``float32``, the way ``_torch_backends._load_images`` does.
+
+    The official axion files store ``[image, axion_mass]`` as an object array; the
+    image is element 0. Raises ``ValueError`` on a wrong shape or non-finite pixels.
+    """
+    from dlens.tools._npy import load_npy
+
+    item = load_npy(str(path))
+    if item.dtype == object:
+        item = np.asarray(item[0])
+    if item.shape != tuple(shape):
+        raise ValueError(f"{path}: expected shape {tuple(shape)}, got {item.shape}")
+    with np.errstate(over="ignore"):
+        image = item.astype(np.float32)
+    if not np.isfinite(image).all():
+        raise ValueError(f"{path}: image contains non-finite pixels")
+    return image
 
 
 # --------------------------------------------------------------------------- #
