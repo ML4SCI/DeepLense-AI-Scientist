@@ -2260,3 +2260,246 @@ def test_shadowed_exit_followed_by_raise_keeps_later_render(shadow, exit_call, r
         f"{raiser}",
     )
     assert not compare_code_to_params(prog, _PARAMS).passed
+
+
+_BAD_KL = "[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+_GOOD_KL = "[{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        # Top-level mid-try rebind-and-restore before a runtime exception (#191 item 3).
+        f"try:\n    kwargs_lens = {_BAD_KL}\n    int('boom')\n    kwargs_lens = {_GOOD_KL}\nexcept ValueError:\n    pass",
+        # Same pattern nested inside if, for, match, and inner with.
+        (
+            f"try:\n    if len(sys.argv) > 1:\n        kwargs_lens = {_BAD_KL}\n        int('boom')\n"
+            f"        kwargs_lens = {_GOOD_KL}\nexcept ValueError:\n    pass"
+        ),
+        (
+            f"try:\n    for _ in [1]:\n        kwargs_lens = {_BAD_KL}\n        int('boom')\n"
+            f"        kwargs_lens = {_GOOD_KL}\nexcept ValueError:\n    pass"
+        ),
+        (
+            f"try:\n    match len(sys.argv):\n        case _:\n            kwargs_lens = {_BAD_KL}\n"
+            f"            int('boom')\n            kwargs_lens = {_GOOD_KL}\nexcept ValueError:\n    pass"
+        ),
+        (
+            f"import contextlib\ntry:\n    with contextlib.suppress(KeyError):\n        kwargs_lens = {_BAD_KL}\n"
+            f"        int('boom')\n        kwargs_lens = {_GOOD_KL}\nexcept ValueError:\n    pass"
+        ),
+        # Mid-try rebind-and-restore via global helper and nested helper.
+        (
+            f"def tweak():\n    global kwargs_lens\n    kwargs_lens = {_BAD_KL}\n    int('boom')\n"
+            f"    kwargs_lens = {_GOOD_KL}\ntry:\n    tweak()\nexcept ValueError:\n    pass"
+        ),
+        (
+            f"def inner():\n    global kwargs_lens\n    kwargs_lens = {_BAD_KL}\n    int('boom')\n"
+            f"    kwargs_lens = {_GOOD_KL}\ndef outer():\n    inner()\ntry:\n    outer()\nexcept ValueError:\n    pass"
+        ),
+        # Mid-try mutation, walrus (including inside comprehension), or del followed by restore.
+        f"try:\n    kwargs_lens[0]['theta_E'] = 9.9\n    int('boom')\n    kwargs_lens = {_GOOD_KL}\nexcept ValueError:\n    pass",
+        f"try:\n    if (kwargs_lens := {_BAD_KL}) and int('boom'):\n        pass\n    kwargs_lens = {_GOOD_KL}\nexcept ValueError:\n    pass",
+        f"try:\n    _ = [(kwargs_lens := {_BAD_KL}), int('boom')]\n    kwargs_lens = {_GOOD_KL}\nexcept ValueError:\n    pass",
+        f"try:\n    del kwargs_lens\n    int('boom')\n    kwargs_lens = {_GOOD_KL}\nexcept ValueError:\n    pass",
+        # Mid-try / mid-else / mid-except rebind-and-restore swallowed by finally: return.
+        (
+            f"def tweak():\n    global kwargs_lens\n    try:\n        kwargs_lens = {_BAD_KL}\n"
+            f"        int('boom')\n        kwargs_lens = {_GOOD_KL}\n    finally:\n        return\ntweak()"
+        ),
+        (
+            f"def tweak():\n    global kwargs_lens\n    try:\n        pass\n    except KeyError:\n        pass\n"
+            f"    else:\n        kwargs_lens = {_BAD_KL}\n        int('boom')\n        kwargs_lens = {_GOOD_KL}\n"
+            "    finally:\n        return\ntweak()"
+        ),
+        # Mid-try alias rebind-and-restore triggering an escaped function in except.
+        (
+            "import numpy as np\ntarget = np.zeros(1)\ndef tweak():\n    target['theta_E'] = 9.9\n"
+            "fs = [tweak]\ntry:\n    target = kwargs_lens[0]\n    _ = 1 / 0\n    target = 0\n"
+            "except ZeroDivisionError:\n    fs[0]()"
+        ),
+    ],
+)
+def test_mid_try_state_changes_are_not_hidden_by_later_restore(snippet):
+    comp = compare_code_to_params(
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
+    )
+    assert not comp.passed, snippet
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        # 1.0 -> 2.5 -> 1.0 inside with contextlib.suppress.
+        f"import contextlib\nwith contextlib.suppress(ValueError):\n    kwargs_lens = {_BAD_KL}\n    int('boom')\n    kwargs_lens = {_GOOD_KL}",
+        # Pre-existing name rebound once inside with after a potential exception (2.5 -> 1.0).
+        f"import contextlib\nkwargs_lens = {_BAD_KL}\nwith contextlib.suppress(ValueError):\n    int('boom')\n    kwargs_lens = {_GOOD_KL}",
+        # Nested if, raising if branch, inner try, and multi-item with.
+        (
+            f"import contextlib\nwith contextlib.suppress(ValueError):\n    if len(sys.argv) > 1:\n"
+            f"        kwargs_lens = {_BAD_KL}\n        int('boom')\n        kwargs_lens = {_GOOD_KL}"
+        ),
+        (
+            f"import contextlib\nwith contextlib.suppress(ValueError):\n    if len(sys.argv) > 1:\n"
+            f"        kwargs_lens = {_BAD_KL}\n        raise ValueError"
+        ),
+        (
+            f"import contextlib\nwith contextlib.suppress(ValueError):\n    try:\n        kwargs_lens = {_BAD_KL}\n"
+            f"        int('boom')\n        kwargs_lens = {_GOOD_KL}\n    except KeyError:\n        pass"
+        ),
+        (
+            f"import contextlib\nwith contextlib.suppress(ValueError), open('/dev/null'):\n"
+            f"    kwargs_lens = {_BAD_KL}\n    int('boom')\n    kwargs_lens = {_GOOD_KL}"
+        ),
+        # Global helper called inside with.
+        (
+            f"import contextlib\ndef tweak():\n    global kwargs_lens\n    kwargs_lens = {_BAD_KL}\n"
+            f"    int('boom')\n    kwargs_lens = {_GOOD_KL}\nwith contextlib.suppress(ValueError):\n    tweak()"
+        ),
+        # Mutation, comprehension walrus, or del inside with followed by restore.
+        f"import contextlib\nwith contextlib.suppress(ValueError):\n    kwargs_lens[0]['theta_E'] = 9.9\n    int('boom')\n    kwargs_lens = {_GOOD_KL}",
+        f"import contextlib\nwith contextlib.suppress(ValueError):\n    _ = [(kwargs_lens := {_BAD_KL}), int('boom')]\n    kwargs_lens = {_GOOD_KL}",
+        f"import contextlib\nwith contextlib.suppress(ValueError):\n    del kwargs_lens\n    int('boom')\n    kwargs_lens = {_GOOD_KL}",
+        # Suppressed runtime exception (or SystemExit) before return/sys.exit inside with.
+        "import contextlib\nwith contextlib.suppress(ValueError):\n    int('boom')\n    sys.exit(0)\nkwargs_lens[0]['theta_E'] = 9.9",
+        "import contextlib\nwith contextlib.suppress(SystemExit):\n    sys.exit(0)\nkwargs_lens[0]['theta_E'] = 9.9",
+        "import contextlib\ndef f():\n    with contextlib.suppress(ValueError):\n        int('boom')\n        return\n    kwargs_lens[0]['theta_E'] = 9.9\nf()",
+        # Alias rebind-and-restore inside with triggering an escaped function afterwards.
+        (
+            "import contextlib, numpy as np\ntarget = np.zeros(1)\ndef tweak():\n    target['theta_E'] = 9.9\n"
+            "fs = [tweak]\nwith contextlib.suppress(ZeroDivisionError):\n    target = kwargs_lens[0] or {}\n"
+            "    _ = 1 / 0\n    target = 0\nfs[0]()"
+        ),
+    ],
+)
+def test_mid_with_state_changes_and_conflicts_are_unresolved(snippet):
+    comp = compare_code_to_params(
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
+    )
+    assert not comp.passed, snippet
+
+
+def test_mid_try_and_with_renders_nonlocal_and_nameerror_fallback():
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    bad_render = f"image = image_model.image(kwargs_lens={_BAD_KL}, kwargs_source=kwargs_source)"
+
+    # Mid-try and mid-with bad render followed by runtime exception and good render,
+    # plus finally rendering a transiently rebound parameter.
+    for replacement in (
+        f"try:\n    {bad_render}\n    int('boom')\n    {render}\nexcept ValueError:\n    pass",
+        f"import contextlib\nwith contextlib.suppress(ValueError):\n    {bad_render}\n    int('boom')\n    {render}",
+        f"import contextlib\n{bad_render}\nwith contextlib.suppress(ValueError):\n    int('boom')\n    {render}",
+        f"try:\n    kwargs_lens = {_BAD_KL}\n    int('boom')\n    kwargs_lens = {_GOOD_KL}\nfinally:\n    {render}",
+        (
+            f"import contextlib\nwith contextlib.suppress(ValueError):\n    try:\n"
+            f"        kwargs_lens = {_BAD_KL}\n        int('boom')\n        kwargs_lens = {_GOOD_KL}\n"
+            f"    finally:\n        {render}"
+        ),
+    ):
+        prog = _IMAGE_MODEL_PROGRAM.replace(render, replacement)
+        assert not compare_code_to_params(prog, _PARAMS).passed, replacement
+
+    # Name absent before with, defined twice (2.5 -> 1.0) or mutated then restored inside with.
+    kl_line = "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+    for replacement in (
+        f"import contextlib\nwith contextlib.suppress(ValueError):\n    kwargs_lens = {_BAD_KL}\n    int('boom')\n    kwargs_lens = {_GOOD_KL}",
+        f"import contextlib\nwith contextlib.suppress(ValueError):\n    kwargs_lens = {_GOOD_KL}\n    kwargs_lens[0]['theta_E'] = 9.9\n    int('boom')\n    kwargs_lens = {_GOOD_KL}",
+        # Single definition inside with followed by an except NameError fallback must NOT pass.
+        (
+            "import contextlib\nwith contextlib.suppress(ValueError):\n    int('boom')\n"
+            f"    kwargs_lens = {_GOOD_KL}\ntry:\n    _ = kwargs_lens\nexcept NameError:\n"
+            f"    kwargs_lens = {_BAD_KL}"
+        ),
+        (
+            "import contextlib\nwith contextlib.suppress(ValueError):\n    int('boom')\n"
+            "    theta = 1.0\ntry:\n    _ = theta\nexcept NameError:\n    theta = 2.5\n"
+            "kwargs_lens = [{'theta_E': theta, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+        ),
+    ):
+        prog = _IMAGE_MODEL_PROGRAM.replace(kl_line, replacement)
+        assert not compare_code_to_params(prog, _PARAMS).passed, replacement
+
+    # Single render inside with followed by an except NameError fallback render must NOT pass.
+    fallback_render = _IMAGE_MODEL_PROGRAM.replace(
+        render,
+        f"import contextlib\nwith contextlib.suppress(ValueError):\n    int('boom')\n    {render}\n"
+        f"try:\n    _ = image\nexcept NameError:\n    {bad_render}",
+    )
+    assert not compare_code_to_params(fallback_render, _PARAMS).passed
+
+    # nonlocal helper rebind-and-restore inside try and inside with.
+    head, body = _IMAGE_MODEL_PROGRAM.split("numPix = 64")
+    indented = "".join(f"    {line}\n" if line.strip() else "\n" for line in ("numPix = 64" + body).splitlines())
+    for wrapper in (
+        "    try:\n        swap()\n    except ValueError:\n        pass\n",
+        "    import contextlib\n    with contextlib.suppress(ValueError):\n        swap()\n",
+    ):
+        nonlocal_prog = (
+            head
+            + "def main():\n"
+            + indented.replace(
+                "    image = image_model.image(",
+                "    def swap():\n"
+                "        nonlocal kwargs_lens\n"
+                f"        kwargs_lens = {_BAD_KL}\n"
+                "        int('boom')\n"
+                f"        kwargs_lens = {_GOOD_KL}\n"
+                + wrapper
+                + "    image = image_model.image(",
+            )
+            + "\nmain()\n"
+        )
+        assert not compare_code_to_params(nonlocal_prog, _PARAMS).passed, wrapper
+
+
+def test_mid_try_and_with_option_b_non_regressions():
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    kl_line = "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+
+    # Option B: a single first-time render or definition inside with keeps passing.
+    with_render = _IMAGE_MODEL_PROGRAM.replace(
+        render, f"import warnings\nwith warnings.catch_warnings():\n    {render}"
+    )
+    assert compare_code_to_params(with_render, _PARAMS).passed
+
+    with_def = _IMAGE_MODEL_PROGRAM.replace(
+        kl_line, f"import warnings\nwith warnings.catch_warnings():\n    {kl_line}"
+    )
+    assert compare_code_to_params(with_def, _PARAMS).passed
+
+    with_branches_render = _IMAGE_MODEL_PROGRAM.replace(
+        render,
+        f"import warnings\nwith warnings.catch_warnings():\n"
+        f"    if len(sys.argv) > 1:\n        {render}\n"
+        f"    else:\n        y = 1\n        {render}",
+    )
+    assert compare_code_to_params(with_branches_render, _PARAMS).passed
+
+    with_try_finally_render = _IMAGE_MODEL_PROGRAM.replace(
+        render,
+        f"import warnings\nwith warnings.catch_warnings():\n"
+        f"    try:\n        {render}\n"
+        f"    finally:\n        log = 'done'",
+    )
+    assert compare_code_to_params(with_try_finally_render, _PARAMS).passed
+
+    with_helper_render_return = _IMAGE_MODEL_PROGRAM.replace(
+        render,
+        f"def go():\n    with open('/dev/null'):\n        {render}\n        return image\ngo()",
+    )
+    assert compare_code_to_params(with_helper_render_return, _PARAMS).passed
+
+    # Local helper variables, comprehension targets, class attributes, and flat copies inside try/with pass.
+    for snippet in (
+        "import warnings\nwith warnings.catch_warnings():\n    tmp = kwargs_lens[0].copy()\n    tmp['theta_E'] = 9.9",
+        f"import warnings\ndef scratch():\n    kwargs_lens = {_BAD_KL}\nwith warnings.catch_warnings():\n    scratch()",
+        f"def scratch():\n    kwargs_lens = {_BAD_KL}\ntry:\n    scratch()\nexcept ValueError:\n    pass",
+        "import warnings\nwith warnings.catch_warnings():\n    _ = [kwargs_lens for kwargs_lens in [1, 2]]",
+        "try:\n    _ = [kwargs_lens for kwargs_lens in [1, 2]]\nexcept ValueError:\n    pass",
+        "import warnings\nwith warnings.catch_warnings():\n    class C:\n        kwargs_lens = 123",
+        "try:\n    class C:\n        kwargs_lens = 123\nexcept ValueError:\n    pass",
+    ):
+        comp = compare_code_to_params(
+            _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
+        )
+        assert comp.passed, (snippet, comp.messages)
