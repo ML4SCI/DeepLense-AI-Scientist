@@ -69,7 +69,7 @@ class Tee:
     """Duplicate stdout into a per-run log file (full training logs are artifacts)."""
 
     def __init__(self, path: str) -> None:
-        self._fh = open(path, "w", buffering=1)
+        self._fh = open(path, "w", buffering=1, encoding="utf-8")
         self._stdout = sys.stdout
 
     def write(self, data):
