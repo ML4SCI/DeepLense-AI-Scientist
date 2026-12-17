@@ -15,7 +15,7 @@ FROM python:3.10-slim@sha256:6ff506466f8b1e981719b468cc0023b8ef000b983cdec0eafe1
 # Install git only for the pinned source checkouts below. The base image is
 # deliberately not upgraded here: security updates arrive with a reviewed digest bump.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        git=1:2.47.3-0+deb13u1 \
+        git \
     && rm -rf /var/lib/apt/lists/*
 
 ARG COLOSSUS_VERSION=1.4.2
