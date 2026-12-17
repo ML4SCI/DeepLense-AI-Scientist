@@ -7,11 +7,13 @@ import hashlib
 import itertools
 import json
 import math
+import os
 import platform
 import shutil
 import subprocess
 import tempfile
 import time
+import warnings
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any
@@ -37,6 +39,12 @@ CONDITIONS = (
 )
 SALIENCY_GROUPS = (0, 50, 99)
 DEFAULT_SEEDS = (0, 1, 2, 3, 4)
+DEFAULT_N_BOOT = 2000
+DEFAULT_BOOTSTRAP_SEED = 0
+BENCHMARK_CAMPAIGN = "benchmark"
+BENCHMARK_NAMESPACE = [360, 2]
+DEVELOPMENT_CAMPAIGN = "development"
+DEVELOPMENT_NAMESPACE = [360, 1]
 IMAGE_SHAPE = (150, 150)
 RADIAL_BIN_WIDTH = 3.0
 RADIAL_RIDGE_ALPHA = 10.0
@@ -151,6 +159,7 @@ def load_and_verify_benchmark(
     *,
     expected_groups: int | None = 100,
     verify_pixels: bool = True,
+    allow_development: bool = False,
 ) -> dict[str, Any]:
     """Validate the Phase 1 benchmark directory, manifest, hashes, and pairing."""
     root = Path(benchmark_dir).resolve()
@@ -165,6 +174,29 @@ def load_and_verify_benchmark(
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if manifest.get("version") != 2:
         raise ValueError(f"Unsupported manifest version: {manifest.get('version')!r}")
+    campaign = manifest.get("campaign")
+    namespace = manifest.get("namespace")
+    valid_campaigns = {
+        BENCHMARK_CAMPAIGN: BENCHMARK_NAMESPACE,
+        DEVELOPMENT_CAMPAIGN: DEVELOPMENT_NAMESPACE,
+    }
+    if campaign not in valid_campaigns or namespace != valid_campaigns[campaign]:
+        raise ValueError(
+            f"Unexpected benchmark campaign/namespace: campaign={campaign!r}, namespace={namespace!r}"
+        )
+    if campaign != BENCHMARK_CAMPAIGN:
+        if not allow_development:
+            raise ValueError(
+                "Refusing non-benchmark manifest "
+                f"(campaign={campaign!r}, namespace={namespace!r}); "
+                "pass --allow-development only for smoke or pilot runs"
+            )
+        warnings.warn(
+            f"Evaluating a {campaign!r} manifest (namespace={namespace!r}); "
+            "do not report as the final benchmark.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
     if tuple(manifest.get("shape", ())) != IMAGE_SHAPE:
         raise ValueError(f"Unexpected image shape in manifest: {manifest.get('shape')!r}")
     if manifest.get("dtype") != "float32":
@@ -356,6 +388,7 @@ def select_saliency_samples(
     manifest: dict[str, Any],
     *,
     groups: tuple[int, ...] = SALIENCY_GROUPS,
+    manifest_sha256: str | None = None,
 ) -> dict[str, Any]:
     """Select the #426 saliency subset exclusively from the generator manifest."""
     rows = manifest.get("images")
@@ -431,6 +464,7 @@ def select_saliency_samples(
             "namespace": manifest.get("namespace"),
             "commit": manifest.get("commit"),
             "script_sha256": manifest.get("script_sha256"),
+            "manifest_sha256": manifest_sha256,
         },
         "samples": samples,
     }
@@ -701,7 +735,6 @@ def _single_model_condition_metrics(
         cls: float(ar.per_class[cls]["recall"]) for cls in CLASSES
     }
     per_class_f1 = {cls: float(ar.per_class[cls]["f1"]) for cls in CLASSES}
-    macro_f1 = float(sum(per_class_f1.values()) / len(CLASSES))
 
     shares = {
         cls: float((preds == idx).mean()) for idx, cls in enumerate(CLASSES)
@@ -715,6 +748,7 @@ def _single_model_condition_metrics(
     delta_pp_by_group = 100.0 * (acc_mat - nom_mat).mean(axis=0)
 
     cm_by_group = _group_confusion_tensor(cond_payload, n_groups)
+    macro_f1 = float(_macro_f1_from_cm_batch(cm_by_group.sum(axis=0)[None, ...])[0])
     boot_cm = cm_by_group[boot_indices].sum(axis=1)
     boot_macro_f1 = _macro_f1_from_cm_batch(boot_cm)
     f1_lo, f1_hi = np.quantile(boot_macro_f1, [0.025, 0.975])
@@ -949,11 +983,129 @@ def compute_metrics_from_predictions(
     }
 
 
+def _resolve_recalc_bootstrap(
+    manifest: dict[str, Any],
+    n_boot: int | None,
+    bootstrap_seed: int | None,
+) -> tuple[int, int]:
+    """Resolve and validate bootstrap parameters from ``manifest.json``."""
+    if n_boot is not None and (
+        not isinstance(n_boot, int) or isinstance(n_boot, bool) or n_boot < 1
+    ):
+        raise ValueError(f"--n-boot must be a positive integer, got {n_boot!r}")
+    if bootstrap_seed is not None and (
+        not isinstance(bootstrap_seed, int)
+        or isinstance(bootstrap_seed, bool)
+        or bootstrap_seed < 0
+    ):
+        raise ValueError(
+            f"--bootstrap-seed must be a non-negative integer, got {bootstrap_seed!r}"
+        )
+
+    boot_cfg = manifest.get("bootstrap")
+    if (
+        isinstance(boot_cfg, dict)
+        and "n_boot" in boot_cfg
+        and "bootstrap_seed" in boot_cfg
+    ):
+        rec_n_boot = boot_cfg["n_boot"]
+        rec_seed = boot_cfg["bootstrap_seed"]
+        if (
+            not isinstance(rec_n_boot, int)
+            or isinstance(rec_n_boot, bool)
+            or rec_n_boot < 1
+        ):
+            raise ValueError(f"Invalid manifest bootstrap.n_boot: {rec_n_boot!r}")
+        if (
+            not isinstance(rec_seed, int)
+            or isinstance(rec_seed, bool)
+            or rec_seed < 0
+        ):
+            raise ValueError(f"Invalid manifest bootstrap.bootstrap_seed: {rec_seed!r}")
+        if n_boot is not None and n_boot != rec_n_boot:
+            raise ValueError(
+                f"Inconsistent --n-boot ({n_boot}) vs manifest bootstrap.n_boot ({rec_n_boot})"
+            )
+        if bootstrap_seed is not None and bootstrap_seed != rec_seed:
+            raise ValueError(
+                f"Inconsistent --bootstrap-seed ({bootstrap_seed}) vs "
+                f"manifest bootstrap.bootstrap_seed ({rec_seed})"
+            )
+        return rec_n_boot, rec_seed
+
+    # Legacy manifest without recorded bootstrap configuration: never guess defaults.
+    if n_boot is None or bootstrap_seed is None:
+        raise ValueError(
+            "Manifest is missing recorded bootstrap settings "
+            "('bootstrap.n_boot' and 'bootstrap.bootstrap_seed'); "
+            "legacy manifests require both --n-boot and --bootstrap-seed explicitly."
+        )
+    warnings.warn(
+        "Legacy manifest lacks recorded bootstrap settings; explicit overrides "
+        f"(--n-boot={n_boot}, --bootstrap-seed={bootstrap_seed}) cannot be "
+        "independently verified against the original run.",
+        RuntimeWarning,
+        stacklevel=2,
+    )
+    return n_boot, bootstrap_seed
+
+
+def _load_validated_cnn_predictions(
+    pred_dir: Path,
+    manifest: dict[str, Any],
+) -> dict[int, dict[str, Any]]:
+    """Load ``cnn_seed*.json`` files and enforce exact correspondence with ``manifest['seeds']``."""
+    manifest_seeds = manifest.get("seeds")
+    if not isinstance(manifest_seeds, list) or not manifest_seeds:
+        raise ValueError("Manifest 'seeds' must be a non-empty list")
+    expected_seeds: list[int] = []
+    for s in manifest_seeds:
+        if not isinstance(s, int) or isinstance(s, bool) or s < 0:
+            raise ValueError(f"Invalid seed in manifest['seeds']: {s!r}")
+        if s in expected_seeds:
+            raise ValueError(f"Duplicate seed {s} in manifest['seeds']")
+        expected_seeds.append(s)
+
+    pred_files = sorted(pred_dir.glob("cnn_seed*.json"))
+    if not pred_files:
+        raise ValueError(f"No cnn_seed*.json files found under {pred_dir}")
+
+    cnn_predictions: dict[int, dict[str, Any]] = {}
+    for p in pred_files:
+        suffix = p.stem.removeprefix("cnn_seed")
+        if not suffix.isdigit() or p.name != f"cnn_seed{int(suffix)}.json":
+            raise ValueError(f"Malformed CNN prediction filename: {p.name}")
+        filename_seed = int(suffix)
+        payload = json.loads(p.read_text(encoding="utf-8"))
+        payload_seed = payload.get("seed")
+        if not isinstance(payload_seed, int) or isinstance(payload_seed, bool):
+            raise ValueError(f"Invalid payload 'seed' in {p.name}: {payload_seed!r}")
+        if payload_seed != filename_seed:
+            raise ValueError(
+                f"Filename/payload seed mismatch in {p.name}: "
+                f"filename={filename_seed}, payload={payload_seed}"
+            )
+        if payload_seed in cnn_predictions:
+            raise ValueError(
+                f"Duplicate CNN prediction seed {payload_seed} in {p.name}"
+            )
+        cnn_predictions[payload_seed] = payload
+
+    missing = sorted(set(expected_seeds) - set(cnn_predictions.keys()))
+    extra = sorted(set(cnn_predictions.keys()) - set(expected_seeds))
+    if missing or extra:
+        raise ValueError(
+            f"CNN prediction files do not match manifest['seeds']: "
+            f"missing={missing}, extra={extra}"
+        )
+    return {s: cnn_predictions[s] for s in expected_seeds}
+
+
 def recalculate_metrics(
     out_dir: str | Path,
     *,
-    n_boot: int = 2000,
-    bootstrap_seed: int = 0,
+    n_boot: int | None = None,
+    bootstrap_seed: int | None = None,
 ) -> dict[str, Any]:
     """Recalculate ``metrics.json`` solely from saved ``predictions/`` and ``manifest.json``."""
     out = Path(out_dir).resolve()
@@ -966,32 +1118,37 @@ def recalculate_metrics(
 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     n_groups = int(manifest["benchmark"]["n_groups"])
-
-    cnn_predictions: dict[int, dict[str, Any]] = {}
-    for p in sorted(pred_dir.glob("cnn_seed*.json")):
-        payload = json.loads(p.read_text(encoding="utf-8"))
-        cnn_predictions[int(payload["seed"])] = payload
-    if not cnn_predictions:
-        raise ValueError(f"No cnn_seed*.json files found under {pred_dir}")
+    resolved_n_boot, resolved_seed = _resolve_recalc_bootstrap(
+        manifest, n_boot, bootstrap_seed
+    )
+    cnn_predictions = _load_validated_cnn_predictions(pred_dir, manifest)
 
     radial_path = pred_dir / "radial_baseline.json"
-    radial_predictions = (
-        json.loads(radial_path.read_text(encoding="utf-8"))
-        if radial_path.is_file()
-        else None
-    )
+    if radial_path.is_file():
+        radial_predictions = json.loads(radial_path.read_text(encoding="utf-8"))
+    elif "radial_baseline" in manifest:
+        raise FileNotFoundError(
+            f"Missing radial baseline predictions expected by manifest: {radial_path}"
+        )
+    else:
+        radial_predictions = None
 
     metrics = compute_metrics_from_predictions(
         cnn_predictions=cnn_predictions,
         radial_predictions=radial_predictions,
         n_groups=n_groups,
-        n_boot=n_boot,
-        bootstrap_seed=bootstrap_seed,
+        n_boot=resolved_n_boot,
+        bootstrap_seed=resolved_seed,
     )
-    (out / "metrics.json").write_text(
-        json.dumps(metrics, indent=2, allow_nan=False) + "\n",
-        encoding="utf-8",
-    )
+    payload_text = json.dumps(metrics, indent=2, allow_nan=False) + "\n"
+    fd, tmp_name = tempfile.mkstemp(prefix=".metrics_", suffix=".json", dir=out)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(payload_text)
+        os.replace(tmp_name, out / "metrics.json")
+    except Exception:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
     return metrics
 
 
@@ -1032,17 +1189,21 @@ def run_evaluation(
     out_dir: str | Path,
     seeds: list[int],
     epochs: int = 25,
-    n_boot: int = 2000,
-    bootstrap_seed: int = 0,
+    n_boot: int = DEFAULT_N_BOOT,
+    bootstrap_seed: int = DEFAULT_BOOTSTRAP_SEED,
     expected_groups: int | None = 100,
     expected_train_per_class: int | None = 600,
     device: str | None = None,
     saliency_groups: tuple[int, ...] = SALIENCY_GROUPS,
+    allow_development: bool = False,
 ) -> dict[str, Any]:
     """Train cnn_medium_s4 seeds + radial baseline, score all 7 conditions, save artifacts."""
     out = destination(out_dir, allow_existing=False)
     bench = load_and_verify_benchmark(
-        benchmark_dir, expected_groups=expected_groups, verify_pixels=True
+        benchmark_dir,
+        expected_groups=expected_groups,
+        verify_pixels=True,
+        allow_development=allow_development,
     )
     train_info = load_and_verify_train_dir(
         train_dir,
@@ -1051,7 +1212,11 @@ def run_evaluation(
     )
 
     n_groups = bench["n_groups"]
-    saliency = select_saliency_samples(bench["manifest"], groups=saliency_groups)
+    saliency = select_saliency_samples(
+        bench["manifest"],
+        groups=saliency_groups,
+        manifest_sha256=bench["manifest_sha256"],
+    )
 
     out.mkdir(parents=True, exist_ok=False)
     marker = out / "INCOMPLETE"
@@ -1211,6 +1376,11 @@ def run_evaluation(
             "classes": list(CLASSES),
             "conditions": list(CONDITIONS),
             "seeds": list(seeds),
+            "bootstrap": {
+                "n_boot": int(n_boot),
+                "bootstrap_seed": int(bootstrap_seed),
+                "resampling_unit": "source_group",
+            },
             "architecture": arch.model_dump(mode="json"),
             "training_config": cfg.model_dump(mode="json"),
             "radial_baseline": {
@@ -1233,6 +1403,7 @@ def run_evaluation(
                 "total_images": n_groups * len(CLASSES) * len(CONDITIONS),
                 "campaign": bench["manifest"].get("campaign"),
                 "namespace": bench["manifest"].get("namespace"),
+                "development_run": bench["manifest"].get("campaign") != BENCHMARK_CAMPAIGN,
                 "generator_commit": bench["manifest"].get("commit"),
                 "generator_script_sha256": bench["manifest"].get("script_sha256"),
                 "generator_packages": bench["manifest"].get("packages"),
@@ -1292,14 +1463,29 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--benchmark-dir", type=Path, help="Phase 1 generator output directory.")
     parser.add_argument("--seeds", default="0,1,2,3,4", help="Comma-separated training seeds.")
     parser.add_argument("--epochs", type=int, default=25)
-    parser.add_argument("--n-boot", type=int, default=2000)
-    parser.add_argument("--bootstrap-seed", type=int, default=0)
+    parser.add_argument(
+        "--n-boot",
+        type=int,
+        default=None,
+        help="Group-bootstrap replicates (default 2000 for runs; read from manifest on --recalculate-only).",
+    )
+    parser.add_argument(
+        "--bootstrap-seed",
+        type=int,
+        default=None,
+        help="Bootstrap RNG seed (default 0 for runs; read from manifest on --recalculate-only).",
+    )
     parser.add_argument("--expected-groups", type=int, default=100)
     parser.add_argument("--expected-train-per-class", type=int, default=600)
     parser.add_argument(
         "--saliency-groups",
         default="0,50,99",
         help="Comma-separated source group indices for #426 saliency selection.",
+    )
+    parser.add_argument(
+        "--allow-development",
+        action="store_true",
+        help="Allow development/smoke manifests (namespace=[360, 1]) for pilot checks.",
     )
     parser.add_argument("--device", default=None, help="Optional torch device override (cpu|mps|cuda).")
     parser.add_argument(
@@ -1337,18 +1523,28 @@ def main(argv: list[str] | None = None) -> int:
             f"--expected-train-per-class must be >= 1, got {args.expected_train_per_class}"
         )
 
+    n_boot = DEFAULT_N_BOOT if args.n_boot is None else args.n_boot
+    bootstrap_seed = (
+        DEFAULT_BOOTSTRAP_SEED if args.bootstrap_seed is None else args.bootstrap_seed
+    )
+    if n_boot < 1:
+        raise ValueError(f"--n-boot must be >= 1, got {n_boot}")
+    if bootstrap_seed < 0:
+        raise ValueError(f"--bootstrap-seed must be >= 0, got {bootstrap_seed}")
+
     metrics = run_evaluation(
         train_dir=args.train_dir,
         benchmark_dir=args.benchmark_dir,
         out_dir=args.output,
         seeds=seeds,
         epochs=args.epochs,
-        n_boot=args.n_boot,
-        bootstrap_seed=args.bootstrap_seed,
+        n_boot=n_boot,
+        bootstrap_seed=bootstrap_seed,
         expected_groups=args.expected_groups,
         expected_train_per_class=args.expected_train_per_class,
         device=args.device,
         saliency_groups=saliency_groups,
+        allow_development=args.allow_development,
     )
     print(_format_summary(metrics))
     return 0

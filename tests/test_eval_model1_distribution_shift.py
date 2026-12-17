@@ -167,11 +167,12 @@ def test_saliency_selection_manifest_only_63_images(tmp_path: Path):
     for p in bench.glob("*.npy"):
         p.unlink()
 
-    sel = ev.select_saliency_samples(manifest)
+    sel = ev.select_saliency_samples(manifest, manifest_sha256="deadbeef")
     assert sel["total_images"] == 63
     assert sel["nominal_images"] == 9
     assert sel["prediction_independent"] is True
     assert sel["groups"] == ["000", "050", "099"]
+    assert sel["source_manifest"]["manifest_sha256"] == "deadbeef"
     samples = sel["samples"]
     assert len(samples) == 63
     assert sum(1 for s in samples if s["is_nominal"]) == 9
@@ -182,10 +183,38 @@ def test_saliency_selection_manifest_only_63_images(tmp_path: Path):
         assert "confidence" not in s and "correct" not in s
 
 
+def test_campaign_and_namespace_validation(tmp_path: Path):
+    bench = tmp_path / "bench"
+    manifest = _make_synthetic_benchmark(bench, n_groups=2)
+    # Development manifest is refused unless allow_development=True.
+    with pytest.raises(ValueError, match="non-benchmark manifest"):
+        ev.load_and_verify_benchmark(bench, expected_groups=2)
+    with pytest.warns(RuntimeWarning, match="development"):
+        dev = ev.load_and_verify_benchmark(
+            bench, expected_groups=2, allow_development=True
+        )
+    assert dev["manifest"]["campaign"] == "development"
+
+    # Mismatched campaign/namespace is rejected even with allow_development=True.
+    manifest["campaign"] = "benchmark"
+    manifest["namespace"] = [360, 1]
+    (bench / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="Unexpected benchmark campaign/namespace"):
+        ev.load_and_verify_benchmark(bench, expected_groups=2, allow_development=True)
+
+    # Proper benchmark campaign/namespace passes without allow_development.
+    manifest["namespace"] = [360, 2]
+    (bench / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    ok = ev.load_and_verify_benchmark(bench, expected_groups=2)
+    assert ok["manifest"]["campaign"] == "benchmark"
+
+
 def test_leakage_and_manifest_integrity_checks(tmp_path: Path):
     bench = tmp_path / "bench"
     _make_synthetic_benchmark(bench, n_groups=4)
-    verified = ev.load_and_verify_benchmark(bench, expected_groups=4)
+    verified = ev.load_and_verify_benchmark(
+        bench, expected_groups=4, allow_development=True
+    )
     assert verified["n_groups"] == 4
 
     train_dir = tmp_path / "train"
@@ -202,12 +231,12 @@ def test_leakage_and_manifest_integrity_checks(tmp_path: Path):
     target_file = bench / "001_cdm_mass_095.npy"
     target_file.write_bytes(leaked.read_bytes())
     with pytest.raises(ValueError, match="SHA-256 mismatch"):
-        ev.load_and_verify_benchmark(bench, expected_groups=4)
+        ev.load_and_verify_benchmark(bench, expected_groups=4, allow_development=True)
 
     # INCOMPLETE marker is rejected.
     (bench / "INCOMPLETE").touch()
     with pytest.raises(ValueError, match="INCOMPLETE"):
-        ev.load_and_verify_benchmark(bench, expected_groups=4)
+        ev.load_and_verify_benchmark(bench, expected_groups=4, allow_development=True)
 
 
 def test_pairing_invariant_rejects_broken_no_sub_ring_match(tmp_path: Path):
@@ -223,7 +252,7 @@ def test_pairing_invariant_rejects_broken_no_sub_ring_match(tmp_path: Path):
             row["sha256"] = new_sha
     (bench / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     with pytest.raises(ValueError, match="Pairing identity mismatch"):
-        ev.load_and_verify_benchmark(bench, expected_groups=2)
+        ev.load_and_verify_benchmark(bench, expected_groups=2, allow_development=True)
 
 
 def test_radial_baseline_rotation_invariance_and_radial_separability(tmp_path: Path):
@@ -246,6 +275,61 @@ def test_radial_baseline_rotation_invariance_and_radial_separability(tmp_path: P
     np.testing.assert_allclose(f0, f_flip, rtol=1e-6, atol=1e-6)
     p_rot, _, _ = ev.predict_radial_ridge(model, x_rot)
     np.testing.assert_array_equal(preds, p_rot)
+
+
+def test_radial_baseline_heldout_training_only_normalization(tmp_path: Path):
+    """Held-out evaluation with shifted brightness uses train-only stats and is batch-invariant."""
+    train_dir = tmp_path / "train"
+    _make_synthetic_train(train_dir, per_class=5, rng_seed=77)
+    ref = ev.build_dataset_ref(str(train_dir), list(ev.CLASSES))
+    x_tr, y_tr = ev._load_images_from_dir(ref)
+    model = ev.fit_radial_ridge(x_tr, y_tr)
+
+    # Build held-out images with a markedly different brightness offset and skewed class mix.
+    yy, xx = np.indices(ev.IMAGE_SHAPE, dtype=np.float32) - 74.5
+    rr = np.hypot(yy, xx)
+    rng = np.random.default_rng(999)
+    target_img = np.clip(
+        np.exp(-((rr - 20.0) ** 2) / 18.0) + 25.0 + 0.05 * rng.normal(size=ev.IMAGE_SHAPE),
+        0.0,
+        None,
+    ).astype(np.float32)
+    skewed_imgs = [target_img]
+    for k in range(12):
+        skewed_imgs.append(
+            np.clip(
+                np.exp(-((rr - 28.0) ** 2) / 18.0)
+                + 150.0
+                + 0.5 * k
+                + 0.05 * rng.normal(size=ev.IMAGE_SHAPE),
+                0.0,
+                None,
+            ).astype(np.float32)
+        )
+    x_eval_skewed = np.stack(skewed_imgs)
+    x_eval_single = x_eval_skewed[:1]
+
+    # Independent training-only calculation of expected ridge scores.
+    f_tr = ev.radial_brightness_features(x_tr)
+    mu_tr = f_tr.mean(axis=0)
+    sd_tr = np.where(f_tr.std(axis=0) > 0.0, f_tr.std(axis=0), 1.0)
+    z_tr = np.column_stack([(f_tr - mu_tr) / sd_tr, np.ones(len(f_tr))])
+    w_expected = np.linalg.solve(
+        z_tr.T @ z_tr + np.diag([ev.RADIAL_RIDGE_ALPHA] * f_tr.shape[1] + [0.0]),
+        z_tr.T @ np.eye(3)[y_tr],
+    )
+    f_ev = ev.radial_brightness_features(x_eval_skewed)
+    expected_scores = np.column_stack([(f_ev - mu_tr) / sd_tr, np.ones(len(f_ev))]) @ w_expected
+
+    preds_skewed, probs_skewed, scores_skewed = ev.predict_radial_ridge(model, x_eval_skewed)
+    preds_single, probs_single, scores_single = ev.predict_radial_ridge(model, x_eval_single)
+
+    np.testing.assert_allclose(scores_skewed, expected_scores, rtol=1e-12, atol=1e-12)
+    np.testing.assert_array_equal(preds_skewed, expected_scores.argmax(axis=1))
+    # Target image prediction/scores must be invariant to evaluation batch composition.
+    np.testing.assert_allclose(scores_single[0], scores_skewed[0], rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(probs_single[0], probs_skewed[0], rtol=1e-12, atol=1e-12)
+    assert preds_single[0] == preds_skewed[0]
 
 
 def _payload_from_preds(preds_by_group_class: np.ndarray, cond: str) -> dict:
@@ -327,11 +411,9 @@ def test_synthetic_metrics_group_bootstrap_and_recalculation(tmp_path: Path):
     assert nom_m["per_seed"]["0"]["accuracy"] == pytest.approx(58 / 60)
     assert nom_m["per_seed"]["1"]["accuracy"] == pytest.approx(1.0)
     assert nom_m["per_seed"]["0"]["per_class_recall"]["cdm"] == pytest.approx(18 / 20)
-    # Seed 0 macro-F1: no_sub=1.0, cdm=2*18/(2*18+0+2)=36/38, axion=2*20/(2*20+2+0)=40/42
-    expected_f1_0 = (
-        round(1.0, 4) + round(36 / 38, 4) + round(40 / 42, 4)
-    ) / 3.0
-    assert nom_m["per_seed"]["0"]["macro_f1"] == pytest.approx(expected_f1_0)
+    # Seed 0 unrounded macro-F1: no_sub=1.0, cdm=36/38, axion=40/42
+    expected_f1_0 = (1.0 + (36.0 / 38.0) + (40.0 / 42.0)) / 3.0
+    assert nom_m["per_seed"]["0"]["macro_f1"] == pytest.approx(expected_f1_0, abs=1e-12)
 
     # Saturation check on mass_095
     assert metrics["cnn_medium_s4"]["mass_095"]["any_seed_saturated"] is True
@@ -357,7 +439,18 @@ def test_synthetic_metrics_group_bootstrap_and_recalculation(tmp_path: Path):
     out = tmp_path / "eval_run"
     (out / "predictions").mkdir(parents=True)
     (out / "manifest.json").write_text(
-        json.dumps({"benchmark": {"n_groups": n_groups}}), encoding="utf-8"
+        json.dumps(
+            {
+                "seeds": [0, 1],
+                "bootstrap": {
+                    "n_boot": 1000,
+                    "bootstrap_seed": 7,
+                    "resampling_unit": "source_group",
+                },
+                "benchmark": {"n_groups": n_groups},
+            }
+        ),
+        encoding="utf-8",
     )
     for s, payload in cnn_preds.items():
         (out / "predictions" / f"cnn_seed{s}.json").write_text(
@@ -366,12 +459,262 @@ def test_synthetic_metrics_group_bootstrap_and_recalculation(tmp_path: Path):
     (out / "predictions" / "radial_baseline.json").write_text(
         json.dumps(rad_preds), encoding="utf-8"
     )
-    recalc = ev.recalculate_metrics(out, n_boot=1000, bootstrap_seed=7)
+    recalc = ev.recalculate_metrics(out)
     assert recalc == metrics
-    # Delete metrics.json and rebuild identically.
+    # Delete metrics.json and rebuild identically using recorded manifest settings.
     (out / "metrics.json").unlink()
-    rebuilt = ev.recalculate_metrics(out, n_boot=1000, bootstrap_seed=7)
+    rebuilt = ev.recalculate_metrics(out)
     assert rebuilt == metrics
+
+
+def _preds_from_group_counts(correct_counts: list[int]) -> np.ndarray:
+    """Build ``(3, G)`` predictions with exact per-group correctness count in ``0..3``."""
+    n_groups = len(correct_counts)
+    preds = np.vstack(
+        [np.zeros(n_groups, int), np.ones(n_groups, int), np.full(n_groups, 2, int)]
+    )
+    for g, k in enumerate(correct_counts):
+        if k < 3:
+            for cls_idx in range(k, 3):
+                preds[cls_idx, g] = (cls_idx + 1) % 3
+    return preds
+
+
+def test_paired_delta_and_group_bootstrap_exact_numerical_values():
+    """Assert exact hand-computed paired deltas, CIs, and seed variation on varying nominal groups."""
+    n_groups = 6
+    n_boot = 250
+    boot_seed = 11
+
+    # Nominal correctness varies strongly across groups so pairing directly governs CI width.
+    nom_counts_0 = [1, 2, 3, 0, 3, 1]  # 10/18
+    sh_counts_0 = [0, 1, 3, 0, 2, 1]   # 7/18  -> deltas: [-1/3, -1/3, 0, 0, -1/3, 0]
+    nom_counts_1 = [2, 3, 1, 1, 2, 3]  # 12/18
+    sh_counts_1 = [1, 2, 1, 1, 1, 2]   # 8/18  -> deltas: [-1/3, -1/3, 0, 0, -1/3, -1/3]
+
+    nom0 = _preds_from_group_counts(nom_counts_0)
+    sh0 = _preds_from_group_counts(sh_counts_0)
+    nom1 = _preds_from_group_counts(nom_counts_1)
+    sh1 = _preds_from_group_counts(sh_counts_1)
+
+    def make_conds(nom, sh):
+        return {
+            c: _payload_from_preds(sh if c == "mass_095" else nom, c)
+            for c in ev.CONDITIONS
+        }
+
+    cnn_preds = {
+        0: {"seed": 0, "conditions": make_conds(nom0, sh0)},
+        1: {"seed": 1, "conditions": make_conds(nom1, sh1)},
+    }
+    metrics = ev.compute_metrics_from_predictions(
+        cnn_predictions=cnn_preds,
+        radial_predictions=None,
+        n_groups=n_groups,
+        n_boot=n_boot,
+        bootstrap_seed=boot_seed,
+    )
+
+    # Independent hand/reference calculation.
+    rng = np.random.default_rng(boot_seed)
+    boot = rng.integers(0, n_groups, size=(n_boot, n_groups))
+
+    g_nom0 = np.array(nom_counts_0, dtype=np.float64) / 3.0
+    g_sh0 = np.array(sh_counts_0, dtype=np.float64) / 3.0
+    g_d0 = 100.0 * (g_sh0 - g_nom0)
+
+    g_nom1 = np.array(nom_counts_1, dtype=np.float64) / 3.0
+    g_sh1 = np.array(sh_counts_1, dtype=np.float64) / 3.0
+    g_d1 = 100.0 * (g_sh1 - g_nom1)
+
+    mean_g_sh = 0.5 * (g_sh0 + g_sh1)
+    mean_g_d = 0.5 * (g_d0 + g_d1)
+
+    expected_delta_0 = 100.0 * (7 / 18 - 10 / 18)  # -16.666666666666668
+    expected_delta_1 = 100.0 * (8 / 18 - 12 / 18)  # -22.22222222222222
+    expected_mean_delta = 0.5 * (expected_delta_0 + expected_delta_1)  # -19.444444444444443
+    expected_ci_0 = np.quantile(g_d0[boot].mean(axis=1), [0.025, 0.975]).tolist()
+    expected_ci_1 = np.quantile(g_d1[boot].mean(axis=1), [0.025, 0.975]).tolist()
+    expected_agg_delta_ci = np.quantile(mean_g_d[boot].mean(axis=1), [0.025, 0.975]).tolist()
+    expected_agg_acc_ci = np.quantile(mean_g_sh[boot].mean(axis=1), [0.025, 0.975]).tolist()
+
+    # Verify unpaired resampling would yield a meaningfully different interval on this fixture.
+    rng_unpaired = np.random.default_rng(boot_seed + 99)
+    boot_nom_indep = rng_unpaired.integers(0, n_groups, size=(n_boot, n_groups))
+    mean_g_nom = 0.5 * (g_nom0 + g_nom1)
+    unpaired_delta_ci = np.quantile(
+        100.0 * (mean_g_sh[boot].mean(axis=1) - mean_g_nom[boot_nom_indep].mean(axis=1)),
+        [0.025, 0.975],
+    ).tolist()
+    assert (unpaired_delta_ci[1] - unpaired_delta_ci[0]) > 1.5 * (
+        expected_agg_delta_ci[1] - expected_agg_delta_ci[0]
+    )
+    assert unpaired_delta_ci[1] > 0.0 > expected_agg_delta_ci[1]
+
+    m = metrics["cnn_medium_s4"]["mass_095"]
+    # Per-seed exact assertions.
+    assert m["per_seed"]["0"]["nominal_accuracy"] == pytest.approx(10 / 18, abs=1e-12)
+    assert m["per_seed"]["0"]["accuracy"] == pytest.approx(7 / 18, abs=1e-12)
+    assert m["per_seed"]["0"]["delta_pp"] == pytest.approx(expected_delta_0, abs=1e-12)
+    assert m["per_seed"]["0"]["group_bootstrap_ci95"]["delta_pp"] == pytest.approx(
+        expected_ci_0, abs=1e-12
+    )
+    assert m["per_seed"]["1"]["nominal_accuracy"] == pytest.approx(12 / 18, abs=1e-12)
+    assert m["per_seed"]["1"]["accuracy"] == pytest.approx(8 / 18, abs=1e-12)
+    assert m["per_seed"]["1"]["delta_pp"] == pytest.approx(expected_delta_1, abs=1e-12)
+    assert m["per_seed"]["1"]["group_bootstrap_ci95"]["delta_pp"] == pytest.approx(
+        expected_ci_1, abs=1e-12
+    )
+
+    # Aggregate exact assertions.
+    assert m["mean_nominal_accuracy"] == pytest.approx(11 / 18, abs=1e-12)
+    assert m["mean_accuracy"] == pytest.approx(15 / 36, abs=1e-12)
+    assert m["mean_delta_pp"] == pytest.approx(expected_mean_delta, abs=1e-12)
+    assert m["test_sample_uncertainty"]["delta_pp_ci95"] == pytest.approx(
+        expected_agg_delta_ci, abs=1e-12
+    )
+    assert m["test_sample_uncertainty"]["accuracy_ci95"] == pytest.approx(
+        expected_agg_acc_ci, abs=1e-12
+    )
+    assert m["training_seed_variation"]["delta_pp"]["mean"] == pytest.approx(
+        expected_mean_delta, abs=1e-12
+    )
+    expected_seed_std = float(np.std([expected_delta_0, expected_delta_1], ddof=1))
+    assert m["training_seed_variation"]["delta_pp"]["std"] == pytest.approx(
+        expected_seed_std, abs=1e-12
+    )
+
+
+def _write_minimal_eval_run(
+    out: Path, *, seeds: list[int], n_groups: int = 4, n_boot: int = 500, boot_seed: int = 37
+) -> None:
+    (out / "predictions").mkdir(parents=True, exist_ok=True)
+    nom = _preds_from_group_counts([3, 2, 1, 2][:n_groups])
+    sh = _preds_from_group_counts([2, 1, 1, 1][:n_groups])
+    conds = {
+        c: _payload_from_preds(sh if c == "mass_095" else nom, c) for c in ev.CONDITIONS
+    }
+    for s in seeds:
+        (out / "predictions" / f"cnn_seed{s}.json").write_text(
+            json.dumps({"seed": s, "conditions": conds}), encoding="utf-8"
+        )
+    (out / "manifest.json").write_text(
+        json.dumps(
+            {
+                "seeds": seeds,
+                "bootstrap": {
+                    "n_boot": n_boot,
+                    "bootstrap_seed": boot_seed,
+                    "resampling_unit": "source_group",
+                },
+                "benchmark": {"n_groups": n_groups},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_recalculate_bootstrap_config_and_legacy_manifests(tmp_path: Path):
+    out = tmp_path / "run_500"
+    _write_minimal_eval_run(out, seeds=[0, 1], n_boot=500, boot_seed=37)
+    orig = ev.recalculate_metrics(out)
+    orig_bytes = (out / "metrics.json").read_bytes()
+    assert orig["bootstrap"] == {
+        "n_boot": 500,
+        "seed": 37,
+        "resampling_unit": "source_group",
+    }
+
+    # Recalculating via CLI without flags preserves 500 replicates and seed 37.
+    (out / "metrics.json").unlink()
+    assert ev.main(["--recalculate-only", str(out)]) == 0
+    assert (out / "metrics.json").read_bytes() == orig_bytes
+
+    # Matching explicit flags succeed.
+    assert (
+        ev.main(
+            ["--recalculate-only", "--n-boot", "500", "--bootstrap-seed", "37", str(out)]
+        )
+        == 0
+    )
+
+    # Inconsistent overrides must fail before touching metrics.json.
+    with pytest.raises(ValueError, match="Inconsistent --n-boot"):
+        ev.main(["--recalculate-only", "--n-boot", "2000", str(out)])
+    assert (out / "metrics.json").read_bytes() == orig_bytes
+
+    with pytest.raises(ValueError, match="Inconsistent --bootstrap-seed"):
+        ev.main(["--recalculate-only", "--bootstrap-seed", "0", str(out)])
+    assert (out / "metrics.json").read_bytes() == orig_bytes
+
+    # Legacy manifest (no bootstrap section): omitted flags must fail without guessing.
+    manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    manifest.pop("bootstrap")
+    (out / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="legacy manifests require"):
+        ev.main(["--recalculate-only", str(out)])
+    assert (out / "metrics.json").read_bytes() == orig_bytes
+
+    with pytest.raises(ValueError, match="legacy manifests require"):
+        ev.main(["--recalculate-only", "--n-boot", "500", str(out)])
+    assert (out / "metrics.json").read_bytes() == orig_bytes
+
+    # Supplying both explicitly works on legacy manifests without mutating manifest.json.
+    manifest_bytes_before = (out / "manifest.json").read_bytes()
+    with pytest.warns(RuntimeWarning, match="cannot be independently verified"):
+        assert (
+            ev.main(
+                ["--recalculate-only", "--n-boot", "500", "--bootstrap-seed", "37", str(out)]
+            )
+            == 0
+        )
+    assert (out / "manifest.json").read_bytes() == manifest_bytes_before
+    assert (out / "metrics.json").read_bytes() == orig_bytes
+
+
+def test_recalculate_validates_complete_seed_list(tmp_path: Path):
+    out = tmp_path / "run_seeds"
+    _write_minimal_eval_run(out, seeds=[0, 1], n_boot=100, boot_seed=5)
+    ev.recalculate_metrics(out)
+    orig_bytes = (out / "metrics.json").read_bytes()
+    seed1_path = out / "predictions" / "cnn_seed1.json"
+    seed1_orig = seed1_path.read_text(encoding="utf-8")
+
+    # Missing seed file.
+    seed1_path.unlink()
+    with pytest.raises(ValueError, match="missing=\\[1\\]"):
+        ev.recalculate_metrics(out)
+    assert (out / "metrics.json").read_bytes() == orig_bytes
+    seed1_path.write_text(seed1_orig, encoding="utf-8")
+
+    # Extra seed file.
+    extra_path = out / "predictions" / "cnn_seed2.json"
+    extra_payload = json.loads(seed1_orig)
+    extra_payload["seed"] = 2
+    extra_path.write_text(json.dumps(extra_payload), encoding="utf-8")
+    with pytest.raises(ValueError, match="extra=\\[2\\]"):
+        ev.recalculate_metrics(out)
+    assert (out / "metrics.json").read_bytes() == orig_bytes
+    extra_path.unlink()
+
+    # Filename/payload seed mismatch (and duplicate payload seed).
+    bad_payload = json.loads(seed1_orig)
+    bad_payload["seed"] = 0
+    seed1_path.write_text(json.dumps(bad_payload), encoding="utf-8")
+    with pytest.raises(ValueError, match="Filename/payload seed mismatch"):
+        ev.recalculate_metrics(out)
+    assert (out / "metrics.json").read_bytes() == orig_bytes
+
+    # Duplicate payload seed via zero-padded alias filename.
+    seed1_path.write_text(seed1_orig, encoding="utf-8")
+    alias_path = out / "predictions" / "cnn_seed00.json"
+    alias_path.write_text(
+        json.dumps({"seed": 0, "conditions": json.loads(seed1_orig)["conditions"]}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Malformed CNN prediction filename"):
+        ev.recalculate_metrics(out)
+    assert (out / "metrics.json").read_bytes() == orig_bytes
 
 
 def test_end_to_end_pilot_reproducibility_and_cli(tmp_path: Path):
@@ -390,11 +733,12 @@ def test_end_to_end_pilot_reproducibility_and_cli(tmp_path: Path):
         seeds=[0, 1],
         epochs=1,
         n_boot=100,
-        bootstrap_seed=0,
+        bootstrap_seed=9,
         expected_groups=3,
         expected_train_per_class=4,
         device="cpu",
         saliency_groups=(0, 1, 2),
+        allow_development=True,
     )
     m_a = ev.run_evaluation(out_dir=out_a, **common_kwargs)
     m_b = ev.run_evaluation(out_dir=out_b, **common_kwargs)
@@ -408,9 +752,21 @@ def test_end_to_end_pilot_reproducibility_and_cli(tmp_path: Path):
     assert (out_a / "checkpoints" / "radial_baseline.npz").is_file()
     assert m_a == m_b
 
-    # Verify CLI --recalculate-only reproduces metrics.json identically.
+    eval_manifest = json.loads((out_a / "manifest.json").read_text(encoding="utf-8"))
+    sal_doc = json.loads((out_a / "saliency_sample_selection.json").read_text(encoding="utf-8"))
+    assert eval_manifest["bootstrap"] == {
+        "n_boot": 100,
+        "bootstrap_seed": 9,
+        "resampling_unit": "source_group",
+    }
+    assert (
+        sal_doc["source_manifest"]["manifest_sha256"]
+        == eval_manifest["benchmark"]["manifest_sha256"]
+    )
+
+    # Verify CLI --recalculate-only reproduces metrics.json identically without flags.
     before = (out_a / "metrics.json").read_text(encoding="utf-8")
     (out_a / "metrics.json").unlink()
-    rc = ev.main(["--recalculate-only", "--n-boot", "100", str(out_a)])
+    rc = ev.main(["--recalculate-only", str(out_a)])
     assert rc == 0
     assert (out_a / "metrics.json").read_text(encoding="utf-8") == before
