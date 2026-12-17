@@ -102,6 +102,27 @@ def test_dataset_ref_rejects_empty_class_names(sample_count):
     with pytest.raises(ValidationError) as raised:
         DatasetRef(root="data", class_names=[], image_shape=(16, 16), **sample_count)
     assert raised.value.errors()[0]["loc"] == ("class_names",)
+@pytest.mark.parametrize("loader", [load_dataset, _load_images])
+def test_loaders_preserve_symlinked_file_loading(tmp_path: Path, loader):
+    root = tmp_path / "dataset"
+    root.mkdir()
+
+    external_file = tmp_path / "outside.npy"
+    np.save(external_file, np.full((2, 2), 7.0, dtype=np.float32))
+
+    (root / "a_0000.npy").symlink_to(external_file)
+
+    ref = DatasetRef(
+        root=str(root),
+        class_names=["a"],
+        image_shape=(2, 2),
+    )
+
+    images, labels = loader(ref)
+
+    assert len(images) == 1
+    assert labels.tolist() == [0]
+    assert np.all(images.reshape(1, -1) == 7.0)
 
 
 def test_dataset_ref_rejects_duplicate_class_names():
@@ -118,6 +139,31 @@ def test_dataset_ref_json_rejects_duplicate_class_names():
         DatasetRef.model_validate_json(
             '{"root": "data", "class_names": ["no_sub", "cdm", "cdm"], '
             '"image_shape": [2, 2]}'
+        )
+
+
+@pytest.mark.parametrize(
+    "class_name",
+    ["../outside", "nested/outside"],
+    ids=["parent-directory", "nested-directory"],
+)
+def test_dataset_ref_rejects_class_names_with_path_components(class_name: str):
+    with pytest.raises(ValidationError, match="single path component"):
+        DatasetRef(
+            root="data",
+            class_names=[class_name],
+            image_shape=(2, 2),
+        )
+
+
+def test_dataset_ref_rejects_absolute_class_names(tmp_path: Path):
+    absolute_name = str(tmp_path / "outside")
+
+    with pytest.raises(ValidationError, match="single path component"):
+        DatasetRef(
+            root="data",
+            class_names=[absolute_name],
+            image_shape=(2, 2),
         )
 
 
