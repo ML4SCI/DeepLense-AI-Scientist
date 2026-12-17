@@ -2050,6 +2050,35 @@ def test_locally_shadowed_numpy_alias_forces_escaped_function_rewalk(
 
 
 @pytest.mark.parametrize(
+    "rebind",
+    [
+        "import mymod as np",
+        "from mymod import thing as np",
+        "try:\n    raise Exception\nexcept Exception as np:\n    pass",
+    ],
+)
+def test_numpy_alias_rebinding_forces_escaped_function_rewalk(
+    monkeypatch, rebind
+):
+    snippet = (
+        "import numpy as np\n"
+        "values = np.ones(10)\n"
+        "SCALE = 1.0\n"
+        f"{rebind}\n"
+        "def helper():\n"
+        "    return np.clip(values * SCALE, 0, 10)\n"
+        "unknown_call(helper)\n"
+        "SCALE = 2.0\n"
+        "unknown_call()\n"
+    )
+
+    comp, walks = _escape_walks(monkeypatch, snippet)
+
+    assert comp.passed, comp.messages
+    assert walks >= 2, walks
+
+
+@pytest.mark.parametrize(
     "body",
     [
         "unknown_call(limit)",

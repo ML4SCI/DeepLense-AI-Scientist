@@ -377,6 +377,7 @@ def _numpy_aliases(tree: ast.Module) -> frozenset[str]:
     """Return NumPy module aliases that are not rebound or mutated."""
     aliases: set[str] = set()
 
+    # Identify aliases introduced by importing NumPy.
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
@@ -386,15 +387,59 @@ def _numpy_aliases(tree: ast.Module) -> frozenset[str]:
     unsafe_aliases: set[str] = set()
 
     for node in ast.walk(tree):
+        # Ordinary assignments and deletions.
         if isinstance(node, ast.Name) and node.id in aliases:
             if isinstance(node.ctx, (ast.Store, ast.Del)):
                 unsafe_aliases.add(node.id)
 
+        # Attribute mutation, e.g. np.clip = custom_function.
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
             if node.value.id in aliases and isinstance(
                 node.ctx, (ast.Store, ast.Del)
             ):
                 unsafe_aliases.add(node.value.id)
+
+        # Import rebinding, e.g. import mymod as np.
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                bound_name = alias.asname or alias.name.split(".")[0]
+                if bound_name in aliases and alias.name != "numpy":
+                    unsafe_aliases.add(bound_name)
+
+        # From-import rebinding, e.g. from mymod import thing as np.
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+
+                bound_name = alias.asname or alias.name
+                if bound_name in aliases:
+                    unsafe_aliases.add(bound_name)
+
+        # Exception-handler rebinding, e.g. except Exception as np.
+        if isinstance(node, ast.ExceptHandler) and node.name in aliases:
+            unsafe_aliases.add(node.name)
+
+        # Function/class definitions that shadow an alias.
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if node.name in aliases:
+                unsafe_aliases.add(node.name)
+
+        # Parameters that shadow an alias.
+        if isinstance(node, ast.arg) and node.arg in aliases:
+            unsafe_aliases.add(node.arg)
+
+        # Structural pattern matching bindings.
+        if isinstance(node, (ast.MatchAs, ast.MatchStar)):
+            if node.name in aliases:
+                unsafe_aliases.add(node.name)
+
+        if isinstance(node, ast.MatchMapping) and node.rest in aliases:
+            unsafe_aliases.add(node.rest)
+
+        if _TYPE_PARAM_NODES and isinstance(node, _TYPE_PARAM_NODES):
+            if node.name in aliases:
+                unsafe_aliases.add(node.name)
 
     return frozenset(aliases - unsafe_aliases)
 
