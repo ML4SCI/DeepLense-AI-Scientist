@@ -3243,6 +3243,18 @@ class _Walker:
                 local.symbols[p] = default_val
             else:
                 local.symbols[p] = UNRESOLVED
+                if p in defaults:
+                    # An unknown caller may leave the default in place, and the default is
+                    # the object itself, so editing the parameter edits what it was built from.
+                    d = defaults[p]
+                    d_ids = self._mutable_target_ids(d, state, built)
+                    d_ids.update(
+                        _all_tracked_ids(_resolve(d, state.symbols, bound=self.bound_names), include_self=True)
+                    )
+                    d_ids.update(self._expr_aliases(d, state))
+                    d_ids.update(self._expr_value_aliases(d, state))
+                    if d_ids:
+                        local.aliases[p] = d_ids
         if a.vararg is not None:
             local.symbols[a.vararg.arg] = UNRESOLVED
             local.value_aliases.pop(a.vararg.arg, None)
