@@ -106,7 +106,7 @@ def test_train_default_seed_is_zero(tmp_path: Path):
     assert TorchTrainBackend(output_root=str(tmp_path)).seed == 0
 
 
-def test_train_early_stopping_rejects_insufficient_samples(tmp_path: Path):
+def test_train_early_stopping_rejects_single_class(tmp_path: Path):
     np.save(
         tmp_path / "a_0000.npy",
         np.random.default_rng(0).random((16, 16)).astype(np.float32),
@@ -122,7 +122,7 @@ def test_train_early_stopping_rejects_insufficient_samples(tmp_path: Path):
         learning_rate=1e-3,
         early_stop_patience=1,
     )
-    with pytest.raises(ValueError, match="at least 2 training samples"):
+    with pytest.raises(ValueError, match=r"at least two classes; got 1"):
         TorchTrainBackend(output_root=str(tmp_path / "models"), device="cpu").train(ds, arch, cfg)
 
 
@@ -603,11 +603,17 @@ def test_train_drops_single_sample_last_batch_after_holdout(tmp_path: Path):
     assert tr.epochs_run == 1
 
 
-def test_train_rejects_single_training_sample_with_larger_batch(tmp_path: Path):
-    # Dropping the only batch would leave nothing to train on, so this must fail clearly (#227).
-    ds = _tiny_dataset(tmp_path, n_per=1, classes=("a",))
+@pytest.mark.parametrize("n_per", [1, 4], ids=["one-sample", "multiple-samples"])
+def test_train_rejects_single_class_before_training_or_writing(
+    tmp_path: Path, n_per: int
+):
+    ds = _tiny_dataset(tmp_path, n_per=n_per, classes=("only",))
     arch = ArchitectureSpec(
-        name="resnet18", family=ArchFamily.RESNET, input_shape=(16, 16), channels=1, num_classes=1
+        name="resnet18",
+        family=ArchFamily.RESNET,
+        input_shape=(16, 16),
+        channels=1,
+        num_classes=1,
     )
     cfg = TrainingConfig(
         loss="cross_entropy",
@@ -616,8 +622,16 @@ def test_train_rejects_single_training_sample_with_larger_batch(tmp_path: Path):
         learning_rate=1e-3,
         early_stop_patience=0,
     )
-    with pytest.raises(ValueError, match="at least 2 samples"):
-        TorchTrainBackend(output_root=str(tmp_path / "models"), device="cpu").train(ds, arch, cfg)
+    output_root = tmp_path / "models"
+
+    with pytest.raises(
+        ValueError, match=r"at least two classes; got 1"
+    ):
+        TorchTrainBackend(output_root=str(output_root), device="cpu").train(
+            ds, arch, cfg
+        )
+
+    assert not output_root.exists()
 
 
 @pytest.mark.parametrize(

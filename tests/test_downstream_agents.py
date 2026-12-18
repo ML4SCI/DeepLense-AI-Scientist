@@ -107,6 +107,18 @@ def test_centroid_train_rejects_class_without_samples(tmp_path: Path):
     assert not (tmp_path / "models").exists()
 
 
+def test_centroid_train_rejects_single_class_before_loading_or_writing(tmp_path: Path):
+    ds = _ref(class_names=["only"])
+    output_root = tmp_path / "models"
+
+    with pytest.raises(
+        ValueError, match=r"at least two classes; got 1"
+    ):
+        CentroidTrainBackend(output_root=str(output_root)).train(ds, _arch(), _cfg())
+
+    assert not output_root.exists()
+
+
 @pytest.mark.parametrize("dirname", ["runs[seed=0]", "data [v2]"])
 def test_load_dataset_root_with_glob_metacharacters(tmp_path: Path, dirname: str):
     # A dataset folder name is a literal path, not a glob pattern: brackets in it

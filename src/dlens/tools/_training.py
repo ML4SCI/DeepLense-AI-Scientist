@@ -114,6 +114,11 @@ class CentroidTrainBackend:
     def train(
         self, dataset: DatasetRef, architecture: ArchitectureSpec, config: TrainingConfig
     ) -> TrainResult:
+        if dataset.num_classes < 2:
+            raise ValueError(
+                "Classification training requires at least two classes; "
+                f"got {dataset.num_classes}."
+            )
         x, y = load_dataset(dataset)
         k = dataset.num_classes
         counts = np.bincount(y, minlength=k)
