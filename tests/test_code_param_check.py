@@ -3192,7 +3192,7 @@ def test_imported_name_counts_as_bound_before_with_block():
         "import contextlib\n"
         "from math import pi as theta\n"
         "with contextlib.suppress(ValueError):\n"
-        "    raise ValueError('boom')\n"
+        "    int('boom')\n"
         "    theta = 1.0\n"
         "kwargs_lens = [{'theta_E': theta, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
     )
