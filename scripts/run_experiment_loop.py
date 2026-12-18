@@ -37,8 +37,8 @@ async def main() -> int:
     p.add_argument("--val-dir", default="val")
     p.add_argument("--classes", default="no_sub,cdm,axion")
     p.add_argument("--strategy", choices=("react", "random"), default="react")
-    p.add_argument("--planner-seed", type=int, help="Random search seed (default 0).")
-    p.add_argument("--model", default="gpt-5.2")
+    p.add_argument("--planner-seed", type=int, help="Nonnegative random search seed (default 0).")
+    p.add_argument("--model", default="gpt-5.2", help="Ignored with --strategy random.")
     p.add_argument("--max-iterations", type=int, default=4)
     p.add_argument("--epochs", type=int, default=12, help="Baseline epochs (iteration 0).")
     p.add_argument("--out-json", default=None)
@@ -53,6 +53,8 @@ async def main() -> int:
         p.error("--planner-diagnostics requires the ReAct planner")
     if not random_search and args.planner_seed is not None:
         p.error("--planner-seed requires --strategy random")
+    if args.planner_seed is not None and args.planner_seed < 0:
+        p.error("--planner-seed must be nonnegative")
     classes = [c.strip() for c in args.classes.split(",")]
     if not all(classes) or len(set(classes)) != len(classes):
         p.error("--classes must contain unique, nonempty class names")

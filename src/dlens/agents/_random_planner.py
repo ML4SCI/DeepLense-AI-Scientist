@@ -14,14 +14,26 @@ from dlens.schemas._model_design import TrainingConfig
 class RandomSearchPlannerStrategy:
     """Sample one training intervention per call, without reading the scores.
 
-    The schema has no finite upper bounds for rates or counts. Propose relative
-    moves around the current value instead of adding new validation limits.
+    Create a fresh strategy per run. Reusing one continues its random stream.
+
+    - Multiply learning rate or weight decay by a log-uniform factor in
+      [0.1, 10]. Positive weight decay can also drop to zero. At zero,
+      restart from the schema default before scaling.
+    - Double or halve batch size or epochs (round down, always double at 1).
+    - Switch early stopping patience between zero and a uniform integer
+      from 1 through the current epoch count.
+    - Draw dropout uniformly in [0, 1), switch to a different scheduler,
+      or toggle augmentation.
+
+    Skip unchanged moves and proposals rejected by TrainingConfig.
     """
 
     name = "random_search"
     decision_source = "random_search"
 
     def __init__(self, seed: int = 0) -> None:
+        if seed < 0:
+            raise ValueError("Planner seed must be nonnegative")
         self._rng = random.Random(seed)
 
     async def decide(self, state: ExperimentState) -> PlannerDecision:
@@ -70,14 +82,12 @@ class RandomSearchPlannerStrategy:
             # Log-uniform local move. Restart from the schema default at zero.
             scale = current or TrainingConfig.model_fields[key].default
             return scale * 10 ** rng.uniform(-1, 1)
-        if key == "batch_size":
+        if key in ("batch_size", "epochs"):
             return (
                 current * 2
                 if current == 1 or rng.choice((True, False))
                 else current // 2
             )
-        if key == "epochs":
-            return current + (1 if current == 1 else rng.choice((-1, 1)))
         if key == "early_stop_patience":
             return 0 if current else rng.randint(1, cfg.epochs)
         if key == "dropout":

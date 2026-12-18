@@ -5,11 +5,13 @@ import json
 import random
 import re
 import sys
+from pathlib import Path
 
 import pytest
 
 from dlens.agents._experiment_loop import ExperimentLoop, _apply
 from dlens.agents._random_planner import RandomSearchPlannerStrategy
+from dlens.agents._scripted_planner import make_scripted_planner_model
 from dlens.prompts._planner import PLANNER_SYSTEM_PROMPT
 from dlens.schemas._downstream import DatasetRef
 from dlens.schemas._experiment import ExperimentRun, ExperimentState, PlannerAction
@@ -106,11 +108,17 @@ def test_random_loop_respects_budget_and_patience(budget, expected):
         ) == (following.architecture, following.training_config)
 
 
-def test_random_cli_never_builds_llm(monkeypatch, tmp_path):
+@pytest.mark.parametrize("flags, seed", [([], 0), (["--planner-seed", "42"], 42)])
+def test_random_cli_never_builds_llm(monkeypatch, tmp_path, flags, seed):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.setattr(cli, "OpenAIModel", lambda **kw: pytest.fail("unexpected LLM"))
     monkeypatch.setattr(cli, "_ref", lambda *args: dataset())
-    monkeypatch.setattr(cli, "TorchTrainBackend", lambda **kw: MockTrainBackend())
+
+    def train_backend(*, output_root):
+        assert Path(output_root) == tmp_path / "loop_runs_random"
+        return MockTrainBackend()
+
+    monkeypatch.setattr(cli, "TorchTrainBackend", train_backend)
     monkeypatch.setattr(cli, "TorchInferBackend", MockInferBackend)
     monkeypatch.setattr(
         sys,
@@ -121,17 +129,27 @@ def test_random_cli_never_builds_llm(monkeypatch, tmp_path):
             str(tmp_path),
             "--strategy",
             "random",
-            "--planner-seed",
-            "42",
+            *flags,
             "--max-iterations",
-            "2",
+            "3",
         ],
     )
     assert asyncio.run(cli.main()) == 0
     data = json.loads((tmp_path / "experiment_loop_random.json").read_text())
-    assert data["planner_seed"] == 42
+    assert data["planner_seed"] == seed
     assert data["wall_seconds"] >= 0
-    assert len(data["runs"]) == 2
+    assert len(data["runs"]) == 3
+    replay = RandomSearchPlannerStrategy(seed)
+    state = ExperimentState(hypothesis="replay")
+    for run in data["runs"][:-1]:
+        state.runs.append(
+            ExperimentRun(
+                iteration=run["iteration"],
+                training_config=TrainingConfig.model_validate(run["training_config"]),
+            )
+        )
+        expected = asyncio.run(replay.decide(state))
+        assert run["planner_decision"]["updated_params"] == expected.updated_params
     assert data["epochs_run"] == sum(
         r["train_result"]["epochs_run"] for r in data["runs"]
     )
@@ -144,6 +162,7 @@ def test_random_cli_never_builds_llm(monkeypatch, tmp_path):
     [
         ["--strategy", "random", "--planner-diagnostics"],
         ["--planner-seed", "7"],
+        ["--strategy", "random", "--planner-seed", "-42"],
     ],
 )
 def test_reject_incompatible_planner_options(monkeypatch, flags):
@@ -160,3 +179,92 @@ def test_random_search_rejects_missing_baseline():
         asyncio.run(
             RandomSearchPlannerStrategy().decide(ExperimentState(hypothesis="empty"))
         )
+
+
+@pytest.mark.parametrize(
+    "key, expected",
+    [
+        ("batch_size", {16, 64}),
+        ("epochs", {6, 24}),
+        ("early_stop_patience", {0}),
+        ("augment", {True}),
+        ("lr_scheduler", {"none"}),
+        ("learning_rate", None),
+        ("weight_decay", None),
+        ("dropout", None),
+    ],
+)
+def test_training_moves(key, expected):
+    cfg = TrainingConfig(
+        loss="cross_entropy",
+        batch_size=32,
+        epochs=12,
+        weight_decay=1e-4,
+        early_stop_patience=5,
+        lr_scheduler="cosine",
+    )
+    strategy = RandomSearchPlannerStrategy(42)
+    values = {strategy._sample(key, cfg) for _ in range(64)}
+    if expected is not None:
+        assert values == expected
+    elif key == "dropout":
+        assert all(0 <= v < 1 for v in values)
+    else:
+        if key == "weight_decay":
+            assert 0 in values
+            values.remove(0)
+        base = getattr(cfg, key)
+        assert min(values) < base < max(values)
+        assert all(0.1 * base <= v <= 10 * base for v in values)
+
+
+def test_skip_move_below_schema_bound(monkeypatch):
+    # Scaling down the smallest positive float rounds it to zero, an invalid rate.
+    cfg = TrainingConfig(loss="cross_entropy", learning_rate=5e-324)
+    state = ExperimentState(
+        hypothesis="bounds", runs=[ExperimentRun(iteration=0, training_config=cfg)]
+    )
+    strategy = RandomSearchPlannerStrategy()
+
+    def ordered(keys):
+        keys[:] = ["learning_rate", "augment"]
+
+    monkeypatch.setattr(strategy._rng, "shuffle", ordered)
+    monkeypatch.setattr(strategy._rng, "uniform", lambda a, b: -1.0)
+    assert asyncio.run(strategy.decide(state)).updated_params == {"augment": True}
+
+
+def test_react_cannot_claim_random_search_source():
+    model = make_scripted_planner_model(
+        [
+            {
+                "action": "train",
+                "rationale": "Try dropout.",
+                "updated_params": {"dropout": 0.5},
+                "source": "random_search",
+            }
+        ]
+    )
+    loop = ExperimentLoop(
+        strategy=cli.ReActPlannerStrategy(cli.ExperimentPlanner(model=model)),
+        train_backend=MockTrainBackend(),
+        infer_backend=MockInferBackend(),
+    )
+    state = asyncio.run(
+        loop.run(
+            hypothesis="source",
+            train_ref=dataset(),
+            val_ref=dataset(),
+            architecture=architecture(),
+            training_config=TrainingConfig(loss="cross_entropy"),
+            max_iterations=2,
+        )
+    )
+    decision = state.runs[0].planner_decision
+    assert decision.updated_params == {"dropout": 0.5}
+    assert decision.source == "planner"
+
+
+def test_negative_seed_rejected():
+    with pytest.raises(ValueError, match="nonnegative"):
+        RandomSearchPlannerStrategy(-42)
