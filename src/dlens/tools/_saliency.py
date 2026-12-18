@@ -8,7 +8,11 @@ Hand-written on top of torch autograd, with no saliency library.
   special handling. The path runs from ``baseline`` to the image in ``steps`` midpoint
   Riemann steps, and attributions are taken on the target class logit. Completeness
   (the attributions sum to ``f(image) - f(baseline)``) holds up to the Riemann error,
-  and ``completeness_gap`` reports how far off it is.
+  and ``completeness_gap`` reports how far off it is. Read the gap against
+  ``score - baseline_score``: when it is not small relative to that difference, the
+  map is not converged and needs more steps. 256 steps is the default; on a real
+  ResNet-34 checkpoint, 64 steps left one image's gap at 11.5 times its score
+  difference, against 0.5 times at 256 and 0.11 times at 1024.
 * :func:`grad_cam` is a cross-check for the plain convnets only (cnn, resnet). Its
   maps are coarse (the last feature map is upsampled), and it is not defined in a
   comparable way for the other families. :func:`gradcam_layer` picks the layer.
@@ -24,8 +28,10 @@ The null for the annulus share is the input, not a uniform map. IG multiplies th
 path gradient by ``x - baseline``, so with a blank baseline every zero-count pixel
 gets exactly zero attribution, and any IG map, even a random model's, follows where
 the light is. The reference for an image is therefore the share of
-``|x - baseline|`` inside the same annulus (``annulus_share(x - baseline, mask)``);
-attribution concentrated on the ring beyond that is what the model adds. For the
+``|x - baseline|`` inside the same annulus (``annulus_share(x - baseline, mask)``).
+Even that ratio is not 1 for a model that learned nothing: on real Model I images a
+randomised ResNet-34 gave IG-to-input ratios of 0.98 to 1.26. So compare a trained
+model's ratio with the randomised model's ratio on the same images, not with 1. For the
 same reason, compare maps by rank correlation over the pixels where
 ``x != baseline`` (``map_similarity(a, b, where=...)``): over all pixels the shared
 zero set alone makes two unrelated maps look similar.
@@ -95,7 +101,7 @@ def integrated_gradients(
     target: int,
     *,
     baseline: Any = None,
-    steps: int = 64,
+    steps: int = 256,
     batch_size: int = 16,
 ) -> tuple[np.ndarray, dict[str, float]]:
     """Integrated Gradients of the ``target`` logit for one ``(H, W)`` image.
@@ -271,9 +277,10 @@ def map_similarity(a: Any, b: Any, where: Any = None) -> float:
 def seed_from_digest(sha256_hex: str) -> int:
     """A 60-bit seed from a SHA-256 hex digest (e.g. of the checkpoint file).
 
-    Training seeds are small integers, so this practically never equals the seed a
-    checkpoint was trained with: comparing a model with its own initial weights would
-    make the check meaningless.
+    Training seeds are small integers (``run_multi_seed.py`` uses 0, 1, 2, ...), and
+    the derived seed is spread evenly over 60 bits, so the chance it falls below, say,
+    2**20 is 2**-40. Comparing a model with its own initial weights would make the
+    check meaningless.
     """
     if len(sha256_hex) != 64:
         raise ValueError("expected a SHA-256 hex digest")

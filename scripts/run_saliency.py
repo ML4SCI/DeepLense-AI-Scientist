@@ -8,9 +8,11 @@ the Einstein ring. See ``dlens.tools._saliency`` for the methods.
 Reading the annulus share. IG is zero wherever the raw pixel equals the blank
 baseline (zero counts), so a map follows the light even for a random model. The
 null is ``input_share``, the share of ``|x - baseline|`` in the same annulus, and
-``ig_over_input`` is the IG share divided by it: above 1 means the model puts more
-weight on the ring than the light does. ``random_ig_share`` is the same number for
-the randomised model. Two annulus widths are reported (±0.25″ and ±0.5″ by default):
+``ig_over_input`` is the IG share divided by it. ``random_ig_share`` and
+``random_ig_over_input`` are the same numbers for the randomised model. Compare
+``ig_over_input`` with ``random_ig_over_input``, not with 1: a model that learned
+nothing does not give exactly 1 (a randomised ResNet-34 gave 0.98 to 1.26 on real
+Model I images). Two annulus widths are reported (±0.25″ and ±0.5″ by default):
 the narrow one sits on the ring, the wide one also holds the arc light of sources
 offset from the caustic centre.
 
@@ -31,12 +33,15 @@ the true class. The IG baseline is a blank (zero-count) image, normalised like t
 inputs.
 
 The randomised model's seed defaults to one derived from the checkpoint's SHA-256,
-so it cannot coincide with the small integer seed the checkpoint was trained from
-(``TorchTrainBackend`` seeds torch and then builds the model, so seed ``s`` would
-reproduce run ``s``'s initial weights). The seed used is recorded.
+a 60-bit number, so it practically never coincides with the small integer seed the
+checkpoint was trained from (``TorchTrainBackend`` seeds torch and then builds the
+model, so seed ``s`` would reproduce run ``s``'s initial weights). The seed used is
+recorded.
 
-Outputs in ``--output`` (neither file may exist yet; each is written to a temporary
-file and renamed, maps first, so a failed run leaves nothing behind):
+Outputs in ``--output`` (neither file may exist yet). Both are serialised before
+anything is written; each is written to a temporary file and renamed, maps first,
+and if the JSON write fails the maps are removed again, so a failed run leaves
+nothing behind:
 
 * ``saliency.json``: settings, the SHA-256 of the checkpoint (and manifest), one row
   per image keyed by ``sample_id`` (the file stem, as in #360's evaluation), and
@@ -303,7 +308,10 @@ def run(args) -> dict[str, Any]:
                     map_similarity(cam, grad_cam(random_model, x, target, random_layer)))
             row["sanity"] = sanity
             for width, mask in masks.items():
-                annuli[width]["random_ig_share"] = annulus_share(ig_r, mask)["share"]
+                random_share = annulus_share(ig_r, mask)["share"]
+                annuli[width]["random_ig_share"] = random_share
+                annuli[width]["random_ig_over_input"] = _ratio(
+                    random_share, annuli[width]["input_share"])
 
         row["annuli"] = annuli
         rows.append(row)
@@ -348,9 +356,15 @@ def run(args) -> dict[str, Any]:
         result["per_class_sanity"] = summarize_sanity(rows)
 
     args.output.mkdir(parents=True, exist_ok=True)
-    _write_atomic(args.output / "maps.npz", lambda fh: np.savez_compressed(fh, **maps))
-    text = json.dumps(result, indent=2, allow_nan=False) + "\n"
-    _write_atomic(args.output / "saliency.json", lambda fh: fh.write(text.encode("utf-8")))
+    text = json.dumps(result, indent=2, allow_nan=False) + "\n"  # fails before writing
+    maps_path = args.output / "maps.npz"
+    _write_atomic(maps_path, lambda fh: np.savez_compressed(fh, **maps))
+    try:
+        _write_atomic(args.output / "saliency.json",
+                      lambda fh: fh.write(text.encode("utf-8")))
+    except BaseException:
+        maps_path.unlink(missing_ok=True)
+        raise
     return result
 
 
@@ -386,7 +400,7 @@ def parse_args(argv: Optional[list[str]] = None):
     p.add_argument("--annulus-halfwidths", type=_floats, default=list(HALFWIDTHS),
                    help="annulus half-widths in arcsec (default 0.25,0.5)")
     p.add_argument("--pixel-scale", type=float, default=PIXEL_SCALE)
-    p.add_argument("--steps", type=int, default=64, help="Integrated Gradients steps")
+    p.add_argument("--steps", type=int, default=256, help="Integrated Gradients steps")
     p.add_argument("--batch-size", type=int, default=16)
     p.add_argument("--no-sanity", action="store_true",
                    help="skip the randomised-weights check")

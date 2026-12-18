@@ -349,7 +349,9 @@ def _write_manifest(root: Path, groups=(0, 1, 50, 99), target=0.5) -> Path:
         for label in CLASSES:
             for condition in ("nominal", "ring_matched"):
                 name = f"{g:03}_{label}_{condition}.npy"
-                np.save(root / name, rng.poisson(5, size=(HW, HW)).astype(np.float32))
+                img = rng.poisson(5, size=(HW, HW)).astype(np.float32)
+                img[:6] = 0  # zero-count pixels, so signal and all-pixel rho differ
+                np.save(root / name, img)
                 row = {"group": g, "label": label, "condition": condition, "factor": 1.0,
                        "host_mass": 1e12, "path": name,
                        "sha256": hashlib.sha256((root / name).read_bytes()).hexdigest()}
@@ -407,6 +409,7 @@ def test_script_on_a_manifest(tmp_path, family):
     assert expected <= set(maps.files)
     assert maps["ig_000_no_sub_nominal"].shape == (HW, HW)
     assert not [p for p in out.iterdir() if p.name.endswith(".tmp")]
+    _check_wiring(result, maps, ckpt, tmp_path / "bench", family)
 
     # A second run into the same directory is refused rather than overwriting.
     with pytest.raises(SystemExit):
@@ -487,6 +490,92 @@ def test_script_refuses_when_only_maps_exist(tmp_path):
     with pytest.raises(SystemExit):
         _run_script("--checkpoint", ckpt, "--manifest", _write_manifest(tmp_path / "b"),
                     "--output", out)
+
+
+def _check_wiring(result, maps, ckpt, bench, family):
+    """Recompute each stored number independently for one row of every class."""
+    model, arch, _ = load_checkpoint(str(ckpt))
+    random = randomized_model(lambda: build_model(arch),
+                              seed=seed_from_digest(file_sha256(ckpt)))
+    blank = np.full((HW, HW), (0.0 - 2.0) / 3.0, dtype=np.float32)
+    rows = [r for r in result["images"] if r["condition"] == "nominal"][:3]
+    assert [r["label"] for r in rows] == CLASSES  # targets 0, 1 and 2
+    for row in rows:
+        sid, target = row["sample_id"], CLASSES.index(row["label"])
+        x = (np.load(bench / row["path"]) - 2.0) / 3.0
+        signal = x != blank
+        ig, ig_r = maps[f"ig_{sid}"], maps[f"ig_random_{sid}"]
+        # IG targets the true class, of the trained model and of the random model.
+        expected, _ = integrated_gradients(model, x, target, baseline=blank, steps=4)
+        np.testing.assert_allclose(ig, expected, atol=1e-5)
+        expected_r, _ = integrated_gradients(random, x, target, baseline=blank, steps=4)
+        np.testing.assert_allclose(ig_r, expected_r, atol=1e-5)
+        assert not np.allclose(ig, ig_r)  # the random model is not the trained one
+        # Rho over signal pixels and over all pixels, each where it belongs.
+        sanity = row["sanity"]
+        assert sanity["spearman_signal_pixels"] == pytest.approx(
+            map_similarity(ig, ig_r, where=signal))
+        assert sanity["spearman_all_pixels"] == pytest.approx(map_similarity(ig, ig_r))
+        assert sanity["spearman_signal_pixels"] != pytest.approx(
+            sanity["spearman_all_pixels"])
+        for width in ("0.25", "0.5"):
+            mask = annulus_mask((HW, HW), row["ring_radius_px"], float(width) / 0.05)
+            a = row["annuli"][width]
+            assert a["ig_share"] == pytest.approx(annulus_share(ig, mask)["share"])
+            assert a["random_ig_share"] == pytest.approx(annulus_share(ig_r, mask)["share"])
+            assert a["random_ig_over_input"] == pytest.approx(
+                a["random_ig_share"] / a["input_share"])
+        if family is ArchFamily.CNN:
+            cam = maps[f"gradcam_{sid}"]
+            with_where = map_similarity(ig, cam, where=signal)
+            assert row["gradcam"]["spearman_with_ig_signal_pixels"] == pytest.approx(with_where)
+            assert with_where != pytest.approx(map_similarity(ig, cam))
+            cam_r = grad_cam(random, x, target, gradcam_layer(random, "cnn"))
+            assert sanity["gradcam_spearman_all_pixels"] == pytest.approx(
+                map_similarity(cam, cam_r))
+    summary = result["per_class"]["0.5"]["cdm"]
+    assert {"mean_ig_over_input", "mean_random_ig_over_input"} <= set(summary)
+
+
+def test_failed_json_write_removes_the_maps(tmp_path, monkeypatch):
+    module = _load_script()
+    ckpt = tmp_path / "model.pt"
+    _save_checkpoint(ckpt, ArchFamily.CNN)
+    manifest = _write_manifest(tmp_path / "bench", groups=(0,))
+    out = tmp_path / "out"
+    argv = ["--checkpoint", str(ckpt), "--manifest", str(manifest), "--output", str(out),
+            "--groups", "0", "--steps", "2", "--conditions", "nominal", "--no-sanity"]
+    real_replace = module.os.replace
+
+    def fail_json(src, dst):
+        if str(dst).endswith("saliency.json"):
+            raise OSError("disk full")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(module.os, "replace", fail_json)
+    with pytest.raises(OSError, match="disk full"):
+        module.main(argv)
+    assert list(out.iterdir()) == []
+    monkeypatch.undo()
+    assert module.main(argv) == 0  # the rerun is not blocked
+
+
+def test_unserialisable_result_writes_nothing(tmp_path, monkeypatch):
+    module = _load_script()
+    ckpt = tmp_path / "model.pt"
+    _save_checkpoint(ckpt, ArchFamily.CNN)
+    manifest = _write_manifest(tmp_path / "bench", groups=(0,))
+    out = tmp_path / "out"
+
+    def no_nan(*_a, **_k):
+        raise ValueError("Out of range float values are not JSON compliant")
+
+    monkeypatch.setattr(module.json, "dumps", no_nan)
+    with pytest.raises(ValueError, match="JSON compliant"):
+        module.main(["--checkpoint", str(ckpt), "--manifest", str(manifest),
+                     "--output", str(out), "--groups", "0", "--steps", "2",
+                     "--conditions", "nominal", "--no-sanity"])
+    assert not out.exists() or list(out.iterdir()) == []
 
 
 def test_failed_write_leaves_no_files(tmp_path, monkeypatch):
