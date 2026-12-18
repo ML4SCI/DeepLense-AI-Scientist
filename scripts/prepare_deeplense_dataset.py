@@ -15,7 +15,6 @@ import argparse
 import glob
 import os
 import random
-import sys
 from fractions import Fraction
 from pathlib import Path
 
@@ -65,6 +64,12 @@ def main() -> None:
             raise SystemExit(f"No files for class {cls!r} under {args.src}")
         rng.shuffle(files)
         n_val = int(len(files) * val_frac)
+        n_train = len(files) - n_val
+        if not n_train or not n_val:
+            p.error(
+                f"class {cls!r} with --val-frac {args.val_frac} gives "
+                f"{n_train} train / {n_val} val; each split needs at least one image"
+            )
         for split, chunk in (("val", files[:n_val]), ("train", files[n_val:])):
             for i, fp in enumerate(chunk):
                 stat = os.stat(fp)
@@ -72,7 +77,7 @@ def main() -> None:
                 if membership.setdefault(identity, split) != split:
                     p.error(f"{fp} would appear in both train and val")
                 links.append((fp, out / split / f"{cls}_{i:05d}.npy"))
-        counts.append((cls, len(files) - n_val, n_val))
+        counts.append((cls, n_train, n_val))
 
     if not args.dry_run:
         # Reserve the directory before creating either split, including on concurrent runs.
@@ -87,9 +92,6 @@ def main() -> None:
 
     for cls, train, val in counts:
         print(f"{cls}: {train} train / {val} val")
-        if train == 0 or val == 0:
-            empty_split = "training" if train == 0 else "validation"
-            print(f"warning: class {cls!r} has 0 {empty_split} images", file=sys.stderr)
 
     if args.dry_run:
         out_status = "already exists" if os.path.lexists(out) else "does not exist"
