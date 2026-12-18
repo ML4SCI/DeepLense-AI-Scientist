@@ -146,6 +146,15 @@ def paired_bootstrap_ci(
         raise ValueError(f"alpha must be a float in (0, 1), got {alpha!r}")
     if not isinstance(seed, int) or isinstance(seed, bool):
         raise ValueError(f"seed must be an integer, got {seed!r}")
+    if not isinstance(min_n, int) or isinstance(min_n, bool) or min_n < 1:
+        raise ValueError(f"min_n must be a positive integer, got {min_n!r}")
+    if (
+        isinstance(min_valid_frac, bool)
+        or not isinstance(min_valid_frac, (int, float))
+        or math.isnan(min_valid_frac)
+        or not 0.0 <= min_valid_frac <= 1.0
+    ):
+        raise ValueError(f"min_valid_frac must be in [0, 1], got {min_valid_frac!r}")
     n = len(x)
     if n < min_n:
         return None
@@ -156,7 +165,7 @@ def paired_bootstrap_ci(
         tau = kendall_tau_b([x[i] for i in idx], [y[i] for i in idx])
         if not math.isnan(tau):
             taus.append(tau)
-    if len(taus) < min_valid_frac * n_boot:
+    if not taus or len(taus) < min_valid_frac * n_boot:
         return None
     taus.sort()
     m = len(taus)
