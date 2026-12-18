@@ -16,6 +16,7 @@ import glob
 import os
 import random
 import sys
+from fractions import Fraction
 from pathlib import Path
 
 
@@ -36,6 +37,7 @@ def main() -> None:
     out = Path(args.out)
     if not 0 <= args.val_frac <= 1:
         p.error("--val-frac must be between 0 and 1")
+    val_frac = Fraction(str(args.val_frac))
     classes = [c.strip() for c in args.classes.split(",")]
     if len(set(classes)) != len(classes) or any(
         not c or Path(c).name != c for c in classes
@@ -62,7 +64,7 @@ def main() -> None:
         if not files:
             raise SystemExit(f"No files for class {cls!r} under {args.src}")
         rng.shuffle(files)
-        n_val = int(len(files) * args.val_frac)
+        n_val = int(len(files) * val_frac)
         for split, chunk in (("val", files[:n_val]), ("train", files[n_val:])):
             for i, fp in enumerate(chunk):
                 stat = os.stat(fp)

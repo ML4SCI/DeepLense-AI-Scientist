@@ -364,3 +364,20 @@ def test_classes_with_spaces_after_commas(tmp_path):
         "cdm_00000.npy",
         "no_sub_00000.npy",
     ]
+
+
+@pytest.mark.parametrize(
+    ("count", "frac", "expected"),
+    [(100, "0.29", 29), (100, "0.57", 57), (200, "0.58", 116),
+     (180, "0.35", 63), (9, "0.2", 1)],
+)
+def test_validation_count_floors_decimal_product(tmp_path, count, frac, expected):
+    for i in range(count):
+        (tmp_path / f"no_sub_{i}.npy").touch()
+    out = tmp_path / "out"
+    for dry_run in (True, False):
+        result = run(tmp_path, out, frac, dry_run=dry_run)
+        assert result.returncode == 0, result.stderr
+        assert f"no_sub: {count - expected} train / {expected} val" in result.stdout
+    assert len(list((out / "val").glob("*.npy"))) == expected
+    assert len(list((out / "train").glob("*.npy"))) == count - expected
