@@ -198,8 +198,9 @@ class ArchitectureSearch:
         rounds: int = 3,
         candidate_epochs: int = 4,
     ) -> None:
-        if isinstance(top_k, bool) or top_k < 1:
-            raise ValueError(f"top_k must be >= 1, got {top_k!r}")
+        for name, value in (("top_k", top_k), ("rounds", rounds)):
+            if isinstance(value, bool) or value < 1:
+                raise ValueError(f"{name} must be >= 1, got {value!r}")
         self.generator = generator or ArchitectureGenerator()
         self.judge = judge or ArchitectureJudge()
         self.train_backend = train_backend
@@ -207,7 +208,7 @@ class ArchitectureSearch:
         self.num_candidates = num_candidates
         self.top_k = top_k
         self.refine_variants = refine_variants  # unused; see __init__ signature
-        self.rounds = max(1, rounds)
+        self.rounds = rounds
         self.candidate_epochs = candidate_epochs
 
     async def search(
