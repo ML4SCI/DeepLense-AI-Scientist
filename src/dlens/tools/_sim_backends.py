@@ -17,6 +17,8 @@ the mock when DeepLenseSim isn't importable).
 
 from __future__ import annotations
 
+import io
+import json
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -25,6 +27,7 @@ from typing import Protocol, runtime_checkable
 import numpy as np
 
 from dlens.schemas import SimConfig, SimModelConfig, SubstructureType
+from dlens.tools._sandbox import _MAX_OUTPUT_BYTES, DockerSandbox, _validate_timeout
 
 # Pixel grid size per model configuration (matches simple_sim / simple_sim_2).
 _SHAPE_BY_MODEL: dict[SimModelConfig, int] = {
@@ -32,6 +35,9 @@ _SHAPE_BY_MODEL: dict[SimModelConfig, int] = {
     SimModelConfig.MODEL_II: 64,
     SimModelConfig.MODEL_III: 64,
 }
+_CONTAINER_RENDER_SCRIPT = "/opt/dlens/render_deeplense.py"
+_MAX_BYTES_PER_PIXEL = 8
+_NPY_HEADER_ALLOWANCE = 4096
 
 
 @runtime_checkable
@@ -258,10 +264,92 @@ class MockBackend:
         return (field * 4.0 + rng.normal(0, 1e-3, size=field.shape)).clip(min=0).astype(np.float64)
 
 
+def _unpack_stack(
+    raw: bytes, *, expected_count: int, expected_size: int
+) -> list[np.ndarray]:
+    """Decode and validate an ``(N, H, W)`` NumPy stack returned by the sandbox."""
+    arr = np.load(io.BytesIO(raw), allow_pickle=False)
+    if not isinstance(arr, np.ndarray):
+        close = getattr(arr, "close", None)
+        if callable(close):
+            close()
+        raise TypeError(
+            f"deeplense-docker output must be a single .npy array, got {type(arr).__name__}"
+        )
+    if arr.dtype.kind not in ("i", "u", "f"):
+        raise ValueError(
+            f"unsupported deeplense-docker output dtype {arr.dtype}: expected integer or floating array"
+        )
+    expected_shape = (expected_count, expected_size, expected_size)
+    if arr.ndim != 3 or arr.shape != expected_shape:
+        raise ValueError(
+            f"deeplense-docker output shape mismatch: expected {expected_shape}, got {arr.shape}"
+        )
+    if not np.all(np.isfinite(arr)):
+        raise ValueError("deeplense-docker output contains non-finite values")
+    return [arr[i] for i in range(expected_count)]
+
+
+class DeepLensDockerBackend:
+    """Run ``DeepLenseSim`` inside the isolated ``dlens-lenstronomy`` container.
+
+    Uses a fixed, root-owned renderer script (``/opt/dlens/render_deeplense.py``)
+    and never executes caller-supplied Python inside the container.
+    """
+
+    name = "deeplense-docker"
+
+    def __init__(
+        self,
+        *,
+        sandbox: DockerSandbox | None = None,
+        image: str | None = None,
+        timeout: float = 300.0,
+    ) -> None:
+        _validate_timeout(timeout)
+        self._sandbox = sandbox if sandbox is not None else DockerSandbox(image=image)
+        self._timeout = timeout
+
+    def generate(self, config: SimConfig, *, seed: int | None = None) -> list[np.ndarray]:
+        if seed is not None and (
+            isinstance(seed, bool) or not isinstance(seed, int) or seed < 0
+        ):
+            raise ValueError(f"seed must be a non-negative integer, got {seed!r}")
+
+        n_px = _SHAPE_BY_MODEL[config.model_config_name]
+        estimated_bytes = (
+            config.num_images * n_px * n_px * _MAX_BYTES_PER_PIXEL
+            + _NPY_HEADER_ALLOWANCE
+        )
+        if estimated_bytes > _MAX_OUTPUT_BYTES:
+            raise ValueError(
+                f"requested stack ({config.num_images}x{n_px}x{n_px}, ~{estimated_bytes} bytes) "
+                f"exceeds sandbox {_MAX_OUTPUT_BYTES}-byte limit; request fewer images per call"
+            )
+
+        payload = config.model_dump(mode="json")
+        if seed is not None:
+            payload["seed"] = seed
+
+        result = self._sandbox.run_script(
+            _CONTAINER_RENDER_SCRIPT,
+            input_json=json.dumps(payload),
+            timeout=self._timeout,
+        )
+        if not result.ok or result.output is None:
+            detail = result.error or result.stderr.strip() or "no output produced"
+            raise RuntimeError(f"deeplense-docker render failed: {detail}")
+
+        return _unpack_stack(
+            result.output, expected_count=config.num_images, expected_size=n_px
+        )
+
+
 def get_backend(name: str = "auto", *, seed: int = 0) -> SimBackend:
     """Return a backend by name.
 
     * ``"deeplense"`` — the real backend (raises if DeepLenseSim isn't importable).
+    * ``"deeplense-docker"`` — the real backend running inside Docker.
     * ``"mock"`` — the synthetic backend.
     * ``"auto"`` — the real backend if available, else the mock.
     """
@@ -276,6 +364,10 @@ def get_backend(name: str = "auto", *, seed: int = 0) -> SimBackend:
                 "or use the mock backend."
             )
         return DeepLensBackend()
+    if name == "deeplense-docker":
+        return DeepLensDockerBackend()
     if name == "auto":
         return DeepLensBackend() if deeplense_available() else MockBackend(seed=seed)
-    raise ValueError(f"Unknown backend: {name!r} (expected auto | deeplense | mock)")
+    raise ValueError(
+        f"Unknown backend: {name!r} (expected auto | deeplense | deeplense-docker | mock)"
+    )
