@@ -1855,20 +1855,31 @@ class _Walker:
         if new_mut:
             scope.mutated.update(new_mut)
             memo: dict[int, Any] = {}
-            for k, prev in scope.seen_symbols.items():
+            for k in list(scope.seen_symbols):
                 if k in scope.conflicted_symbols:
                     continue
-                if (
-                    (scope.aliases.get(k, set()) & new_mut)
-                    or (scope.value_aliases.get(k, set()) & new_mut)
-                    or (_replace_mutated(prev, new_mut, memo) != prev)
-                ):
+                prev = scope.seen_symbols[k]
+                extra_aliases = scope.aliases.get(k, set()) - _obj_ids(prev)
+                extra_val_aliases = scope.value_aliases.get(k, set()) - _all_tracked_ids(prev)
+                if (extra_aliases & new_mut) or (extra_val_aliases & new_mut):
                     scope.conflicted_symbols.add(k)
-            for k, prev in scope.seen_found.items():
+                    continue
+                replaced = _replace_mutated(prev, new_mut, memo)
+                if replaced != prev:
+                    if replaced == UNRESOLVED:
+                        scope.conflicted_symbols.add(k)
+                    else:
+                        scope.seen_symbols[k] = replaced
+            for k in list(scope.seen_found):
                 if k == "rendered" or k in scope.conflicted_found:
                     continue
-                if _replace_mutated(prev, new_mut, memo) != prev:
-                    scope.conflicted_found.add(k)
+                prev = scope.seen_found[k]
+                replaced = _replace_mutated(prev, new_mut, memo)
+                if replaced != prev:
+                    if replaced == UNRESOLVED:
+                        scope.conflicted_found.add(k)
+                    else:
+                        scope.seen_found[k] = replaced
 
         sym_keys = state.symbols.keys() if visible is None else visible
         for k in sym_keys:
@@ -2533,7 +2544,23 @@ class _Walker:
                     if k in _CONVENTIONAL:
                         dst.found[f"assigned:{_CONVENTIONAL[k]}"] = UNRESOLVED
             for k, v in changed_found.items():
-                if k not in dst.found or dst.found[k] != v:
+                if k not in dst.found:
+                    dst.found[k] = UNRESOLVED
+                elif k == "rendered":
+                    cur = dst.found[k]
+                    if cur != v:
+                        if isinstance(cur, dict) and isinstance(v, dict):
+                            dst.found[k] = {
+                                rk: (
+                                    _merge_equal([cur[rk], v[rk]])
+                                    if rk in cur and rk in v and cur[rk] == v[rk]
+                                    else UNRESOLVED
+                                )
+                                for rk in set(cur) | set(v)
+                            }
+                        else:
+                            dst.found[k] = UNRESOLVED
+                elif dst.found[k] != v:
                     dst.found[k] = UNRESOLVED
 
     def attempt(self, node: ast.AST, state: _State) -> bool:

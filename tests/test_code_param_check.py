@@ -3060,3 +3060,46 @@ def test_edit_through_default_of_escaped_function_is_unresolved(snippet):
 def test_read_only_default_of_escaped_function_still_passes(snippet):
     comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
     assert comp.passed, comp.messages
+
+
+@pytest.mark.parametrize(
+    ("replacement", "expected_unresolved"),
+    [
+        # #566 shape 1: edit followed by sys.exit(0) in try, render in finally.
+        (
+            "try:\n    kwargs_lens[0]['theta_E'] = 9.9\n    sys.exit(0)\n"
+            f"finally:\n    {_RENDER}",
+            ["kwargs_lens[0]"],
+        ),
+        # #566 shape 2: edit followed by return in a function's try, render in finally.
+        (
+            "def go():\n    try:\n        kwargs_lens[0]['theta_E'] = 9.9\n        return\n"
+            f"    finally:\n        global image\n        {_RENDER}\ngo()",
+            ["kwargs_lens[0]"],
+        ),
+        # Same precision for edit + break in a loop's try and edit + fallthrough, render in finally.
+        (
+            "while True:\n    try:\n        kwargs_lens[0]['theta_E'] = 9.9\n        break\n"
+            f"    finally:\n        {_RENDER}",
+            ["kwargs_lens[0]"],
+        ),
+        (
+            "try:\n    kwargs_lens[0]['theta_E'] = 9.9\n"
+            f"finally:\n    {_RENDER}",
+            ["kwargs_lens[0]"],
+        ),
+        # Mid-try rebind-and-restore before sys.exit(0) keeps unchanged fields matched.
+        (
+            f"try:\n    kwargs_lens = {_BAD_KL}\n    int('boom')\n    kwargs_lens = {_GOOD_KL}\n"
+            f"    sys.exit(0)\nfinally:\n    {_RENDER}",
+            ["kwargs_lens"],
+        ),
+    ],
+)
+def test_try_edit_with_render_in_finally_reports_only_changed_field_unresolved(
+    replacement, expected_unresolved
+):
+    comp = compare_code_to_params(_with_render(replacement), _PARAMS)
+    assert not comp.passed, replacement
+    assert comp.diverged == [] and comp.missing == []
+    assert comp.unresolved == expected_unresolved, (replacement, comp.unresolved)
