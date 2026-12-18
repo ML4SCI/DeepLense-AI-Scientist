@@ -258,6 +258,11 @@ class TorchTrainBackend:
     def train(
         self, dataset: DatasetRef, architecture: ArchitectureSpec, config: TrainingConfig
     ) -> TrainResult:
+        if dataset.num_classes < 2:
+            raise ValueError(
+                "Classification training requires at least two classes; "
+                f"got {dataset.num_classes}."
+            )
         if architecture.num_classes is None:
             architecture = architecture.model_copy(update={"num_classes": dataset.num_classes})
         elif architecture.num_classes != dataset.num_classes:
