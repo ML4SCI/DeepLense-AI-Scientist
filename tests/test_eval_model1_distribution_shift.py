@@ -140,11 +140,11 @@ def test_destination_rejects_protected_and_repo_paths(tmp_path: Path, name: str)
     ):
         with pytest.raises(ValueError, match="outside the repository"):
             ev.destination(candidate)
-
-
 def test_destination_rejects_existing_symlink_and_nested(tmp_path: Path):
     existing = tmp_path / "existing"
     existing.mkdir()
+
+
     with pytest.raises(FileExistsError):
         ev.destination(existing)
 
@@ -159,7 +159,11 @@ def test_destination_rejects_existing_symlink_and_nested(tmp_path: Path):
     with pytest.raises(ValueError, match="nest"):
         ev.destination(parent / "inner")
 
-
+def test_destination_rejects_existing_symlink(tmp_path: Path, symlink_support):
+    link = tmp_path / "link"
+    link.symlink_to(tmp_path / "missing_target")
+    with pytest.raises(ValueError, match="symlink"):
+        ev.destination(link)
 def test_saliency_selection_manifest_only_63_images(tmp_path: Path):
     bench = tmp_path / "bench"
     manifest = _make_synthetic_benchmark(bench, n_groups=100)
