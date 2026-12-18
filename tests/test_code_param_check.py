@@ -2867,6 +2867,97 @@ def test_mid_try_and_with_option_b_non_regressions():
         assert comp.passed, (snippet, comp.messages)
 
 
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        # Mid-except conflict reaching finally (with outer try catching the exception).
+        (
+            "try:\n    try:\n        raise KeyError\n    except KeyError:\n"
+            f"        kwargs_lens = {_BAD_KL}\n        int('boom')\n        kwargs_lens = {_GOOD_KL}\n"
+            "    finally:\n        image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+            "except ValueError:\n    pass\n"
+        ),
+        # Mid-else conflict reaching finally.
+        (
+            "try:\n    try:\n        pass\n    except KeyError:\n        pass\n    else:\n"
+            f"        kwargs_lens = {_BAD_KL}\n        int('boom')\n        kwargs_lens = {_GOOD_KL}\n"
+            "    finally:\n        image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+            "except ValueError:\n    pass\n"
+        ),
+        # Mid-try conflict before return reaching finally (no fall-through path).
+        (
+            "def go():\n    global kwargs_lens\n    try:\n"
+            f"        kwargs_lens = {_BAD_KL}\n        int('boom')\n        kwargs_lens = {_GOOD_KL}\n"
+            "        return\n"
+            "    finally:\n        image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+            "try:\n    go()\nexcept ValueError:\n    pass\n"
+        ),
+        # Same pattern with break, continue, sys.exit(), and os._exit() before finally.
+        (
+            "try:\n    for _ in [1]:\n        try:\n"
+            f"            kwargs_lens = {_BAD_KL}\n            int('boom')\n            kwargs_lens = {_GOOD_KL}\n"
+            "            break\n"
+            "        finally:\n            image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+            "except ValueError:\n    pass\n"
+        ),
+        (
+            "try:\n    for _ in [1]:\n        try:\n"
+            f"            kwargs_lens = {_BAD_KL}\n            int('boom')\n            kwargs_lens = {_GOOD_KL}\n"
+            "            continue\n"
+            "        finally:\n            image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+            "except ValueError:\n    pass\n"
+        ),
+        (
+            "try:\n    try:\n"
+            f"        kwargs_lens = {_BAD_KL}\n        int('boom')\n        kwargs_lens = {_GOOD_KL}\n"
+            "        sys.exit(0)\n"
+            "    finally:\n        image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+            "except ValueError:\n    pass\n"
+        ),
+        (
+            "import os\ntry:\n    try:\n"
+            f"        kwargs_lens = {_BAD_KL}\n        int('boom')\n        kwargs_lens = {_GOOD_KL}\n"
+            "        os._exit(0)\n"
+            "    finally:\n        image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+            "except ValueError:\n    pass\n"
+        ),
+        # Mid-except and mid-else conflicts before return reaching finally.
+        (
+            "def go():\n    global kwargs_lens\n    try:\n        raise KeyError\n    except KeyError:\n"
+            f"        kwargs_lens = {_BAD_KL}\n        int('boom')\n        kwargs_lens = {_GOOD_KL}\n"
+            "        return\n"
+            "    finally:\n        image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+            "try:\n    go()\nexcept ValueError:\n    pass\n"
+        ),
+        (
+            "def go():\n    global kwargs_lens\n    try:\n        pass\n    except KeyError:\n        pass\n"
+            f"    else:\n        kwargs_lens = {_BAD_KL}\n        int('boom')\n        kwargs_lens = {_GOOD_KL}\n"
+            "        return\n"
+            "    finally:\n        image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+            "try:\n    go()\nexcept ValueError:\n    pass\n"
+        ),
+        # Mid-try conflict before return with finally: return swallowing the runtime exception.
+        (
+            "def go():\n    global kwargs_lens\n    try:\n"
+            f"        kwargs_lens = {_BAD_KL}\n        int('boom')\n        kwargs_lens = {_GOOD_KL}\n"
+            "        return\n    finally:\n        return\n"
+            "go()\nimage = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+        ),
+        # Mid-try conflict on a helper variable reassigned to kwargs_lens in finally after return.
+        (
+            "def go():\n    global kwargs_lens\n    old_kl = kwargs_lens\n    try:\n"
+            f"        old_kl = {_BAD_KL}\n        int('boom')\n        old_kl = {_GOOD_KL}\n"
+            "        return\n    finally:\n        kwargs_lens = old_kl\n"
+            "try:\n    go()\nexcept ValueError:\n    pass\n"
+            "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+        ),
+    ],
+)
+def test_mid_exception_in_except_else_or_abrupt_exit_reaches_finally(suffix):
+    comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM + suffix, _PARAMS)
+    assert not comp.passed, suffix
+
+
 _RENDER = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
 
 
