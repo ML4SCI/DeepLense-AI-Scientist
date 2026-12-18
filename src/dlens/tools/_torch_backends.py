@@ -15,6 +15,7 @@ from __future__ import annotations
 from contextlib import ExitStack, contextmanager
 import glob
 import hashlib
+import math
 import os
 import time
 import uuid
@@ -26,6 +27,7 @@ from dlens.schemas._downstream import DatasetRef, InferResult, TrainResult
 from dlens.schemas._model_design import ArchitectureSpec, TrainingConfig
 from dlens.tools._npy import load_npy
 from dlens.tools._provenance import make_provenance
+from dlens.tools._training import TrainingDivergedError
 
 _BLOCKS_BY_NAME = {"resnet18": (2, 2, 2, 2), "resnet34": (3, 4, 6, 3)}
 _RNG_STREAMS = ("initialization", "data_order", "augmentation", "dropout")
@@ -37,6 +39,17 @@ def _derive_stream_seed(base_seed: int, stream: str) -> int:
     payload = f"{int(base_seed)}:{stream}".encode("utf-8")
     digest = hashlib.sha256(payload).digest()
     return int.from_bytes(digest[:8], "big") & _SEED_MASK_63
+
+
+def _non_finite_state_names(torch, state_dict) -> list[str]:
+    """Names of floating-point state-dict entries holding a NaN or an infinity."""
+    names: list[str] = []
+    for name, tensor in state_dict.items():
+        if not torch.is_tensor(tensor) or not torch.is_floating_point(tensor):
+            continue
+        if not bool(torch.isfinite(tensor).all()):
+            names.append(name)
+    return names
 
 
 def _fork_rng_devices(torch, device) -> list[int]:
@@ -531,7 +544,8 @@ class TorchTrainBackend:
             final_loss, epoch_train_acc = loss_sum / tot, correct / tot
             epochs_run = epoch + 1
             line = f"    epoch {epochs_run}/{config.epochs}  loss={final_loss:.4f}  acc={epoch_train_acc:.4f}"
-            if es_x is not None:
+            diverged = not math.isfinite(final_loss)
+            if es_x is not None and not diverged:
                 hold_acc = _eval_acc(es_x, es_y)
                 line += f"  holdout={hold_acc:.4f}"
                 if hold_acc > best_acc + 1e-4:
@@ -541,6 +555,18 @@ class TorchTrainBackend:
                 else:
                     since_best += 1
             print(line, flush=True)
+            if diverged:
+                if best_state is None:
+                    raise TrainingDivergedError(
+                        f"Training diverged at epoch {epochs_run}/{config.epochs}: "
+                        f"loss is {final_loss}. No checkpoint was written."
+                    )
+                print(
+                    f"    diverged at epoch {epochs_run}/{config.epochs} "
+                    f"(loss={final_loss}); restoring epoch {best_epoch}",
+                    flush=True,
+                )
+                break
             if es_x is not None and since_best >= config.early_stop_patience:
                 print(f"    early stop at epoch {epochs_run} (best holdout={best_acc:.4f})", flush=True)
                 break
@@ -570,13 +596,28 @@ class TorchTrainBackend:
             architecture=architecture,
             training_config=config,
         )
+        state_dict = model.state_dict()
+        bad_names = _non_finite_state_names(torch, state_dict)
+        if not math.isfinite(final_loss) or bad_names:
+            detail = f"loss is {final_loss}" if not math.isfinite(final_loss) else ""
+            if bad_names:
+                shown = ", ".join(bad_names[:5])
+                if len(bad_names) > 5:
+                    shown += f", ... ({len(bad_names)} entries)"
+                detail = f"{detail}; " if detail else ""
+                detail += f"non-finite state-dict entries: {shown}"
+            raise TrainingDivergedError(
+                f"Training diverged at epoch {epochs_run}/{config.epochs}: {detail}. "
+                "No checkpoint was written."
+            )
+
         run_id = str(uuid.uuid4())[:8]
         out_dir = Path(self._output_root) / run_id
         out_dir.mkdir(parents=True, exist_ok=True)
         weights_path = str(out_dir / "model.pt")
         torch.save(
             {
-                "state_dict": model.state_dict(),
+                "state_dict": state_dict,
                 "architecture": architecture.model_dump(mode="json"),
                 "dropout": config.dropout,
                 "mean": mean, "std": std,

@@ -47,7 +47,7 @@ from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingCo
 from dlens.tools._analysis import compute_analysis
 from dlens.tools._inference import InferBackend
 from dlens.tools._torch_backends import _BLOCKS_BY_NAME
-from dlens.tools._training import TrainBackend
+from dlens.tools._training import TrainBackend, TrainingDivergedError
 
 _TERMINAL = {PlannerAction.REPORT, PlannerAction.STOP}
 # Typed knobs the planner may change (validated on application).
@@ -145,7 +145,23 @@ class ExperimentLoop:
                   f"augment={cfg.augment} wd={cfg.weight_decay} epochs={cfg.epochs} "
                   f"es_patience={cfg.early_stop_patience} ===", flush=True)
 
-            tr = self.train_backend.train(train_ref, arch, cfg)
+            try:
+                tr = self.train_backend.train(train_ref, arch, cfg)
+            except TrainingDivergedError as exc:
+                if not state.runs:
+                    raise
+                prev_run = state.runs[-1]
+                prev_decision = prev_run.planner_decision
+                params = prev_decision.updated_params if prev_decision is not None else {}
+                print(f"    [guard] training diverged — {exc}", flush=True)
+                prev_run.planner_decision = PlannerDecision(
+                    action=PlannerAction.REPORT,
+                    rationale=f"[loop guard] training diverged on the config from planner "
+                              f"decision {params} ({exc}).",
+                    source="loop_guard",
+                    planner_decision=prev_decision,
+                )
+                break
             ir = self.infer_backend.infer(tr.weights_path, val_ref)
             ar = compute_analysis(ir, val_ref.class_names)
             run = ExperimentRun(

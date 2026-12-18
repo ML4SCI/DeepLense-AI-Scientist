@@ -32,7 +32,7 @@ from dlens.schemas._experiment import (
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.schemas._simulation import SimConfig, SimOutput, SubstructureType
 from dlens.tools._inference import MockInferBackend
-from dlens.tools._training import MockTrainBackend
+from dlens.tools._training import MockTrainBackend, TrainingDivergedError
 
 
 def _ref() -> DatasetRef:
@@ -1197,3 +1197,63 @@ def test_unknown_preset_guard_keeps_the_planner_decision():
     assert last.planner_decision.action == PlannerAction.DESIGN_MODEL
     assert last.planner_decision.updated_params == {"name": "resnet50"}
     assert last.planner_decision.rationale == "try another model"
+
+
+class _DivergingAfterTrain:
+    """Mock backend that trains once, then raises as a diverged run would."""
+
+    name = "fake"
+
+    def __init__(self, diverge_from: int = 1) -> None:
+        self._diverge_from = diverge_from
+        self.calls = 0
+
+    def train(self, dataset, architecture, config):
+        self.calls += 1
+        if self.calls > self._diverge_from:
+            raise TrainingDivergedError(
+                f"Training diverged at epoch 1/{config.epochs}: loss is nan. "
+                "No checkpoint was written."
+            )
+        return MockTrainBackend().train(dataset, architecture, config)
+
+
+def test_loop_keeps_earlier_runs_when_training_diverges():
+    decisions = [
+        {"action": "train", "rationale": "Gap is wide -> push the learning rate up.",
+         "updated_params": {"learning_rate": 1e9}},
+    ]
+    loop = ExperimentLoop(
+        strategy=_scripted_strategy(decisions),
+        train_backend=_DivergingAfterTrain(diverge_from=1),
+        infer_backend=MockInferBackend(),
+    )
+    state = asyncio.run(loop.run(
+        hypothesis="does a larger learning rate help?",
+        train_ref=_ref(), val_ref=_ref(),
+        architecture=_arch(), training_config=_cfg(),
+        max_iterations=4, gap_threshold=0.06, patience=2,
+    ))
+
+    assert len(state.runs) == 1
+    assert state.runs[0].train_result is not None
+    guard = state.runs[0].planner_decision
+    assert guard.action == PlannerAction.REPORT
+    assert guard.source == "loop_guard"
+    assert "training diverged" in guard.rationale
+    assert guard.planner_decision is not None
+    assert guard.planner_decision.updated_params == {"learning_rate": 1e9}
+
+
+def test_loop_propagates_divergence_on_the_first_iteration():
+    loop = ExperimentLoop(
+        strategy=_scripted_strategy([]),
+        train_backend=_DivergingAfterTrain(diverge_from=0),
+        infer_backend=MockInferBackend(),
+    )
+    with pytest.raises(TrainingDivergedError):
+        asyncio.run(loop.run(
+            hypothesis="h", train_ref=_ref(), val_ref=_ref(),
+            architecture=_arch(), training_config=_cfg(),
+            max_iterations=3,
+        ))
