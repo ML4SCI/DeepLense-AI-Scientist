@@ -149,7 +149,9 @@ def test_dataset_ref_rejects_empty_class_names(sample_count):
         DatasetRef(root="data", class_names=[], image_shape=(16, 16), **sample_count)
     assert raised.value.errors()[0]["loc"] == ("class_names",)
 @pytest.mark.parametrize("loader", [load_dataset, _load_images])
-def test_loaders_preserve_symlinked_file_loading(tmp_path: Path, loader):
+def test_loaders_preserve_symlinked_file_loading(
+    tmp_path: Path, loader, symlink_support
+):
     root = tmp_path / "dataset"
     root.mkdir()
 
