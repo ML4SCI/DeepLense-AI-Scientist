@@ -30,11 +30,11 @@ DEFAULT_CODEGEN_MODEL = "gpt-5.2"
 
 _MAX_FEEDBACK_OUTPUT_CHARS = 2000
 _ANSI_ESCAPE_RE = re.compile(
-    r"\x1b\[[0-?]*+[ -/]*+(?:[@-~]|\Z)"
-    r"|\x1b\][^\x07\x1b\x9c]*+(?:\x07|\x1b\\|\x9c|\Z)"
-    r"|\x1b[PX^_][^\x07\x1b\x9c]*+(?:\x1b\\|\x07|\x9c|\Z)"
-    r"|\x9b[0-?]*+[ -/]*+(?:[@-~]|\Z)"
-    r"|\x9d[^\x07\x1b\x9c]*+(?:\x07|\x9c|\Z)"
+    r"\x1b\[[0-?]*+[ -/]*+(?:[@-~]|(?![\x40-\x7e]))"
+    r"|\x1b\][^\x07\x1b\x9c\n]*+(?=\x07|\x1b\\|\x9c|\x1b|\n|\Z)"
+    r"|\x1b[PX^_][^\x07\x1b\x9c\n]*+(?=\x1b\\|\x07|\x9c|\x1b|\n|\Z)"
+    r"|\x9b[0-?]*+[ -/]*+(?:[@-~]|(?![\x40-\x7e]))"
+    r"|\x9d[^\x07\x1b\x9c\n]*+(?=\x07|\x9c|\x1b|\n|\Z)"
     r"|\x1b[ -/]*+[0-~]"
 )
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")

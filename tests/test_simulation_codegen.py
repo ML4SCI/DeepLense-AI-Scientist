@@ -225,6 +225,21 @@ def test_agent_retries_then_succeeds():
         pytest.param("abc\x1b[31", "abc", id="unterminated-csi-at-end"),
         pytest.param("abc\x1b", "abc", id="lone-escape-at-end"),
         pytest.param("\x1b[" * 5000 + "31mred", "red", id="repeated-incomplete-csi"),
+        pytest.param(
+            "line1\x1b]0;t\nValueError: boom",
+            "line1\nValueError: boom",
+            id="unterminated-osc-keeps-following-lines",
+        ),
+        pytest.param(
+            "x\x1b_Gdata\nKEEP",
+            "x\nKEEP",
+            id="unterminated-dcs-keeps-following-lines",
+        ),
+        pytest.param(
+            "a\x1b[31\nValueError: boom\n",
+            "a\nValueError: boom\n",
+            id="csi-aborted-by-newline",
+        ),
     ],
 )
 def test_clean_program_output(raw, expected):
