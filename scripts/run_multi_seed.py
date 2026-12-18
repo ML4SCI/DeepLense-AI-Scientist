@@ -570,6 +570,8 @@ async def main() -> int:
     train_path = os.path.join(args.data_root, args.train_dir)
     val_path = os.path.join(args.data_root, args.val_dir)
     require_distinct_dirs(p, "--train-dir", train_path, "--val-dir", val_path)
+    require_distinct_dirs(p, "--test-root", args.test_root, "--train-dir", train_path)
+    require_distinct_dirs(p, "--test-root", args.test_root, "--val-dir", val_path)
     train_ref = dataset_ref(train_path, classes)
     val_ref = dataset_ref(val_path, classes)
 
