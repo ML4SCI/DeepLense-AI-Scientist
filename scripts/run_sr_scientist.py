@@ -686,6 +686,11 @@ def _complete_selection_cycle(
             if run_id in decisions:
                 entry = decisions[run_id]
                 config = entry["config_after"]
+                # Older campaigns may have planned this step from a different leader.
+                saved_id = entry["best_before_id"]
+                winner = next((r for r in candidate_runs if r["id"] == saved_id), None)
+                if winner is None:
+                    raise ValueError(f"{run_id} refers to unknown checkpoint {saved_id}")
             else:
                 before = _tuning_config(winner, args.tune_epochs)
                 config = before
@@ -772,9 +777,9 @@ def _complete_selection_cycle(
                 candidate_tuning_ids.append(run["id"])
             prior, previous = previous, run
             candidate_step_ids.append(run_id)
-            current = rank_with_fallback(candidate_runs, baseline)[0]
-            if current["id"] == run["id"]:
-                winner = run
+            # A new result can reorder earlier runs in the PSNR/SSIM rank sum.
+            winner = rank_with_fallback(candidate_runs, baseline)[0]
+            if winner["id"] == run["id"]:
                 no_improve = 0
                 entry["became_candidate_best"] = True
             else:

@@ -932,6 +932,63 @@ class SRScientistTests(unittest.TestCase):
         self.assertEqual([run["run_id"] for run in trained],
                          sorted(stored))
 
+    def _reranked_cycle(self, decisions):
+        # The second tuning run pushes the base promotion down in PSNR,
+        # leaving the first tuning run alone in front on rank sum.
+        scores = iter([(31.4, .817), (31.2, .819), (31.9, .816),
+                       (31.8, .815), (31.5, .818)])
+        measured = []
+
+        def scripted(fake_run):
+            def run_trial(spec, **kwargs):
+                if not measured:
+                    measured.append(kwargs["resume_from"])
+                run = fake_run(spec, **kwargs)
+                run["psnr_db"], run["ssim"] = next(scores)
+                measured.append(run)
+                return run
+            return run_trial
+
+        cycle, _ = self._screened_leader_cycle(
+            3, run_trial=scripted, decision_store=decisions)
+        return cycle["candidates"][0], measured
+
+    def test_tuning_follows_earlier_run_that_moves_into_first_place(self) -> None:
+        candidate, _ = self._reranked_cycle({})
+        steps = candidate["tuning_decisions"]
+        self.assertEqual(steps[2]["resumed_from"], steps[0]["run_id"])
+        self.assertFalse(steps[0]["became_candidate_best"])
+        self.assertFalse(steps[1]["became_candidate_best"])
+        self.assertEqual(candidate["best_id"], steps[0]["run_id"])
+
+    def test_each_tuning_decision_uses_the_leader_before_that_step(self) -> None:
+        candidate, measured = self._reranked_cycle({})
+        baseline = {"psnr_db": 30.0, "ssim": 0.8}
+        for i, step in enumerate(candidate["tuning_decisions"], start=3):
+            leader = rank_with_fallback(measured[:i], baseline)[0]
+            self.assertEqual(step["best_before_id"], leader["id"])
+            self.assertEqual(step["best_before_scores"],
+                             {key: leader[key] for key in ("psnr_db", "ssim")})
+
+    def test_replay_honors_checkpoint_saved_before_reranking_fix(self) -> None:
+        decisions = {}
+        candidate, _ = self._reranked_cycle(decisions)
+        first, _, last = candidate["tuning_decisions"]
+        # Simulate a legacy decision persisted before its training started.
+        last["best_before_id"] = first["best_before_id"]
+        last["best_before_scores"] = first["best_before_scores"]
+        last.pop("resumed_from")
+        replayed, _ = self._reranked_cycle(decisions)
+        self.assertEqual(replayed["tuning_decisions"][-1]["resumed_from"],
+                         first["best_before_id"])
+
+    def test_replay_rejects_unknown_checkpoint(self) -> None:
+        decisions = {}
+        candidate, _ = self._reranked_cycle(decisions)
+        candidate["tuning_decisions"][-1]["best_before_id"] = "missing"
+        with self.assertRaisesRegex(ValueError, "unknown checkpoint missing"):
+            self._reranked_cycle(decisions)
+
     def test_judge_audit_explains_baseline_and_selection(self) -> None:
         baseline = {"psnr_db": 30.0, "ssim": 0.8}
         candidates = [
