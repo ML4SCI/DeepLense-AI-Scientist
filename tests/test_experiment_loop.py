@@ -997,3 +997,15 @@ def test_loop_stops_cleanly_on_invalid_training_choices(bad_params):
     last = state.runs[-1].planner_decision
     assert last.action == PlannerAction.REPORT
     assert "[loop guard]" in last.rationale
+
+
+def test_unknown_preset_guard_keeps_the_planner_decision():
+    # Like the invalid-params and no-change guards, the unknown-preset guard
+    # overrides the planner's decision, so it must keep that decision.
+    state, _ = _run_design_change(_arch("resnet34"), {"name": "resnet50"})
+    last = state.runs[-1].planner_decision
+    assert last.source == "loop_guard"
+    assert last.planner_decision is not None
+    assert last.planner_decision.action == PlannerAction.DESIGN_MODEL
+    assert last.planner_decision.updated_params == {"name": "resnet50"}
+    assert last.planner_decision.rationale == "try another model"

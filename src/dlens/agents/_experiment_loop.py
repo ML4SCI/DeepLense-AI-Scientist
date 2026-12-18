@@ -261,6 +261,8 @@ class ExperimentLoop:
                               f"asks for an {why}; build_model would fall back to "
                               f"resnet18's blocks and the run would be recorded under "
                               f"the wrong name.",
+                    source="loop_guard",
+                    planner_decision=decision,
                 )
                 break
 
