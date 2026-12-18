@@ -166,6 +166,7 @@ The tag predates the `.python-version` pin, so `--python 3.12` keeps the environ
 | [Super-resolution workflow](docs/SR_WORKFLOW.md) | Data contract, baseline and scientist commands |
 
 The [docs folder](docs/) holds the other experiment write-ups.
+- **Dataset integrity:** [Dataset split-integrity audit](docs/DATASET_SPLIT_AUDIT.md) explains how to detect byte-identical `.npy` files within and across dataset splits.
 
 ## Contributing
 
