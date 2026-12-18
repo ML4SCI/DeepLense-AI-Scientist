@@ -8,7 +8,7 @@ execution; nothing mocked.
 
 Usage:
     OPENAI_API_KEY=... uv run python scripts/model_comparison_eval.py \
-        --models gpt-5.2,gpt-5.6-luna --sandbox docker --out docs/model_comparison_results.json
+        --models gpt-5.2,gpt-5.6-luna --sandbox docker --out /tmp/model_comparison_results.json
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ import asyncio
 import json
 import math
 import os
+import pathlib
 import time
 
 from dlens.agents._models import OpenAIModel
@@ -91,7 +92,7 @@ async def main() -> int:
     p = argparse.ArgumentParser(description="V2 code-gen model comparison")
     p.add_argument("--models", required=True, help="Comma-separated OpenAI model ids.")
     p.add_argument("--sandbox", default="docker", choices=["docker"])
-    p.add_argument("--out", default="docs/model_comparison_results.json")
+    p.add_argument("--out", required=True, help="Separate output JSON path.")
     p.add_argument("--max-retries", type=int, default=3)
     p.add_argument("--timeout", type=float, default=240.0)
     args = p.parse_args()
@@ -103,12 +104,19 @@ async def main() -> int:
             f"argument --timeout: must be a finite positive number (got {args.timeout})"
         )
 
+    published = pathlib.Path(__file__).resolve().parents[1] / "docs/model_comparison_results.json"
+    if pathlib.Path(args.out).expanduser().resolve() == published.resolve():
+        p.error(f"argument --out: refusing to overwrite published results {published}")
+    models = [m.strip() for m in args.models.split(",") if m.strip()]
+    if not models or len(set(models)) != len(models):
+        p.error("argument --models: provide at least one model and no repeated ids")
+
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
 
     sandbox = get_sandbox(args.sandbox)
     results: dict = {"sandbox": args.sandbox, "max_retries": args.max_retries, "models": {}}
 
-    for model_id in [m.strip() for m in args.models.split(",") if m.strip()]:
+    for model_id in models:
         print(f"\n===== MODEL: {model_id} =====", flush=True)
         agent = SimulationCodegenAgent(
             model=build_model(model_id), sandbox=sandbox, max_retries=args.max_retries

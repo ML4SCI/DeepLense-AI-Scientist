@@ -1,12 +1,68 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from dlens.tools._sandbox import ExecResult
 from scripts import model_comparison_eval
+
+
+@pytest.fixture
+def forbid_construction(monkeypatch):
+    monkeypatch.setattr(
+        model_comparison_eval,
+        "get_sandbox",
+        lambda *_args, **_kwargs: pytest.fail("Sandbox must not be created"),
+    )
+    monkeypatch.setattr(
+        model_comparison_eval,
+        "build_model",
+        lambda *_args, **_kwargs: pytest.fail("Model must not be created"),
+    )
+    monkeypatch.setattr(
+        model_comparison_eval,
+        "SimulationCodegenAgent",
+        lambda **_kwargs: pytest.fail("Agent must not be constructed"),
+    )
+
+
+@pytest.mark.parametrize(
+    ("models", "destination"),
+    [
+        ("a", "missing"),
+        ("a", "published"),
+        ("a", "symlink"),
+        (",", "fresh"),
+        ("   ", "fresh"),
+        ("a,a", "fresh"),
+        ("a,b, a ", "fresh"),
+    ],
+)
+def test_invalid_output_or_models(
+    models, destination, forbid_construction, monkeypatch, tmp_path, capsys
+):
+    published = Path(__file__).resolve().parents[1] / "docs/model_comparison_results.json"
+    before = published.read_bytes()
+    fresh = tmp_path / "nested/results.json"
+    argv = ["model_comparison_eval.py", "--models", models]
+    if destination == "symlink":
+        link = tmp_path / "alias.json"
+        link.symlink_to(published)
+        argv.extend(["--out", str(link)])
+    elif destination != "missing":
+        argv.extend(["--out", str(published if destination == "published" else fresh)])
+    monkeypatch.setattr("sys.argv", argv)
+
+    with pytest.raises(SystemExit) as exc:
+        asyncio.run(model_comparison_eval.main())
+
+    assert exc.value.code == 2
+    assert ("--models" if destination == "fresh" else "--out") in capsys.readouterr().err
+    assert published.read_bytes() == before
+    assert not fresh.parent.exists()
 
 
 @pytest.mark.parametrize(
@@ -22,6 +78,7 @@ from scripts import model_comparison_eval
     ],
 )
 def test_invalid_numeric_flags_exit_before_sandbox_or_model_construction(
+    forbid_construction,
     flag: str,
     value: str,
     monkeypatch: pytest.MonkeyPatch,
@@ -40,22 +97,6 @@ def test_invalid_numeric_flags_exit_before_sandbox_or_model_construction(
             f"{flag}={value}",
         ],
     )
-    monkeypatch.setattr(
-        model_comparison_eval,
-        "get_sandbox",
-        lambda *_args, **_kwargs: pytest.fail("Sandbox must not be created"),
-    )
-    monkeypatch.setattr(
-        model_comparison_eval,
-        "build_model",
-        lambda *_args, **_kwargs: pytest.fail("Model must not be created"),
-    )
-    monkeypatch.setattr(
-        model_comparison_eval,
-        "SimulationCodegenAgent",
-        lambda **_kwargs: pytest.fail("Agent must not be constructed"),
-    )
-
     with pytest.raises(SystemExit) as exc:
         asyncio.run(model_comparison_eval.main())
 
