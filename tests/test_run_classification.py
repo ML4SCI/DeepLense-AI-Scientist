@@ -133,6 +133,8 @@ def _patch_pipeline(
     infer_calls: list[int] | None = None,
     override_probs: object = ...,
     override_infer_result_none: bool = False,
+    override_train_result_none: bool = False,
+    override_analysis_result_none: bool = False,
 ) -> None:
     design_report = bundle["design_report"]
     train_result = bundle["train_result"]
@@ -154,7 +156,7 @@ def _patch_pipeline(
             self.last_result = None
 
         async def train(self, dataset, arch, cfg):
-            self.last_result = train_result
+            self.last_result = None if override_train_result_none else train_result
             return SimpleNamespace(output=None)
 
     class _FakeInferAgent:
@@ -172,7 +174,7 @@ def _patch_pipeline(
             self.last_result = None
 
         async def analyze(self, ir, class_names=None):
-            self.last_result = analysis_result
+            self.last_result = None if override_analysis_result_none else analysis_result
             return SimpleNamespace(output=analysis_report)
 
     monkeypatch.setattr(run_classification, "OpenAIModel", lambda model_name="gpt-5.2": model_name)
@@ -566,3 +568,40 @@ def test_save_probabilities_filename_mismatch_preserves_main_results_json(
     assert main_out.exists()
     assert f"results -> {main_out}" in capsys.readouterr().out
     assert not prob_out.exists()
+
+
+@pytest.mark.parametrize(
+    ("override_kwarg", "agent_name", "tool_name"),
+    [
+        ("override_train_result_none", "TrainAgent", "train_model"),
+        ("override_infer_result_none", "InferAgent", "run_inference"),
+        ("override_analysis_result_none", "AnalysisAgent", "analyze_predictions"),
+    ],
+)
+def test_main_raises_when_agent_skips_tool(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    override_kwarg: str,
+    agent_name: str,
+    tool_name: str,
+) -> None:
+    data_root = tmp_path / "data"
+    data_root.mkdir()
+    bundle = _sample_objects(tmp_path, true_labels=[0, 0, 1, 2])
+    _patch_pipeline(monkeypatch, bundle, **{override_kwarg: True})
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run_classification.py",
+            "--data-root",
+            str(data_root),
+            "--classes",
+            "no_sub,cdm,axion",
+            "--model",
+            "stub-gpt",
+        ],
+    )
+    with pytest.raises(RuntimeError, match=f"{agent_name}.*{tool_name}"):
+        asyncio.run(run_classification.main())
+    assert not (data_root / "pipeline_results.json").exists()
