@@ -28,7 +28,7 @@ from dlens.schemas._dataset_plan import (
     DatasetPlan,
     DatasetPlanStatus,
 )
-from dlens.tools._sim_backends import IMAGE_SEED_RULE, SimBackend, get_backend
+from dlens.tools._sim_backends import IMAGE_SEED_RULE, MockBackend, SimBackend, get_backend
 from dlens.tools._sim_runner import validate_images
 
 _PLAN_ID_ATTEMPTS = 5
@@ -117,6 +117,19 @@ def _resolve_plan_seed(plan: DatasetPlan, seed: int | None) -> int | None:
             f"Conflicting seeds: plan.seed={plan.seed} does not match seed={seed}."
         )
     return seed if seed is not None else plan.seed
+
+
+def _backend_for_chunk(backend: SimBackend, chunk_index: int) -> SimBackend:
+    """Private stopgap for unseeded ``MockBackend`` chunks (#423).
+
+    When ``seed is None``, ``MockBackend.generate()`` resets
+    ``np.random.default_rng(self._seed)`` on every call, which would clone chunk 0
+    across later chunks. Stepping ``_seed`` per chunk keeps unseeded chunks
+    distinct while leaving seeded runs and custom backends untouched.
+    """
+    if isinstance(backend, MockBackend):
+        return MockBackend(seed=backend._seed + chunk_index)
+    return backend
 
 
 def _save_npy_atomic(path: Path, array: np.ndarray) -> None:
@@ -254,7 +267,7 @@ def execute_dataset_plan(
 
         try:
             if chunk_rec.seed is None:
-                images = backend.generate(chunk_cfg)
+                images = _backend_for_chunk(backend, task.chunk_index).generate(chunk_cfg)
             else:
                 images = backend.generate(chunk_cfg, seed=chunk_rec.seed)
             dataset_shape = validate_images(

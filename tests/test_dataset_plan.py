@@ -277,6 +277,21 @@ def test_seed_validation_and_unseeded_call_semantics(tmp_path: Path):
         execute_dataset_plan(seeded_plan, backend=MockBackend(), output_root=tmp_path, seed=6)
 
 
+def test_unseeded_mock_backend_chunks_of_same_class_differ(tmp_path: Path):
+    plan = _three_class_plan(count=4, max_chunk_size=2, model_config_name=SimModelConfig.MODEL_II)
+    manifest = execute_dataset_plan(plan, backend=MockBackend(), output_root=tmp_path)
+
+    assert manifest.seed is None
+    assert manifest.seed_rule is None
+    assert all(chunk.seed is None for chunk in manifest.chunks)
+
+    out_dir = Path(manifest.output_dir)
+    for cls_name in manifest.class_names:
+        chunk0_img0 = np.load(out_dir / f"{cls_name}_00000.npy", allow_pickle=False)
+        chunk1_img0 = np.load(out_dir / f"{cls_name}_00002.npy", allow_pickle=False)
+        assert not np.array_equal(chunk0_img0, chunk1_img0)
+
+
 def test_execute_dataset_plan_uses_custom_backend_and_respects_max_chunk_size(tmp_path: Path):
     seen_calls: list[tuple[str, int]] = []
 
