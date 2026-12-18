@@ -108,7 +108,6 @@ def test_runner_removes_run_directory_when_backend_fails(tmp_path: Path):
 
 
 def test_runner_removes_run_directory_when_backend_returns_no_images(tmp_path: Path):
-  
     class EmptyBackend:
         name = "empty"
 
@@ -121,7 +120,7 @@ def test_runner_removes_run_directory_when_backend_returns_no_images(tmp_path: P
 
     assert list(tmp_path.iterdir()) == []
 
-    
+
 def _images_with_nan_pixel():
     bad = np.ones((64, 64))
     bad[0, 0] = np.nan
