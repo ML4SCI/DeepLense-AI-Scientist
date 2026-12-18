@@ -30,7 +30,7 @@ import os
 import time
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from dlens.agents._analysis import AnalysisAgent
 from dlens.agents._inference import InferAgent
@@ -229,6 +229,23 @@ def _save_probabilities_json(out_path: str | Path, payload: dict[str, Any]) -> P
     return prob_path
 
 
+_T = TypeVar("_T")
+
+
+def _require_result(
+    result: _T | None,
+    agent_name: str,
+    tool_name: str,
+    stage_label: str,
+) -> _T:
+    """Ensure an agent populated its ``last_result`` by calling its required tool."""
+    if result is None:
+        raise RuntimeError(
+            f"{agent_name} finished without calling {tool_name}, so there is no {stage_label} result."
+        )
+    return result
+    
+
 async def main() -> int:
     p = argparse.ArgumentParser(description="Real DeepLense classification pipeline")
     p.add_argument("--data-root", required=True, help="Dir containing train/ and val/.")
@@ -280,7 +297,7 @@ async def main() -> int:
         model=llm, backend=TorchTrainBackend(output_root=os.path.join(args.data_root, "runs"))
     )
     await train_agent.train(train_ref, arch, cfg)
-    tr = train_agent.last_result
+    tr = _require_result(train_agent.last_result, "TrainAgent", "train_model", "training")
     print(f"\n[2] Train ({time.monotonic()-t0:.0f}s): run={tr.run_id} backend={tr.backend} "
           f"metrics={tr.metrics}")
 
@@ -288,7 +305,7 @@ async def main() -> int:
     t0 = time.monotonic()
     infer_agent = InferAgent(model=llm, backend=TorchInferBackend())
     await infer_agent.infer(tr.weights_path, val_ref)
-    ir = infer_agent.last_result
+    ir = _require_result(infer_agent.last_result, "InferAgent", "run_inference", "inference")
     print(f"\n[3] Infer ({time.monotonic()-t0:.0f}s): {ir.num_samples} samples, "
           f"val accuracy={ir.accuracy:.4f}")
 
@@ -296,7 +313,7 @@ async def main() -> int:
     t0 = time.monotonic()
     analysis_agent = AnalysisAgent(model=llm)
     report = await analysis_agent.analyze(ir, class_names=classes)
-    ar = analysis_agent.last_result
+    ar = _require_result(analysis_agent.last_result, "AnalysisAgent", "analyze_predictions", "analysis")
     print(f"\n[4] Analysis ({time.monotonic()-t0:.0f}s): {ar.summary}")
     auc_str = f"{ar.macro_auc:.4f}" if ar.macro_auc is not None else "n/a"
     print(f"    accuracy={ar.accuracy:.4f}  macro_auc={auc_str}")
