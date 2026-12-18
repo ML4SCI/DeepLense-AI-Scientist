@@ -83,6 +83,8 @@ def execute_simulation(
         if not images:
             raise RuntimeError("Backend returned no images.")
 
+        validate_images(images)
+
         filenames: list[str] = []
         for i, img in enumerate(images):
             fname = f"{config.substructure_type.value}_{i:04d}.npy"
