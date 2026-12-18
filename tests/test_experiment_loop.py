@@ -1014,6 +1014,60 @@ def test_loop_allows_patience_one():
     assert "[loop guard]" in state_one.runs[-1].planner_decision.rationale
 
 
+@pytest.mark.parametrize(
+    ("param", "value"),
+    [
+        *[
+            (name, value)
+            for name in (
+                "gap_threshold",
+                "min_val_delta",
+                "min_val_accuracy",
+                "min_val_above_chance",
+                "max_val_regression",
+            )
+            for value in (True, False, float("nan"), float("inf"), float("-inf"))
+        ],
+        ("min_val_accuracy", -0.01),
+        ("min_val_accuracy", 1.01),
+        ("min_val_delta", -0.01),
+        ("min_val_above_chance", -0.01),
+        ("max_val_regression", -0.01),
+    ],
+)
+def test_loop_rejects_invalid_thresholds_before_calling_backends(param, value):
+    train = _CountingTrain()
+
+    class _RaisingStrategy:
+        name = "should-not-run"
+
+        async def decide(self, state):
+            raise AssertionError("strategy.decide should not be called")
+
+    loop = ExperimentLoop(
+        strategy=_RaisingStrategy(),
+        train_backend=train,
+        infer_backend=MockInferBackend(),
+    )
+    with pytest.raises(ValueError, match=param):
+        asyncio.run(loop.run(
+            hypothesis="h", train_ref=_ref(), val_ref=_ref(),
+            architecture=_arch(), training_config=_cfg(), **{param: value},
+        ))
+    assert train.calls == []
+
+
+@pytest.mark.parametrize("min_val_accuracy", [None, 0.0, 1.0])
+def test_loop_accepts_valid_threshold_boundaries(min_val_accuracy):
+    state = _run_scripted(
+        train_accs=[0.8333], val_accs=[0.8333], decisions=[],
+        max_iterations=1, gap_threshold=-1.0, min_val_delta=0.0,
+        min_val_above_chance=0.0, max_val_regression=0.0,
+        min_val_accuracy=min_val_accuracy,
+    )
+    assert len(state.runs) == 1
+
+
 
 # --------------------------------------------------------------------------- #
 # Names that are not a preset (issue #398): without explicit depths,
