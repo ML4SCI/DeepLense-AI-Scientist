@@ -853,7 +853,8 @@ def _write_state(path: Path, state: dict) -> None:
 def _check_run_id(run_id: str) -> str:
     if (not isinstance(run_id, str) or not run_id or run_id in {".", ".."}
             or PurePosixPath(run_id).name != run_id
-            or PureWindowsPath(run_id).name != run_id):
+            or PureWindowsPath(run_id).name != run_id
+            or run_id != run_id.rstrip(". ")):
         raise ValueError(f"invalid run id: {run_id!r}")
     return run_id
 

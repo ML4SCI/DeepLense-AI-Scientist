@@ -1492,7 +1492,8 @@ class SRScientistTests(unittest.TestCase):
             restored = restore(state_for(valid))
             self.assertEqual(restored["runs"][0]["id"], "trial")
 
-            for bad_id in ("../evil", "a/b", "..\\evil", "/absolute/evil", "", ".", ".."):
+            for bad_id in ("../evil", "a/b", "..\\evil", "/absolute/evil", "", ".", "..",
+                           ".. ", ".. .", "...", ". ", "evil.", "evil "):
                 with self.subTest(run_id=bad_id):
                     with self.assertRaises(ValueError) as raised:
                         restore(state_for({**valid, "id": bad_id}))
