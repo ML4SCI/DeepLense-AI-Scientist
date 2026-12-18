@@ -216,3 +216,52 @@ def test_script_seed_summary_with_skipped_experiments():
     out = _load_script().seed_summary({"experiment_a": [], "experiment_b": []})
     assert out["experiment_a"] == {}
     assert out["experiment_b"]["test_accuracy"]["n"] == 0
+
+
+@pytest.mark.parametrize(
+    ("seeds", "expected_n"), [([7, 7, 7], 1), ([7, 8, 7], 2)]
+)
+def test_cycled_pipeline_runs_cannot_supply_three_seeds(seeds, expected_n):
+    rows = [
+        {"run_id": f"expB_run{i}_seed{s}", "seed": s, "test_accuracy": 0.8}
+        for i, s in enumerate(seeds)
+    ]
+    result = _load_script().seed_summary({"experiment_a": [], "experiment_b": rows})
+    metric = result["experiment_b"]["test_accuracy"]
+    assert metric["n"] == expected_n
+    assert metric["n_runs"] == 3
+    assert metric["ci95"] is None
+    assert metric["seeds"] == seeds
+    assert metric["run_ids"] == [row["run_id"] for row in rows]
+    assert metric["values"] == [0.8] * 3
+
+
+def test_repeated_seeds_get_equal_weight_and_metric_specific_missingness():
+    rows = [
+        _row("cnn", 7, 0.6, None), _row("cnn", 8, 0.9, 0.8),
+        _row("cnn", 9, 1.0, None), _row("cnn", 7, 0.8, 0.6),
+        _row("cnn", 8, float("nan"), 0.8),
+    ]
+    result = summarize_seeds(rows)
+    acc = result["test_accuracy"]
+    assert acc["n"] == 3
+    assert acc["n_runs"] == 5
+    assert acc["values"] == [0.6, 0.9, 1.0, 0.8, None]
+    assert acc["n_missing"] == 1
+    expected = seed_interval([0.7, 0.9, 1.0])
+    for key in ("mean", "std", "t_critical", "ci95"):
+        assert acc[key] == pytest.approx(expected[key])
+    auc = result["test_macro_auc"]
+    assert auc["n"] == 2
+    assert auc["ci95"] is None
+    assert auc["mean"] == pytest.approx(0.7)
+
+
+def test_missing_seed_does_not_supply_a_third_observation():
+    rows = [_row("cnn", 0, 0.8), _row("cnn", 1, 0.9), {"test_accuracy": 0.4}]
+    acc = summarize_seeds(rows)["test_accuracy"]
+    assert acc["n_runs"] == 3
+    assert acc["n"] == 2
+    assert acc["ci95"] is None
+    assert acc["mean"] == pytest.approx(0.85)
+    assert acc["values"] == [0.8, 0.9, 0.4]

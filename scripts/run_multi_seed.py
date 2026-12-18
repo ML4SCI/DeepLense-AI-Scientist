@@ -454,9 +454,9 @@ def seed_summary(manifest: dict) -> dict:
     """Mean, per-seed values and a 95% Student-t interval for each headline metric.
 
     Written to ``seed_summary.json`` beside ``manifest.json``. Experiment A is grouped
-    by architecture (one value per seed); experiment B pools all pipeline runs, whose
-    variation includes the LLM's sampling. See ``dlens.tools._seed_intervals`` for the
-    fields. No interval is given with fewer than ``MIN_N_FOR_INTERVAL`` values.
+    by architecture. Experiment B retains all pipeline runs and averages repeat
+    runs of each seed before computing statistics. No interval is given with
+    fewer than ``MIN_N_FOR_INTERVAL`` distinct seeds with finite results.
     """
     return {
         "method": "student_t",
@@ -478,6 +478,7 @@ the code.
 
 ## Layout
 
+    seed_summary.json              n_runs counts runs, n counts seeds with finite results
     manifest.json                  index of every run: seed, winner, headline metrics
     README.md                      this file
     experiment_a/<run_id>/         fixed architecture x seed (is the gap robust?)

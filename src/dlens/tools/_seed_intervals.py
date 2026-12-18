@@ -68,6 +68,13 @@ def t_critical_95(df: int) -> float:
     return z + g1 / df + g2 / df**2 + g3 / df**3
 
 
+def _normalize_values(values: Sequence[Any]) -> list[float | None]:
+    for v in values:
+        if v is not None and (not isinstance(v, (int, float)) or isinstance(v, bool)):
+            raise ValueError(f"values must be numbers or None, got {v!r}")
+    return [float(v) if _finite(v) else None for v in values]
+
+
 def seed_interval(values: Sequence[Any]) -> dict[str, Any]:
     """Summarise one metric over seeds: mean, values, ``n`` and a 95% t interval.
 
@@ -78,10 +85,7 @@ def seed_interval(values: Sequence[Any]) -> dict[str, Any]:
     are ``None`` when ``n < MIN_N_FOR_INTERVAL``. Constant values give a zero-width
     interval.
     """
-    for v in values:
-        if v is not None and (not isinstance(v, (int, float)) or isinstance(v, bool)):
-            raise ValueError(f"values must be numbers or None, got {v!r}")
-    kept = [float(v) if _finite(v) else None for v in values]
+    kept = _normalize_values(values)
     finite = [v for v in kept if v is not None]
     n = len(finite)
     mean = statistics.fmean(finite) if n else None
@@ -114,7 +118,10 @@ def summarize_seeds(
 
     ``rows`` are flat run records (the ``experiment_a`` / ``experiment_b`` entries of
     ``manifest.json``). Each metric entry also lists ``run_ids`` and ``seeds`` in the
-    same order as ``values``. A missing key counts as a missing value. With
+    same order as ``values``. ``n_runs`` and ``n_missing`` count rows. Statistics use
+    one mean per distinct seed with finite observations, so ``n`` counts those
+    seeds even when a pipeline cycles through them. Rows without a seed stay
+    in the run list but do not contribute to statistics. With
     ``group_by`` the result maps each value of that key (in first-seen order) to its
     own per-metric summary.
     """
@@ -129,7 +136,16 @@ def summarize_seeds(
 def _summarize(rows: Sequence[Mapping[str, Any]], metrics: Sequence[str]) -> dict[str, Any]:
     run_ids = [r.get("run_id") for r in rows]
     seeds = [r.get("seed") for r in rows]
-    return {
-        m: {"run_ids": run_ids, "seeds": seeds} | seed_interval([r.get(m) for r in rows])
-        for m in metrics
-    }
+    result = {}
+    for metric in metrics:
+        values = _normalize_values([r.get(metric) for r in rows])
+        by_seed: dict[int, list[float]] = {}
+        for seed, value in zip(seeds, values):
+            if seed is not None and value is not None:
+                by_seed.setdefault(seed, []).append(value)
+        stats = seed_interval([statistics.fmean(group) for group in by_seed.values()])
+        result[metric] = stats | {
+            "run_ids": run_ids, "seeds": seeds, "values": values,
+            "n_runs": len(rows), "n_missing": values.count(None),
+        }
+    return result
