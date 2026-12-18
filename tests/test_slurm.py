@@ -318,12 +318,13 @@ def test_render_revalidates_newly_checked_fields_changed_after_construction():
     with pytest.raises(ValueError, match="modules"):
         render_sbatch(cfg)
 
-    cfg = SlurmJobConfig()
-    cfg.cpus_per_task = 0
-    with pytest.raises(ValueError, match="cpus_per_task"):
-        render_sbatch(cfg)
+    for bad_cpus_per_task in (0, -2, 1.5, True, "4"):
+        cfg = SlurmJobConfig()
+        cfg.cpus_per_task = bad_cpus_per_task
+        with pytest.raises(ValueError, match="cpus_per_task"):
+            render_sbatch(cfg)
 
-    for bad_array_size in (0, -2):
+    for bad_array_size in (0, -2, 2.5, True, "4"):
         cfg = SlurmJobConfig()
         cfg.array_size = bad_array_size
         with pytest.raises(ValueError, match="array_size"):

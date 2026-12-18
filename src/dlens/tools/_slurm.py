@@ -119,6 +119,11 @@ def _validate_module(value: str) -> str:
     return value
 
 
+def _validate_positive_int(field_name: str, value: object) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"{field_name} must be an integer >= 1, got {value!r}")
+
+
 def _validate_workdir(value: str) -> str:
     return _validate_no_whitespace_quotes_or_control(
         "workdir (used for #SBATCH --chdir)", value
@@ -227,12 +232,9 @@ def _validate_config(config: SlurmJobConfig) -> None:
         _validate_module(module)
     for directive in config.extra_directives:
         _validate_single_line("extra_directives", directive)
-    if config.cpus_per_task < 1:
-        raise ValueError(
-            f"cpus_per_task must be >= 1, got {config.cpus_per_task!r}"
-        )
-    if config.array_size is not None and config.array_size < 1:
-        raise ValueError(f"array_size must be >= 1, got {config.array_size!r}")
+    _validate_positive_int("cpus_per_task", config.cpus_per_task)
+    if config.array_size is not None:
+        _validate_positive_int("array_size", config.array_size)
 
 
 def render_sbatch(
