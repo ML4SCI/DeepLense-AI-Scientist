@@ -56,7 +56,7 @@ class TwoStageSimulationAgent:
         max_extraction_retries: int = 3,
         max_codegen_passes: int = 2,
     ) -> None:
-        if max_codegen_passes < 1:
+        if isinstance(max_codegen_passes, bool) or max_codegen_passes < 1:
             raise ValueError(
                 f"max_codegen_passes must be at least 1, got {max_codegen_passes}"
             )
@@ -115,7 +115,7 @@ class TwoStageSimulationAgent:
                 sandbox_passed=codegen_result.validation.passed,
                 sandbox_message=codegen_result.validation.message,
                 image_shape=(list(codegen_result.validation.image_shape)
-                            if codegen_result.validation.image_shape else None),
+                             if codegen_result.validation.image_shape else None),
                 codegen_attempts=codegen_result.attempts,
             )
             if not codegen_result.ok:

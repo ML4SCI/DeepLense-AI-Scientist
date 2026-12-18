@@ -204,8 +204,9 @@ def test_two_stage_fails_when_divergence_persists():
     assert res.codegen_passes == 2
     assert res.codegen is not None and res.codegen.ok  # sandbox fine; params diverged
     assert not res.code_param_comparison.passed
-    
-@pytest.mark.parametrize("max_codegen_passes", [0, -1])
+
+
+@pytest.mark.parametrize("max_codegen_passes", [0, -1, True])
 def test_two_stage_rejects_non_positive_max_codegen_passes(max_codegen_passes):
     with pytest.raises(ValueError, match="max_codegen_passes"):
         TwoStageSimulationAgent(
