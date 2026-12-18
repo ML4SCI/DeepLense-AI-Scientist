@@ -21,12 +21,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 ARG COLOSSUS_VERSION=1.4.2
 ARG PYHALO_COMMIT=64582dbd2342c31f6f40c5b4657955ad483e78e7
 ARG DEEPLENSESIM_COMMIT=a0c01910820a1c30593c56e728c7fdb3ac3701b4
+ARG LENSTRONOMY_VERSION=1.9.2
+ARG NUMPY_VERSION=1.26.4
+ARG SCIPY_VERSION=1.13.1
+ARG ASTROPY_VERSION=5.3.4
 
 # Core scientific stack + lenstronomy (exact versions verified against the baseline render).
 RUN pip install --no-cache-dir \
         --timeout 120 --retries 5 \
-        "numpy==1.26.4" "scipy==1.13.1" "astropy==5.3.4" "pyerfa==2.0.1.5" \
-        "colossus==${COLOSSUS_VERSION}" "lenstronomy==1.9.2"
+        "numpy==${NUMPY_VERSION}" "scipy==${SCIPY_VERSION}" "astropy==${ASTROPY_VERSION}" "pyerfa==2.0.1.5" \
+        "colossus==${COLOSSUS_VERSION}" "lenstronomy==${LENSTRONOMY_VERSION}"
 
 # Substructure realizations (pyHalo) + the DeepLenseSim convenience wrapper (`deeplense`).
 # pyHalo is pinned to a 2022-era commit and installed editable: DeepLenseSim's
@@ -47,6 +51,16 @@ RUN pip install --no-cache-dir --timeout 120 --retries 5 \
 RUN useradd -m -u 10001 sandbox
 USER sandbox
 WORKDIR /work
+
+# Provenance labels: versions baked into the image so `docker image inspect`
+# can report the exact stack that produced any sandbox result.
+LABEL org.dlens.lenstronomy.version="${LENSTRONOMY_VERSION}" \
+      org.dlens.colossus.version="${COLOSSUS_VERSION}" \
+      org.dlens.numpy.version="${NUMPY_VERSION}" \
+      org.dlens.scipy.version="${SCIPY_VERSION}" \
+      org.dlens.astropy.version="${ASTROPY_VERSION}" \
+      org.dlens.pyhalo.commit="${PYHALO_COMMIT}" \
+      org.dlens.deeplensesim.commit="${DEEPLENSESIM_COMMIT}"
 
 # Sanity check: the stack imports.
 CMD ["python", "-c", "import lenstronomy, numpy, scipy, astropy; print('lenstronomy sandbox OK')"]

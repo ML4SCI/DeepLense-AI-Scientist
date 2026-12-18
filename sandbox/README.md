@@ -33,6 +33,22 @@ and validates it (runs cleanly, produces a finite, non-trivial 2-D array).
 and sum. The baseline and pinned images both produced SHA-256
 `f8cdd17c901e45c38e88e9f3d7de56d9c5bab9ee35a6f66817452315e9d49dc0` for this render.
 
+## Configuration and provenance
+
+`DockerSandbox` accepts `image`, `memory`, `cpus` and `pids_limit` constructor
+arguments. Each can also be set with `DLENS_SANDBOX_IMAGE`,
+`DLENS_SANDBOX_MEMORY`, `DLENS_SANDBOX_CPUS` and
+`DLENS_SANDBOX_PIDS_LIMIT`. An explicit constructor value takes precedence over
+the corresponding environment variable; otherwise the existing defaults remain
+`dlens-lenstronomy:latest`, `2g`, `1` CPU and `256` processes.
+
+Each Docker-backed `ExecResult` includes an optional `provenance` record. The
+sandbox resolves the configured image to its immutable image ID before starting
+the container and reads version labels from that same image. The Dockerfile uses
+the `org.dlens.*` labels for lenstronomy, pyHalo, DeepLenseSim and colossus; an
+older or externally built image without those labels still records its image ID,
+with the individual version fields left empty.
+
 ## Notes
 - The job dir is bind-mounted, so it must be on a path the Docker daemon can see. On
   macOS, Python's default temp dir (`/var/folders`) is not shared with the Colima VM,

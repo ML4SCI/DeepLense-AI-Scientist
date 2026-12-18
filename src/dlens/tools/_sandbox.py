@@ -16,6 +16,7 @@ Two backends:
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import stat
@@ -276,6 +277,20 @@ def _open_job_dir_to_container(workdir: str, prog: str, out: str) -> None:
 
 
 @dataclass
+class SandboxProvenance:
+    """Identity and build metadata for the Docker image used by a run."""
+
+    image_id: str
+    lenstronomy_version: Optional[str] = None
+    numpy_version: Optional[str] = None
+    scipy_version: Optional[str] = None
+    astropy_version: Optional[str] = None
+    pyhalo_commit: Optional[str] = None
+    deeplensesim_commit: Optional[str] = None
+    colossus_version: Optional[str] = None
+
+
+@dataclass
 class ExecResult:
     """Result of running a generated script in a sandbox."""
 
@@ -286,6 +301,7 @@ class ExecResult:
     stderr: str = ""
     output: Optional[bytes] = None  # the produced .npy file's bytes, if any
     error: Optional[str] = None
+    provenance: Optional[SandboxProvenance] = None
 
 
 @runtime_checkable
@@ -368,11 +384,95 @@ class DockerSandbox:
 
     name = "docker"
 
-    def __init__(self, image: str = "dlens-lenstronomy:latest") -> None:
-        self.image = image
+    def __init__(
+        self,
+        image: Optional[str] = None,
+        *,
+        memory: Optional[str] = None,
+        cpus: Optional[float] = None,
+        pids_limit: Optional[int] = None,
+    ) -> None:
+        """Configure the container, preferring explicit values over environment variables."""
+        self.image = (
+            image if image is not None else os.getenv("DLENS_SANDBOX_IMAGE") or "dlens-lenstronomy:latest"
+        )
+        self.memory = memory if memory is not None else os.getenv("DLENS_SANDBOX_MEMORY") or "2g"
+        cpu_value = cpus if cpus is not None else os.getenv("DLENS_SANDBOX_CPUS") or "1"
+        self.cpus = float(cpu_value)
+        pid_value = pids_limit if pids_limit is not None else os.getenv("DLENS_SANDBOX_PIDS_LIMIT") or "256"
+        self.pids_limit = int(pid_value)
+        if not math.isfinite(self.cpus) or self.cpus <= 0:
+            raise ValueError("cpus must be greater than zero")
+        if self.pids_limit <= 0:
+            raise ValueError("pids_limit must be greater than zero")
+        if not self.image.strip():
+            raise ValueError("image must not be empty")
+        if not self.memory.strip():
+            raise ValueError("memory must not be empty")
+
+    def _inspect_image(
+        self, *, pull_retry: bool = True
+    ) -> tuple[Optional[SandboxProvenance], Optional[str]]:
+        """Resolve the requested tag once and run by immutable image ID."""
+        try:
+            proc = subprocess.run(
+                ["docker", "image", "inspect", self.image],
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+            )
+        except FileNotFoundError:
+            return None, "docker not found on PATH"
+        except subprocess.TimeoutExpired:
+            return None, "timed out inspecting Docker image"
+        if proc.returncode:
+            detail = proc.stderr.strip()
+            # `docker run` pulls a missing remote image implicitly. Preserve that
+            # behavior while resolving a stable ID for provenance and execution.
+            if "No such image" in detail:
+                if not pull_retry:
+                    return None, detail or f"docker image inspect exited with code {proc.returncode}"
+                try:
+                    pull = subprocess.run(
+                        ["docker", "pull", self.image],
+                        capture_output=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        timeout=300,
+                    )
+                except FileNotFoundError:
+                    return None, "docker not found on PATH"
+                except subprocess.TimeoutExpired:
+                    return None, "timed out pulling Docker image"
+                if pull.returncode:
+                    pull_detail = pull.stderr.strip()
+                    return None, pull_detail or f"docker pull exited with code {pull.returncode}"
+                return self._inspect_image(pull_retry=False)
+            return None, detail or f"docker image inspect exited with code {proc.returncode}"
+        try:
+            image_info = json.loads(proc.stdout)[0]
+            image_id = image_info["Id"]
+            config = image_info.get("Config") or {}
+            labels = config.get("Labels") or {}
+        except (IndexError, KeyError, TypeError, ValueError, json.JSONDecodeError):
+            return None, "docker image inspect returned invalid metadata"
+        return SandboxProvenance(
+            image_id=image_id,
+            lenstronomy_version=labels.get("org.dlens.lenstronomy.version"),
+            numpy_version=labels.get("org.dlens.numpy.version"),
+            scipy_version=labels.get("org.dlens.scipy.version"),
+            astropy_version=labels.get("org.dlens.astropy.version"),
+            pyhalo_commit=labels.get("org.dlens.pyhalo.commit"),
+            deeplensesim_commit=labels.get("org.dlens.deeplensesim.commit"),
+            colossus_version=labels.get("org.dlens.colossus.version"),
+        ), None
 
     def run(self, code: str, *, timeout: float = 120.0) -> ExecResult:
         _validate_timeout(timeout)
+        provenance, inspect_error = self._inspect_image()
+        if provenance is None:
+            return ExecResult(ok=False, error=inspect_error)
         container_timeout = max(1, math.ceil(timeout))
         with _job_dir("dlens_docker_sandbox_", _docker_job_root()) as workdir:
             # UTF-8 for the container's Python; see LocalSandbox.run.
@@ -388,10 +488,11 @@ class DockerSandbox:
             _open_job_dir_to_container(workdir, prog, host_out)
             cmd = [
                 "docker", "run", "--rm", "--name", container_name,
-                "--network=none", "--memory=2g", "--cpus=1", "--pids-limit=256",
+                "--network=none", f"--memory={self.memory}", f"--cpus={self.cpus:g}",
+                f"--pids-limit={self.pids_limit}",
                 "-v", f"{workdir}:/work", "-w", "/work",
                 "-e", "DLENS_OUTPUT=/work/" + _OUTPUT_NAME,
-                self.image, "timeout", "-k", str(_TIMEOUT_KILL_GRACE_SECONDS),
+                provenance.image_id, "timeout", "-k", str(_TIMEOUT_KILL_GRACE_SECONDS),
                 str(container_timeout), "python", "/work/prog.py",
             ]
             stdout_path = os.path.join(workdir, "stdout.txt")
@@ -409,12 +510,12 @@ class DockerSandbox:
                         preexec_fn=_capture_file_size_limit_preexec(),
                     )
                 except FileNotFoundError:
-                    return ExecResult(ok=False, error="docker not found on PATH")
+                    return ExecResult(ok=False, error="docker not found on PATH", provenance=provenance)
                 except subprocess.TimeoutExpired:
                     # The host timeout killed the docker CLI, not the daemon
                     # container, which would otherwise run on as an orphan.
                     _remove_docker_container(container_name)
-                    return ExecResult(ok=False, error=f"timed out after {timeout}s")
+                    return ExecResult(ok=False, error=f"timed out after {timeout}s", provenance=provenance)
             stdout = _read_capped_stream(stdout_path)
             stderr = _read_capped_stream(stderr_path)
             # The output file exists from the start, so an empty one means no output.
@@ -438,21 +539,32 @@ class DockerSandbox:
         elif proc.returncode in _TIMEOUT_RETURN_CODES:
             error = f"timed out after {container_timeout}s"
         elif proc.returncode == 137:
-            error = "killed (exit code 137, possibly out of memory; the container is limited to 2 GB)"
+            error = (
+                "killed (exit code 137, possibly out of memory; "
+                f"the container is limited to {self.memory})"
+            )
         else:
             error = f"docker run exited with code {proc.returncode}"
         return ExecResult(
             ok=ok, returncode=proc.returncode, stdout=stdout, stderr=stderr,
             output=output,
             error=error,
+            provenance=provenance,
         )
 
 
-def get_sandbox(name: str = "docker", *, image: str = "dlens-lenstronomy:latest") -> Sandbox:
+def get_sandbox(
+    name: str = "docker",
+    *,
+    image: Optional[str] = None,
+    memory: Optional[str] = None,
+    cpus: Optional[float] = None,
+    pids_limit: Optional[int] = None,
+) -> Sandbox:
     """Return a sandbox backend. Default 'docker' (the real one); 'local' for tests."""
     name = (name or "docker").lower()
     if name == "local":
         return LocalSandbox()
     if name == "docker":
-        return DockerSandbox(image=image)
+        return DockerSandbox(image=image, memory=memory, cpus=cpus, pids_limit=pids_limit)
     raise ValueError(f"Unknown sandbox: {name!r} (expected docker | local)")
