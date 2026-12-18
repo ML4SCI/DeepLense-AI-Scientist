@@ -3288,8 +3288,10 @@ class _Walker:
         paths = self.returns.pop() + ([] if ended else [local])
         self._call_frames.pop()
         self.active.pop()
+        functions_changed = self.functions != saved_functions
         self.functions = saved_functions
-        self._defs += 1  # the names functions can have changed: cached reads are stale
+        if functions_changed:
+            self._defs += 1
         if not paths:
             # It never returns, but what it changed and rendered before raising still counts.
             state.found = local.found
