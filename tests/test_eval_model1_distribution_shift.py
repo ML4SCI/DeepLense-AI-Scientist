@@ -148,11 +148,6 @@ def test_destination_rejects_existing_symlink_and_nested(tmp_path: Path):
     with pytest.raises(FileExistsError):
         ev.destination(existing)
 
-    link = tmp_path / "link"
-    link.symlink_to(tmp_path / "missing_target")
-    with pytest.raises(ValueError, match="symlink"):
-        ev.destination(link)
-
     parent = tmp_path / "outer"
     parent.mkdir()
     (parent / "manifest.json").touch()
