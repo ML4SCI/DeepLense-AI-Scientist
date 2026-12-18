@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import os
 from hashlib import sha256
 from pathlib import Path
 
@@ -828,6 +829,34 @@ def test_stage_condition_dir_fallback_keeps_copy_and_order_errors(
     monkeypatch.setattr(ev.shutil, "copy2", failing_copy)
     with pytest.raises(OSError, match="No space left on device"):
         ev._stage_condition_dir(tmp_path / "full_disk", verified["root"], rows, "nominal")
+
+
+@pytest.mark.parametrize("existing", ["hard_link", "symlink", "dangling_symlink"])
+def test_stage_condition_dir_fallback_never_writes_through_existing_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, existing: str
+):
+    n_groups = 2
+    verified = _verified_dev_benchmark(tmp_path / "bench", n_groups)
+    bench = verified["root"]
+    rows = ev._condition_ordered_rows(verified["by_key"], n_groups, "nominal")
+    staged = tmp_path / "stage" / "nominal" / "no_sub_000.npy"
+    staged.parent.mkdir(parents=True)
+    other_image = bench / str(rows[1]["path"])
+    try:
+        if existing == "hard_link":
+            os.link(other_image, staged)
+        elif existing == "symlink":
+            staged.symlink_to(other_image)
+        else:
+            staged.symlink_to(bench / "stray.npy")
+    except OSError as exc:
+        pytest.skip(f"cannot create {existing}: {exc}")
+    originals = {p.name: p.read_bytes() for p in bench.iterdir()}
+    _block_symlinks(monkeypatch)
+
+    with pytest.raises(OSError, match="privilege"):
+        ev._stage_condition_dir(tmp_path / "stage", bench, rows, "nominal")
+    assert {p.name: p.read_bytes() for p in bench.iterdir()} == originals
 
 
 def test_end_to_end_pilot_reproducibility_and_cli(tmp_path: Path):

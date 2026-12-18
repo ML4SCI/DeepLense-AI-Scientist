@@ -607,6 +607,10 @@ def _stage_condition_dir(
         try:
             staged.symlink_to(source)
         except OSError:
+            # Never copy over an existing entry: copy2 would follow a link and
+            # overwrite the benchmark image it points to.
+            if os.path.lexists(staged):
+                raise
             shutil.copy2(source, staged)
 
     actual_names = [
