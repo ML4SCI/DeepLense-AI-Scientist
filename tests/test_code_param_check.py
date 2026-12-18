@@ -206,6 +206,19 @@ def test_two_stage_fails_when_divergence_persists():
     assert not res.code_param_comparison.passed
 
 
+@pytest.mark.parametrize("max_codegen_passes", [0, -1, True])
+def test_two_stage_rejects_non_positive_max_codegen_passes(max_codegen_passes):
+    with pytest.raises(ValueError, match="max_codegen_passes"):
+        TwoStageSimulationAgent(
+            extractor=ParamExtractionAgent(model=make_scripted_extraction_model()),
+            codegen=SimulationCodegenAgent(
+                model=make_scripted_codegen_model(code="pass"),
+                sandbox=LocalSandbox(),
+            ),
+            max_codegen_passes=max_codegen_passes,
+        )
+
+
 def test_assignments_are_read_in_source_order():
     # ast.walk is breadth-first, so a correct kwargs_lens nested in a block used
     # to win over a later, wrong top-level reassignment.
