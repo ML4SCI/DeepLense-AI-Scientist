@@ -412,10 +412,8 @@ def test_docker_sandbox_writes_the_program_as_utf8(monkeypatch, tmp_path, code):
     r = DockerSandbox().run(code, timeout=30)
     assert r.ok, r.stderr
     assert validate_output(r).passed
-
-
-def test_local_sandbox_rejects_symlink_output(tmp_path, symlink_support):
     
+def test_local_sandbox_rejects_symlink_output(tmp_path, symlink_support):
     canary = tmp_path / "host_canary.txt"
     canary.write_text("HOST_CANARY_BYTES")
 
@@ -426,8 +424,7 @@ def test_local_sandbox_rejects_symlink_output(tmp_path, symlink_support):
     v = validate_output(r)
     assert not v.passed
     assert v.checks["produced_output"] is False
-
-
+    
 def test_docker_sandbox_rejects_symlink_output(monkeypatch, tmp_path, symlink_support):
     canary = tmp_path / "host_canary.txt"
     canary.write_text("HOST_CANARY_BYTES")
