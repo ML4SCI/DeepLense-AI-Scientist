@@ -492,6 +492,11 @@ def test_script_refuses_when_only_maps_exist(tmp_path):
                     "--output", out)
 
 
+def _same_rho(stored, rho: float) -> bool:
+    """The script stores a NaN rho (a constant map, e.g. an all-zero Grad-CAM) as None."""
+    return stored is None if not np.isfinite(rho) else stored == pytest.approx(rho)
+
+
 def _check_wiring(result, maps, ckpt, bench, family):
     """Recompute each stored number independently for one row of every class."""
     model, arch, _ = load_checkpoint(str(ckpt))
@@ -513,11 +518,12 @@ def _check_wiring(result, maps, ckpt, bench, family):
         assert not np.allclose(ig, ig_r)  # the random model is not the trained one
         # Rho over signal pixels and over all pixels, each where it belongs.
         sanity = row["sanity"]
-        assert sanity["spearman_signal_pixels"] == pytest.approx(
-            map_similarity(ig, ig_r, where=signal))
-        assert sanity["spearman_all_pixels"] == pytest.approx(map_similarity(ig, ig_r))
-        assert sanity["spearman_signal_pixels"] != pytest.approx(
-            sanity["spearman_all_pixels"])
+        rho_signal = map_similarity(ig, ig_r, where=signal)
+        rho_all = map_similarity(ig, ig_r)
+        assert _same_rho(sanity["spearman_signal_pixels"], rho_signal)
+        assert _same_rho(sanity["spearman_all_pixels"], rho_all)
+        if np.isfinite(rho_signal) and np.isfinite(rho_all):
+            assert rho_signal != pytest.approx(rho_all)
         for width in ("0.25", "0.5"):
             mask = annulus_mask((HW, HW), row["ring_radius_px"], float(width) / 0.05)
             a = row["annuli"][width]
@@ -528,13 +534,22 @@ def _check_wiring(result, maps, ckpt, bench, family):
         if family is ArchFamily.CNN:
             cam = maps[f"gradcam_{sid}"]
             with_where = map_similarity(ig, cam, where=signal)
-            assert row["gradcam"]["spearman_with_ig_signal_pixels"] == pytest.approx(with_where)
-            assert with_where != pytest.approx(map_similarity(ig, cam))
+            without = map_similarity(ig, cam)
+            assert _same_rho(row["gradcam"]["spearman_with_ig_signal_pixels"], with_where)
+            if np.isfinite(with_where) and np.isfinite(without):
+                assert with_where != pytest.approx(without)
             cam_r = grad_cam(random, x, target, gradcam_layer(random, "cnn"))
-            assert sanity["gradcam_spearman_all_pixels"] == pytest.approx(
-                map_similarity(cam, cam_r))
+            # nan when one map is constant (an all-zero Grad-CAM after the ReLU).
+            assert _same_rho(sanity["gradcam_spearman_all_pixels"],
+                             map_similarity(cam, cam_r))
     summary = result["per_class"]["0.5"]["cdm"]
     assert {"mean_ig_over_input", "mean_random_ig_over_input"} <= set(summary)
+
+
+def test_same_rho_is_nan_aware():
+    assert _same_rho(None, float("nan"))
+    assert not _same_rho(0.5, float("nan"))
+    assert _same_rho(0.5, 0.5) and not _same_rho(None, 0.5) and not _same_rho(0.4, 0.5)
 
 
 def test_failed_json_write_removes_the_maps(tmp_path, monkeypatch):
