@@ -12,7 +12,9 @@ without it; install with the ``training`` extra.
 
 from __future__ import annotations
 
+from contextlib import ExitStack, contextmanager
 import glob
+import hashlib
 import os
 import uuid
 from pathlib import Path
@@ -25,6 +27,78 @@ from dlens.tools._npy import load_npy
 from dlens.tools._provenance import make_provenance
 
 _BLOCKS_BY_NAME = {"resnet18": (2, 2, 2, 2), "resnet34": (3, 4, 6, 3)}
+_RNG_STREAMS = ("initialization", "data_order", "augmentation", "dropout")
+_SEED_MASK_63 = (1 << 63) - 1
+
+
+def _derive_stream_seed(base_seed: int, stream: str) -> int:
+    """Derive a deterministic 63-bit non-negative seed for ``stream`` from ``base_seed``."""
+    payload = f"{int(base_seed)}:{stream}".encode("utf-8")
+    digest = hashlib.sha256(payload).digest()
+    return int.from_bytes(digest[:8], "big") & _SEED_MASK_63
+
+
+def _fork_rng_devices(torch, device) -> list[int]:
+    # Only include CUDA devices when CUDA is the target device or already
+    # initialized, so CPU-only runs do not force CUDA context initialization.
+    if hasattr(torch, "cuda") and (device.type == "cuda" or torch.cuda.is_initialized()):
+        return list(range(torch.cuda.device_count()))
+    return []
+
+
+@contextmanager
+def _fork_mps_rng(torch):
+    # Save/restore MPS RNG directly via get_rng_state()/set_rng_state() rather
+    # than fork_rng(..., device_type="mps"), which requires PyTorch >= 2.4.
+    mps_backend = getattr(getattr(torch, "backends", None), "mps", None)
+    mps = getattr(torch, "mps", None)
+    if (
+        mps_backend is None
+        or not mps_backend.is_available()
+        or mps is None
+        or not (hasattr(mps, "get_rng_state") and hasattr(mps, "set_rng_state"))
+    ):
+        yield
+        return
+    state = mps.get_rng_state()
+    try:
+        yield
+    finally:
+        mps.set_rng_state(state)
+
+
+def _build_model_isolated(
+    torch, architecture: ArchitectureSpec, dropout: float, device, init_seed: int
+):
+    """Build and move the model using an isolated initialization RNG stream."""
+    if device.type == "cpu":
+        # Seed only the CPU default generator so CPU initialization neither
+        # initializes CUDA nor overwrites CUDA's lazy seed queue or MPS RNG.
+        with torch.random.fork_rng(devices=[]):
+            torch.default_generator.manual_seed(init_seed)
+            return _build_resnet(architecture, dropout=dropout).to(device)
+
+    with ExitStack() as stack:
+        stack.enter_context(torch.random.fork_rng(devices=_fork_rng_devices(torch, device)))
+        if device.type == "mps":
+            stack.enter_context(_fork_mps_rng(torch))
+        torch.manual_seed(init_seed)
+        return _build_resnet(architecture, dropout=dropout).to(device)
+
+
+def _seed_dropout_rng(torch, device, dropout_seed: int) -> None:
+    """Reseed global RNG after model construction so dropout uses its own stream.
+
+    Because standard ``nn.Dropout`` reads PyTorch's process-global RNG rather
+    than a ``torch.Generator``, isolated training leaves global CPU (and target
+    accelerator) RNG seeded for dropout and does not restore the caller's
+    pre-``train()`` global RNG state.
+    """
+    torch.manual_seed(dropout_seed)
+    if device.type == "cuda" and hasattr(torch, "cuda"):
+        torch.cuda.manual_seed_all(dropout_seed)
+    elif device.type == "mps" and hasattr(torch, "mps") and hasattr(torch.mps, "manual_seed"):
+        torch.mps.manual_seed(dropout_seed)
 
 
 def _require_torch():
@@ -240,7 +314,11 @@ class TorchTrainBackend:
     name = "torch"
 
     def __init__(
-        self, output_root: str = "models", device: str | None = None, seed: int = 0
+        self,
+        output_root: str = "models",
+        device: str | None = None,
+        seed: int = 0,
+        rng_isolation: bool = False,
     ) -> None:
         self._output_root = output_root
         self._device_override = device
@@ -249,11 +327,22 @@ class TorchTrainBackend:
         # for multi-seed replication, where the spread across seeds IS the
         # measurement.
         self._seed = seed
+        self._rng_isolation = bool(rng_isolation)
 
     @property
     def seed(self) -> int:
         """The training seed this backend was constructed with."""
         return self._seed
+
+    @property
+    def rng_isolation(self) -> bool:
+        """Whether separate RNG streams are used for training components.
+
+        When enabled, ``train()`` isolates initialization, DataLoader shuffling,
+        and augmentation, and reseeds the process-global RNG for dropout after
+        model construction (leaving the caller's global RNG modified).
+        """
+        return self._rng_isolation
 
     def train(
         self, dataset: DatasetRef, architecture: ArchitectureSpec, config: TrainingConfig
@@ -282,9 +371,9 @@ class TorchTrainBackend:
         from torch.utils.data import DataLoader, TensorDataset
 
         device = torch.device(self._device_override) if self._device_override else _device(torch)
-        # Seeded so iterations differ only by the config changes being tested,
-        # not by initialization/shuffling noise.
-        torch.manual_seed(self._seed)
+        if not self._rng_isolation:
+            # Legacy path: preserve exact original global RNG seeding and consumption.
+            torch.manual_seed(self._seed)
         x, y = _load_images(dataset)
         counts = np.bincount(y, minlength=dataset.num_classes)
         missing = [
@@ -335,8 +424,6 @@ class TorchTrainBackend:
         if es_x is not None:
             es_x = _normalize_images(es_x, mean, std)
 
-        model = _build_resnet(architecture, dropout=config.dropout).to(device)
-        opt = _build_optimizer(torch, model, config)
         # BatchNorm can't train on a one-sample batch (#227): drop a single-sample
         # last batch, but only when at least one full batch remains.
         single_last = len(y) % config.batch_size == 1
@@ -345,20 +432,46 @@ class TorchTrainBackend:
                 f"Training needs at least 2 samples when batch_size > 1 "
                 f"(got {len(y)} training sample)."
             )
-        loader = DataLoader(
-            TensorDataset(torch.from_numpy(x), torch.from_numpy(y)),
-            batch_size=config.batch_size, shuffle=True, drop_last=single_last,
-        )
+
+        if self._rng_isolation:
+            init_seed = _derive_stream_seed(self._seed, "initialization")
+            data_order_seed = _derive_stream_seed(self._seed, "data_order")
+            aug_seed = _derive_stream_seed(self._seed, "augmentation")
+            dropout_seed = _derive_stream_seed(self._seed, "dropout")
+
+            model = _build_model_isolated(
+                torch, architecture, dropout=config.dropout, device=device, init_seed=init_seed
+            )
+            _seed_dropout_rng(torch, device, dropout_seed)
+            data_generator = torch.Generator(device="cpu").manual_seed(data_order_seed)
+            aug_generator = torch.Generator(device="cpu").manual_seed(aug_seed)
+            loader = DataLoader(
+                TensorDataset(torch.from_numpy(x), torch.from_numpy(y)),
+                batch_size=config.batch_size,
+                shuffle=True,
+                drop_last=single_last,
+                generator=data_generator,
+            )
+        else:
+            model = _build_resnet(architecture, dropout=config.dropout).to(device)
+            aug_generator = None
+            loader = DataLoader(
+                TensorDataset(torch.from_numpy(x), torch.from_numpy(y)),
+                batch_size=config.batch_size, shuffle=True, drop_last=single_last,
+            )
+
+        opt = _build_optimizer(torch, model, config)
         sched = _build_scheduler(torch, opt, config)
         loss_fn = nn.CrossEntropyLoss()
 
         def _augment(xb):
             # Lensing images tolerate flips/90-degree rotations (orientation symmetry).
-            if int(torch.randint(0, 2, (1,))) == 1:
+            aug_kwargs = {"generator": aug_generator} if aug_generator is not None else {}
+            if int(torch.randint(0, 2, (1,), **aug_kwargs)) == 1:
                 xb = torch.flip(xb, dims=[3])
-            if int(torch.randint(0, 2, (1,))) == 1:
+            if int(torch.randint(0, 2, (1,), **aug_kwargs)) == 1:
                 xb = torch.flip(xb, dims=[2])
-            return torch.rot90(xb, k=int(torch.randint(0, 4, (1,))), dims=[2, 3])
+            return torch.rot90(xb, k=int(torch.randint(0, 4, (1,), **aug_kwargs)), dims=[2, 3])
 
         def _eval_acc(xs: np.ndarray, ys: np.ndarray) -> float:
             was_training = model.training
@@ -425,6 +538,7 @@ class TorchTrainBackend:
             backend=self.name,
             device=str(device),
             seed=self._seed,
+            rng_isolation=self._rng_isolation,
             architecture=architecture,
             training_config=config,
         )

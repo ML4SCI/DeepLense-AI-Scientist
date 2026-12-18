@@ -64,6 +64,7 @@ def make_provenance(
     seed: int | None,
     architecture: ArchitectureSpec,
     training_config: TrainingConfig,
+    rng_isolation: bool = False,
 ) -> ProvenanceRecord:
     """Capture reproducibility metadata without recording process secrets."""
     return ProvenanceRecord(
@@ -73,6 +74,7 @@ def make_provenance(
         pytorch_version=_torch_version(),
         device=device,
         seed=seed,
+        rng_isolation=rng_isolation,
         backend=backend,
         architecture=architecture,
         training_config=training_config,
