@@ -3184,3 +3184,47 @@ def test_try_edit_with_render_in_finally_reports_only_changed_field_unresolved(
     assert not comp.passed, replacement
     assert comp.diverged == [] and comp.missing == []
     assert comp.unresolved == expected_unresolved, (replacement, comp.unresolved)
+
+
+_REBIND_LENS = "old = kwargs_lens\nkwargs_lens = None\n"
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        # Python evaluates a default once, when the def or lambda runs. Rebinding the name
+        # in the default before the call doesn't change which object the parameter holds.
+        "def f(d=kwargs_lens[0]):\n    d['theta_E'] = 9.9\n" + _REBIND_LENS + "f()\nkwargs_lens = old",
+        "first = kwargs_lens[0]\ndef f(d=first):\n    d['theta_E'] = 9.9\nfirst = {}\nf()",
+        "def f(d=kwargs_lens[0]):\n    d['theta_E'] = 9.9\n" + _REBIND_LENS
+        + "fs = [f]\nfs[0]()\nkwargs_lens = old",
+        "first = kwargs_lens[0]\ndef f(d=first):\n    d['theta_E'] = 9.9\nfirst = {}\nh = f\nh()",
+        # Lambda versions of the two escaped calls.
+        "f = lambda d=kwargs_lens[0]: d.update(theta_E=9.9)\n" + _REBIND_LENS
+        + "fs = [f]\nfs[0]()\nkwargs_lens = old",
+        "first = kwargs_lens[0]\nf = lambda d=first: d.update(theta_E=9.9)\nfirst = {}\nh = f\nh()",
+    ],
+)
+def test_edit_through_default_bound_before_its_name_is_rebound_is_unresolved(snippet):
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+    assert not comp.passed
+    assert any(f.startswith("kwargs_lens") for f in comp.unresolved), comp.unresolved
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        # Read-only uses of a default whose name is rebound before the call.
+        "def f(d=kwargs_lens[0]):\n    return d['theta_E'] * 2\n" + _REBIND_LENS + "x = f()\nkwargs_lens = old",
+        "first = kwargs_lens[0]\nf = lambda d=first: d.get('theta_E')\nfirst = {}\nx = f()",
+        # A constant default, with its spelling reused before the call.
+        "def f(s=2.0):\n    return s * 3\ns = 5.0\nx = f()",
+        # The default held a plain dict when the def ran; pointing the name at kwargs_lens[0]
+        # afterwards doesn't make the call edit it.
+        "x = {}\ndef f(d=x):\n    d['theta_E'] = 9.9\nx = kwargs_lens[0]\nf()",
+        "x = {}\nf = lambda d=x: d.update(theta_E=9.9)\nx = kwargs_lens[0]\nfs = [f]\nfs[0]()",
+    ],
+)
+def test_read_only_default_bound_before_its_name_is_rebound_still_passes(snippet):
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+    assert comp.passed, comp.messages
