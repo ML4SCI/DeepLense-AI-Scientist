@@ -354,6 +354,18 @@ def _apply(
         arch = ArchitectureSpec(**{**arch.model_dump(), **arch_updates})
     if cfg_updates:
         cfg = TrainingConfig(**{**cfg.model_dump(), **cfg_updates})
+        # The schema allows "mse" for other callers, but the loop only trains
+        # classifiers and the torch backend rejects any other loss mid-loop.
+        if "loss" in cfg_updates and cfg.loss != "cross_entropy":
+            raise ValidationError.from_exception_data(
+                "TrainingConfig",
+                [{
+                    "type": "literal_error",
+                    "loc": ("loss",),
+                    "input": cfg.loss,
+                    "ctx": {"expected": "'cross_entropy' (the loop only trains classifiers)"},
+                }],
+            )
     return arch, cfg
 
 

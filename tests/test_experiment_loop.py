@@ -1142,6 +1142,28 @@ def test_loop_stops_cleanly_on_invalid_training_choices(bad_params):
 
 
 @pytest.mark.parametrize(
+    "params",
+    [
+        {"loss": "mse"},
+        {"training": {"loss": "mse"}},
+    ],
+)
+def test_loop_stops_cleanly_on_a_non_classification_loss(params):
+    # The schema accepts "mse", but the loop only trains classifiers, so the
+    # change must stop the loop instead of raising from the backend.
+    state, train = _run_decision(params)
+    assert len(train.calls) == 1
+    assert len(state.runs) == 1
+    last = state.runs[-1].planner_decision
+    assert last.action == PlannerAction.REPORT
+    assert last.source == "loop_guard"
+    assert "[loop guard]" in last.rationale
+    assert "invalid params" in last.rationale
+    assert "loss" in last.rationale
+    assert last.planner_decision.updated_params == params
+
+
+@pytest.mark.parametrize(
     ("params", "field"),
     [
         ({"epochs": 10**9}, "epochs"),
