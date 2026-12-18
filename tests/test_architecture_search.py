@@ -1397,7 +1397,7 @@ def test_search_probe_cost_shows_epoch_time_to_judge_only_when_enabled(monkeypat
 
     res_on, prompt_on, calls_on = _run_probe(True)
     assert res_on.timings["round1_probe_s"] == 2.6
-    assert res_on.round_records[0].probe_times_s == {"slow_first": 2.5, "fast_net": 0.125}
+    assert res_on.round_records[0].probe_times_s == [2.5, 0.125]
     assert "1-epoch training call" in prompt_on
     assert "probe_call_s=2.500s" in prompt_on
     assert "probe_call_s=0.125s" in prompt_on
@@ -1459,6 +1459,15 @@ def test_search_distinguishes_timed_out_vs_over_budget_and_checks_exact_deadline
         clock,
     )
     infer = _NamedValInferBackend({"cut_fast": 1.0, "slow_complete": 1.0, "fast_r2": 0.5})
+    orig_infer = infer.infer
+
+    def slow_infer(weights_path, dataset_arg):
+        # Advance the monotonic clock during inference to prove inference time
+        # does not count toward training over_budget.
+        clock[0] += 10.0
+        return orig_infer(weights_path, dataset_arg)
+
+    infer.infer = slow_infer  # type: ignore[method-assign]
     search = ArchitectureSearch(
         generator=RecordingGen(model=make_scripted_generator([batch1, batch2])),
         judge=ArchitectureJudge(model=make_scripted_judge([0, 1])),
@@ -1474,9 +1483,10 @@ def test_search_distinguishes_timed_out_vs_over_budget_and_checks_exact_deadline
     dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(16, 16), num_samples=4)
     result = asyncio.run(search.search(task_description="budget vs timeout", train_ref=dataset, val_ref=dataset))
 
-    r1 = result.round_records[0]
+    r1, r2 = result.round_records
     assert r1.evals[0].timed_out is True and r1.evals[0].over_budget is False
     assert r1.evals[1].timed_out is False and r1.evals[1].over_budget is True
+    assert r2.evals[0].over_budget is False  # 1.0s train <= 5.0s cap despite +10.0s infer time
     # slow_complete finished all epochs slowly, so it still wins over cut_fast.
     assert r1.round_winner == "slow_complete"
     assert result.winner.name == "slow_complete"
@@ -1577,3 +1587,63 @@ def test_search_time_cap_does_not_pass_deadline_when_backend_omits_kwarg(monkeyp
     result = asyncio.run(search.search(task_description="no deadline kwarg", train_ref=dataset, val_ref=dataset))
     assert backend.called is True
     assert result.winner.name == "plain"
+
+
+def test_search_probe_handles_duplicate_candidate_names(monkeypatch):
+    """Review #1: structurally distinct candidates sharing a name keep separate probe times."""
+    from types import SimpleNamespace
+
+    clock = [0.0]
+    seen_judge_prompts: list[str] = []
+
+    class RecordingJudge(ArchitectureJudge):
+        async def arun(self, prompt, *a, **kw):  # type: ignore[override]
+            seen_judge_prompts.append(prompt)
+            return await super().arun(prompt, *a, **kw)
+
+    class _IndexedMockTrainBackend:
+        name = "indexed-mock"
+
+        def __init__(self, durations: list[float]) -> None:
+            self._durations = iter(durations)
+
+        def train(self, dataset, architecture, config):
+            clock[0] += next(self._durations, 1.0)
+            return TrainResult(
+                run_id=architecture.name,
+                weights_path=f"/tmp/{architecture.name}/best.pt",
+                backend=self.name,
+                num_classes=dataset.num_classes,
+                metrics={"train_accuracy": 0.6},
+                epochs_run=config.epochs,
+            )
+
+    monkeypatch.setattr(
+        "dlens.agents._architecture_search.time", SimpleNamespace(monotonic=lambda: clock[0])
+    )
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+
+    batch = [
+        _cand("small_cnn", "cnn", [1, 1], [8, 16]),
+        _cand("small_cnn", "cnn", [1, 2], [8, 16]),
+    ]
+    search = ArchitectureSearch(
+        generator=ArchitectureGenerator(model=make_scripted_generator([batch])),
+        judge=RecordingJudge(model=make_scripted_judge([0, 1])),
+        train_backend=_IndexedMockTrainBackend([1.0, 10.0, 1.0]),
+        infer_backend=_NamedValInferBackend({"small_cnn": 1.0}),
+        num_candidates=2,
+        top_k=1,
+        rounds=1,
+        candidate_epochs=4,
+        probe_cost=True,
+    )
+    dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(16, 16), num_samples=4)
+    res = asyncio.run(search.search(task_description="dup names", train_ref=dataset, val_ref=dataset))
+
+    assert res.round_records[0].probe_times_s == [1.0, 10.0]
+    assert res.timings["round1_probe_s"] == 11.0
+    assert "[0] name=small_cnn" in seen_judge_prompts[0]
+    assert "probe_call_s=1.000s" in seen_judge_prompts[0]
+    assert "[1] name=small_cnn" in seen_judge_prompts[0]
+    assert "probe_call_s=10.000s" in seen_judge_prompts[0]

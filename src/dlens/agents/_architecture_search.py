@@ -99,7 +99,7 @@ class RoundRecord(BaseModel):
     judge_reasoning: str = ""
     shortlist: list[str] = Field(default_factory=list, description="Names the judge promoted.")
     explored: Optional[list[str]] = None
-    probe_times_s: Optional[dict[str, float]] = None
+    probe_times_s: Optional[list[float]] = None
     evals: list["CandidateEval"] = Field(default_factory=list)
     round_winner: str = ""
     generate_s: float = 0.0
@@ -233,9 +233,9 @@ class ArchitectureSearch:
             time_cap_s: Optional soft per-candidate training time cap in
                 seconds. Compatible backends check the deadline at epoch
                 boundaries, so an epoch already in progress finishes before
-                stopping early (`timed_out=True`). Completed runs whose full
-                evaluation still exceeds `time_cap_s` are flagged as
-                `over_budget=True` without being marked `timed_out`.
+                stopping early (`timed_out=True`). Completed runs whose training
+                time still exceeds `time_cap_s` are flagged as `over_budget=True`
+                without being marked `timed_out`.
             probe_cost: If True, run an untuned 1-epoch training call per novel
                 candidate into a temporary directory before judge ranking so the
                 judge sees measured `probe_call_s` timings.
@@ -302,9 +302,9 @@ class ArchitectureSearch:
         train_ref: DatasetRef,
         timings: dict[str, float],
         rnd: int,
-    ) -> dict[str, float]:
+    ) -> list[float]:
         probe_cfg = TrainingConfig(loss="cross_entropy", epochs=1, batch_size=32)
-        probe_times: dict[str, float] = {}
+        probe_times: list[float] = []
         has_output_root = hasattr(self.train_backend, "_output_root")
         orig_root = getattr(self.train_backend, "_output_root", None)
         with tempfile.TemporaryDirectory(prefix="dlens_probe_") as tmp_dir:
@@ -315,11 +315,11 @@ class ArchitectureSearch:
                     p0 = time.monotonic()
                     deadline = p0 + self.time_cap_s if self.time_cap_s is not None else None
                     self._train_with_cap(train_ref, spec, probe_cfg, deadline)
-                    probe_times[spec.name] = round(time.monotonic() - p0, 3)
+                    probe_times.append(round(time.monotonic() - p0, 3))
             finally:
                 if has_output_root:
                     self.train_backend._output_root = orig_root
-        timings[f"round{rnd}_probe_s"] = round(sum(probe_times.values()), 1)
+        timings[f"round{rnd}_probe_s"] = round(sum(probe_times), 1)
         return probe_times
 
     async def search(
@@ -407,7 +407,7 @@ class ArchitectureSearch:
                 break
 
             # --- PROBE + JUDGE ---
-            probe_times: dict[str, float] | None = None
+            probe_times: list[float] | None = None
             if self.probe_cost:
                 probe_times = self._probe_candidates(candidates, train_ref, timings, rnd)
 
@@ -424,7 +424,7 @@ class ArchitectureSearch:
             else:
                 listing = "\n".join(
                     f"[{i}] name={c.name} family={c.family.value} depths={c.depths} "
-                    f"widths={c.widths} params={_params_m(c)}M probe_call_s={probe_times[c.name]:.3f}s"
+                    f"widths={c.widths} params={_params_m(c)}M probe_call_s={probe_times[i]:.3f}s"
                     for i, c in enumerate(candidates)
                 )
                 judge_prompt = (
