@@ -3184,3 +3184,41 @@ def test_try_edit_with_render_in_finally_reports_only_changed_field_unresolved(
     assert not comp.passed, replacement
     assert comp.diverged == [] and comp.missing == []
     assert comp.unresolved == expected_unresolved, (replacement, comp.unresolved)
+
+
+def test_imported_name_counts_as_bound_before_with_block():
+    prog = _IMAGE_MODEL_PROGRAM.replace(
+        "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+        "import contextlib\n"
+        "from math import pi as theta\n"
+        "with contextlib.suppress(ValueError):\n"
+        "    raise ValueError('boom')\n"
+        "    theta = 1.0\n"
+        "kwargs_lens = [{'theta_E': theta, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    )
+    assert not compare_code_to_params(prog, _PARAMS).passed
+
+
+def test_nested_helper_global_write_propagates_to_module_scope():
+    prog = _IMAGE_MODEL_PROGRAM.replace(
+        "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+        "def g():\n"
+        "    global kwargs_lens\n"
+        "    kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]\n"
+        "def f():\n"
+        "    g()\n"
+        "f()\n"
+        "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    )
+    assert not compare_code_to_params(prog, _PARAMS).passed
+
+
+def test_class_body_global_declaration_is_honoured():
+    prog = _IMAGE_MODEL_PROGRAM.replace(
+        "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+        "class C:\n"
+        "    global kwargs_lens\n"
+        "    kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]\n"
+        "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    )
+    assert not compare_code_to_params(prog, _PARAMS).passed
