@@ -127,7 +127,7 @@ def _make_synthetic_train(
     "name",
     ["docs", "model1_test", "test", "_artifacts", "agent_reliability", "results"],
 )
-def test_destination_rejects_protected_and_repo_paths(tmp_path: Path, name: str):
+def test_destination_rejects_protected_and_repo_paths(tmp_path: Path, name: str, symlink_support):
     protected = tmp_path / name
     protected.mkdir()
     alias = tmp_path / "alias"
