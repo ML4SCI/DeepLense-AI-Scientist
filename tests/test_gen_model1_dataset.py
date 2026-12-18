@@ -27,6 +27,12 @@ class _FakeLens:
     def make_no_sub(self):
         pass
 
+    def make_old_cdm(self):
+        pass
+
+    def make_vortex(self, _val):
+        pass
+
     def make_source_light(self):
         pass
 
@@ -100,3 +106,18 @@ def test_exits_nonzero_when_fewer_images_than_requested(gen, tmp_path, capsys):
         gen("no_sub", 2, tmp_path, 0)
     assert exc.value.code == 1
     assert "DONE 0/2" in capsys.readouterr().out
+
+def test_refuses_non_empty_output_folder_for_same_class(gen, tmp_path):
+    gen("no_sub", 1, tmp_path, 0)
+    assert (tmp_path / "no_sub_00000.npy").exists()
+    with pytest.raises(SystemExit) as exc:
+        gen("no_sub", 1, tmp_path, 0)
+    assert "already contains files for class" in str(exc.value)
+
+
+def test_allows_different_class_in_same_folder(gen, tmp_path):
+    gen("no_sub", 1, tmp_path, 0)
+    assert (tmp_path / "no_sub_00000.npy").exists()
+    gen("cdm", 1, tmp_path, 0)
+    assert (tmp_path / "cdm_00000.npy").exists()
+
