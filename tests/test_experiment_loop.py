@@ -238,6 +238,94 @@ def test_apply_rejects_infinite_learning_rate():
         _apply({"learning_rate": float("inf")}, _arch(), _cfg())
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("input_shape", (1, 1)),
+        ("input_shape", (4096, 4096)),
+        ("channels", 1),
+        ("channels", 64),
+        ("num_classes", 1),
+        ("num_classes", 1000),
+        ("num_classes", None),
+    ],
+)
+def test_architecture_spec_accepts_bound_edges(field, value):
+    kwargs = {
+        "name": "resnet18",
+        "family": ArchFamily.RESNET,
+        "input_shape": (8, 8),
+        "channels": 1,
+        "num_classes": 2,
+    }
+    kwargs[field] = value
+    arch = ArchitectureSpec(**kwargs)
+    assert getattr(arch, field) == value
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("input_shape", (0, 8)),
+        ("input_shape", (8, 0)),
+        ("input_shape", (0, -5)),
+        ("input_shape", (4097, 8)),
+        ("input_shape", (8, 4097)),
+        ("channels", 0),
+        ("channels", -3),
+        ("channels", 65),
+        ("channels", 10**9),
+        ("num_classes", 0),
+        ("num_classes", -1),
+        ("num_classes", 1001),
+        ("num_classes", 10**9),
+    ],
+)
+def test_architecture_spec_rejects_out_of_range_bounds(field, value):
+    kwargs = {
+        "name": "resnet18",
+        "family": ArchFamily.RESNET,
+        "input_shape": (8, 8),
+        "channels": 1,
+        "num_classes": 2,
+    }
+    kwargs[field] = value
+    with pytest.raises(ValidationError) as exc_info:
+        ArchitectureSpec(**kwargs)
+    assert field in {err["loc"][0] for err in exc_info.value.errors()}
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("batch_size", 1),
+        ("batch_size", 4096),
+        ("epochs", 1),
+        ("epochs", 1000),
+    ],
+)
+def test_training_config_accepts_bound_edges(field, value):
+    cfg = TrainingConfig(loss="cross_entropy", **{field: value})
+    assert getattr(cfg, field) == value
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("batch_size", 0),
+        ("batch_size", 4097),
+        ("batch_size", 10**9),
+        ("epochs", 0),
+        ("epochs", 1001),
+        ("epochs", 10**9),
+    ],
+)
+def test_training_config_rejects_out_of_range_bounds(field, value):
+    with pytest.raises(ValidationError) as exc_info:
+        TrainingConfig(loss="cross_entropy", **{field: value})
+    assert field in {err["loc"][0] for err in exc_info.value.errors()}
+
+
 def test_apply_accepts_grouped_params():
     # LLMs reasonably emit the grouped form ({"training": {...}}) — regression for
     # the run where nested params were silently ignored.
@@ -997,6 +1085,30 @@ def test_loop_stops_cleanly_on_invalid_training_choices(bad_params):
     last = state.runs[-1].planner_decision
     assert last.action == PlannerAction.REPORT
     assert "[loop guard]" in last.rationale
+
+
+@pytest.mark.parametrize(
+    ("params", "field"),
+    [
+        ({"epochs": 10**9}, "epochs"),
+        ({"epochs": 0}, "epochs"),
+        ({"batch_size": 4097}, "batch_size"),
+        ({"batch_size": 0}, "batch_size"),
+    ],
+)
+def test_loop_stops_cleanly_on_out_of_range_planner_params(params, field):
+    state, train = _run_decision(params)
+    assert len(train.calls) == 1
+    assert len(state.runs) == 1
+    last = state.runs[-1].planner_decision
+    assert last.action == PlannerAction.REPORT
+    assert last.source == "loop_guard"
+    assert last.planner_decision is not None
+    assert last.planner_decision.action == PlannerAction.TRAIN
+    assert last.planner_decision.updated_params == params
+    assert "[loop guard]" in last.rationale
+    assert "invalid params" in last.rationale
+    assert field in last.rationale
 
 
 def test_unknown_preset_guard_keeps_the_planner_decision():

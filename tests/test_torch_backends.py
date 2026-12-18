@@ -203,6 +203,21 @@ def test_train_rejects_mismatched_num_classes(tmp_path: Path):
     assert not (tmp_path / "models").exists()
 
 
+def test_train_rejects_non_single_channel_architecture(tmp_path: Path):
+    ds = _tiny_dataset(tmp_path, n_per=2)
+    arch = ArchitectureSpec(
+        name="resnet18", family=ArchFamily.RESNET, input_shape=(16, 16), channels=3, num_classes=2
+    )
+    cfg = TrainingConfig(loss="cross_entropy", epochs=1, batch_size=4, learning_rate=1e-3)
+
+    with pytest.raises(ValueError) as exc_info:
+        TorchTrainBackend(output_root=str(tmp_path / "models"), device="cpu").train(ds, arch, cfg)
+
+    msg = str(exc_info.value)
+    assert "channels" in msg and "3" in msg
+    assert not (tmp_path / "models").exists()
+
+
 def test_train_accuracy_matches_saved_checkpoint_eval_mode(tmp_path: Path):
     # High dropout + augmentation diverges between training-mode step logits and
     # eval-mode checkpoint inference; train_accuracy must match the saved checkpoint.
