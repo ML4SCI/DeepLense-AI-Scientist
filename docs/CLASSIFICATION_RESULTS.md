@@ -72,3 +72,7 @@ uv run python scripts/prepare_deeplense_dataset.py --src $DATA/raw --out $DATA/m
 # 3. run (agents on gpt-5.2; training local torch)
 OPENAI_API_KEY=... uv run python scripts/run_classification.py --data-root $DATA/model1 --model gpt-5.2
 ```
+
+Add `--dry-run` to the split command to preview the per-class counts and check
+whether the output path exists before creating directories or linking files.
+Both modes warn when a class has zero training or validation images.

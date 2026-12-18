@@ -52,7 +52,7 @@ def validate_output(
         checks["matches_requested_size"] = False
     if result.output is None:
         if result.ok:
-            msg = "script ran (exit 0) but wrote no output to the DLENS_OUTPUT path"
+            msg = result.error or "script ran (exit 0) but wrote no output to the DLENS_OUTPUT path"
         else:
             msg = result.error or "process failed before producing output"
         return ValidationResult(passed=False, checks=checks, message=msg)
@@ -89,6 +89,12 @@ def validate_output(
         checks["matches_requested_size"] = tuple(arr.shape) == tuple(expected_shape)
     passed = result.ok and all(checks.values())
     failed = [k for k, v in checks.items() if not v]
+    if "matches_requested_size" in failed:
+        # The message is the retry feedback, so say which size was wanted.
+        failed[failed.index("matches_requested_size")] = (
+            f"matches_requested_size (expected shape {tuple(expected_shape)}, "
+            f"got {image_shape})"
+        )
     return ValidationResult(
         passed=passed,
         checks=checks,
@@ -112,6 +118,8 @@ class SimulationCodegenAgent(DLensBaseAgent):
         debug: bool = False,
         retries: int = 2,
     ) -> None:
+        if isinstance(max_retries, bool) or max_retries < 1:
+            raise ValueError(f"max_retries must be >= 1, got {max_retries!r}")
         if config is None:
             config = BaseAgentConfig(
                 name="SimulationCodegenAgent",

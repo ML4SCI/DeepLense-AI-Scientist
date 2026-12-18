@@ -8,6 +8,9 @@ driven with asyncio.run() to avoid extra test-only dependencies.
 from __future__ import annotations
 
 import asyncio
+import importlib.util
+import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -57,6 +60,28 @@ def test_clarification_then_approval_then_report(tmp_path: Path):
         assert agent.last_output.image_shape == (64, 64)
 
     asyncio.run(run())
+
+
+def test_demo_banner_names_the_mock_backend_it_runs_even_with_deeplensesim_installed(
+    tmp_path: Path, monkeypatch, capsys
+):
+    # An empty package makes DeepLenseSim importable; the demo still forces the mock backend.
+    (tmp_path / "deeplense").mkdir()
+    (tmp_path / "deeplense" / "__init__.py").write_text("")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.chdir(tmp_path)  # the demo writes its images to ./outputs
+    demo_path = Path(__file__).resolve().parent.parent / "scripts" / "data_simulation_demo.py"
+    spec = importlib.util.spec_from_file_location("data_simulation_demo", demo_path)
+    demo = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(demo)
+    monkeypatch.setattr(sys, "argv", ["data_simulation_demo.py"])
+
+    assert asyncio.run(demo.main()) == 0
+
+    out = capsys.readouterr().out
+    assert "DeepLenseSim importable: True" in out
+    assert "demo backend = 'mock'" in out
+    assert "'deeplense'" not in out
 
 
 def test_plan_approval_is_required_before_running(tmp_path: Path):
@@ -401,5 +426,564 @@ def test_reject_can_be_retried_after_failed_resume(tmp_path: Path):
         await agent.reject("Not now.")  # used to raise "No plan is awaiting approval"
         assert agent.last_output is None  # rejected, so nothing was simulated
         assert list(tmp_path.iterdir()) == []
+
+    asyncio.run(run())
+
+
+# --- approve() runs only the plan that was shown ---------------------------- #
+
+
+def _propose_many(*substructures: str) -> ModelResponse:
+    """One model turn with several run_simulation calls, as parallel tool calls produce."""
+    return ModelResponse(parts=[
+        ToolCallPart("run_simulation", {"config": {
+            "substructure_type": s, "model_config_name": "Model_II", "num_images": 2,
+        }})
+        for s in substructures
+    ])
+
+
+def _sim_dirs(root: Path) -> list[Path]:
+    return [d for d in root.iterdir() if d.is_dir()]
+
+
+def test_approve_runs_only_the_plan_that_was_shown(tmp_path: Path):
+    """Two run_simulation calls in one turn: extract_plan() shows the first, so
+    approve() must run only that one. The other used to run unseen, and its
+    output replaced the approved run's in last_output."""
+
+    def two_at_once(messages, info):
+        if not _sim_returns(messages):
+            return _propose_many("cdm", "no_sub")
+        return _report(info)
+
+    seen: list = []
+
+    async def run():
+        agent = _agent(tmp_path, model=_recording(two_at_once, seen))
+        turn = await agent.arun("2 CDM and 2 no_sub images, Euclid.")
+        assert isinstance(turn.output, DeferredToolRequests)
+        assert len(turn.output.approvals) == 2
+        assert extract_plan(turn.output).substructure_type == SubstructureType.CDM
+
+        final = await agent.approve()
+        assert isinstance(final.output, SimReport)
+        assert len(_sim_dirs(tmp_path)) == 1
+        assert agent.last_output.config.substructure_type == SubstructureType.CDM
+
+        # The unshown call is answered with a denial that tells the model why.
+        returns = _sim_returns(seen[-1])
+        denied = [r for r in returns if isinstance(r.content, str)]
+        assert len(returns) == 2 and len(denied) == 1
+        assert "single run_simulation call" in denied[0].content
+        assert not _unanswered_tool_calls(seen[-1])
+
+    asyncio.run(run())
+
+
+def test_unshown_plan_can_be_proposed_again_and_approved(tmp_path: Path):
+    """The denied plan is not lost: the model proposes it again on its own, and
+    it runs only after its own approval."""
+
+    def two_then_resubmit(messages, info):
+        returns = _sim_returns(messages)
+        if not returns:
+            return _propose_many("cdm", "no_sub")
+        if len(returns) == 2:  # cdm ran, no_sub was denied: propose it alone
+            return _propose_many("no_sub")
+        return _report(info)
+
+    async def run():
+        agent = _agent(tmp_path, model=FunctionModel(two_then_resubmit))
+        await agent.arun("2 CDM and 2 no_sub images, Euclid.")
+
+        second = await agent.approve()
+        assert isinstance(second.output, DeferredToolRequests)
+        assert extract_plan(second.output).substructure_type == SubstructureType.NO_SUBSTRUCTURE
+        assert len(_sim_dirs(tmp_path)) == 1
+        assert agent.last_output.config.substructure_type == SubstructureType.CDM
+
+        final = await agent.approve()
+        assert isinstance(final.output, SimReport)
+        assert len(_sim_dirs(tmp_path)) == 2
+        assert agent.last_output.config.substructure_type == SubstructureType.NO_SUBSTRUCTURE
+
+    asyncio.run(run())
+
+
+def test_reject_denies_every_proposed_plan(tmp_path: Path):
+    def two_at_once(messages, info):
+        if not _sim_returns(messages):
+            return _propose_many("cdm", "no_sub")
+        return _report(info)
+
+    async def run():
+        agent = _agent(tmp_path, model=FunctionModel(two_at_once))
+        await agent.arun("2 CDM and 2 no_sub images, Euclid.")
+        await agent.reject("Not now.")
+        assert agent.last_output is None
+        assert _sim_dirs(tmp_path) == []
+
+    asyncio.run(run())
+
+
+def test_invalid_call_is_never_held_for_approval(tmp_path: Path):
+    """_plan_call() relies on every pending call having valid arguments: Pydantic AI
+    validates them before deferring and sends a retry prompt for an invalid call.
+    So an invalid first call can't become the plan that is shown and run."""
+
+    def invalid_then_valid(messages, info):
+        if not any(p.part_kind in ("tool-return", "retry-prompt")
+                   for m in messages for p in m.parts):
+            return ModelResponse(parts=[
+                ToolCallPart("run_simulation", {"config": {
+                    "substructure_type": "cdm", "model_config_name": "Model_II",
+                    "num_images": 500,  # above SimConfig's limit of 100
+                }}),
+                *_propose_many("no_sub").parts,
+            ])
+        return _report(info)
+
+    async def run():
+        agent = _agent(tmp_path, model=FunctionModel(invalid_then_valid))
+        turn = await agent.arun("500 CDM and 2 no_sub images, Euclid.")
+        assert isinstance(turn.output, DeferredToolRequests)
+        assert len(turn.output.approvals) == 1
+        assert extract_plan(turn.output).substructure_type == SubstructureType.NO_SUBSTRUCTURE
+
+        await agent.approve()
+        assert len(_sim_dirs(tmp_path)) == 1
+        assert agent.last_output.config.substructure_type == SubstructureType.NO_SUBSTRUCTURE
+
+    asyncio.run(run())
+
+
+def test_approve_retry_reuses_completed_simulation(tmp_path: Path):
+    """A retry after a post-tool model failure must not execute the simulation twice."""
+    failure_state = {"raised": False}
+
+    def fail_after_simulation_once(messages, info):
+        returns = _sim_returns(messages)
+
+        if not returns:
+            return _propose("no_sub", "Model_I")
+
+        if not failure_state["raised"]:
+            failure_state["raised"] = True
+            raise RuntimeError("Simulated LLM failure after simulation execution")
+
+        return _report(info)
+
+    async def run():
+        agent = _agent(
+            tmp_path,
+            model=FunctionModel(fail_after_simulation_once),
+        )
+
+        turn = await agent.arun("Generate 2 smooth lensing images.")
+
+        assert isinstance(turn.output, DeferredToolRequests)
+
+        with pytest.raises(
+            RuntimeError,
+            match="after simulation execution",
+        ):
+            await agent.approve()
+
+        # The first approval successfully executed the simulation.
+        assert len(_sim_dirs(tmp_path)) == 1
+
+        # Retrying should reuse the completed result.
+        final = await agent.approve()
+
+        assert isinstance(final.output, SimReport)
+        assert len(_sim_dirs(tmp_path)) == 1, (
+            "Retrying approve() executed the completed simulation again"
+        )
+        assert agent.last_output is not None
+        assert agent.last_output.num_generated == 2
+
+    asyncio.run(run())
+
+def test_approve_retry_preserves_cached_result_across_repeated_failures(
+    tmp_path: Path,
+):
+    """A cached result must survive multiple failed resume attempts."""
+    failure_state = {"remaining": 2}
+
+    def fail_twice_after_simulation(messages, info):
+        returns = _sim_returns(messages)
+
+        if not returns:
+            return _propose("no_sub", "Model_I")
+
+        if failure_state["remaining"] > 0:
+            failure_state["remaining"] -= 1
+            raise RuntimeError("Simulated LLM failure after simulation execution")
+
+        return _report(info)
+
+    async def run():
+        agent = _agent(
+            tmp_path,
+            model=FunctionModel(fail_twice_after_simulation),
+        )
+
+        turn = await agent.arun("Generate 2 smooth lensing images.")
+        assert isinstance(turn.output, DeferredToolRequests)
+
+        # First approval executes the simulation, then the LLM fails.
+        with pytest.raises(RuntimeError, match="after simulation execution"):
+            await agent.approve()
+
+        assert len(_sim_dirs(tmp_path)) == 1
+
+        # Second approval reuses the cached result, but the LLM fails again.
+        with pytest.raises(RuntimeError, match="after simulation execution"):
+            await agent.approve()
+
+        assert len(_sim_dirs(tmp_path)) == 1
+
+        # Third approval must still reuse that same cached result.
+        final = await agent.approve()
+
+        assert isinstance(final.output, SimReport)
+        assert len(_sim_dirs(tmp_path)) == 1
+        assert agent.last_output is not None
+        assert agent.last_output.num_generated == 2
+
+    asyncio.run(run())
+
+def test_reset_default_session_preserves_other_session_retry_cache(
+    tmp_path: Path,
+):
+    """Resetting the default session must not clear another session's cache."""
+    failure_state = {"raised": False}
+
+    def fail_after_simulation_once(messages, info):
+        returns = _sim_returns(messages)
+
+        if not returns:
+            return _propose("no_sub", "Model_I")
+
+        if not failure_state["raised"]:
+            failure_state["raised"] = True
+            raise RuntimeError("Simulated failure after simulation execution")
+
+        return _report(info)
+
+    async def run():
+        agent = _agent(
+            tmp_path,
+            model=FunctionModel(fail_after_simulation_once),
+        )
+
+        other_session = agent.create_session()
+
+        turn = await agent.arun(
+            "Generate 2 smooth lensing images.",
+            session_id=other_session,
+        )
+        assert isinstance(turn.output, DeferredToolRequests)
+
+        with pytest.raises(RuntimeError, match="after simulation execution"):
+            await agent.approve(session_id=other_session)
+
+        assert len(_sim_dirs(tmp_path)) == 1
+
+        # Reset the default session, not the session with the pending retry.
+        agent.reset()
+
+        final = await agent.approve(session_id=other_session)
+
+        assert isinstance(final.output, SimReport)
+        assert len(_sim_dirs(tmp_path)) == 1, (
+            "Resetting another session cleared the completed tool result"
+        )
+
+    asyncio.run(run())
+
+
+def test_clear_session_discards_pending_plan(tmp_path: Path):
+    async def run():
+        agent = _agent(tmp_path)
+        sid = agent.create_session()
+        await agent.arun("Generate some lensing images.", session_id=sid)
+        turn = await agent.arun("CDM, Euclid, 4 images.", session_id=sid)
+        assert isinstance(turn.output, DeferredToolRequests)
+
+        agent.clear_session(sid)
+        assert not agent._session_store.get_history(sid)
+        with pytest.raises(RuntimeError, match="No plan is awaiting approval"):
+            await agent.approve(session_id=sid)
+        assert not _sim_dirs(tmp_path)
+
+        fresh = await agent.arun("Generate some lensing images.", session_id=sid)
+        assert isinstance(fresh.output, SimClarification)
+
+    asyncio.run(run())
+
+
+def test_clear_session_preserves_other_retries_and_last_output(tmp_path: Path):
+    """A proposed call can reuse another session's ID without owning its result."""
+
+    async def run():
+        fail = False
+        reuse_id = None
+
+        def respond(messages, info):
+            if not _sim_returns(messages):
+                plan = _propose("no_sub", "Model_I")
+                if reuse_id is not None:
+                    plan.parts[0].tool_call_id = reuse_id
+                return plan
+            if fail:
+                raise RuntimeError("post-tool failure")
+            return _report(info)
+
+        agent = _agent(tmp_path, model=FunctionModel(respond))
+        deps = SimDeps(backend=MockBackend(), output_root=str(tmp_path), make_preview=False)
+        await agent.arun("Smooth lens, 2 images.", deps=deps)
+        await agent.approve()  # Establish caller deps as the source of last_output.
+
+        async def failed_approval(session):
+            turn = await agent.arun("Smooth lens, 2 images.", session_id=session, deps=deps)
+            with pytest.raises(RuntimeError, match="post-tool failure"):
+                await agent.approve(session_id=session)
+            return turn.output.approvals[0].tool_call_id
+
+        fail = True
+        sid, other = agent.create_session(), agent.create_session()
+        sid_id = await failed_approval(sid)
+        other_id = await failed_approval(other)
+        cached = deps.completed_tool_calls[other_id]
+        assert len(deps.completed_tool_calls) == 2
+        output = agent.last_output
+        assert output is not None
+
+        # Clear an unstarted plan, then clear the owner of a different cached result.
+        fresh = agent.create_session()
+        reuse_id = other_id
+        # A shallow copy of the deps still shares the retry cache.
+        await agent.arun("Smooth lens, 2 images.", session_id=fresh, deps=replace(deps))
+        agent.clear_session(fresh)
+        assert deps.completed_tool_calls[other_id] is cached
+        reuse_id = sid_id
+        await agent.arun("Smooth lens, 2 images.", session_id=fresh, deps=deps)
+        agent.clear_session(sid)
+        assert deps.completed_tool_calls == {other_id: cached}
+        assert agent._last_deps is deps and agent.last_output is output
+
+        fail = False
+        final = await agent.approve(session_id=other)
+        assert isinstance(final.output, SimReport)
+        assert len(_sim_dirs(tmp_path)) == 3
+        await agent.approve(session_id=fresh)
+        assert len(_sim_dirs(tmp_path)) == 4
+
+    asyncio.run(run())
+
+
+def test_clear_session_refused_during_approval(tmp_path: Path):
+    async def run():
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def pause_after_tool(messages, info):
+            if not _sim_returns(messages):
+                plan = _propose("no_sub", "Model_I")
+                plan.parts[0].tool_call_id = "shared-id"
+                return plan
+            entered.set()
+            await release.wait()
+            return _report(info)
+
+        agent = _agent(tmp_path, model=FunctionModel(pause_after_tool))
+        sid, other = agent.create_session(), agent.create_session()
+        for session in (sid, other):
+            await agent.arun("Smooth lens, 2 images.", session_id=session)
+
+        approval = asyncio.create_task(agent.approve(session_id=sid))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=5)
+            history = agent._session_store.get_history(sid)
+            pending = agent._pending[sid]
+            cached = pending.deps.completed_tool_calls.copy()
+            output = agent.last_output
+            assert history and cached and output is not None
+
+            with pytest.raises(RuntimeError, match="in progress"):
+                agent.clear_session(sid)
+            agent.clear_session(other)
+            assert other not in agent._pending
+            assert not agent._session_store.get_history(other)
+            assert agent._session_store.get_history(sid) == history
+            assert agent._pending[sid] is pending
+            assert pending.deps.completed_tool_calls == cached
+            assert agent.last_output is output
+        finally:
+            release.set()
+            final = await approval
+        assert isinstance(final.output, SimReport)
+        assert sid not in agent._pending
+        assert len(_sim_dirs(tmp_path)) == 1
+
+    asyncio.run(run())
+
+
+def test_concurrent_approvals_do_not_execute_simulation_twice(
+    tmp_path: Path,
+):
+    """Overlapping approvals must not execute the same plan twice."""
+
+    async def run():
+        agent = _pending_plan_agent(tmp_path)
+
+        turn = await agent.arun("Smooth lens, Model_I, 2 images.")
+        assert isinstance(turn.output, DeferredToolRequests)
+
+        real_run = agent._agent.run
+
+        async def yield_before_resume(*args, **kwargs):
+            # Let the second approval reach _agent.run too.
+            await asyncio.sleep(0)
+            return await real_run(*args, **kwargs)
+
+        agent._agent.run = yield_before_resume
+
+        results = await asyncio.gather(
+            agent.approve(),
+            agent.approve(),
+            return_exceptions=True,
+        )
+
+        successful = [
+            result for result in results
+            if not isinstance(result, BaseException)
+        ]
+
+        assert len(successful) == 1, (
+            f"Expected exactly one successful approval: {results!r}"
+        )
+
+        failures = [
+            result for result in results
+            if isinstance(result, BaseException)
+        ]
+
+        assert len(failures) == 1
+        assert isinstance(failures[0], RuntimeError)
+        assert "decision for this session is already in progress" in str(failures[0])
+
+        assert isinstance(successful[0].output, SimReport)
+
+        simulation_dirs = [
+            path for path in tmp_path.iterdir()
+            if path.is_dir()
+        ]
+
+        assert len(simulation_dirs) == 1, (
+            f"Expected exactly one simulation execution, "
+            f"found {len(simulation_dirs)}"
+        )
+
+    asyncio.run(run())
+
+
+def test_concurrent_approvals_in_separate_sessions_are_independent(
+    tmp_path: Path,
+):
+    """Approvals in different sessions must be allowed to run concurrently."""
+
+    async def run():
+        agent = _pending_plan_agent(tmp_path)
+        other_session = agent.create_session()
+
+        first = await agent.arun("Smooth lens, Model_I, 2 images.")
+        second = await agent.arun(
+            "Smooth lens, Model_I, 2 images.",
+            session_id=other_session,
+        )
+
+        assert isinstance(first.output, DeferredToolRequests)
+        assert isinstance(second.output, DeferredToolRequests)
+
+        real_run = agent._agent.run
+        entered = 0
+        both_entered = asyncio.Event()
+
+        async def wait_for_both(*args, **kwargs):
+            nonlocal entered
+            entered += 1
+
+            if entered == 2:
+                both_entered.set()
+
+            await asyncio.wait_for(both_entered.wait(), timeout=5)
+            return await real_run(*args, **kwargs)
+
+        agent._agent.run = wait_for_both
+
+        results = await asyncio.gather(
+            agent.approve(),
+            agent.approve(session_id=other_session),
+        )
+
+        assert all(isinstance(result.output, SimReport) for result in results)
+
+        simulation_dirs = [
+            path for path in tmp_path.iterdir()
+            if path.is_dir()
+        ]
+        assert len(simulation_dirs) == 2
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("first_action", "second_action", "expected_runs"),
+    [
+        ("approve", "reject", 1),
+        ("reject", "approve", 0),
+    ],
+)
+def test_concurrent_approval_and_rejection_are_serialized(
+    tmp_path: Path,
+    first_action: str,
+    second_action: str,
+    expected_runs: int,
+):
+    """Only one decision may resume a pending plan at a time."""
+
+    async def run():
+        case_root = tmp_path / first_action
+        case_root.mkdir()
+
+        agent = _pending_plan_agent(case_root)
+        turn = await agent.arun("Smooth lens, Model_I, 2 images.")
+        assert isinstance(turn.output, DeferredToolRequests)
+
+        real_run = agent._agent.run
+
+        async def yield_before_resume(*args, **kwargs):
+            await asyncio.sleep(0)
+            return await real_run(*args, **kwargs)
+
+        agent._agent.run = yield_before_resume
+
+        results = await asyncio.gather(
+            getattr(agent, first_action)(),
+            getattr(agent, second_action)(),
+            return_exceptions=True,
+        )
+
+        assert not isinstance(results[0], BaseException), repr(results[0])
+        assert isinstance(results[1], RuntimeError)
+        assert "decision for this session is already in progress" in str(results[1])
+
+        simulation_dirs = [
+            path for path in case_root.iterdir()
+            if path.is_dir()
+        ]
+        assert len(simulation_dirs) == expected_runs
 
     asyncio.run(run())

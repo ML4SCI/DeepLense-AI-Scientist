@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from pydantic import ValidationError
 from pydantic_ai.models.function import FunctionModel
 
 from dlens.agents._experiment_loop import (
@@ -22,7 +23,12 @@ from dlens.agents._scripted_planner import (
     make_scripted_report_model,
 )
 from dlens.schemas._downstream import AnalysisResult, DatasetRef, InferResult, TrainResult
-from dlens.schemas._experiment import ExperimentRun, ExperimentState, PlannerAction
+from dlens.schemas._experiment import (
+    ExperimentRun,
+    ExperimentState,
+    PlannerAction,
+    PlannerDecision,
+)
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.schemas._simulation import SimConfig, SimOutput, SubstructureType
 from dlens.tools._inference import MockInferBackend
@@ -77,9 +83,14 @@ def test_loop_applies_decisions_then_guard_stops():
     assert state.runs[2].training_config.weight_decay == 0.001
     # the last run was stopped by the code-side guard
     assert state.runs[-1].planner_decision.action == PlannerAction.REPORT
+    assert state.runs[-1].planner_decision.source == "loop_guard"
+    assert state.runs[-1].planner_decision.planner_decision is None
     assert "[loop guard]" in state.runs[-1].planner_decision.rationale
     # planner reasoning captured on the LLM-decided runs
     assert "dropout" in state.runs[0].planner_decision.rationale
+    assert state.runs[0].planner_decision.source == "planner"
+    assert state.runs[0].planner_decision.planner_decision is None
+    assert state.runs[0].planner_decision.updated_params == {"dropout": 0.5}
 
 
 def test_loop_gap_closed_guard_skips_planner():
@@ -106,6 +117,9 @@ def test_loop_gap_closed_guard_skips_planner():
     ))
     # mock infer accuracy is 0.75 -> gap 0.05 <= 0.06 -> stop immediately
     assert len(state.runs) == 1
+    assert state.runs[0].planner_decision.source == "loop_guard"
+    assert state.runs[0].planner_decision.action == PlannerAction.REPORT
+    assert state.runs[0].planner_decision.planner_decision is None
     assert "gap closed" in state.runs[0].planner_decision.rationale
 
 
@@ -131,8 +145,65 @@ def test_loop_stops_cleanly_on_invalid_planner_params():
     assert len(state.runs) == 1  # the completed run is kept
     last = state.runs[-1].planner_decision
     assert last.action == PlannerAction.REPORT
+    assert last.source == "loop_guard"
+    assert last.planner_decision is not None
+    assert last.planner_decision.source == "planner"
+    assert last.planner_decision.action == PlannerAction.TRAIN
+    assert last.planner_decision.rationale == "Large train/val gap -> maximum dropout."
+    assert last.planner_decision.updated_params == {"dropout": 1.0}
     assert "[loop guard]" in last.rationale
     assert "dropout" in last.rationale
+
+
+def test_loop_normalization_preserves_nested_planner_decision():
+    original = PlannerDecision(
+        action=PlannerAction.DESIGN_MODEL,
+        rationale="Propose a smaller architecture.",
+        updated_params={"dropout": 0.2},
+        source="planner",
+    )
+    strategy_decision = PlannerDecision(
+        action=PlannerAction.TRAIN,
+        rationale="Apply augmentation.",
+        updated_params={"augment": True},
+        source="loop_guard",
+        planner_decision=original,
+    )
+
+    class NestedDecisionStrategy:
+        name = "nested-decision"
+
+        async def decide(self, state):
+            return strategy_decision
+
+    loop = ExperimentLoop(
+        strategy=NestedDecisionStrategy(),
+        train_backend=MockTrainBackend(),
+        infer_backend=MockInferBackend(),
+    )
+    state = asyncio.run(
+        loop.run(
+            hypothesis="preserve nested planner metadata",
+            train_ref=_ref(),
+            val_ref=_ref(),
+            architecture=_arch(),
+            training_config=_cfg(),
+            max_iterations=2,
+            gap_threshold=0.06,
+            patience=3,
+        )
+    )
+
+    effective = state.runs[0].planner_decision
+    assert effective.source == "planner"
+    assert effective.action == PlannerAction.TRAIN
+    assert effective.rationale == "Apply augmentation."
+    assert effective.updated_params == {"augment": True}
+    assert effective.planner_decision == original
+    assert effective.planner_decision.action == PlannerAction.DESIGN_MODEL
+    assert effective.planner_decision.rationale == "Propose a smaller architecture."
+    assert effective.planner_decision.updated_params == {"dropout": 0.2}
+    assert state.runs[1].training_config.augment is True
 
 
 def test_apply_validates_and_ignores_unknown_keys():
@@ -143,6 +214,28 @@ def test_apply_validates_and_ignores_unknown_keys():
     assert cfg.dropout == 0.3
     with pytest.raises(Exception):
         _apply({"dropout": 1.5}, _arch(), _cfg())  # re-validation enforces bounds
+
+
+@pytest.mark.parametrize("field", ["learning_rate", "weight_decay"])
+def test_training_config_rejects_infinite_values(field):
+    with pytest.raises(ValidationError):
+        TrainingConfig(loss="cross_entropy", **{field: float("inf")})
+
+
+
+@pytest.mark.parametrize("field", ["learning_rate", "weight_decay"])
+@pytest.mark.parametrize("value", [float("inf"), "Infinity", "inf"])
+def test_training_config_json_rejects_infinite_values(field, value):
+    data = {"loss": "cross_entropy", field: value}
+
+    with pytest.raises(ValidationError):
+        TrainingConfig.model_validate_json(json.dumps(data))
+
+
+
+def test_apply_rejects_infinite_learning_rate():
+    with pytest.raises(ValidationError):
+        _apply({"learning_rate": float("inf")}, _arch(), _cfg())
 
 
 def test_apply_accepts_grouped_params():
@@ -293,6 +386,66 @@ def test_loop_rejects_large_val_regression():
     assert "gap closed" not in regressed.planner_decision.rationale
 
 
+@pytest.mark.parametrize("patience", [3, 2])
+def test_loop_regression_uses_peak_without_resetting_patience(patience, capsys):
+    # The 0.004 gain raises the peak but falls short of min_val_delta.
+    state = _run_scripted(
+        train_accs=[0.95, 0.95, 0.74, 0.85],
+        val_accs=[0.800, 0.804, 0.702, 0.840],
+        decisions=[*_DECISIONS, _DECISIONS[0]],
+        val_ref=_ref3(n=1000), patience=patience, max_iterations=4,
+    )
+    decision = state.runs[2].planner_decision
+    if patience == 3:
+        assert decision.action == PlannerAction.TRAIN
+        assert len(state.runs) == 4
+        assert "gap closed" in state.runs[3].planner_decision.rationale
+    else:
+        assert len(state.runs) == 3
+        assert "not improved for 2 iterations" in decision.rationale
+    assert "regressed 0.1020 from best 0.8040" in capsys.readouterr().out
+
+
+def test_loop_gain_above_min_delta_resets_patience():
+    state = _run_scripted(
+        train_accs=[0.95, 0.95, 0.85],
+        val_accs=[0.800, 0.810, 0.840],
+        decisions=_DECISIONS, val_ref=_ref3(n=1000), patience=1,
+    )
+    assert len(state.runs) == 3
+    assert state.runs[1].planner_decision.action == PlannerAction.TRAIN
+
+
+@pytest.mark.parametrize(
+    "val_acc, expected_runs",
+    [(0.705, 3), (0.704, 3), (0.703, 4)],
+)
+def test_loop_decimal_regression_limit(val_acc, expected_runs):
+    # 804 -> 704 correct out of 1000 is exactly the default 0.10 drop.
+    state = _run_scripted(
+        train_accs=[0.95, 0.95, 0.74, 0.85],
+        val_accs=[0.800, 0.804, val_acc, 0.840],
+        decisions=[*_DECISIONS, _DECISIONS[0]],
+        val_ref=_ref3(n=1000), patience=3, max_iterations=4,
+    )
+    assert len(state.runs) == expected_runs
+    decision = state.runs[2].planner_decision
+    if expected_runs == 3:
+        assert "gap closed" in decision.rationale
+    else:
+        assert decision.action == PlannerAction.TRAIN
+
+
+def test_loop_drop_exactly_at_regression_limit_allows_convergence():
+    # Binary-exact values isolate the strict comparison at the boundary.
+    state = _run_scripted(
+        train_accs=[0.96, 0.78], val_accs=[0.875, 0.750],
+        decisions=_DECISIONS, val_ref=_ref3(n=1000), max_val_regression=0.125,
+    )
+    assert len(state.runs) == 2
+    assert "gap closed" in state.runs[1].planner_decision.rationale
+
+
 def test_loop_genuine_gap_closure_still_terminates_immediately():
     class _Raising:
         name = "should-not-run"
@@ -302,6 +455,31 @@ def test_loop_genuine_gap_closure_still_terminates_immediately():
 
     loop = ExperimentLoop(strategy=_Raising(), train_backend=_ScriptedTrain([0.8333]),
                           infer_backend=_ScriptedInfer([0.8333]))
+    state = asyncio.run(loop.run(hypothesis="h", train_ref=_ref3(), val_ref=_ref3(),
+                                 architecture=_arch(), training_config=_cfg(),
+                                 max_iterations=3, gap_threshold=0.06))
+    assert len(state.runs) == 1
+    assert "gap closed" in state.runs[0].planner_decision.rationale
+
+
+def test_loop_large_negative_gap_consults_planner(capsys):
+    state = _run_scripted(train_accs=[0.20, 0.20], val_accs=[0.75, 0.75],
+                          decisions=_DECISIONS, max_iterations=2)
+
+    assert state.runs[0].planner_decision.action == PlannerAction.TRAIN
+    assert "gap closed" not in state.runs[0].planner_decision.rationale
+    assert "absolute gap" not in capsys.readouterr().out
+
+
+def test_loop_small_negative_gap_still_counts_as_closed():
+    class _Raising:
+        name = "should-not-run"
+
+        async def decide(self, state):  # pragma: no cover - must not be called
+            raise AssertionError("planner must not run once the absolute gap closes")
+
+    loop = ExperimentLoop(strategy=_Raising(), train_backend=_ScriptedTrain([0.70]),
+                          infer_backend=_ScriptedInfer([0.75]))
     state = asyncio.run(loop.run(hypothesis="h", train_ref=_ref3(), val_ref=_ref3(),
                                  architecture=_arch(), training_config=_cfg(),
                                  max_iterations=3, gap_threshold=0.06))
@@ -438,11 +616,12 @@ _MISSING_INFER_RESULT = object()
 
 
 def _state_with_runs(values):
-    """Build a state from accuracy values; ``_MISSING_INFER_RESULT`` means no infer result."""
+    """Build measured accuracies; None means no analysis, the sentinel means no inference."""
     state = ExperimentState(hypothesis="h", max_iterations=len(values) or 1)
     for i, value in enumerate(values):
         if value is _MISSING_INFER_RESULT:
             infer_result = None
+            value = 1.0
         else:
             infer_result = InferResult(
                 run_id=f"i{i}",
@@ -450,9 +629,17 @@ def _state_with_runs(values):
                 num_classes=2,
                 predictions=[0, 0, 0, 0],
                 true_labels=[0, 0, 0, 0],
-                accuracy=value,
+                accuracy=0.99,  # Backend summaries must not determine eligibility or rank.
             )
-        state.runs.append(ExperimentRun(iteration=i, infer_result=infer_result))
+        analysis_result = None if value is None else AnalysisResult(
+            accuracy=value,
+            confusion_matrix=[],
+            per_class={},
+            summary="measured accuracy",
+        )
+        state.runs.append(ExperimentRun(
+            iteration=i, infer_result=infer_result, analysis_result=analysis_result
+        ))
     return state
 
 
@@ -460,14 +647,14 @@ def test_best_run_by_val_accuracy_skips_missing_infer_result():
     state = _state_with_runs([_MISSING_INFER_RESULT, 0.8])
     best = best_run_by_val_accuracy(state)
     assert best is state.runs[1]
-    assert best.infer_result.accuracy == 0.8
+    assert best.analysis_result.accuracy == 0.8
 
 
-def test_best_run_by_val_accuracy_skips_missing_and_nonfinite_accuracy():
+def test_best_run_by_val_accuracy_skips_missing_and_nonfinite_analysis():
     state = _state_with_runs([None, float("nan"), float("inf"), 0.5])
     best = best_run_by_val_accuracy(state)
     assert best is state.runs[3]
-    assert best.infer_result.accuracy == 0.5
+    assert best.analysis_result.accuracy == 0.5
 
 
 def test_best_run_by_val_accuracy_returns_none_when_no_run_qualifies():
@@ -479,7 +666,7 @@ def test_best_run_by_val_accuracy_treats_zero_as_valid_and_keeps_earliest_tie():
     state = _state_with_runs([0.0, 0.0, None])
     best = best_run_by_val_accuracy(state)
     assert best is state.runs[0]
-    assert best.infer_result.accuracy == 0.0
+    assert best.analysis_result.accuracy == 0.0
 
     tied = _state_with_runs([0.5, 0.5])
     assert best_run_by_val_accuracy(tied) is tied.runs[0]
@@ -534,6 +721,11 @@ def test_loop_stops_on_name_only_change_of_searched_architecture(family):
     assert len(state.runs) == 1
     last = state.runs[-1].planner_decision
     assert last.action == PlannerAction.REPORT
+    assert last.source == "loop_guard"
+    assert last.planner_decision is not None
+    assert last.planner_decision.source == "planner"
+    assert last.planner_decision.action == PlannerAction.DESIGN_MODEL
+    assert last.planner_decision.updated_params == {"name": "resnet34"}
     assert "[loop guard]" in last.rationale
     assert "resnet34" in last.rationale
     assert "unchanged" in last.rationale
@@ -647,6 +839,12 @@ def test_loop_stops_when_decision_changes_nothing(params, reason):
     assert len(state.runs) == 1
     last = state.runs[-1].planner_decision
     assert last.action == PlannerAction.REPORT
+    assert last.source == "loop_guard"
+    assert last.planner_decision is not None
+    assert last.planner_decision.source == "planner"
+    assert last.planner_decision.action == PlannerAction.TRAIN
+    assert last.planner_decision.rationale == "lower the learning rate"
+    assert last.planner_decision.updated_params == params
     assert "[loop guard]" in last.rationale
     assert "unchanged" in last.rationale
     assert reason in last.rationale
@@ -656,7 +854,11 @@ def test_loop_stops_when_decision_changes_nothing(params, reason):
 def test_no_change_guard_applies_whatever_the_action(action):
     state, train = _run_decision({"lr": 1e-4}, action=action)
     assert len(train.calls) == 1
-    assert "[loop guard]" in state.runs[-1].planner_decision.rationale
+    last = state.runs[-1].planner_decision
+    assert last.source == "loop_guard"
+    assert last.planner_decision.source == "planner"
+    assert last.planner_decision.action == PlannerAction(action)
+    assert "[loop guard]" in last.rationale
 
 
 def test_loop_still_trains_when_config_really_changes():
@@ -669,3 +871,141 @@ def test_loop_still_trains_when_an_unknown_key_comes_with_a_real_change():
     state, train = _run_decision({"lr": 1e-4, "dropout": 0.3})
     assert len(train.calls) >= 2
     assert state.runs[1].training_config.dropout == 0.3
+
+
+@pytest.mark.parametrize("patience", [0, -1, False, True])
+def test_loop_rejects_invalid_patience_before_calling_backends(patience):
+    train = _CountingTrain()
+
+    class _CountingInfer(MockInferBackend):
+        def __init__(self):
+            self.calls = 0
+
+        def infer(self, weights_path, dataset):
+            self.calls += 1
+            return super().infer(weights_path, dataset)
+
+    infer = _CountingInfer()
+
+    class _RaisingStrategy:
+        name = "should-not-run"
+
+        async def decide(self, state):
+            raise AssertionError("strategy.decide should not be called")
+
+    loop = ExperimentLoop(
+        strategy=_RaisingStrategy(),
+        train_backend=train,
+        infer_backend=infer,
+    )
+    with pytest.raises(ValueError, match="patience"):
+        asyncio.run(loop.run(
+            hypothesis="h", train_ref=_ref(), val_ref=_ref(),
+            architecture=_arch(), training_config=_cfg(),
+            max_iterations=4, gap_threshold=0.06, patience=patience,
+        ))
+    assert train.calls == []
+    assert infer.calls == 0
+
+
+def test_loop_allows_patience_one():
+    decisions = [{"action": "train", "rationale": "r", "updated_params": {"dropout": 0.2}}]
+    train_one = _CountingTrain()
+    loop = ExperimentLoop(
+        strategy=_scripted_strategy(decisions),
+        train_backend=train_one,
+        infer_backend=MockInferBackend(),
+    )
+    state_one = asyncio.run(loop.run(
+        hypothesis="h", train_ref=_ref(), val_ref=_ref(),
+        architecture=_arch(), training_config=_cfg(),
+        max_iterations=4, gap_threshold=0.06, patience=1,
+    ))
+    assert len(train_one.calls) == 2
+    assert len(state_one.runs) == 2
+    assert "[loop guard]" in state_one.runs[-1].planner_decision.rationale
+
+
+
+# --------------------------------------------------------------------------- #
+# Names that are not a preset (issue #398): without explicit depths,
+# build_model falls back to resnet18's blocks, so the run was trained as a
+# resnet18 and recorded as, say, resnet50.
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    ("start", "params", "name"),
+    [
+        ("resnet34", {"name": "resnet50"}, "resnet50"),
+        ("resnet34", {"name": "resnet-34"}, "resnet-34"),
+        ("resnet34", {"architecture": {"name": "resnet50"}}, "resnet50"),
+        ("resnet34", {"name": "resnet50", "dropout": 0.3}, "resnet50"),
+        # The built model stays a resnet18, but the dropout change gets this
+        # past the no-change guard.
+        ("resnet18", {"name": "resnet50", "dropout": 0.3}, "resnet50"),
+        ("resnet34", {"name": "cnn_small", "family": "cnn"}, "cnn_small"),
+    ],
+)
+def test_loop_stops_when_the_new_name_is_not_a_preset(start, params, name):
+    state, train = _run_design_change(_arch(start), params)
+    assert [a.name for a in train.calls] == [start]
+    assert len(state.runs) == 1
+    last = state.runs[-1].planner_decision
+    assert last.action == PlannerAction.REPORT
+    assert "[loop guard]" in last.rationale
+    assert f"unknown preset {name!r}" in last.rationale
+    assert "resnet18, resnet34" in last.rationale
+
+
+@pytest.mark.parametrize("name", ["resnet18", "ResNet18"])
+def test_loop_still_trains_when_the_new_name_is_a_preset(name):
+    # build_model lowercases the name, so the guard has to as well.
+    state, train = _run_design_change(_arch("resnet34"), {"name": name})
+    assert [a.name for a in train.calls[:2]] == ["resnet34", name]
+    assert len(state.runs) >= 2
+
+
+@pytest.mark.parametrize("params", [{"dropout": 0.3}, {"name": "my_baseline", "dropout": 0.3}])
+def test_loop_keeps_tuning_a_custom_named_start(params):
+    # The caller chose this name; only a name the planner changes is checked.
+    state, train = _run_design_change(_arch("my_baseline"), params)
+    assert len(train.calls) >= 2
+    assert state.runs[1].training_config.dropout == 0.3
+
+
+@pytest.mark.parametrize("family", [ArchFamily.RESNET, ArchFamily.CNN])
+def test_unknown_name_is_only_a_label_on_a_searched_spec(family):
+    # Explicit depths decide what is built, so the name cannot pick the wrong preset.
+    state, train = _run_design_change(_searched(family), {"name": "resnet50", "dropout": 0.3})
+    assert len(train.calls) >= 2
+    assert state.runs[1].architecture.depths == [1, 2]
+
+
+@pytest.mark.parametrize(
+    "bad_params",
+    [
+        {"optimizer": "rmsprop"},
+        {"lr_scheduler": "step"},
+        {"loss": "focal"},
+    ],
+)
+def test_loop_stops_cleanly_on_invalid_training_choices(bad_params):
+    state, train = _run_decision(bad_params)
+    assert len(train.calls) == 1
+    assert len(state.runs) == 1
+    last = state.runs[-1].planner_decision
+    assert last.action == PlannerAction.REPORT
+    assert "[loop guard]" in last.rationale
+
+
+def test_unknown_preset_guard_keeps_the_planner_decision():
+    # Like the invalid-params and no-change guards, the unknown-preset guard
+    # overrides the planner's decision, so it must keep that decision.
+    state, _ = _run_design_change(_arch("resnet34"), {"name": "resnet50"})
+    last = state.runs[-1].planner_decision
+    assert last.source == "loop_guard"
+    assert last.planner_decision is not None
+    assert last.planner_decision.action == PlannerAction.DESIGN_MODEL
+    assert last.planner_decision.updated_params == {"name": "resnet50"}
+    assert last.planner_decision.rationale == "try another model"

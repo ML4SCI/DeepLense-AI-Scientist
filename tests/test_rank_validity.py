@@ -17,6 +17,7 @@ import pytest
 from dlens.tools._rank_validity import (
     _average_ranks,
     evaluate_ranking,
+    judge_ranks,
     kendall_tau_b,
     paired_bootstrap_ci,
     precision_at_k,
@@ -329,3 +330,54 @@ def test_evaluate_ranking_rejects_bad_arguments(args, kwargs):
 
 def test_evaluate_ranking_accepts_matching_ids():
     assert evaluate_ranking([1, 2, 3], [1, 2, 3], 1, 3, ids=["a", "b", "c"])["pool_complete"]
+
+
+# --------------------------------------------------------------------------- #
+# judge_ranks
+# --------------------------------------------------------------------------- #
+
+
+def _cands(*names):
+    return [{"name": n} for n in names]
+
+
+def test_judge_ranks_legacy_record():
+    search = {"proposed": _cands("a", "b", "c"), "judge_ranking": [2, 0, 1]}
+    assert judge_ranks(search) == {"a": 2, "b": 3, "c": 1}
+
+
+def test_judge_ranks_unranked_candidate_maps_to_none():
+    search = {"proposed": _cands("a", "b", "c"), "judge_ranking": [2, 0]}
+    assert judge_ranks(search) == {"a": 2, "b": None, "c": 1}
+
+
+def test_judge_ranks_skip_dropped_candidates():
+    # The judge saw [a, c, d]; index 1 is c, not b.
+    search = {"proposed": _cands("a", "b", "c", "d"), "dropped_unbuildable": ["b"],
+              "judge_ranking": [1, 2, 0]}
+    assert judge_ranks(search) == {"a": 3, "c": 1, "d": 2}
+
+
+def test_judge_ranks_read_round_one_record():
+    first = {"proposed": _cands("a", "a_dup", "b", "x"), "dropped_unbuildable": ["x"],
+             "dropped_duplicate": ["a_dup"], "judge_ranking": [1, 0]}
+    later = {"proposed": _cands("e"), "judge_ranking": [0]}
+    search = {"proposed": _cands("a", "a_dup", "b", "x", "e"), "judge_ranking": [1, 0],
+              "round_records": [first, later]}
+    assert judge_ranks(search) == {"a": 2, "b": 1}
+
+
+def test_judge_ranks_repeated_index_keeps_first_position():
+    search = {"proposed": _cands("a", "b", "c"), "judge_ranking": [1, 1, 0, 2]}
+    assert judge_ranks(search) == {"a": 2, "b": 1, "c": 3}
+
+
+@pytest.mark.parametrize("ranking", [[0, 3], [0, -1], [0, True], [0, 1.0]])
+def test_judge_ranks_reject_index_outside_judged_list(ranking):
+    with pytest.raises(ValueError, match="outside the 3 judged"):
+        judge_ranks({"proposed": _cands("a", "b", "c"), "judge_ranking": ranking})
+
+
+def test_judge_ranks_reject_duplicate_names():
+    with pytest.raises(ValueError, match="not unique"):
+        judge_ranks({"proposed": _cands("a", "a"), "judge_ranking": [0, 1]})

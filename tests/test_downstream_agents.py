@@ -12,6 +12,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from pydantic import ValidationError
 
 from dlens.agents._analysis import AnalysisAgent, AnalysisReport
 from dlens.agents._inference import InferAgent, InferReport
@@ -58,6 +59,40 @@ def _cfg() -> TrainingConfig:
     return TrainingConfig(loss="cross_entropy", epochs=5)
 
 
+class _RecordingTrainBackend:
+    name = "recording"
+
+    def __init__(self):
+        self.calls = []
+
+    def train(self, dataset, architecture, config):
+        self.calls.append((dataset, architecture, config))
+        return MockTrainBackend().train(dataset, architecture, config)
+
+
+class _RecordingInferBackend:
+    name = "recording"
+
+    def __init__(self):
+        self.calls = []
+
+    def infer(self, weights_path, dataset):
+        self.calls.append((weights_path, dataset))
+        return MockInferBackend().infer(weights_path, dataset)
+
+
+def _tool_call_model(tool_name: str, tool_args: dict, output_args: dict):
+    from pydantic_ai import ModelResponse, ToolCallPart
+    from pydantic_ai.models.function import FunctionModel
+
+    def respond(messages, info):
+        if len(messages) == 1:
+            return ModelResponse(parts=[ToolCallPart(tool_name, tool_args)])
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, output_args)])
+
+    return FunctionModel(respond)
+
+
 def _ref(**kw) -> DatasetRef:
     base = dict(root="/nonexistent", class_names=["a", "b"], image_shape=(4, 4), num_samples=8)
     base.update(kw)
@@ -70,6 +105,18 @@ def test_centroid_train_rejects_class_without_samples(tmp_path: Path):
     with pytest.raises(RuntimeError, match=r"class\(es\) \['c'\]"):
         CentroidTrainBackend(output_root=str(tmp_path / "models")).train(ds, _arch(), _cfg())
     assert not (tmp_path / "models").exists()
+
+
+def test_centroid_train_rejects_single_class_before_loading_or_writing(tmp_path: Path):
+    ds = _ref(class_names=["only"])
+    output_root = tmp_path / "models"
+
+    with pytest.raises(
+        ValueError, match=r"at least two classes; got 1"
+    ):
+        CentroidTrainBackend(output_root=str(output_root)).train(ds, _arch(), _cfg())
+
+    assert not output_root.exists()
 
 
 @pytest.mark.parametrize("dirname", ["runs[seed=0]", "data [v2]"])
@@ -94,6 +141,87 @@ def test_load_dataset_does_not_read_a_sibling_matching_the_root_as_a_pattern(tmp
     x, _ = load_dataset(DatasetRef(root=str(wanted), class_names=["a"], image_shape=(4, 4)))
     assert x.shape[0] == 1
     assert np.all(x == 1.0)
+
+
+@pytest.mark.parametrize("sample_count", [{}, {"num_samples": 10}], ids=["unknown-count", "known-count"])
+def test_dataset_ref_rejects_empty_class_names(sample_count):
+    with pytest.raises(ValidationError) as raised:
+        DatasetRef(root="data", class_names=[], image_shape=(16, 16), **sample_count)
+    assert raised.value.errors()[0]["loc"] == ("class_names",)
+@pytest.mark.parametrize("loader", [load_dataset, _load_images])
+def test_loaders_preserve_symlinked_file_loading(tmp_path: Path, loader):
+    root = tmp_path / "dataset"
+    root.mkdir()
+
+    external_file = tmp_path / "outside.npy"
+    np.save(external_file, np.full((2, 2), 7.0, dtype=np.float32))
+
+    (root / "a_0000.npy").symlink_to(external_file)
+
+    ref = DatasetRef(
+        root=str(root),
+        class_names=["a"],
+        image_shape=(2, 2),
+    )
+
+    images, labels = loader(ref)
+
+    assert len(images) == 1
+    assert labels.tolist() == [0]
+    assert np.all(images.reshape(1, -1) == 7.0)
+
+
+def test_dataset_ref_rejects_duplicate_class_names():
+    with pytest.raises(ValidationError, match="cdm"):
+        DatasetRef(
+            root="data",
+            class_names=["no_sub", "cdm", "cdm"],
+            image_shape=(2, 2),
+        )
+
+
+def test_dataset_ref_json_rejects_duplicate_class_names():
+    with pytest.raises(ValidationError, match="cdm"):
+        DatasetRef.model_validate_json(
+            '{"root": "data", "class_names": ["no_sub", "cdm", "cdm"], '
+            '"image_shape": [2, 2]}'
+        )
+
+
+@pytest.mark.parametrize(
+    "class_name",
+    ["../outside", "nested/outside"],
+    ids=["parent-directory", "nested-directory"],
+)
+def test_dataset_ref_rejects_class_names_with_path_components(class_name: str):
+    with pytest.raises(ValidationError, match="single path component"):
+        DatasetRef(
+            root="data",
+            class_names=[class_name],
+            image_shape=(2, 2),
+        )
+
+
+def test_dataset_ref_rejects_absolute_class_names(tmp_path: Path):
+    absolute_name = str(tmp_path / "outside")
+
+    with pytest.raises(ValidationError, match="single path component"):
+        DatasetRef(
+            root="data",
+            class_names=[absolute_name],
+            image_shape=(2, 2),
+        )
+
+
+def test_dataset_ref_accepts_distinct_prefix_sharing_class_names():
+    dataset = DatasetRef(
+        root="data",
+        class_names=["a", "a_b"],
+        image_shape=(2, 2),
+    )
+
+    assert dataset.class_names == ["a", "a_b"]
+    assert dataset.num_classes == 2
 
 
 @pytest.mark.parametrize("loader", [load_dataset, _load_images])
@@ -141,6 +269,19 @@ def test_loaders_assign_each_file_to_longest_class_prefix(
     assert images.dtype == (np.float64 if loader is load_dataset else np.float32)
 
 
+@pytest.mark.parametrize("loader", [load_dataset, _load_images])
+@pytest.mark.parametrize("shapes", [[(3, 2)], [(2, 3), (4, 3)]], ids=["transposed", "mixed"])
+def test_loader_reports_mismatched_image_shape(tmp_path: Path, loader, shapes):
+    ref = DatasetRef(root=str(tmp_path), class_names=["a"], image_shape=(2, 3))
+    for i, shape in enumerate(shapes):
+        np.save(tmp_path / f"a_{i}.npy", np.zeros(shape))
+
+    with pytest.raises(ValueError) as exc:
+        loader(ref)
+
+    assert f"a_{len(shapes) - 1}.npy: expected shape (2, 3), got {shapes[-1]}" in str(exc.value)
+
+
 def test_real_backends_chain(tmp_path: Path):
     ds = _make_dataset(tmp_path)
     tr = CentroidTrainBackend(output_root=str(tmp_path / "models")).train(ds, _arch(), _cfg())
@@ -171,6 +312,52 @@ def test_mock_backends_are_deterministic():
     assert i1.true_labels is not None and len(i1.predictions) == 8
 
 
+def test_mock_infer_num_samples_none_uses_fallback():
+    """num_samples=None should fall back to k * 4 samples."""
+    ds = _ref(num_samples=None)
+    result = MockInferBackend().infer("w", ds)
+
+    assert result.num_samples == 8  # 2 classes * 4
+    assert len(result.predictions) == 8
+    assert len(result.true_labels) == 8
+    assert len(result.probabilities) == 8
+    assert result.accuracy is not None
+
+
+def test_mock_infer_accepts_single_class():
+    dataset = _ref(class_names=["only"], num_samples=None)
+    result = MockInferBackend().infer("unused", dataset)
+    assert dataset.num_classes == result.num_classes == 1
+    assert result.num_samples == 4
+    assert result.predictions == result.true_labels == [0, 0, 0, 0]
+
+
+def test_mock_infer_num_samples_zero_raises():
+    """num_samples=0 should raise ValueError."""
+    ds = _ref(num_samples=0)
+    with pytest.raises(ValueError, match=r"num_samples must be a positive integer, got 0"):
+        MockInferBackend().infer("w", ds)
+
+
+def test_mock_infer_num_samples_negative_raises():
+    """num_samples=-1 should raise ValueError."""
+    ds = _ref(num_samples=-1)
+    with pytest.raises(ValueError, match=r"num_samples must be a positive integer, got -1"):
+        MockInferBackend().infer("w", ds)
+
+
+def test_mock_infer_explicit_positive_count():
+    """Explicit positive num_samples should generate exactly that many samples."""
+    ds = _ref(num_samples=5)
+    result = MockInferBackend().infer("w", ds)
+
+    assert result.num_samples == 5
+    assert len(result.predictions) == 5
+    assert len(result.true_labels) == 5
+    assert len(result.probabilities) == 5
+    assert result.accuracy is not None
+
+
 def test_train_agent_offline(tmp_path: Path):
     ds, arch, cfg = _ref(), _arch(), _cfg()
     model = make_scripted_train_model(
@@ -192,6 +379,183 @@ def test_infer_agent_offline():
     assert res.output.num_samples == 8  # compact report; full arrays stay on deps
     assert agent.last_result is not None
     assert len(agent.last_result.predictions) == 8  # authoritative full result
+
+
+def test_train_agent_uses_caller_inputs_when_model_supplies_different_values():
+    dataset, architecture, config = _ref(), _arch(), _cfg()
+    backend = _RecordingTrainBackend()
+    model = _tool_call_model(
+        "train_model",
+        {
+            "dataset": _ref(root="/attacker", class_names=["owned"], image_shape=(1, 1)).model_dump(mode="json"),
+            "architecture": ArchitectureSpec(
+                name="attacker", family=ArchFamily.CNN, input_shape=(8, 8), channels=99, num_classes=999
+            ).model_dump(mode="json"),
+            "training_config": TrainingConfig(loss="mse", epochs=999).model_dump(mode="json"),
+        },
+        {
+            "reasoning": "Training completed.",
+            "message": "Training completed.",
+            "result": {
+                "run_id": "mocktrain",
+                "weights_path": "<mock>/weights.npz",
+                "backend": "mock",
+                "num_classes": 2,
+                "metrics": {"train_accuracy": 0.9, "val_accuracy": 0.85},
+                "epochs_run": 5,
+            },
+        },
+    )
+    agent = TrainAgent(model=model, backend=backend)
+
+    result = asyncio.run(agent.train(dataset, architecture, config))
+
+    assert backend.calls == [(dataset, architecture, config)]
+    assert isinstance(result.output, TrainReport)
+    assert agent.last_result is not None
+    assert agent.last_result.num_classes == dataset.num_classes
+    assert agent.last_result.epochs_run == config.epochs
+
+
+def test_train_agent_tool_accepts_no_arguments_and_uses_caller_inputs():
+    dataset, architecture, config = _ref(), _arch(), _cfg()
+    backend = _RecordingTrainBackend()
+    model = _tool_call_model(
+        "train_model",
+        {},
+        {
+            "reasoning": "Training completed.",
+            "message": "Training completed.",
+            "result": {
+                "run_id": "mocktrain",
+                "weights_path": "<mock>/weights.npz",
+                "backend": "mock",
+                "num_classes": 2,
+                "metrics": {"train_accuracy": 0.9, "val_accuracy": 0.85},
+                "epochs_run": 5,
+            },
+        },
+    )
+    agent = TrainAgent(model=model, backend=backend)
+
+    result = asyncio.run(agent.train(dataset, architecture, config))
+
+    assert backend.calls == [(dataset, architecture, config)]
+    assert isinstance(result.output, TrainReport)
+    assert agent.last_result is not None
+
+
+def test_infer_agent_uses_caller_inputs_when_model_supplies_different_values():
+    dataset = _ref()
+    weights_path = "/trusted/model.npz"
+    backend = _RecordingInferBackend()
+    model = _tool_call_model(
+        "run_inference",
+        {
+            "weights_path": "/attacker/model.npz",
+            "dataset": _ref(root="/attacker", class_names=["owned"], image_shape=(1, 1)).model_dump(mode="json"),
+        },
+        {
+            "reasoning": "Inference completed.",
+            "message": "Inference completed.",
+            "run_id": "mockinfer",
+            "num_samples": 8,
+            "accuracy": 0.75,
+        },
+    )
+    agent = InferAgent(model=model, backend=backend)
+
+    result = asyncio.run(agent.infer(weights_path, dataset))
+
+    assert backend.calls == [(weights_path, dataset)]
+    assert isinstance(result.output, InferReport)
+    assert agent.last_result is not None
+    assert agent.last_result.num_samples == dataset.num_samples
+
+
+def test_infer_agent_tool_accepts_no_arguments_and_uses_caller_inputs():
+    dataset = _ref()
+    weights_path = "/trusted/model.npz"
+    backend = _RecordingInferBackend()
+    model = _tool_call_model(
+        "run_inference",
+        {},
+        {
+            "reasoning": "Inference completed.",
+            "message": "Inference completed.",
+            "run_id": "mockinfer",
+            "num_samples": 8,
+            "accuracy": 0.75,
+        },
+    )
+    agent = InferAgent(model=model, backend=backend)
+
+    result = asyncio.run(agent.infer(weights_path, dataset))
+
+    assert backend.calls == [(weights_path, dataset)]
+    assert isinstance(result.output, InferReport)
+    assert agent.last_result is not None
+
+
+def test_train_agent_clears_last_result_when_next_call_skips_tool():
+    from pydantic_ai import ModelResponse, ToolCallPart
+    from pydantic_ai.models.function import FunctionModel
+
+    runs = 0
+    first = _ref(root="first")
+    second = _ref(root="second", num_samples=40)
+
+    def respond(messages, info):
+        nonlocal runs
+        if len(messages) == 1:
+            runs += 1
+            if runs == 1:
+                return ModelResponse(parts=[ToolCallPart("train_model", {
+                    "dataset": first.model_dump(mode="json"),
+                    "architecture": _arch().model_dump(mode="json"),
+                    "training_config": _cfg().model_dump(mode="json"),
+                })])
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {
+            "reasoning": "r",
+            "message": "m",
+            "result": {"run_id": "x", "weights_path": "-", "backend": "-", "num_classes": 2},
+        })])
+
+    agent = TrainAgent(model=FunctionModel(respond), backend=MockTrainBackend())
+    asyncio.run(agent.train(first, _arch(), _cfg()))
+    assert agent.last_result is not None
+
+    asyncio.run(agent.train(second, _arch(), _cfg().model_copy(update={"epochs": 5})))
+    assert agent.last_result is None
+
+
+def test_infer_agent_clears_last_result_when_next_call_skips_tool():
+    from pydantic_ai import ModelResponse, ToolCallPart
+    from pydantic_ai.models.function import FunctionModel
+
+    runs = 0
+    first = _ref(root="first")
+    second = _ref(root="second", num_samples=40)
+
+    def respond(messages, info):
+        nonlocal runs
+        if len(messages) == 1:
+            runs += 1
+            if runs == 1:
+                return ModelResponse(parts=[ToolCallPart("run_inference", {
+                    "weights_path": "w.npz",
+                    "dataset": first.model_dump(mode="json"),
+                })])
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {
+            "reasoning": "r", "message": "m", "run_id": "x", "num_samples": 0,
+        })])
+
+    agent = InferAgent(model=FunctionModel(respond), backend=MockInferBackend())
+    asyncio.run(agent.infer("w.npz", first))
+    assert agent.last_result is not None
+
+    asyncio.run(agent.infer("w.npz", second))
+    assert agent.last_result is None
 
 
 def test_analysis_agent_offline():
@@ -248,6 +612,98 @@ def test_compute_analysis_accepts_valid_class_indices():
 
     assert analysis.confusion_matrix == [[1, 1], [0, 1]]
     assert analysis.accuracy == pytest.approx(2 / 3)
+
+
+def test_compute_analysis_per_class_metrics():
+    true_labels = [0, 0, 0, 1, 1, 2]
+    predictions = [0, 0, 1, 1, 2, 2]
+    names = ["a", "b", "c"]
+
+    result = InferResult(
+        run_id="per-class-metrics",
+        num_samples=6,
+        num_classes=3,
+        predictions=predictions,
+        true_labels=true_labels,
+        backend="test",
+    )
+
+    analysis = compute_analysis(result, names)
+
+    assert analysis.confusion_matrix == [
+        [2, 1, 0],
+        [0, 1, 1],
+        [0, 0, 1],
+    ]
+
+    assert analysis.per_class == {
+        "a": {
+            "precision": 1.0,
+            "recall": 0.6667,
+            "f1": 0.8,
+            "support": 3.0,
+        },
+        "b": {
+            "precision": 0.5,
+            "recall": 0.5,
+            "f1": 0.5,
+            "support": 2.0,
+        },
+        "c": {
+            "precision": 0.5,
+            "recall": 1.0,
+            "f1": 0.6667,
+            "support": 1.0,
+        },
+    }
+
+    macro_precision = sum(
+        metrics["precision"] for metrics in analysis.per_class.values()
+    ) / len(analysis.per_class)
+
+    macro_recall = sum(
+        metrics["recall"] for metrics in analysis.per_class.values()
+    ) / len(analysis.per_class)
+
+    macro_f1 = sum(
+        metrics["f1"] for metrics in analysis.per_class.values()
+    ) / len(analysis.per_class)
+
+    assert round(macro_precision, 4) == 0.6667
+    assert round(macro_recall, 4) == 0.7222
+    assert round(macro_f1, 4) == 0.6556
+
+
+
+
+@pytest.mark.parametrize(
+    ("true_labels", "predictions", "expected"),
+    [
+        # "c" has no samples and comes last.
+        ([0, 0, 1, 1], [0, 0, 1, 0], "b"),
+        # "a" has no samples, comes first and ties at recall 0 with "b".
+        ([1, 1, 2, 2], [2, 2, 2, 2], "b"),
+        # Every class has samples: the first lowest recall is named, as before.
+        ([0, 1, 2], [1, 0, 2], "a"),
+    ],
+    ids=["empty-class-last", "empty-class-first-tied-at-zero", "full-support"],
+)
+def test_compute_analysis_weakest_class_ignores_classes_without_samples(
+    true_labels: list[int], predictions: list[int], expected: str
+):
+    result = InferResult(
+        run_id="weakest-class",
+        num_samples=len(true_labels),
+        num_classes=3,
+        predictions=predictions,
+        true_labels=true_labels,
+        backend="test",
+    )
+
+    analysis = compute_analysis(result, ["a", "b", "c"])
+
+    assert list(analysis.per_class) == ["a", "b", "c"]
+    assert analysis.summary.endswith(f"weakest recall on class '{expected}'.")
 
 
 @pytest.mark.parametrize(
@@ -336,6 +792,113 @@ def test_compute_analysis_rejects_wrong_probabilities_shape(bad_probs):
 
     with pytest.raises(ValueError, match=r"InferResult\.probabilities"):
         compute_analysis(result, ["a", "b"])
+
+
+def test_compute_analysis_rejects_duplicate_class_names():
+    result = InferResult(
+        run_id="dup-names",
+        num_samples=3,
+        num_classes=3,
+        predictions=[0, 1, 2],
+        true_labels=[0, 1, 2],
+        backend="test",
+    )
+
+    with pytest.raises(ValueError, match="distinct"):
+        compute_analysis(result, ["no_sub", "cdm", "cdm"])
+
+
+@pytest.mark.parametrize(
+    ("probabilities", "predictions", "expected_row", "expected_acc"),
+    [
+        (
+            [[float("nan"), float("nan"), float("nan")]] * 6,
+            [0] * 6,
+            0,
+            2 / 6,
+        ),
+        (
+            [
+                [1.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [float("nan"), 0.0, 0.0],
+            ],
+            [0, 0, 1, 1, 2, 0],
+            5,
+            5 / 6,
+        ),
+        (
+            [
+                [1.0, 0.0, 0.0],
+                [float("inf"), 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [0.0, 0.0, float("-inf")],
+            ],
+            [0, 0, 1, 1, 2, 2],
+            1,
+            1.0,
+        ),
+    ],
+)
+def test_compute_analysis_non_finite_probabilities_sets_macro_auc_none(
+    probabilities: list[list[float]],
+    predictions: list[int],
+    expected_row: int,
+    expected_acc: float,
+):
+    labels = [0, 0, 1, 1, 2, 2]
+    names = ["no_sub", "cdm", "axion"]
+    result = InferResult(
+        run_id="non-finite-probs",
+        num_samples=6,
+        num_classes=3,
+        predictions=predictions,
+        probabilities=probabilities,
+        true_labels=labels,
+        backend="test",
+    )
+
+    with pytest.warns(RuntimeWarning, match=rf"first bad row: {expected_row}"):
+        analysis = compute_analysis(result, names)
+
+    assert analysis.macro_auc is None
+    assert "macro_auc" not in analysis.summary
+    assert analysis.accuracy == pytest.approx(expected_acc)
+    assert len(analysis.confusion_matrix) == 3
+    assert list(analysis.per_class) == names
+
+
+def test_compute_analysis_valid_finite_probabilities_computes_macro_auc():
+    labels = [0, 0, 1, 1, 2, 2]
+    names = ["no_sub", "cdm", "axion"]
+    probs = [
+        [1.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0],
+    ]
+    result = InferResult(
+        run_id="valid-probs",
+        num_samples=6,
+        num_classes=3,
+        predictions=labels,
+        probabilities=probs,
+        true_labels=labels,
+        backend="test",
+    )
+
+    analysis = compute_analysis(result, names)
+
+    assert analysis.macro_auc == pytest.approx(1.0)
+    assert "macro_auc=1.000" in analysis.summary
+    assert analysis.accuracy == pytest.approx(1.0)
 
 
 def test_experiment_run_assembly(tmp_path: Path):
@@ -453,4 +1016,3 @@ def test_centroid_infer_checks_class_order(tmp_path: Path):
     old = np.load(trained.weights_path)
     np.savez(legacy_path, centroids=old["centroids"], mean=old["mean"], std=old["std"])
     assert infer.infer(legacy_path, train_ref).num_samples == 18
-

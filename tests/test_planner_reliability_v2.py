@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
+import sys
 from pathlib import Path
 
 import pytest
+from pydantic_ai import ModelResponse, ToolCallPart
+from pydantic_ai.models.function import FunctionModel
+
+import dlens.agents._models as models
 
 from dlens.schemas._downstream import InferResult
 from dlens.schemas._experiment import ExperimentState
@@ -14,10 +20,12 @@ from dlens.tools._analysis import compute_analysis
 from scripts.run_planner_reliability_v2 import (
     AI_SCIENTIST_STATE,
     BASE_STATE,
+    DEFAULT_DIAGNOSTICS_OUT,
     DEFAULT_OUT,
     PUBLISHED_E1_ARTIFACT,
     _per_class_from_confusion,
     _prepare_verbatim_state,
+    _resolve_out_path,
     _set_metrics,
     _summary_from_metrics,
     _validate_out_path,
@@ -25,6 +33,7 @@ from scripts.run_planner_reliability_v2 import (
     judge_quality,
     knobs_of,
     leaf_names,
+    main,
 )
 
 CLASS_NAMES = ["no_sub", "cdm", "axion"]
@@ -73,7 +82,8 @@ def test_build_states_all_probes_are_valid_and_internally_consistent():
         )
         assert ar.per_class == oracle.per_class, f"{name}: per_class contradicts confusion_matrix"
 
-        worst = min(oracle.per_class.items(), key=lambda kv: kv[1]["recall"])[0]
+        evaluated = [kv for kv in oracle.per_class.items() if kv[1]["support"] > 0]
+        worst = min(evaluated, key=lambda kv: kv[1]["recall"])[0]
         assert ar.summary == (
             f"accuracy={ar.accuracy:.3f}, macro_auc={ar.macro_auc:.3f}; "
             f"weakest recall on class '{worst}'."
@@ -164,6 +174,21 @@ def test_output_path_guard_follows_symlink_to_published_e1_artifact(tmp_path: Pa
         _validate_out_path(alias)
 
 
+def test_resolve_out_path_combinations_and_diagnostics_protection(tmp_path: Path):
+    assert DEFAULT_DIAGNOSTICS_OUT.name == "e1_planner_v2_diagnostics.json"
+    assert _resolve_out_path(None, include_diagnostics=False) == DEFAULT_OUT.resolve()
+    assert _resolve_out_path(None, include_diagnostics=True) == DEFAULT_DIAGNOSTICS_OUT.resolve()
+
+    explicit = tmp_path / "custom.json"
+    assert _resolve_out_path(explicit, include_diagnostics=False) == explicit.resolve()
+    assert _resolve_out_path(explicit, include_diagnostics=True) == explicit.resolve()
+
+    with pytest.raises(ValueError, match="published E1 artifact"):
+        _resolve_out_path(PUBLISHED_E1_ARTIFACT, include_diagnostics=False)
+    with pytest.raises(ValueError, match="published E1 artifact"):
+        _resolve_out_path(PUBLISHED_E1_ARTIFACT, include_diagnostics=True)
+
+
 def test_build_states_works_from_non_repo_root_cwd(tmp_path: Path):
     prev = Path.cwd()
     os.chdir(tmp_path)
@@ -192,6 +217,29 @@ def test_helper_edge_cases_and_bounds():
     ar = st_2cls["runs"][0]["analysis_result"]
     assert list(ar["per_class"]) == ["0", "1"]
     assert ar["summary"] == "accuracy=0.500; weakest recall on class '1'."
+
+
+@pytest.mark.parametrize(
+    ("confusion", "expected"),
+    [
+        # "c" has no samples and comes last.
+        ([[2, 0, 0], [1, 1, 0], [0, 0, 0]], "b"),
+        # "a" has no samples, comes first and ties at recall 0 with "b".
+        ([[0, 0, 0], [0, 0, 2], [0, 0, 2]], "b"),
+        # Every class has samples: the first lowest recall is named, as before.
+        ([[0, 1, 0], [1, 0, 0], [0, 0, 1]], "a"),
+    ],
+    ids=["empty-class-last", "empty-class-first-tied-at-zero", "full-support"],
+)
+def test_summary_weakest_class_ignores_classes_without_samples(
+    confusion: list[list[int]], expected: str
+):
+    names = ["a", "b", "c"]
+    pc = _per_class_from_confusion(confusion, names)
+    summary = _summary_from_metrics(0.5, None, pc)
+    assert summary == f"accuracy=0.500; weakest recall on class '{expected}'."
+    oracle = compute_analysis(_infer_from_confusion(confusion), names)
+    assert oracle.summary.endswith(f"weakest recall on class '{expected}'.")
 
 
 def test_leaf_names_and_knobs_of_handle_flat_grouped_empty_and_null_values():
@@ -243,3 +291,122 @@ def test_judge_quality_healthy_underfit_and_collapsed_scoring():
     assert judge_quality("collapsed", "train", {"learning_rate": 1e-4}) == "ok"
     assert judge_quality("collapsed", "train", {}) == "noop"
     assert judge_quality("collapsed", "train", {"architecture": None}) == "noop"
+
+
+def _no_planner(*args, **kwargs):
+    raise AssertionError("the planner model must not be built for invalid arguments")
+
+
+@pytest.mark.parametrize(
+    ("argv", "bad_arg"),
+    [
+        (["--trials", "0", "--states", "overfit"], "--trials"),
+        (["--trials", "-1", "--states", "overfit"], "--trials"),
+        (["--trials", "2", "--states", "overfit,overfitt"], "--states"),
+    ],
+    ids=["zero-trials", "negative-trials", "unknown-state"],
+)
+def test_main_rejects_invalid_trials_and_states_before_building_planner(
+    argv: list[str], bad_arg: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    out = tmp_path / "e1_v2.json"
+    monkeypatch.setattr(models, "OpenAIModel", _no_planner)
+    monkeypatch.setattr(sys, "argv", ["run_planner_reliability_v2.py", "--out", str(out), *argv])
+
+    with pytest.raises(SystemExit) as exc:
+        asyncio.run(main())
+
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert f"argument {bad_arg}" in err
+    if bad_arg == "--states":
+        assert "overfitt" in err
+        assert "valid states: overfit, healthy, underfit, collapsed" in err
+    assert not out.exists()
+
+
+def test_main_runs_valid_arguments_with_offline_planner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    calls = 0
+
+    def planner(messages, info):
+        nonlocal calls
+        calls += 1
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {
+            "action": "train", "rationale": "x", "updated_params": {"dropout": 0.2}})])
+
+    out = tmp_path / "e1_v2.json"
+    monkeypatch.setattr(models, "OpenAIModel", lambda model_name: FunctionModel(planner))
+    monkeypatch.setattr(
+        sys, "argv",
+        ["run_planner_reliability_v2.py", "--out", str(out), "--trials", "1", "--states", "overfit"],
+    )
+
+    assert asyncio.run(main()) == 0
+
+    assert calls == 1
+    result = json.loads(out.read_text(encoding="utf-8"))
+    assert "finished_utc" in result
+    assert list(result["states"]) == ["overfit"]
+    overfit = result["states"]["overfit"]
+    assert len(overfit["trials"]) == 1
+    assert overfit["summary"]["actions"] == {"train": 1}
+
+
+def _planner_failing_on(failing_calls: set[int]):
+    calls = 0
+
+    def planner(messages, info):
+        nonlocal calls
+        calls += 1
+        if calls in failing_calls:
+            raise RuntimeError("provider down")
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {
+            "action": "train", "rationale": "x", "updated_params": {"dropout": 0.2}})])
+
+    return planner
+
+
+def test_main_exits_1_with_null_entropy_when_every_trial_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    out = tmp_path / "e1_v2.json"
+    monkeypatch.setattr(
+        models, "OpenAIModel", lambda model_name: FunctionModel(_planner_failing_on({1, 2}))
+    )
+    monkeypatch.setattr(
+        sys, "argv",
+        ["run_planner_reliability_v2.py", "--out", str(out), "--trials", "2", "--states", "overfit"],
+    )
+
+    assert asyncio.run(main()) == 1
+
+    assert "no successful trial for state(s) overfit" in capsys.readouterr().err
+    result = json.loads(out.read_text(encoding="utf-8"))
+    assert "finished_utc" in result
+    overfit = result["states"]["overfit"]
+    assert all("error" in t for t in overfit["trials"])
+    summary = overfit["summary"]
+    assert (summary["n"], summary["attempted"]) == (0, 2)
+    assert summary["action_entropy_bits"] is None
+    assert summary["knobset_entropy_bits"] is None
+
+
+def test_main_exits_0_and_counts_attempts_when_some_trials_fail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    out = tmp_path / "e1_v2.json"
+    monkeypatch.setattr(
+        models, "OpenAIModel", lambda model_name: FunctionModel(_planner_failing_on({1}))
+    )
+    monkeypatch.setattr(
+        sys, "argv",
+        ["run_planner_reliability_v2.py", "--out", str(out), "--trials", "2", "--states", "overfit"],
+    )
+
+    assert asyncio.run(main()) == 0
+
+    summary = json.loads(out.read_text(encoding="utf-8"))["states"]["overfit"]["summary"]
+    assert (summary["n"], summary["attempted"]) == (1, 2)
+    assert summary["action_entropy_bits"] == 0.0

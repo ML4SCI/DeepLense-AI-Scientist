@@ -9,9 +9,11 @@ import argparse
 import asyncio
 import csv
 import json
+import math
 import time
+import warnings
 from dataclasses import asdict
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import torch
 from torch import nn
@@ -44,9 +46,13 @@ def _evaluate(model: nn.Module | None, loader: DataLoader, device: torch.device,
     def predict(lr: torch.Tensor, _hr: torch.Tensor, _offset: int) -> torch.Tensor:
         return model(lr)
 
-    rows = [row for _, _, _, batch in evaluate_batches(
-        loader, device, predict if model is not None else None, max_pairs=max_pairs,
-    ) for row in batch]
+    # DataLoader iteration consumes the global CPU RNG; isolate validation so
+    # saved training checkpoints preserve the exact post-training RNG state.
+    devices = list(range(torch.cuda.device_count())) if device.type == "cuda" else []
+    with torch.random.fork_rng(devices=devices):
+        rows = [row for _, _, _, batch in evaluate_batches(
+            loader, device, predict if model is not None else None, max_pairs=max_pairs,
+        ) for row in batch]
     return rows, summarize_scores(rows)
 
 
@@ -82,20 +88,21 @@ def _run(spec: SRArchitecture, *, train_set: SRPairDataset, val_loader: DataLoad
     started = time.perf_counter()
     for epoch in range(epochs):
         model.train()
-        total = count = 0
+        total = count = samples = 0
         steps_per_epoch = min(len(train_loader), max_train_batches or len(train_loader))
         for lr, hr, _ in train_loader:
             lr, hr = lr.to(device), hr.to(device)
-            total += trainer.step(lr, hr, loss_l1_weight)
+            total += trainer.step(lr, hr, loss_l1_weight) * lr.shape[0]
             count += 1
+            samples += lr.shape[0]
             stage_steps += 1
             stage_samples += lr.shape[0]
             if count == 1 or count % 10 == 0 or count == steps_per_epoch:
                 print(f"{run_id}: epoch {epoch + 1}/{epochs} batch "
-                      f"{count}/{steps_per_epoch} loss={total / count:.6f}", flush=True)
+                      f"{count}/{steps_per_epoch} loss={total / samples:.6f}", flush=True)
             if max_train_batches is not None and count >= max_train_batches:
                 break
-        losses.append(total / count)
+        losses.append(total / samples)
         print(f"{run_id}: epoch {epoch + 1}/{epochs} loss={losses[-1]:.6f}", flush=True)
     train_seconds = time.perf_counter() - started
     rows, stats = _evaluate(model, val_loader, device, max_val_pairs)
@@ -184,12 +191,41 @@ def _next_architecture(runs: list[dict], baseline: dict,
     raise ValueError("no unmeasured architecture remains in the allowed families")
 
 
+def _rejection_reason(candidate, epochs, families: list[str],
+                      measured: set[tuple[str, int, int, str]],
+                      reserved: set[tuple[str, int, int, str]],
+                      screening_epoch_bounds: tuple[int, int]) -> str | None:
+    """Why ``_proposal_batch`` drops an LLM proposal, or None if it keeps it."""
+    signature = (candidate.family, candidate.width, candidate.depth)
+    if candidate.family not in families:
+        return "family_not_allowed"
+    if (*signature, candidate.loss_id) in measured:
+        return "already_measured"
+    # Within a batch, uniqueness is per architecture: the same
+    # (family, width, depth) with a different loss is still a duplicate.
+    if signature in {item[:3] for item in reserved}:
+        return "duplicate_in_batch"
+    if candidate.loss_id not in allowed_losses(candidate.family):
+        return "loss_not_allowed"
+    if (type(epochs) is not int or
+            not screening_epoch_bounds[0] <= epochs <= screening_epoch_bounds[1]):
+        return "epochs_out_of_bounds"
+    return None
+
+
 def _proposal_batch(history: list[dict], winner: dict | None, baseline: dict,
                     families: list[str], round_number: int, image_size: int,
                     width: int, depth: int, use_llm: bool,
                     judge_feedback: dict | None = None,
-                    screening_epoch_bounds: tuple[int, int] = (1, 10)) -> tuple[list[SRArchitecture], dict]:
-    """Plan all 5 unique architectures before any model in the batch is trained."""
+                    screening_epoch_bounds: tuple[int, int] = (1, 10), *,
+                    leader: dict | None = None,
+                    current_best: dict | None = None) -> tuple[list[SRArchitecture], dict]:
+    """Plan all 5 unique architectures before any model in the batch is trained.
+
+    ``winner`` is the previous round's selected run. The LLM generator also gets
+    ``leader`` (the selected run, or the round's best finite run when none was
+    selected) and ``current_best`` (the best round winner so far).
+    """
     count = PROPOSALS_PER_ROUND
     measured = {(run["architecture"]["family"], run["architecture"]["width"],
                  run["architecture"]["depth"],
@@ -210,36 +246,37 @@ def _proposal_batch(history: list[dict], winner: dict | None, baseline: dict,
                     "psnr_db": run["psnr_db"], "ssim": run["ssim"]}
                    for run in history[-72:]],
            },
-           "candidate_reasons": [], "loss_ids": [], "screening_epochs": [], "rejected": []}
+           "candidate_reasons": [], "loss_ids": [], "screening_epochs": [], "rejected": [],
+           "origins": []}
     if use_llm:
         from dlens.agents._sr_scientist import SRGenerator
 
         proposal = asyncio.run(SRGenerator().propose_batch(
-            history, winner, baseline, families, round_number,
+            history, winner if winner is not None else leader, baseline, families,
+            round_number,
             winner_selected=winner is not None and
             passes_baseline(winner, baseline),
             judge_feedback=judge_feedback,
-            screening_epoch_bounds=screening_epoch_bounds))
+            screening_epoch_bounds=screening_epoch_bounds,
+            current_best=current_best))
         log["source"] = "llm"
         log["reasoning"] = proposal.reasoning
         for candidate in proposal.candidates:
             signature = (candidate.family, candidate.width, candidate.depth)
             experiment = (*signature, candidate.loss_id)
             epochs = getattr(candidate, "screening_epochs", screening_epoch_bounds[1])
-            # Within a batch, uniqueness is per architecture: the same
-            # (family, width, depth) with a different loss is still a duplicate.
-            if (candidate.family not in families or experiment in measured or
-                    signature in {item[:3] for item in reserved} or
-                    candidate.loss_id not in allowed_losses(candidate.family) or
-                    type(epochs) is not int or not screening_epoch_bounds[0] <= epochs <= screening_epoch_bounds[1]):
+            reason = _rejection_reason(candidate, epochs, families, measured, reserved,
+                                       screening_epoch_bounds)
+            if reason is not None:
                 log["rejected"].append({"architecture": signature,
                                         "loss_id": candidate.loss_id,
-                                        "reason": "disallowed, duplicate, or invalid screening epoch budget"})
+                                        "reason": reason})
                 continue
             chosen.append(SRArchitecture(*signature, image_size=image_size))
             log["candidate_reasons"].append(candidate.reasoning)
             log["loss_ids"].append(candidate.loss_id)
             log["screening_epochs"].append(epochs)
+            log["origins"].append("llm")
             reserved.add(experiment)
     rotation = (round_number - 1) % len(families)
     ordered = families[rotation:] + families[:rotation]
@@ -267,6 +304,7 @@ def _proposal_batch(history: list[dict], winner: dict | None, baseline: dict,
                         if loss != "l1_mse")
         log["loss_ids"].append(choices[(round_number + len(chosen) - 2) % len(choices)])
         log["screening_epochs"].append(screening_epoch_bounds[1])
+        log["origins"].append("deterministic")
         reserved.add((spec.family, spec.width, spec.depth, log["loss_ids"][-1]))
     return chosen, log
 
@@ -301,6 +339,14 @@ def _tuning_config(winner: dict, default_epochs: int) -> dict:
                        if winner.get("stage") == "tuning" else default_epochs),
             "family": architecture["family"], "width": architecture["width"],
             "depth": architecture["depth"]}
+
+
+def _training_setup(resumed_from: str | None, architecture: dict, learning_rate: float,
+                    loss_id: str, loss_l1_weight: float, augment: bool, epochs: int) -> dict:
+    """What a run trains: its starting checkpoint, architecture and settings."""
+    return {"resumed_from": resumed_from, "architecture": dict(architecture),
+            "learning_rate": learning_rate, "loss_id": loss_id,
+            "loss_l1_weight": loss_l1_weight, "augment": augment, "epochs": epochs}
 
 
 def _next_config(config: dict, latest: dict, prior: dict, iteration: int) -> dict:
@@ -384,21 +430,46 @@ def _load_run_record(path: Path) -> dict:
     return record
 
 
+PRIOR_ID_PREFIX = "prior:"
+
+
+def _mark_prior_runs(runs: list[dict]) -> list[dict]:
+    """Prefix prior run IDs and their resume links so they can't clash with this campaign's."""
+    def mark(run_id: str) -> str:
+        return run_id if run_id.startswith(PRIOR_ID_PREFIX) else PRIOR_ID_PREFIX + run_id
+
+    marked = []
+    for run in runs:
+        run = {**run, "id": mark(run["id"])}
+        if run.get("resumed_from") is not None:
+            run["resumed_from"] = mark(run["resumed_from"])
+        marked.append(run)
+    return marked
+
+
 def _load_prior_history(path: Path | None, baseline: dict,
-                        baseline_pairs: int, baseline_name: str = "Bicubic") -> list[dict]:
+                        val_ids: list[str], baseline_name: str = "Bicubic") -> list[dict]:
     """Use prior results as LLM context only, after validation-policy checks."""
     if path is None:
         return []
     record = _load_run_record(path)
     policy = record.get("metric_policy", {})
-    if not matches_metric_policy(policy) or record.get("baseline_pairs") != baseline_pairs:
+    if not matches_metric_policy(policy) or record.get("baseline_pairs") != len(val_ids):
         raise ValueError("prior run used different validation count or metric settings")
     if record.get("baseline_name", "Bicubic") != baseline_name:
         raise ValueError("prior run used a different baseline model")
     if any(abs(record["baseline"][key] - baseline[key]) > 1e-6
            for key in ("psnr_db", "ssim")):
         raise ValueError("prior run used different validation pairs or baseline")
-    return record["runs"]
+    if "validation_sample_ids" not in record:
+        warnings.warn(
+            f"Prior run {path} has no validation_sample_ids. "
+            "Cannot verify the validation split.",
+            stacklevel=2,
+        )
+    elif record["validation_sample_ids"] != val_ids:
+        raise ValueError(f"prior run {path} used different validation sample IDs or order")
+    return _mark_prior_runs(record["runs"])
 
 
 def _promotion_sources(screened_runs: list[dict], baseline: dict,
@@ -470,9 +541,19 @@ def _judge_select(candidates: list[dict], baseline: dict, requested_count: int,
         source = "llm"
     else:
         selected_ids = [run["id"] for run in eligible[:requested_count]]
-        reasons = {run["id"]: (
-            "Selected for additional training by validation rank." if run["id"] in selected_ids
-            else "Outside the requested promotion rank cutoff.") for run in eligible}
+        if stage == "screening":
+            selected_reason = "Selected for additional training by validation rank."
+            rejected_reason = "Outside the requested promotion rank cutoff."
+        else:
+            selected_reason = "Selected as this round's winner by validation rank."
+            rejected_reason = "Ranked below this round's winner by validation rank."
+
+        reasons = {
+            run["id"]: (
+                selected_reason if run["id"] in selected_ids else rejected_reason
+            )
+            for run in eligible
+        }
         reasoning = ("Select promising models for additional training by validation rank."
                      if exploratory else
                      "Select eligible models by PSNR and SSIM rank sum; parameter count breaks ties.")
@@ -528,6 +609,7 @@ def _complete_selection_cycle(
     args: argparse.Namespace, baseline: dict, prior_runs: list[dict], llm_log: dict,
     run_trial=None, decision_store: dict | None = None, persist=None,
     final_judge=None, epoch_decisions: dict | None = None,
+    screened: list[dict] | None = None,
 ) -> dict:
     """Promote and tune the selected screened models before choosing a round winner."""
     promoted_ids = []
@@ -559,6 +641,14 @@ def _complete_selection_cycle(
         candidate_runs = [source]
         candidate_promoted_ids = []
         candidate_tuning_ids = []
+        candidate_step_ids = []
+        source_loss = source.get("loss_id", default_loss(source["architecture"]["family"]))
+        # The setup each of this candidate's runs trained, so a tuning step can tell
+        # when it would only repeat one of them.
+        measured_setups = [(_training_setup(
+            source.get("resumed_from"), source["architecture"], source.get("learning_rate"),
+            source_loss, source.get("loss_l1_weight"), source.get("augment"),
+            source.get("epochs_this_stage")), source)]
         promotion_ceiling = args.promotion_epochs * (
             args.special_promotion_multiplier
             if source["architecture"]["family"] in {"sr3", "realesrgan"} else 1)
@@ -569,18 +659,22 @@ def _complete_selection_cycle(
             prior_runs + candidate_runs)
         for label, multiplier in (("base", 1.0), ("half", 0.5)):
             spec = SRArchitecture(**source["architecture"])
+            setup = _training_setup(
+                source["id"], asdict(spec), source["learning_rate"] * multiplier, source_loss,
+                source["loss_l1_weight"], source["augment"], promotion_epochs)
             run = execute(
                 spec, train_set=train_set, val_loader=val_loader, device=device,
-                output=args.out_dir, epochs=promotion_epochs,
+                output=args.out_dir, epochs=setup["epochs"],
                 batch_size=args.batch_size,
-                learning_rate=source["learning_rate"] * multiplier,
-                loss_l1_weight=source["loss_l1_weight"], augment=source["augment"],
-                loss_id=source.get("loss_id", default_loss(spec.family)),
+                learning_rate=setup["learning_rate"],
+                loss_l1_weight=setup["loss_l1_weight"], augment=setup["augment"],
+                loss_id=setup["loss_id"],
                 max_train_batches=args.max_train_batches, max_val_pairs=args.max_val_pairs,
                 seed=args.seed, run_id=f"round_{cycle_number:02d}_promote_{source['id']}_{label}",
                 stage="promotion", resume_from=source)
             if run_trial is None:
                 runs.append(run)
+            measured_setups.append((setup, run))
             candidate_runs.append(run)
             promoted_ids.append(run["id"])
             candidate_promoted_ids.append(run["id"])
@@ -636,29 +730,48 @@ def _complete_selection_cycle(
                          "previous_scores": {key: previous[key] for key in ("psnr_db", "ssim")},
                          "best_before_scores": {key: winner[key] for key in ("psnr_db", "ssim")},
                          "config_before": before, "config_after": config}
+            spec = SRArchitecture(winner["architecture"]["family"], width=config["width"],
+                                  depth=config["depth"], image_size=args.lr_size)
+            resume = winner if asdict(spec) == winner["architecture"] else None
+            setup = _training_setup(
+                resume["id"] if resume else None, asdict(spec), config["learning_rate"],
+                config["loss_id"], config["loss_l1_weight"], config["augment"], config["epochs"])
+            if run_id not in decisions:
+                # A step with the same setup as a measured run would only repeat it, so it
+                # uses that run's result. Resumed steps keep their stored decision.
+                entry["reused_run_id"] = next(
+                    (run["id"] for measured, run in measured_setups if measured == setup), None)
                 decisions[run_id] = entry
                 if persist is not None:
                     persist()
                 print(f"{run_id} planner ({decision_source}): {reason} "
                       f"settings={config}", flush=True)
-            spec = SRArchitecture(winner["architecture"]["family"], width=config["width"],
-                                  depth=config["depth"], image_size=args.lr_size)
-            resume = winner if asdict(spec) == winner["architecture"] else None
-            run = execute(spec, train_set=train_set, val_loader=val_loader, device=device,
-                       output=args.out_dir, epochs=config["epochs"],
-                       batch_size=args.batch_size, learning_rate=config["learning_rate"],
-                       loss_l1_weight=config["loss_l1_weight"], augment=config["augment"],
-                       loss_id=config["loss_id"],
-                       max_train_batches=args.max_train_batches,
-                       max_val_pairs=args.max_val_pairs, seed=args.seed,
-                       run_id=run_id,
-                       stage="tuning", resume_from=resume)
+            reused_id = entry.get("reused_run_id")
+            if reused_id is not None:
+                run = next((run for _, run in measured_setups if run["id"] == reused_id), None)
+                if run is None:
+                    raise ValueError(f"{run_id} reuses {reused_id}, which was not measured "
+                                     f"for {source['id']}")
+                print(f"{run_id}: same setup as measured run {reused_id}; "
+                      "using its result without training again.", flush=True)
+            else:
+                run = execute(spec, train_set=train_set, val_loader=val_loader, device=device,
+                              output=args.out_dir, epochs=config["epochs"],
+                              batch_size=args.batch_size, learning_rate=config["learning_rate"],
+                              loss_l1_weight=config["loss_l1_weight"], augment=config["augment"],
+                              loss_id=config["loss_id"],
+                              max_train_batches=args.max_train_batches,
+                              max_val_pairs=args.max_val_pairs, seed=args.seed,
+                              run_id=run_id,
+                              stage="tuning", resume_from=resume)
+                if run_trial is None:
+                    runs.append(run)
+                measured_setups.append((setup, run))
+                candidate_runs.append(run)
+                tuning_ids.append(run["id"])
+                candidate_tuning_ids.append(run["id"])
             prior, previous = previous, run
-            if run_trial is None:
-                runs.append(run)
-            candidate_runs.append(run)
-            tuning_ids.append(run["id"])
-            candidate_tuning_ids.append(run["id"])
+            candidate_step_ids.append(run_id)
             current = rank_with_fallback(candidate_runs, baseline)[0]
             if current["id"] == run["id"]:
                 winner = run
@@ -678,7 +791,7 @@ def _complete_selection_cycle(
         candidate_details.append({"screened_id": source["id"],
                                   "promoted_ids": candidate_promoted_ids,
                                   "tuning_ids": candidate_tuning_ids,
-                                  "tuning_decisions": [decisions[run_id] for run_id in candidate_tuning_ids],
+                                  "tuning_decisions": [decisions[run_id] for run_id in candidate_step_ids],
                                   "best_id": candidate_best[-1]["id"]})
     if final_judge is not None:
         verdict = final_judge(candidate_best)
@@ -689,6 +802,12 @@ def _complete_selection_cycle(
             not set(verdict["selected_ids"]) <= eligible_final_ids):
         raise ValueError("round judge selected an invalid or below-baseline winner")
     selected_id = verdict["selected_ids"][0] if verdict["selected_ids"] else None
+    # The leader is the selected run or, when none passed the baseline, the round's
+    # best finite run (screened or trained further), so the next generator call
+    # still has feedback.
+    round_runs = list({run["id"]: run for run in [*(screened or []), *candidate_best]}.values())
+    fallback = rank_with_fallback(round_runs, baseline)
+    leader_id = selected_id or (fallback[0]["id"] if fallback else None)
     return {"cycle": cycle_number,
             "promotion_source_ids": [source["id"] for source in promotion_sources],
             "promoted_ids": promoted_ids, "tuning_ids": tuning_ids,
@@ -698,12 +817,20 @@ def _complete_selection_cycle(
             "judge_final": _judge_table(candidate_best, baseline,
                                         verdict["selected_ids"],
                                         verdict["candidate_reasons"]),
-            "leader_id": selected_id,
+            "leader_id": leader_id,
             "selected_id": selected_id,
             "winner_psnr_db": next((run["psnr_db"] for run in candidate_best
                                     if run["id"] == selected_id), None),
             "winner_ssim": next((run["ssim"] for run in candidate_best
                                  if run["id"] == selected_id), None)}
+
+
+def _best_round_winner(selection_cycles: list[dict], run_lookup: dict[str, dict],
+                       baseline: dict) -> dict | None:
+    """The best selected run over the completed rounds, ranked like the final selection."""
+    ranked = rank_runs([run_lookup[cycle["selected_id"]] for cycle in selection_cycles
+                        if cycle["selected_id"]], baseline)
+    return ranked[0] if ranked else None
 
 
 _RESUME_CONFIG_KEYS = (
@@ -721,6 +848,15 @@ def _write_state(path: Path, state: dict) -> None:
     temporary = path.with_name(path.name + ".tmp")
     temporary.write_text(json.dumps(state, indent=2) + "\n")
     temporary.replace(path)
+
+
+def _check_run_id(run_id: str) -> str:
+    if (not isinstance(run_id, str) or not run_id or run_id in {".", ".."}
+            or PurePosixPath(run_id).name != run_id
+            or PureWindowsPath(run_id).name != run_id
+            or run_id != run_id.rstrip(". ")):
+        raise ValueError(f"invalid run id: {run_id!r}")
+    return run_id
 
 
 def _legacy_validation_ids(root: Path, state: dict) -> list[str]:
@@ -774,6 +910,10 @@ def _restore_state(path: Path, args: argparse.Namespace, baseline: dict,
         raise ValueError("resume state uses a different validation baseline")
     if state.get("training_sample_ids") != train_ids:
         raise ValueError("resume state uses different training sample IDs")
+    for run in state["runs"]:
+        _check_run_id(run["id"])
+        if run.get("resumed_from") is not None:
+            _check_run_id(run["resumed_from"])
     saved_val_ids = (state["validation_sample_ids"] if "validation_sample_ids" in state
                      else _legacy_validation_ids(args.out_dir, state))
     if saved_val_ids != val_ids:
@@ -848,11 +988,15 @@ def main() -> None:
                         help="At screening, promote promising models for more training even if below baseline; final winner still must beat it")
     args = parser.parse_args()
     if any(value < 1 for value in (args.lr_size, args.width, args.depth, args.search_epochs,
-                                  args.promotion_epochs, args.promotion_top_k,
-                                  args.special_promotion_multiplier,
-                                  args.tune_epochs, args.max_tuning_runs, args.patience,
-                                  args.batch_size)) or args.learning_rate <= 0:
+                                   args.promotion_epochs, args.promotion_top_k,
+                                   args.special_promotion_multiplier,
+                                   args.tune_epochs, args.max_tuning_runs, args.patience,
+                                   args.batch_size)):
         parser.error("sizes, epochs, run limits, patience and batch size must be positive")
+    if args.width < 8:
+        parser.error("--width must be at least 8")
+    if not math.isfinite(args.learning_rate) or args.learning_rate <= 0:
+        parser.error("--learning-rate must be a finite positive number")
     if any(x is not None and x < 1 for x in (args.max_train_batches, args.max_val_pairs)):
         parser.error("optional batch/pair limits must be positive")
     if args.proposal_rounds < 1:
@@ -875,6 +1019,13 @@ def main() -> None:
         parser.error("output directory has saved progress; pass --resume to continue")
     if args.resume and not has_saved_state:
         parser.error("--resume requested but sr_scientist_state.json is missing")
+    if not has_saved_state:
+        stale_trial = next(args.out_dir.glob("*/run.json"), None)
+        if stale_trial is not None:
+            parser.error(
+                f"output directory contains trial artifacts ({stale_trial}); "
+                "choose a clean output directory for a new campaign"
+            )
 
     model_settings = ModelSettings.from_env() if args.use_llm else None
     llm_identity = ({"provider": model_settings.provider, "model": model_settings.model,
@@ -896,7 +1047,7 @@ def main() -> None:
             raise ValueError("resume model provider or model ID changed")
     else:
         prior_runs = _load_prior_history(args.prior_run_json, baseline,
-                                         len(baseline_rows), baseline_source["name"])
+                                         val_ids, baseline_source["name"])
         state = {"state_version": 2,
                  "status": "running",
                  "selection_rule": (
@@ -925,7 +1076,7 @@ def main() -> None:
                   "stopping": {"patience": args.patience,
                                "max_tuning_runs": args.max_tuning_runs}}
     runs = state["runs"]
-    prior_runs = state["prior_history"]
+    state["prior_history"] = prior_runs = _mark_prior_runs(state["prior_history"])
     llm_log = state["llm"]
     proposal_log = state["proposal_rounds"]
     selection_cycles = state["selection_cycles"]
@@ -1018,9 +1169,9 @@ def main() -> None:
                 raise ValueError(f"saved run {run_id} differs from the requested experiment")
             return existing
         completed_path = args.out_dir / run_id / "run.json"
-        if completed_path.is_file():
+        if has_saved_state and completed_path.is_file():
             recovered = _load_run_record(completed_path)
-            expected = {"architecture": asdict(spec), "stage": kwargs["stage"],
+            expected = {"id": run_id, "architecture": asdict(spec), "stage": kwargs["stage"],
                         "epochs_this_stage": kwargs["epochs"],
                         "learning_rate": kwargs["learning_rate"],
                         "loss_l1_weight": kwargs["loss_l1_weight"],
@@ -1059,6 +1210,7 @@ def main() -> None:
         previous_selection = selection_cycles[-1] if selection_cycles else None
         winner_id = previous_selection["selected_id"] if previous_selection else None
         winner = run_lookup.get(winner_id)
+        leader = run_lookup.get(previous_selection["leader_id"]) if previous_selection else None
         active = state["active_round"]
         if active is None:
             feedback = ({"screening": previous_selection["judge_screening_decision"],
@@ -1067,7 +1219,8 @@ def main() -> None:
             specs, batch_plan = _proposal_batch(
                 prior_runs + runs, winner, baseline, allowed_families, round_number,
                 args.lr_size, args.width, args.depth, args.use_llm, feedback,
-                (args.min_search_epochs, args.search_epochs))
+                (args.min_search_epochs, args.search_epochs), leader=leader,
+                current_best=_best_round_winner(selection_cycles, run_lookup, baseline))
             active = {"round": round_number, "specs": [asdict(spec) for spec in specs],
                       "batch_plan": batch_plan, "winner_before_id": (
                           previous_selection["selected_id"] if previous_selection else None),
@@ -1134,7 +1287,8 @@ def main() -> None:
             prior_runs=prior_runs, llm_log=llm_log, run_trial=run_trial,
             decision_store=active["tuning_decisions"], persist=persist,
             final_judge=final_judge,
-            epoch_decisions=active.setdefault("epoch_decisions", {}))
+            epoch_decisions=active.setdefault("epoch_decisions", {}),
+            screened=screened)
         selection["screened_ids"] = [run["id"] for run in screened]
         selection["judge_screening"] = active["judge_screening"]
         selection["judge_screening_decision"] = active["judge_screening_decision"]

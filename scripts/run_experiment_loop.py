@@ -13,25 +13,17 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import glob
 import json
 import os
 import time
 
-import numpy as np
-
 from dlens.agents._experiment_loop import ExperimentLoop
 from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStrategy
 from dlens.agents._models import OpenAIModel
-from dlens.schemas._downstream import DatasetRef
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
-
-
-def _ref(root: str, classes: list[str]) -> DatasetRef:
-    n = sum(len(glob.glob(os.path.join(root, f"{c}_*.npy"))) for c in classes)
-    sample = np.load(sorted(glob.glob(os.path.join(root, f"{classes[0]}_*.npy")))[0])
-    return DatasetRef(root=root, class_names=classes, image_shape=tuple(sample.shape), num_samples=n)
+from dlens.tools._training import build_dataset_ref as _ref
+from dlens.tools._training import require_distinct_dirs
 
 
 async def main() -> int:
@@ -44,11 +36,24 @@ async def main() -> int:
     p.add_argument("--max-iterations", type=int, default=4)
     p.add_argument("--epochs", type=int, default=12, help="Baseline epochs (iteration 0).")
     p.add_argument("--out-json", default=None)
+    p.add_argument(
+        "--planner-diagnostics",
+        action="store_true",
+        help="Enable opt-in diagnostic_summary context in ExperimentPlanner.",
+    )
     args = p.parse_args()
+    classes = [c.strip() for c in args.classes.split(",")]
+    if not all(classes) or len(set(classes)) != len(classes):
+        p.error("--classes must contain unique, nonempty class names")
 
-    classes = args.classes.split(",")
-    train_ref = _ref(os.path.join(args.data_root, args.train_dir), classes)
-    val_ref = _ref(os.path.join(args.data_root, args.val_dir), classes)
+    out = args.out_json or os.path.join(args.data_root, "experiment_loop_trajectory.json")
+    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+
+    train_path = os.path.join(args.data_root, args.train_dir)
+    val_path = os.path.join(args.data_root, args.val_dir)
+    require_distinct_dirs(p, "--train-dir", train_path, "--val-dir", val_path)
+    train_ref = _ref(train_path, classes)
+    val_ref = _ref(val_path, classes)
 
     # Iteration-0 config: what overfit in the baseline run (no regularization).
     arch = ArchitectureSpec(
@@ -63,8 +68,12 @@ async def main() -> int:
     print(f"data: {train_ref.num_samples} train / {val_ref.num_samples} val "
           f"({len(classes)} classes, {train_ref.image_shape}px) | planner: {args.model}")
 
+    planner = ExperimentPlanner(
+        model=OpenAIModel(model_name=args.model),
+        include_diagnostics=args.planner_diagnostics,
+    )
     loop = ExperimentLoop(
-        strategy=ReActPlannerStrategy(ExperimentPlanner(model=OpenAIModel(model_name=args.model))),
+        strategy=ReActPlannerStrategy(planner),
         train_backend=TorchTrainBackend(output_root=os.path.join(args.data_root, "loop_runs")),
         infer_backend=TorchInferBackend(),
     )
@@ -86,8 +95,11 @@ async def main() -> int:
     print(f"{'it':>2} | {'change chosen':<38} | {'train':>6} | {'val':>6} | {'gap':>6} | {'auc':>6}")
     for run in state.runs:
         tr_acc = run.train_result.metrics.get("train_accuracy", float("nan"))
-        val_acc = run.infer_result.accuracy or float("nan")
-        auc = run.analysis_result.macro_auc or float("nan")
+        val_acc = run.infer_result.accuracy
+        if val_acc is None:
+            raise ValueError(f"Missing validation accuracy for iteration {run.iteration}.")
+        auc = run.analysis_result.macro_auc
+        auc_str = f"{auc:.4f}" if auc is not None else "nan"
         d = run.planner_decision
         change = "(baseline)" if run.iteration == 0 else "?"
         # the change shown on row i is what the PREVIOUS decision set up
@@ -95,17 +107,20 @@ async def main() -> int:
         if prev is not None:
             change = json.dumps(prev.updated_params)[:38]
         print(f"{run.iteration:>2} | {change:<38} | {tr_acc:.4f} | {val_acc:.4f} | "
-              f"{tr_acc - val_acc:.4f} | {auc:.4f}")
+              f"{tr_acc - val_acc:.4f} | {auc_str}")
         if d is not None:
             print(f"     decision: {d.action.value} {json.dumps(d.updated_params)}")
             print(f"     reasoning: {d.rationale[:220]}")
     print("=" * 78)
 
     out = args.out_json or os.path.join(args.data_root, "experiment_loop_trajectory.json")
-    compact = state.model_dump(
-        mode="json",
-        exclude={"runs": {"__all__": {"infer_result": {"predictions", "probabilities", "true_labels"}}}},
-    )
+    compact = {
+        "include_diagnostics": bool(planner.include_diagnostics),
+        **state.model_dump(
+            mode="json",
+            exclude={"runs": {"__all__": {"infer_result": {"predictions", "probabilities", "true_labels"}}}},
+        ),
+    }
     with open(out, "w") as fh:
         json.dump(compact, fh, indent=2)
     print(f"trajectory -> {out}")

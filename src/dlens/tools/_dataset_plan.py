@@ -1,0 +1,281 @@
+# tools/_dataset_plan.py
+"""Offline-first runner for multi-class :class:`DatasetPlan` generation (``#423``).
+
+Splits classes exceeding ``SimConfig.num_images`` (100) into validated chunks,
+writes uniquely named ``<class>_NNNNN.npy`` files into a single ``DatasetRef``
+directory, and records progress + software provenance in ``manifest.json``.
+"""
+
+from __future__ import annotations
+
+import importlib.metadata
+import os
+import platform
+import re
+import tempfile
+import uuid
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+import numpy as np
+
+from dlens.schemas._dataset_plan import (
+    ChunkRecord,
+    ChunkStatus,
+    DatasetClassSpec,
+    DatasetManifest,
+    DatasetPlan,
+    DatasetPlanStatus,
+)
+from dlens.tools._sim_backends import MockBackend, SimBackend, get_backend
+from dlens.tools._sim_runner import validate_images
+
+_PLAN_ID_ATTEMPTS = 5
+_PLAN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
+_TRACKED_PACKAGES = (
+    "dlens",
+    "numpy",
+    "pydantic",
+    "torch",
+    "deeplense",
+    "lenstronomy",
+    "pyHalo",
+    "colossus",
+)
+
+
+@dataclass(frozen=True)
+class _ChunkTask:
+    chunk_index: int
+    spec: DatasetClassSpec
+    disk_name: str
+    start_index: int
+    count: int
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _collect_software_versions() -> dict[str, str | None]:
+    versions: dict[str, str | None] = {"python": platform.python_version()}
+    for pkg in _TRACKED_PACKAGES:
+        try:
+            versions[pkg] = importlib.metadata.version(pkg)
+        except importlib.metadata.PackageNotFoundError:
+            versions[pkg] = None
+    return versions
+
+
+def _plan_chunks(plan: DatasetPlan) -> list[_ChunkTask]:
+    tasks: list[_ChunkTask] = []
+    chunk_idx = 0
+    for spec in plan.classes:
+        disk_name = plan.disk_name_for(spec)
+        offset = 0
+        remaining = spec.num_images
+        while remaining > 0:
+            count = min(plan.max_chunk_size, remaining)
+            tasks.append(
+                _ChunkTask(
+                    chunk_index=chunk_idx,
+                    spec=spec,
+                    disk_name=disk_name,
+                    start_index=offset,
+                    count=count,
+                )
+            )
+            offset += count
+            remaining -= count
+            chunk_idx += 1
+    return tasks
+
+
+def _backend_for_chunk(backend: SimBackend, chunk_index: int) -> SimBackend:
+    """Private stopgap until #422 adds per-image seeding across backends.
+
+    ``MockBackend.generate()`` resets ``np.random.default_rng(self._seed)`` on
+    every call, so stepping its seed per chunk prevents duplicate chunks without
+    touching custom backends or exposing a premature seed API.
+    """
+    if isinstance(backend, MockBackend):
+        return MockBackend(seed=backend._seed + chunk_index)
+    return backend
+
+
+def _save_npy_atomic(path: Path, array: np.ndarray) -> None:
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=path.parent,
+            prefix=f".{path.stem}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp:
+            tmp_path = Path(tmp.name)
+            np.save(tmp, np.asarray(array), allow_pickle=False)
+        os.replace(tmp_path, path)
+    except BaseException:
+        if tmp_path is not None and tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _write_text_atomic(path: Path, text: str) -> None:
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.stem}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp:
+            tmp_path = Path(tmp.name)
+            tmp.write(text)
+        os.replace(tmp_path, path)
+    except BaseException:
+        if tmp_path is not None and tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _write_manifest(output_dir: Path, manifest: DatasetManifest) -> None:
+    _write_text_atomic(output_dir / "manifest.json", manifest.model_dump_json(indent=2))
+
+
+def _allocate_output_dir(
+    output_root: str | os.PathLike[str], plan_id: str | None
+) -> tuple[str, Path]:
+    base = Path(output_root)
+    base.mkdir(parents=True, exist_ok=True)
+
+    if plan_id is not None:
+        if not _PLAN_ID_RE.fullmatch(plan_id):
+            raise ValueError(
+                f"plan_id must match {_PLAN_ID_RE.pattern!r}; got {plan_id!r}."
+            )
+        output_dir = base / plan_id
+        output_dir.mkdir(parents=False, exist_ok=False)
+        return plan_id, output_dir
+
+    for _ in range(_PLAN_ID_ATTEMPTS):
+        candidate = uuid.uuid4().hex[:8]
+        output_dir = base / candidate
+        try:
+            output_dir.mkdir(parents=False, exist_ok=False)
+            return candidate, output_dir
+        except FileExistsError:
+            continue
+
+    raise RuntimeError(
+        f"Could not allocate a unique dataset directory under {output_root!s} "
+        f"after {_PLAN_ID_ATTEMPTS} attempts."
+    )
+
+
+def execute_dataset_plan(
+    plan: DatasetPlan,
+    *,
+    backend: SimBackend | None = None,
+    output_root: str | os.PathLike[str] = "datasets",
+    plan_id: str | None = None,
+) -> DatasetManifest:
+    """Execute ``plan`` into one directory with unique filenames and ``manifest.json``."""
+    backend = backend or get_backend("auto")
+    resolved_id, output_dir = _allocate_output_dir(output_root, plan_id)
+
+    tasks = _plan_chunks(plan)
+    index_width = max(5, max(len(str(spec.num_images - 1)) for spec in plan.classes))
+    now = _utc_now()
+    class_names = plan.resolved_class_names()
+
+    manifest = DatasetManifest(
+        plan_id=resolved_id,
+        status=DatasetPlanStatus.RUNNING,
+        created_at=now,
+        updated_at=now,
+        output_dir=str(output_dir),
+        plan=plan,
+        class_names=class_names,
+        class_mapping=plan.resolved_class_mapping(),
+        image_shape=None,
+        total_requested=sum(spec.num_images for spec in plan.classes),
+        total_generated=0,
+        per_class_requested={
+            plan.disk_name_for(spec): spec.num_images for spec in plan.classes
+        },
+        per_class_generated={name: 0 for name in class_names},
+        backend=backend.name,
+        software_versions=_collect_software_versions(),
+        chunks=[
+            ChunkRecord(
+                chunk_index=task.chunk_index,
+                substructure_type=task.spec.substructure_type,
+                class_name=task.disk_name,
+                start_index=task.start_index,
+                requested_count=task.count,
+            )
+            for task in tasks
+        ],
+    )
+    _write_manifest(output_dir, manifest)
+
+    dataset_shape: tuple[int, int] | None = None
+    for task in tasks:
+        chunk_rec = manifest.chunks[task.chunk_index]
+        chunk_cfg = plan.to_sim_config(task.spec, num_images=task.count)
+        chunk_backend = _backend_for_chunk(backend, task.chunk_index)
+
+        try:
+            images = chunk_backend.generate(chunk_cfg)
+            dataset_shape = validate_images(
+                images,
+                expected_shape=dataset_shape,
+                expected_count=task.count,
+            )
+
+            filenames: list[str] = []
+            for offset_i, img in enumerate(images):
+                fname = f"{task.disk_name}_{task.start_index + offset_i:0{index_width}d}.npy"
+                _save_npy_atomic(output_dir / fname, img)
+                filenames.append(fname)
+
+            all_pixels = np.concatenate([np.asarray(img).ravel() for img in images])
+            chunk_ts = _utc_now()
+            chunk_rec.generated_count = len(filenames)
+            chunk_rec.status = ChunkStatus.COMPLETED
+            chunk_rec.filenames = filenames
+            chunk_rec.pixel_value_range = (
+                float(all_pixels.min()),
+                float(all_pixels.max()),
+            )
+            chunk_rec.timestamp = chunk_ts
+
+            manifest.image_shape = dataset_shape
+            manifest.total_generated += len(filenames)
+            manifest.per_class_generated[task.disk_name] += len(filenames)
+            manifest.updated_at = chunk_ts
+            _write_manifest(output_dir, manifest)
+        except BaseException as exc:
+            chunk_rec.status = ChunkStatus.FAILED
+            chunk_rec.error = f"{type(exc).__name__}: {exc}"
+            chunk_rec.timestamp = _utc_now()
+            manifest.status = DatasetPlanStatus.FAILED
+            manifest.updated_at = chunk_rec.timestamp
+            _write_manifest(output_dir, manifest)
+            raise
+
+    manifest.status = DatasetPlanStatus.COMPLETED
+    manifest.updated_at = _utc_now()
+    _write_manifest(output_dir, manifest)
+    return manifest
+
+
+def load_manifest(path: str | os.PathLike[str]) -> DatasetManifest:
+    """Load and validate ``manifest.json`` from a dataset directory or file path."""
+    target = Path(path)
+    manifest_path = target / "manifest.json" if target.is_dir() else target
+    return DatasetManifest.model_validate_json(manifest_path.read_text(encoding="utf-8"))

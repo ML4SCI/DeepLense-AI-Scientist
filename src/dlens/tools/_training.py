@@ -15,30 +15,76 @@ import os
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import Protocol, Sequence, runtime_checkable
 
 import numpy as np
 from pydantic_ai import Agent, RunContext
 
 from dlens.schemas._downstream import DatasetRef, TrainResult
 from dlens.schemas._model_design import ArchitectureSpec, TrainingConfig
+from dlens.tools._provenance import make_provenance
+
+
+def _iter_class_files(root: str, class_names: Sequence[str]) -> list[tuple[str, list[str]]]:
+    """Return ``(class_name, sorted_files)`` with longest-prefix exclusion and literal globbing."""
+    results: list[tuple[str, list[str]]] = []
+    escaped_root = glob.escape(root)
+    for name in class_names:
+        name_prefix = os.path.normcase(f"{name}_")
+        longer_prefixes = tuple(
+            os.path.normcase(f"{other}_")
+            for other in class_names
+            if os.path.normcase(other).startswith(name_prefix)
+        )
+        files = [
+            fp
+            for fp in sorted(glob.glob(os.path.join(escaped_root, f"{glob.escape(name)}_*.npy")))
+            if not os.path.normcase(os.path.basename(fp)).startswith(longer_prefixes)
+        ]
+        results.append((name, files))
+    return results
+
+
+def build_dataset_ref(root: str, class_names: Sequence[str]) -> DatasetRef:
+    """Discover ``<class>_*.npy`` files under ``root`` and build a :class:`DatasetRef`."""
+    classes = list(class_names)
+    if not classes:
+        raise ValueError(f"class_names must not be empty for dataset root {root!r}.")
+    per_class = _iter_class_files(root, classes)
+    missing = [name for name, files in per_class if not files]
+    if missing:
+        raise ValueError(
+            f"No .npy samples found under {root!r} for class(es) {missing} "
+            f"(requested classes={classes})."
+        )
+    first_file = per_class[0][1][0]
+    sample = np.load(first_file)
+    total = sum(len(files) for _, files in per_class)
+    return DatasetRef(
+        root=root,
+        class_names=classes,
+        image_shape=tuple(sample.shape),
+        num_samples=total,
+    )
+
+
+def require_distinct_dirs(parser, flag_a: str, path_a: str, flag_b: str, path_b: str) -> None:
+    """Exit with a parser error when two dataset flags point to the same directory."""
+    if os.path.isdir(path_a) and os.path.isdir(path_b) and os.path.samefile(path_a, path_b):
+        parser.error(
+            f"{flag_a} ({path_a}) and {flag_b} ({path_b}) must point to different directories."
+        )
 
 
 def load_dataset(ref: DatasetRef) -> tuple[np.ndarray, np.ndarray]:
     """Load ``<class>_*.npy`` arrays under ``ref.root`` into (X[N, D], y[N])."""
     xs: list[np.ndarray] = []
     ys: list[int] = []
-    for label, name in enumerate(ref.class_names):
-        name_prefix = os.path.normcase(f"{name}_")
-        longer_prefixes = tuple(
-            os.path.normcase(f"{other}_")
-            for other in ref.class_names
-            if os.path.normcase(other).startswith(name_prefix)
-        )
-        for fp in sorted(glob.glob(os.path.join(glob.escape(ref.root), f"{glob.escape(name)}_*.npy"))):
-            if os.path.normcase(os.path.basename(fp)).startswith(longer_prefixes):
-                continue
+    for label, (_, files) in enumerate(_iter_class_files(ref.root, ref.class_names)):
+        for fp in files:
             image = np.load(fp).astype(np.float64)
+            if image.shape != ref.image_shape:
+                raise ValueError(f"{fp}: expected shape {ref.image_shape}, got {image.shape}")
             if not np.isfinite(image).all():
                 raise ValueError(f"{fp}: image contains non-finite pixels")
             xs.append(image.ravel())
@@ -76,6 +122,11 @@ class CentroidTrainBackend:
     def train(
         self, dataset: DatasetRef, architecture: ArchitectureSpec, config: TrainingConfig
     ) -> TrainResult:
+        if dataset.num_classes < 2:
+            raise ValueError(
+                "Classification training requires at least two classes; "
+                f"got {dataset.num_classes}."
+            )
         x, y = load_dataset(dataset)
         k = dataset.num_classes
         counts = np.bincount(y, minlength=k)
@@ -108,6 +159,13 @@ class CentroidTrainBackend:
             num_classes=k,
             metrics={"train_accuracy": acc},
             epochs_run=config.epochs,
+            provenance=make_provenance(
+                backend=self.name,
+                device="cpu",
+                seed=None,
+                architecture=architecture,
+                training_config=config,
+            ),
         )
 
 
@@ -126,6 +184,13 @@ class MockTrainBackend:
             num_classes=dataset.num_classes,
             metrics={"train_accuracy": 0.9, "val_accuracy": 0.85},
             epochs_run=config.epochs,
+            provenance=make_provenance(
+                backend=self.name,
+                device="cpu",
+                seed=None,
+                architecture=architecture,
+                training_config=config,
+            ),
         )
 
 
@@ -146,6 +211,9 @@ def get_train_backend(name: str = "auto", *, output_root: str = "models") -> Tra
 class TrainDeps:
     backend: TrainBackend
     last_result: TrainResult | None = None
+    dataset: DatasetRef | None = None
+    architecture: ArchitectureSpec | None = None
+    training_config: TrainingConfig | None = None
 
 
 def register_train_tool(agent: Agent) -> None:
@@ -154,11 +222,19 @@ def register_train_tool(agent: Agent) -> None:
     @agent.tool
     def train_model(
         ctx: RunContext[TrainDeps],
-        dataset: DatasetRef,
-        architecture: ArchitectureSpec,
-        training_config: TrainingConfig,
+        dataset: DatasetRef | None = None,
+        architecture: ArchitectureSpec | None = None,
+        training_config: TrainingConfig | None = None,
     ) -> dict:
-        """Train a classification model on the dataset and return run id, weights path, metrics."""
-        result = ctx.deps.backend.train(dataset, architecture, training_config)
+        """Train using caller-pinned inputs; optional legacy arguments are ignored."""
+        if (
+            ctx.deps.dataset is None
+            or ctx.deps.architecture is None
+            or ctx.deps.training_config is None
+        ):
+            raise RuntimeError("Training inputs are not configured for this run.")
+        result = ctx.deps.backend.train(
+            ctx.deps.dataset, ctx.deps.architecture, ctx.deps.training_config
+        )
         ctx.deps.last_result = result
         return result.model_dump(mode="json")

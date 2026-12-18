@@ -17,11 +17,12 @@ adds the deferred-tool resume cycle that the base class does not expose.
 
 from __future__ import annotations
 
-from typing import Any, NamedTuple, Optional
+from dataclasses import dataclass
+from typing import Any, Optional
 
 from pydantic import Field
 from pydantic_ai import DeferredToolRequests, DeferredToolResults, ToolDenied
-from pydantic_ai.messages import ModelMessage
+from pydantic_ai.messages import ModelMessage, ToolCallPart
 
 from dlens.agents._base import BaseAgentConfig, DLensConversationalAgent, OutputSchema
 from dlens.config import build_model_from_env
@@ -54,14 +55,26 @@ class SimReport(OutputSchema):
 # would clash with the stored history or are specific to the first call.
 _RESUMABLE_KWARGS = ("usage_limits", "model_settings")
 
+# Sent to the model for a run_simulation call that approve() did not run because
+# the human was not shown it. The model can propose it again on its own.
+_NOT_SHOWN_REASON = (
+    "Not run: this simulation was not shown to the human and was not approved, "
+    "so do not report it as executed. If it is still needed, propose it again "
+    "as a single run_simulation call with the same parameters; the human will "
+    "review it before it runs."
+)
 
-class _PendingPlan(NamedTuple):
+
+@dataclass
+class _PendingPlan:
     """A proposed plan waiting for approve()/reject(), with what resuming it needs."""
 
     requests: DeferredToolRequests
     history: list[ModelMessage]
     deps: SimDeps
     run_kwargs: dict[str, Any]
+    # Only the call approved for execution can produce a cached simulation.
+    cache_key: str | None = None
 
 
 class DataSimulationAgent(DLensConversationalAgent):
@@ -111,6 +124,8 @@ class DataSimulationAgent(DLensConversationalAgent):
         # Per-session stash of the pending approval: the request, the full history
         # to resume from, and the deps and run options of the arun() that led to it.
         self._pending: dict[str, _PendingPlan] = {}
+        # Sessions with an approval or rejection currently being resumed.
+        self._resuming: set[str] = set()
         # The deps of the most recent approved run, which last_output reads.
         self._last_deps: SimDeps = self._deps
         # A default session so callers can use the agent without juggling ids.
@@ -156,7 +171,11 @@ class DataSimulationAgent(DLensConversationalAgent):
             yield event
 
     async def approve(self, *, session_id: str | None = None) -> Any:
-        """Approve the pending plan and resume; the simulation runs."""
+        """Approve the pending plan and resume; the simulation runs.
+
+        Only the plan :func:`extract_plan` shows runs. Any other run the model
+        proposed in the same turn is denied, and the model can propose it again
+        for its own approval."""
         return await self._resume(session_id or self._session, approved=True)
 
     async def reject(
@@ -169,6 +188,23 @@ class DataSimulationAgent(DLensConversationalAgent):
         return await self._resume(session_id or self._session, approved=False, reason=reason)
 
     async def _resume(self, session_id: str, *, approved: bool, reason: str = "") -> Any:
+        # Acquire the per-session guard before the first await.
+        if session_id in self._resuming:
+            raise RuntimeError(
+                "A decision for this session is already in progress."
+            )
+
+        self._resuming.add(session_id)
+        try:
+            return await self._resume_pending(
+                session_id, approved=approved, reason=reason
+            )
+        finally:
+            self._resuming.discard(session_id)
+
+    async def _resume_pending(
+        self, session_id: str, *, approved: bool, reason: str = ""
+    ) -> Any:
         if session_id not in self._pending:
             raise RuntimeError(
                 "No plan is awaiting approval for this session; call arun() first."
@@ -176,17 +212,42 @@ class DataSimulationAgent(DLensConversationalAgent):
         # Peek, don't pop: if the run below raises (e.g. network error), the plan
         # stays pending so approve()/reject() can be retried.
         pending = self._pending[session_id]
+        # Approve only the call extract_plan() shows. A model can propose several
+        # runs in one turn (parallel tool calls); approving them all would run
+        # plans the human never saw.
+        shown = _plan_call(pending.requests)
         results = DeferredToolResults()
         for call in pending.requests.approvals:
-            results.approvals[call.tool_call_id] = True if approved else ToolDenied(reason)
+            # Reuse a successfully completed tool call after a failed resume.
+            if call.tool_call_id in pending.deps.completed_tool_calls:
+                results.calls[call.tool_call_id] = (
+                    pending.deps.completed_tool_calls[call.tool_call_id]
+                )
+            elif not approved:
+                results.approvals[call.tool_call_id] = ToolDenied(reason)
+            elif shown is not None and call.tool_call_id == shown.tool_call_id:
+                results.approvals[call.tool_call_id] = True
+                pending.cache_key = call.tool_call_id
+            else:
+                results.approvals[call.tool_call_id] = ToolDenied(_NOT_SHOWN_REASON)
         # Resume with the deps and options of the arun() that proposed the plan,
         # not the agent's own: the simulation runs here, not in arun() (#147).
-        result = await self._agent.run(
-            message_history=pending.history,
-            deferred_tool_results=results,
-            deps=pending.deps,
-            **pending.run_kwargs,
-        )
+        try:
+            result = await self._agent.run(
+                message_history=pending.history,
+                deferred_tool_results=results,
+                deps=pending.deps,
+                **pending.run_kwargs,
+            )
+        finally:
+            # A failure before the tool ran leaves no result to protect.
+            if pending.cache_key not in pending.deps.completed_tool_calls:
+                pending.cache_key = None
+
+        # Clear cached results only after a successful resume.
+        for call in pending.requests.approvals:
+            pending.deps.completed_tool_calls.pop(call.tool_call_id, None)
+
         # The run succeeded, so this plan is answered. Drop it before
         # _hold_if_deferred, which may stash a new plan for this session.
         self._pending.pop(session_id, None)
@@ -210,10 +271,28 @@ class DataSimulationAgent(DLensConversationalAgent):
                 result.output, result.all_messages(), deps, run_kwargs
             )
 
+    def clear_session(self, session_id: str) -> None:
+        """Discard this session's history and pending plan, keeping the last output."""
+        if session_id in self._resuming:
+            raise RuntimeError("Cannot clear a session while a decision is in progress.")
+
+        super().clear_session(session_id)
+        pending = self._pending.pop(session_id, None)
+        if pending is not None:
+            # Different deps can share the same cache and models can reuse call IDs.
+            cache = pending.deps.completed_tool_calls
+            protected = {
+                other.cache_key
+                for other in self._pending.values()
+                if other.deps.completed_tool_calls is cache
+            }
+            for call in pending.requests.approvals:
+                if call.tool_call_id not in protected:
+                    cache.pop(call.tool_call_id, None)
+
     def reset(self) -> None:
         """Clear the default session, pending plan, and last output (handy in tests)."""
         self.clear_session(self._session)
-        self._pending.pop(self._session, None)
         self._deps.last_output = None
         self._last_deps = self._deps
         self._session = self.create_session()
@@ -233,24 +312,33 @@ class DataSimulationAgent(DLensConversationalAgent):
 # --------------------------------------------------------------------------- #
 
 
+def _plan_call(requests: DeferredToolRequests) -> ToolCallPart | None:
+    """The call a pending approval is about: the first ``run_simulation`` call.
+
+    :func:`extract_plan` shows this call and ``approve()`` runs only this call,
+    so what the human approves is what they were shown.
+    """
+    return next((c for c in requests.approvals if c.tool_name == "run_simulation"), None)
+
+
 def extract_plan(requests: DeferredToolRequests) -> SimConfig | None:
     """Recover and validate the proposed SimConfig from a pending approval request."""
-    for call in requests.approvals:
-        if call.tool_name == "run_simulation":
-            args = call.args
-            if isinstance(args, str):
-                import json
+    call = _plan_call(requests)
+    if call is None:
+        return None
+    args = call.args
+    if isinstance(args, str):
+        import json
 
-                try:
-                    args = json.loads(args)
-                except json.JSONDecodeError:
-                    return None
-            payload = args.get("config", args) if isinstance(args, dict) else args
-            try:
-                return SimConfig.model_validate(payload)
-            except Exception:
-                return None
-    return None
+        try:
+            args = json.loads(args)
+        except json.JSONDecodeError:
+            return None
+    payload = args.get("config", args) if isinstance(args, dict) else args
+    try:
+        return SimConfig.model_validate(payload)
+    except Exception:
+        return None
 
 
 def format_plan(cfg: SimConfig) -> str:

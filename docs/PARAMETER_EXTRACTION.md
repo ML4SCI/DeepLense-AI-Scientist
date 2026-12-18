@@ -23,7 +23,10 @@ the default (my 168-run grounding ablation depends on its exact behavior):
 3. **`TwoStageSimulationAgent`** (`agents/_two_stage_codegen.py`): runs extraction,
    validates, retries extraction with the failure messages (bounded), then hands
    the validated set to the **unchanged** `SimulationCodegenAgent` as binding
-   constraints. Codegen never runs on unvalidated parameters.
+   constraints. Codegen never runs on unvalidated parameters. The sandbox check
+   also requires the saved image to be `numPix` x `numPix`, so a script that
+   crops or resamples the image fails, and the retry feedback gives the expected
+   and actual shape.
 4. **`compare_code_to_params`** (`tools/_code_param_check.py`) — closes the loop:
    the validated parameters used to bind only via prompt. After codegen passes the
    sandbox, this parses the lenstronomy input dicts back OUT of the generated
@@ -120,7 +123,9 @@ real-image statistics above; `1.9.2` = introspected lenstronomy;
 | z_lens < z_source | — | physics; recipe fixes z_halo=0.5, z_gal=1.0 (lens.py:37) |
 | z guards | (0,5) / (0,10) | **heuristic** (recipe fixes single values; OM10 medians not verifiable enough to cite) |
 | Einstein radius | 0.12–13.0" | derived: recipe mass_to_radius (lens.py:69-101) over the halo rails: 1e10->0.128", 1e12->1.281" (canonical), 1e14->12.8". Corroborated by Collett 2015: Euclid-discoverable theta_E ~ 0.66+/-0.40" |
-| \|e1\|, \|e2\| | <= 0.5 | **heuristic**; recipe fixes lens (0.1, 0) (lens.py:113), source (-0.1, 0.1) (lens.py:196) |
+| \|e\| = sqrt(e1² + e2²) | <= 0.5 (axis ratio q >= 1/3) | **heuristic**; bounds \|e\| rather than each component, so the check does not depend on the position angle; recipe fixes lens (0.1, 0) (lens.py:113), source (-0.1, 0.1) (lens.py:196) |
+| SHEAR \|γ\| = sqrt(γ1² + γ2²) | < 1 | physics: external shear has det A = 1 − \|γ\|², which is <= 0 over the whole field at \|γ\| >= 1; bounds \|γ\| rather than each component, so the check does not depend on the shear angle. A tighter maximum is still open (a methodology choice, like #142) |
+| lens mass profile | at least one of SIE, SIS, EPL, NFW | physics: SHEAR alone has no mass and cannot form a strong lens (NFW counts, though it has no theta_E) |
 | n_sersic | 0.36–8 | floor: lenstronomy numerics; upper **heuristic**; recipe fixes n=1 (lens.py:196) |
 | numPix | 16–1024 | guard around recipe 150 (lens.py:231) and 64 (lens.py:295) |
 | deltaPix | 0.01–0.5" | spans recipe 0.05 (lens.py:232) + 1.9.2 configs: HST 0.08, Euclid 0.101, LSST 0.2, DES 0.263 (margins **heuristic**; no Roman config exists in 1.9.2) |

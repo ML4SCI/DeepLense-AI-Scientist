@@ -15,13 +15,17 @@ What the numbers say:
   :func:`evaluate_ranking` reports it as unavailable otherwise.
 * The bootstrap interval covers candidate sampling only, not validation-set noise or
   training-seed variation.
+
+:func:`judge_ranks` reads an architecture-search record and gives each candidate the
+round-1 judge saw its rank, for scripts that compare those ranks with measurements.
 """
 
 from __future__ import annotations
 
 import math
 import random
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import Mapping, Sequence
 from math import comb
 from typing import Any, Optional
 
@@ -224,6 +228,62 @@ def random_baseline(objective: Sequence[float], k: int) -> dict[str, float]:
         "expected_precision": len(_reference_set(objective, k)) / n,
         "p_best_in_selection": k / n,
     }
+
+
+# --------------------------------------------------------------------------- #
+# Judge ranks from a search record
+# --------------------------------------------------------------------------- #
+
+
+def judge_ranks(search: Mapping[str, Any]) -> dict[str, Optional[int]]:
+    """Map each candidate the round-1 judge saw to its 1-based rank, ``None`` if unranked.
+
+    ``search`` is an ``ArchSearchResult`` dumped to JSON. With ``round_records``
+    (multi-round searches) round 1's record is read; without them (older records)
+    the top-level fields are, where ``proposed`` (or ``candidates``) is round 1's.
+
+    The judge ranks indices into the candidates left after the dropped ones are
+    removed (``dropped_unbuildable``, and ``dropped_duplicate`` in a round record),
+    so ranks are mapped onto that list, never onto ``proposed``. Dropped and
+    later-round candidates are not in the result. A candidate the judge left out of
+    its ranking maps to ``None``. A repeated index keeps its first position, as the
+    search does.
+
+    The result keeps the judged order. Raises ``ValueError`` when round 1's names
+    are not unique (ranks by name would be ambiguous) or when the ranking holds an
+    index outside the judged list.
+    """
+    records = search.get("round_records")
+    if records:
+        first = records[0]
+        proposed = first["proposed"]
+        ranking = first["judge_ranking"]
+        dropped = [*first.get("dropped_unbuildable", []), *first.get("dropped_duplicate", [])]
+    else:
+        proposed = search.get("proposed") or search.get("candidates") or []
+        ranking = search["judge_ranking"]
+        dropped = list(search.get("dropped_unbuildable") or [])
+
+    names = [c["name"] for c in proposed]
+    if len(set(names)) != len(names):
+        raise ValueError(f"round-1 candidate names are not unique: {names}")
+    remaining = Counter(dropped)
+    judged = []
+    for name in names:
+        if remaining[name]:
+            remaining[name] -= 1
+        else:
+            judged.append(name)
+
+    ranks: dict[str, Optional[int]] = dict.fromkeys(judged)
+    for position, index in enumerate(dict.fromkeys(ranking), start=1):
+        if (not isinstance(index, int) or isinstance(index, bool)
+                or not 0 <= index < len(judged)):
+            raise ValueError(
+                f"judge_ranking index {index!r} is outside the {len(judged)} judged candidates"
+            )
+        ranks[judged[index]] = position
+    return ranks
 
 
 # --------------------------------------------------------------------------- #

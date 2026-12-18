@@ -1,9 +1,11 @@
 """SR candidate buildability and two-metric selection rules."""
 
+import io
 import json
 import os
 import sys
 import unittest
+from contextlib import redirect_stderr
 from dataclasses import asdict
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -12,7 +14,6 @@ from unittest.mock import AsyncMock, patch
 
 import torch
 from torch import nn
-from torch.nn import functional as F
 from torch.utils.data import DataLoader
 from pydantic_ai.models.test import TestModel
 
@@ -22,6 +23,7 @@ from dlens.agents._sr_scientist import (
     SREpochPlanner,
     SRJudge,
     SRPlanner,
+    _sr_model_settings,
     planner_context,
     proposal_context,
 )
@@ -35,7 +37,7 @@ from dlens.sr_losses import (
     validate_loss,
 )
 from dlens.sr_models import FAMILIES, SRArchitecture, build_sr_model
-from dlens.sr_selection import rank_runs, ranking_details
+from dlens.sr_selection import rank_runs, rank_with_fallback, ranking_details
 from dlens.sr_training import SRTrainer
 from scripts.report_sr_scientist import render
 from scripts.run_sr_scientist import (
@@ -43,6 +45,7 @@ from scripts.run_sr_scientist import (
     _apply_llm_change,
     _epoch_budget,
     _best_per_family,
+    _best_round_winner,
     _complete_selection_cycle,
     _judge_select,
     _judge_table,
@@ -50,6 +53,7 @@ from scripts.run_sr_scientist import (
     _next_config,
     _promotion_sources,
     _proposal_batch,
+    _rejection_reason,
     _restore_state,
     _run,
     _tuning_config,
@@ -58,14 +62,217 @@ from scripts.run_sr_scientist import (
 )
 
 
+
 class SRScientistTests(unittest.TestCase):
+
     def test_llm_output_cap_reaches_all_sr_agents(self) -> None:
-        with (patch.dict(os.environ, {"DLENS_MODEL_MAX_TOKENS": "4096"}),
-              patch("dlens.agents._sr_scientist.build_model_from_env",
-                    return_value=TestModel())):
+        with (
+            patch.dict(os.environ, {"DLENS_MODEL_MAX_TOKENS": "4096"}),
+            patch(
+                "dlens.agents._sr_scientist.build_model_from_env",
+                return_value=TestModel(),
+            ),
+        ):
             for agent_type in (SRGenerator, SRPlanner, SREpochPlanner, SRJudge):
                 with self.subTest(agent=agent_type.__name__):
-                    self.assertEqual(agent_type().model_settings, {"max_tokens": 4096})
+                    self.assertEqual(
+                        agent_type().model_settings,
+                        {"max_tokens": 4096},
+                    )
+
+    def test_apply_llm_change_rejects_invalid_proposals(self) -> None:
+        config = {
+            "family": "cnn",
+            "augment": False,
+            "learning_rate": 1e-3,
+            "width": 32,
+            "epochs": 10,
+            "loss_id": "l1_mse",
+            "loss_l1_weight": 0.1,
+        }
+
+        invalid_decisions = [
+            ("augment", "yes", "augment must be boolean"),
+            ("learning_rate", 1e-7, "learning_rate must be in"),
+            ("learning_rate", 2e-2, "learning_rate must be in"),
+            ("width", 7, "width must be an integer"),
+            ("width", 129, "width must be an integer"),
+            ("epochs", 0, "epochs must be an integer"),
+            ("epochs", 101, "epochs must be an integer"),
+            ("unknown_knob", 10, "unsupported knob"),
+            ("augment", False, "planner proposed no change"),
+        ]
+
+        for knob, value, message in invalid_decisions:
+            with self.subTest(knob=knob, value=value):
+                decision = SimpleNamespace(knob=knob, value=value)
+
+                with self.assertRaisesRegex(ValueError, message):
+                    _apply_llm_change(config, decision)
+
+        diffusion_config = {**config, "family": "sr3"}
+        decision = SimpleNamespace(knob="loss_l1_weight", value=0.5)
+
+        with self.assertRaisesRegex(
+            ValueError, "does not apply to diffusion"
+        ):
+            _apply_llm_change(diffusion_config, decision)
+
+    def test_apply_llm_change_does_not_mutate_original_config(self) -> None:
+        config = {
+            "family": "cnn",
+            "augment": False,
+            "learning_rate": 1e-3,
+            "width": 32,
+            "epochs": 10,
+            "loss_id": "l1_mse",
+            "loss_l1_weight": 0.1,
+        }
+
+        decision = SimpleNamespace(knob="augment", value=True)
+        result = _apply_llm_change(config, decision)
+
+        self.assertTrue(result["augment"])
+        self.assertFalse(config["augment"])
+
+    def test_epoch_budget_rejects_invalid_llm_responses(self) -> None:
+        invalid_responses = [
+            (
+                SimpleNamespace(
+                    epochs=2.5,
+                    reasoning="Valid explanation",
+                ),
+                "epoch planner returned",
+            ),
+            (
+                SimpleNamespace(epochs=5, reasoning="   "),
+                "no rationale",
+            ),
+        ]
+
+        for answer, message in invalid_responses:
+            with self.subTest(answer=answer):
+                with patch(
+                    "dlens.agents._sr_scientist.SREpochPlanner"
+                ) as planner:
+                    planner.return_value.decide = AsyncMock(
+                        return_value=answer
+                    )
+
+                    with self.assertRaisesRegex(ValueError, message):
+                        _epoch_budget(
+                            "screening",
+                            {},
+                            {},
+                            [],
+                            (1, 10),
+                            True,
+                        )
+
+    def test_llm_judge_rejects_invalid_selection_responses(self) -> None:
+        baseline = {"psnr_db": 30.0, "ssim": 0.8}
+
+        candidates = [
+            {
+                "id": "a",
+                "architecture": {"family": "cnn"},
+                "psnr_db": 32.0,
+                "ssim": 0.84,
+                "parameters": 100,
+            },
+            {
+                "id": "b",
+                "architecture": {"family": "vit"},
+                "psnr_db": 31.5,
+                "ssim": 0.83,
+                "parameters": 200,
+            },
+        ]
+
+        valid_reasons = {
+            "a": "Strong validation performance",
+            "b": "Good validation performance",
+        }
+
+        invalid_responses = [
+            (
+                ["a"],
+                valid_reasons,
+                "Valid overall reasoning",
+                "invalid or below-baseline IDs",
+            ),
+            (
+                ["a", "a"],
+                valid_reasons,
+                "Valid overall reasoning",
+                "invalid or below-baseline IDs",
+            ),
+            (
+                ["a", "b"],
+                {"a": "Strong validation performance"},
+                "Valid overall reasoning",
+                "did not explain every eligible candidate",
+            ),
+            (
+                ["a", "b"],
+                {"a": "   ", "b": "Good validation performance"},
+                "Valid overall reasoning",
+                "did not explain every eligible candidate",
+            ),
+            (
+                ["a", "b"],
+                valid_reasons,
+                "   ",
+                "no overall rationale",
+            ),
+        ]
+
+        for selected_ids, reasons, reasoning, message in invalid_responses:
+            answer = SimpleNamespace(
+                selected_ids=selected_ids,
+                candidate_reasons=reasons,
+                reasoning=reasoning,
+            )
+
+            with self.subTest(
+                message=message,
+                selected_ids=selected_ids,
+            ):
+                with patch(
+                    "dlens.agents._sr_scientist.SRJudge"
+                ) as judge:
+                    judge.return_value.decide = AsyncMock(
+                        return_value=answer
+                    )
+
+                    with self.assertRaisesRegex(ValueError, message):
+                        _judge_select(
+                            candidates,
+                            baseline,
+                            2,
+                            "screening",
+                            True,
+                        )
+
+    def test_sr_model_settings_blank_and_invalid_values(self) -> None:
+        env = {k: v for k, v in os.environ.items() if k != "DLENS_MODEL_MAX_TOKENS"}
+        with patch.dict(os.environ, env, clear=True):
+            self.assertIsNone(_sr_model_settings())
+        for blank in ("", "   "):
+            with self.subTest(blank=blank), patch.dict(
+                os.environ, {"DLENS_MODEL_MAX_TOKENS": blank}
+            ):
+                self.assertIsNone(_sr_model_settings())
+        with patch.dict(os.environ, {"DLENS_MODEL_MAX_TOKENS": " 4096 "}):
+            self.assertEqual(_sr_model_settings(), {"max_tokens": 4096})
+        for invalid in ("0", "-1", "abc"):
+            with self.subTest(invalid=invalid), patch.dict(
+                os.environ, {"DLENS_MODEL_MAX_TOKENS": invalid}
+            ):
+                with self.assertRaisesRegex(
+                    ValueError, "DLENS_MODEL_MAX_TOKENS must be a positive integer"
+                ):
+                    _sr_model_settings()
 
     def test_loss_menu_has_finite_gradients_and_family_guards(self) -> None:
         target = torch.rand(1, 1, 16, 16)
@@ -101,6 +308,23 @@ class SRScientistTests(unittest.TestCase):
                 self.assertEqual(tuple(result.shape), (1, 1, 30, 30))
                 result.mean().backward()
                 self.assertTrue(any(p.grad is not None for p in model.parameters()))
+
+    def test_token_families_reject_an_input_grid_other_than_image_size(self) -> None:
+        for family in ("vit", "mlpmixer", "hybrid"):
+            model = build_sr_model(SRArchitecture(
+                family, width=8, depth=1, patch=5, image_size=75))
+            with self.subTest(family=family, size=64):
+                with self.assertRaisesRegex(
+                    ValueError,
+                    rf"{family} was built for image_size=75 \(15x15 patch grid with patch=5\), "
+                    r"got a 64x64 input \(13x13 grid\)",
+                ):
+                    model(torch.rand(1, 1, 64, 64))
+            # 71-74 pad to the same 15x15 grid as 75, so they keep working.
+            for size in (71, 74, 75):
+                with self.subTest(family=family, size=size):
+                    result = model(torch.rand(1, 1, size, size))
+                    self.assertEqual(tuple(result.shape), (1, 1, 2 * size, 2 * size))
 
     def test_srcnn_refines_the_upscaled_image(self) -> None:
         model = build_sr_model(SRArchitecture("srcnn", width=16, depth=2))
@@ -187,6 +411,33 @@ class SRScientistTests(unittest.TestCase):
         ]
         best = _best_per_family(runs, {"psnr_db": 30.0, "ssim": 0.8})
         self.assertEqual([run["id"] for run in best], ["cnn_2", "vit_1"])
+
+    def test_runs_sharing_an_id_keep_their_own_ranks(self) -> None:
+        """A prior run with this campaign's ID must not take over its rank (#290)."""
+        def run(run_id, width, depth, psnr, ssim, params, family="cnn"):
+            return {"id": run_id, "parameters": params, "psnr_db": psnr, "ssim": ssim,
+                    "loss_id": "l1", "architecture": {"family": family, "width": width,
+                                                      "depth": depth, "patch": 5,
+                                                      "image_size": 15}}
+
+        baseline = {"psnr_db": 30.0, "ssim": 0.80}
+        prior = [run("round_01_screen_01", 16, 1, 30.5, 0.81, 100)]
+        current = [run("round_01_screen_01", 64, 3, 33.0, 0.86, 300),
+                   run("round_01_screen_02", 32, 2, 31.0, 0.82, 200),
+                   run("round_01_screen_03", 32, 2, 34.0, 0.87, 200, family="resnet")]
+        history = prior + current
+        cnn = [run for run in history if run["architecture"]["family"] == "cnn"]
+
+        self.assertEqual([r["architecture"]["width"] for r in rank_with_fallback(cnn, baseline)],
+                         [64, 32, 16])
+        self.assertEqual([detail["rank_sum"] for detail in ranking_details(cnn, baseline)],
+                         [6, 2, 4])
+        best = {r["architecture"]["family"]: r for r in _best_per_family(history, baseline)}
+        self.assertIs(best["cnn"], current[0])
+        specs, _ = _proposal_batch(history, current[2], baseline, ["resnet", "cnn"],
+                                   2, 15, 32, 2, False)
+        self.assertEqual([(s.width, s.depth) for s in specs if s.family == "cnn"],
+                         [(64, 4), (128, 4)])
 
     def test_failed_tuning_change_does_not_accumulate_on_next_attempt(self) -> None:
         winner = {"architecture": {"family": "cnn", "width": 32, "depth": 2},
@@ -294,6 +545,93 @@ class SRScientistTests(unittest.TestCase):
         self.assertEqual(context["previous_cycle_winner"]["id"], cycle["selected_id"])
         self.assertEqual(context["latest_measured_run"]["id"], cycle["tuning_ids"][-1])
 
+    def _generator_context(self, history: list[dict], winner: dict | None, baseline: dict,
+                           round_number: int, **kwargs) -> dict:
+        """The JSON the SR generator receives when _proposal_batch plans a round."""
+        seen = []
+
+        async def capture(agent, prompt, *args, **kw):
+            seen.append(json.loads(prompt))
+            raise RuntimeError("context captured")
+
+        with (patch("dlens.agents._sr_scientist.build_model_from_env",
+                    return_value=TestModel()),
+              patch.object(SRGenerator, "arun", capture),
+              self.assertRaisesRegex(RuntimeError, "context captured")):
+            _proposal_batch(history, winner, baseline, ["cnn", "edsr", "vit"],
+                            round_number, 15, 32, 2, True, **kwargs)
+        return seen[0]
+
+    def test_generator_current_best_is_the_best_round_winner_so_far(self) -> None:
+        baseline = {"psnr_db": 30.0, "ssim": 0.8}
+
+        def run(run_id: str, width: int, psnr: float, ssim: float) -> dict:
+            return {"id": run_id, "loss_id": "l1", "psnr_db": psnr, "ssim": ssim,
+                    "parameters": 100,
+                    "architecture": {"family": "cnn", "width": width, "depth": 1,
+                                     "patch": 5, "image_size": 15}}
+
+        # Round 1's winner is the best; round 2 selects nothing; round 3 selects a
+        # model that passes the baseline but scores lower.
+        strong = run("round_01_winner", 64, 33.0, 0.90)
+        weak = run("round_03_winner", 16, 30.7, 0.81)
+        cycles = [{"selected_id": strong["id"]}, {"selected_id": None},
+                  {"selected_id": weak["id"]}]
+        best = _best_round_winner(cycles, {r["id"]: r for r in (strong, weak)}, baseline)
+        self.assertEqual(best["id"], "round_01_winner")
+        context = self._generator_context([strong, weak], weak, baseline, 4,
+                                          leader=weak, current_best=best)
+        self.assertEqual(context["current_best"]["id"], "round_01_winner")
+        self.assertEqual(context["current_best"]["psnr_db"], 33.0)
+        self.assertEqual(context["previous_cycle_winner"]["id"], "round_03_winner")
+
+    def test_round_without_a_winner_keeps_a_leader_for_the_generator(self) -> None:
+        architecture = {"family": "cnn", "width": 8, "depth": 1,
+                        "patch": 5, "image_size": 15}
+        seed = {"id": "round_01_screen_01", "architecture": architecture,
+                "psnr_db": 31.0, "ssim": 0.81, "parameters": 100,
+                "learning_rate": 3e-4, "loss_l1_weight": 1.0,
+                "augment": False, "epochs_this_stage": 5, "stage": "search"}
+        weaker = {**seed, "id": "round_01_screen_02", "psnr_db": 30.0, "ssim": 0.80}
+        args = SimpleNamespace(promotion_epochs=5, special_promotion_multiplier=2,
+                               out_dir=Path("/tmp"), batch_size=1,
+                               max_train_batches=1, max_val_pairs=1, seed=42,
+                               tune_epochs=4, max_tuning_runs=1, patience=3,
+                               use_llm=False, lr_size=15)
+        baseline = {"psnr_db": 40.0, "ssim": 0.95}  # no run passes it
+
+        def fake_run(spec, **kwargs):
+            return {**seed, "id": kwargs["run_id"], "stage": kwargs["stage"],
+                    "psnr_db": 32.0 if kwargs["stage"] == "tuning" else 31.5,
+                    "ssim": 0.82 if kwargs["stage"] == "tuning" else 0.815,
+                    "resumed_from": kwargs["resume_from"]["id"] if kwargs["resume_from"] else None}
+
+        def cycle_for(promotion_sources: list[dict]) -> tuple[dict, list[dict]]:
+            runs = [weaker, seed]
+            with patch("scripts.run_sr_scientist._run", side_effect=fake_run):
+                cycle = _complete_selection_cycle(
+                    runs, promotion_sources, cycle_number=1, train_set=None,
+                    val_loader=None, device=torch.device("cpu"), args=args,
+                    baseline=baseline, prior_runs=[], llm_log={}, screened=[weaker, seed])
+            return cycle, runs
+
+        # Default: nothing passed the baseline at screening, so nothing was promoted.
+        # The leader is the best screened run.
+        cycle, runs = cycle_for([])
+        self.assertIsNone(cycle["selected_id"])
+        self.assertEqual(cycle["leader_id"], "round_01_screen_01")
+        # Promoted and tuned, still below the baseline: the best of all the round's runs.
+        promoted_cycle, _ = cycle_for([seed])
+        self.assertIsNone(promoted_cycle["selected_id"])
+        self.assertEqual(promoted_cycle["leader_id"], "round_01_tune_round_01_screen_01_01")
+
+        leader = next(run for run in runs if run["id"] == cycle["leader_id"])
+        context = self._generator_context(runs, None, baseline, 2, leader=leader,
+                                          current_best=None)
+        self.assertIsNone(context["previous_cycle_winner"])
+        self.assertEqual(context["previous_cycle_leader"]["id"], "round_01_screen_01")
+        self.assertIsNone(context["current_best"])
+
     def test_batch_proposes_five_before_screening_and_selects_three_models(self) -> None:
         baseline = {"psnr_db": 30.0, "ssim": 0.8}
         first_context = proposal_context([], None, baseline, list(FAMILIES),
@@ -363,6 +701,54 @@ class SRScientistTests(unittest.TestCase):
                          [("srcnn", 32, 2)])
         self.assertEqual(log["rejected"][0]["loss_id"], "mse")
         self.assertEqual(len(log["loss_ids"]), 5)
+
+    def test_rejection_reason_names_each_cause(self) -> None:
+        families = ["cnn", "srcnn", "vit"]
+        measured = {("cnn", 32, 2, "l1")}
+        reserved = {("srcnn", 32, 2, "l1")}
+
+        def reason(family, width=16, loss_id="l1", epochs=5):
+            candidate = SimpleNamespace(family=family, width=width, depth=2, loss_id=loss_id)
+            return _rejection_reason(candidate, epochs, families, measured, reserved, (1, 10))
+
+        self.assertIsNone(reason("vit"))
+        self.assertEqual(reason("edsr"), "family_not_allowed")
+        self.assertEqual(reason("cnn", width=32), "already_measured")
+        self.assertEqual(reason("srcnn", width=32, loss_id="mse"), "duplicate_in_batch")
+        self.assertEqual(reason("vit", loss_id="noise_mse"), "loss_not_allowed")
+        self.assertEqual(reason("vit", epochs=0), "epochs_out_of_bounds")
+        self.assertEqual(reason("vit", epochs=5.0), "epochs_out_of_bounds")
+
+    def test_batch_records_which_proposals_came_from_the_llm(self) -> None:
+        baseline = {"psnr_db": 30.0, "ssim": 0.8}
+        families = ["cnn", "srcnn", "resnet", "vit", "edsr"]
+        measured = {"id": "round_01_screen_01", "loss_id": "l1", "psnr_db": 31.0,
+                    "ssim": 0.82, "parameters": 100,
+                    "architecture": {"family": "cnn", "width": 32, "depth": 2,
+                                     "patch": 5, "image_size": 15}}
+
+        def candidate(family, epochs=5):
+            return SimpleNamespace(family=family, width=32, depth=2, loss_id="l1",
+                                   screening_epochs=epochs, reasoning="Proposed by the LLM")
+
+        # The 4th repeats the measured configuration; the 5th asks for 0 epochs.
+        answer = SimpleNamespace(reasoning="Diverse architectures", candidates=[
+            candidate("srcnn"), candidate("resnet"), candidate("vit"),
+            candidate("cnn"), candidate("edsr", epochs=0)])
+        with patch("dlens.agents._sr_scientist.SRGenerator") as generator:
+            generator.return_value.propose_batch = AsyncMock(return_value=answer)
+            specs, log = _proposal_batch([measured], measured, baseline, families,
+                                         2, 15, 32, 2, True, screening_epoch_bounds=(1, 10))
+        self.assertEqual(len(specs), 5)
+        self.assertEqual(log["source"], "llm")
+        self.assertEqual(log["origins"], ["llm"] * 3 + ["deterministic"] * 2)
+        self.assertEqual([item["reason"] for item in log["rejected"]],
+                         ["already_measured", "epochs_out_of_bounds"])
+        self.assertEqual(len(log["candidate_reasons"]), len(log["origins"]))
+
+        _, deterministic = _proposal_batch([measured], measured, baseline, families,
+                                           2, 15, 32, 2, False)
+        self.assertEqual(deterministic["origins"], ["deterministic"] * 5)
 
     def test_epoch_planner_validates_promotion_and_tuning_budgets(self) -> None:
         candidate = {"id": "model", "architecture": {"family": "edsr"},
@@ -459,6 +845,93 @@ class SRScientistTests(unittest.TestCase):
         self.assertEqual(cycle["selected_id"], cycle["candidates"][0]["best_id"])
         self.assertEqual(cycle["judge_final_decision"]["source"], "llm")
 
+    def _screened_leader_cycle(self, max_tuning_runs: int, **cycle_kwargs) -> tuple[dict, list]:
+        """Run a selection cycle where every continued run scores below the screened model."""
+        source = {"id": "round_01_screen_01", "stage": "search", "parameters": 100,
+                  "architecture": {"family": "cnn", "width": 32, "depth": 2,
+                                   "patch": 5, "image_size": 15},
+                  "psnr_db": 31.0, "ssim": 0.82, "learning_rate": 3e-4,
+                  "loss_l1_weight": 1.0, "loss_id": "l1", "augment": False,
+                  "epochs": 10, "epochs_this_stage": 10}
+        args = SimpleNamespace(promotion_epochs=30, min_promotion_epochs=1,
+                               special_promotion_multiplier=1, tune_epochs=30,
+                               min_tune_epochs=1, max_tuning_runs=max_tuning_runs,
+                               patience=10, out_dir=Path("/tmp"), batch_size=4,
+                               max_train_batches=None, max_val_pairs=None, seed=42,
+                               use_llm=False, lr_size=15)
+        trained = []
+
+        def fake_run(spec, **kwargs):
+            resume = kwargs["resume_from"]
+            trained.append({"run_id": kwargs["run_id"],
+                            "setup": (resume["id"] if resume else None, spec.width, spec.depth,
+                                      kwargs["learning_rate"], kwargs["loss_id"],
+                                      kwargs["loss_l1_weight"], kwargs["augment"],
+                                      kwargs["epochs"], kwargs["seed"])})
+            return {**source, "id": kwargs["run_id"], "stage": kwargs["stage"],
+                    "architecture": asdict(spec), "psnr_db": 30.9, "ssim": 0.81,
+                    "learning_rate": kwargs["learning_rate"], "augment": kwargs["augment"],
+                    "epochs_this_stage": kwargs["epochs"],
+                    "resumed_from": resume["id"] if resume else None}
+
+        if "run_trial" in cycle_kwargs:
+            cycle_kwargs["run_trial"] = cycle_kwargs["run_trial"](fake_run)
+        with patch("scripts.run_sr_scientist._run", side_effect=fake_run):
+            cycle = _complete_selection_cycle(
+                [source], [source], cycle_number=1, train_set=None, val_loader=None,
+                device=torch.device("cpu"), args=args,
+                baseline={"psnr_db": 30.0, "ssim": 0.8}, prior_runs=[], llm_log={},
+                **cycle_kwargs)
+        return cycle, trained
+
+    def test_tuning_uses_promotion_results_instead_of_repeating_them(self) -> None:
+        cycle, trained = self._screened_leader_cycle(max_tuning_runs=2)
+        promote = "round_01_promote_round_01_screen_01"
+        self.assertEqual([run["run_id"] for run in trained], [f"{promote}_base", f"{promote}_half"])
+        decisions = cycle["candidates"][0]["tuning_decisions"]
+        self.assertEqual([decision["reused_run_id"] for decision in decisions],
+                         [f"{promote}_base", f"{promote}_half"])
+        self.assertEqual([decision["result_scores"]["psnr_db"] for decision in decisions],
+                         [30.9, 30.9])
+        self.assertEqual(cycle["tuning_ids"], [])
+        self.assertEqual(cycle["selected_id"], "round_01_screen_01")
+
+    def test_screened_leader_never_trains_the_same_setup_twice(self) -> None:
+        cycle, trained = self._screened_leader_cycle(max_tuning_runs=5)
+        setups = [run["setup"] for run in trained]
+        self.assertEqual(len(setups), len(set(setups)))
+        tuned = [run["run_id"] for run in trained if "_tune_" in run["run_id"]]
+        self.assertEqual(tuned, cycle["tuning_ids"])
+        self.assertTrue(tuned)
+        self.assertEqual(len(cycle["candidates"][0]["tuning_decisions"]), 5)
+
+    def test_resumed_tuning_replays_stored_decisions(self) -> None:
+        decisions = {}
+        saved = {}
+
+        def caching(fake_run):
+            def run_trial(spec, **kwargs):
+                if kwargs["run_id"] not in saved:
+                    saved[kwargs["run_id"]] = fake_run(spec, **kwargs)
+                return saved[kwargs["run_id"]]
+            return run_trial
+
+        self._screened_leader_cycle(max_tuning_runs=2, run_trial=caching,
+                                    decision_store=decisions)
+        stored = json.loads(json.dumps(decisions))
+        _, trained = self._screened_leader_cycle(max_tuning_runs=2, run_trial=caching,
+                                                 decision_store=decisions)
+        self.assertEqual(trained, [])
+        self.assertEqual(decisions, stored)
+
+        # Decisions saved before reuse existed are replayed as they were: the step trains.
+        for decision in decisions.values():
+            del decision["reused_run_id"]
+        _, trained = self._screened_leader_cycle(max_tuning_runs=2, run_trial=caching,
+                                                 decision_store=decisions)
+        self.assertEqual([run["run_id"] for run in trained],
+                         sorted(stored))
+
     def test_judge_audit_explains_baseline_and_selection(self) -> None:
         baseline = {"psnr_db": 30.0, "ssim": 0.8}
         candidates = [
@@ -473,6 +946,60 @@ class SRScientistTests(unittest.TestCase):
         self.assertTrue(rows[1]["selected"])
         self.assertIn("SSIM <= baseline", rows[0]["reason"])
         self.assertIn("Selected", rows[1]["reason"])
+
+    def test_deterministic_judge_reasons_match_selection_stage(self) -> None:
+        baseline = {"psnr_db": 30.0, "ssim": 0.8}
+        candidates = [
+            {
+                "id": "a",
+                "architecture": {"family": "cnn"},
+                "psnr_db": 32.0,
+                "ssim": 0.84,
+                "parameters": 100
+            },
+            {
+                "id": "b",
+                "architecture": {"family": "vit"},
+                "psnr_db": 31.5,
+                "ssim": 0.83,
+                "parameters": 200
+            },
+        ]
+
+        final = _judge_select(candidates, baseline, 1, "round_final", False)
+        selected_id = final["selected_ids"][0]
+        runner_up_id = next(
+            run["id"] for run in candidates if run["id"] != selected_id
+        )
+
+        self.assertEqual(
+            final["candidate_reasons"][selected_id],
+            "Selected as this round's winner by validation rank.",
+        )
+        self.assertEqual(
+            final["candidate_reasons"][runner_up_id],
+            "Ranked below this round's winner by validation rank.",
+        )
+        self.assertFalse(any(
+            "additional training" in reason or "promotion" in reason
+            for reason in final["candidate_reasons"].values()
+        ))
+
+        screening = _judge_select(candidates, baseline, 1, "screening", False)
+        screening_selected_id = screening["selected_ids"][0]
+        screening_runner_up_id = next(
+            run["id"] for run in candidates
+            if run["id"] != screening_selected_id
+        )
+
+        self.assertEqual(
+            screening["candidate_reasons"][screening_selected_id],
+            "Selected for additional training by validation rank.",
+        )
+        self.assertEqual(
+            screening["candidate_reasons"][screening_runner_up_id],
+            "Outside the requested promotion rank cutoff.",
+        )
 
     def test_llm_judge_cannot_select_below_baseline_or_invent_ids(self) -> None:
         baseline = {"psnr_db": 30.0, "ssim": 0.8}
@@ -619,6 +1146,242 @@ class SRScientistTests(unittest.TestCase):
             self.assertEqual(raised.exception.code, 2)
             self.assertEqual(csv_path.read_bytes(), original_csv)
 
+    def test_fresh_start_rejects_trial_artifacts_before_loading_data(self) -> None:
+        for complete in (False, True):
+            with self.subTest(complete_trial=complete), TemporaryDirectory() as directory:
+                root = Path(directory)
+                out = root / "results"
+                trial = out / "round_01_screen_01"
+                trial.mkdir(parents=True)
+                # The preflight must not parse old records to decide whether the
+                # directory is safe, even if an interrupted export is incomplete.
+                (trial / "run.json").write_text("{}")
+                if complete:
+                    (trial / "model.pt").write_bytes(b"old weights")
+                    (trial / "val_per_image.csv").write_text("sample_id,psnr_db,ssim\none,99,1\n")
+                (out / "bicubic_val_per_image.csv").write_bytes(b"old bicubic scores\n")
+                before = {p.relative_to(out): p.read_bytes() for p in out.rglob("*") if p.is_file()}
+                command = ["run_sr_scientist.py", "--splits-root", str(root),
+                           "--out-dir", str(out), "--baseline-dir", str(root)]
+                stderr = io.StringIO()
+                with (patch("scripts.run_sr_scientist.SRPairDataset",
+                            side_effect=AssertionError("must reject before loading data")) as dataset,
+                      patch("scripts.run_sr_scientist._evaluate") as evaluate,
+                      patch("scripts.run_sr_scientist._run") as train,
+                      patch.object(sys, "argv", command), redirect_stderr(stderr),
+                      self.assertRaises(SystemExit) as raised):
+                    main()
+                self.assertEqual(raised.exception.code, 2)
+                self.assertIn(str(trial / "run.json"), stderr.getvalue())
+                self.assertIn("clean output directory", stderr.getvalue())
+                dataset.assert_not_called()
+                evaluate.assert_not_called()
+                train.assert_not_called()
+                self.assertFalse((out / "sr_scientist_state.json").exists())
+                after = {p.relative_to(out): p.read_bytes() for p in out.rglob("*") if p.is_file()}
+                self.assertEqual(after, before)
+
+    def test_resume_recovers_completed_trial_not_yet_recorded_in_state(self) -> None:
+        class Pairs:
+            _pairs = [(None, None, "one")]
+
+        interrupted = False
+
+        def fake_run(spec, **kwargs):
+            nonlocal interrupted
+            folder = kwargs["output"] / kwargs["run_id"]
+            folder.mkdir(parents=True)
+            checkpoint = folder / "model.pt"
+            per_image = folder / "val_per_image.csv"
+            checkpoint.write_bytes(b"weights")
+            per_image.write_text("sample_id,psnr_db,ssim\none,29,0.7\n")
+            result = {"id": kwargs["run_id"], "architecture": asdict(spec),
+                      "stage": kwargs["stage"], "epochs_this_stage": kwargs["epochs"],
+                      "learning_rate": kwargs["learning_rate"], "loss_id": kwargs["loss_id"],
+                      "loss_l1_weight": kwargs["loss_l1_weight"], "augment": kwargs["augment"],
+                      "resumed_from": None, "parameters": 100, "psnr_db": 29.0, "ssim": 0.7,
+                      "checkpoint": str(checkpoint), "per_image_csv": str(per_image)}
+            (folder / "run.json").write_text(json.dumps(result))
+            if not interrupted:
+                interrupted = True
+                raise RuntimeError("interrupted after exporting the completed trial")
+            return result
+
+        baseline_rows = [{"sample_id": "one", "psnr_db": 28.0, "ssim": 0.6}]
+        baseline_stats = {"psnr_db": {"mean": 28.0}, "ssim": {"mean": 0.6}}
+        with TemporaryDirectory() as directory:
+            out = Path(directory) / "results"
+            out.mkdir()  # An existing empty directory is valid for a fresh campaign.
+            command = ["run_sr_scientist.py", "--splits-root", directory,
+                       "--out-dir", str(out), "--baseline-dir", directory,
+                       "--proposal-rounds", "1", "--device", "cpu"]
+            with (patch("scripts.run_sr_scientist.SRPairDataset", return_value=Pairs()),
+                  patch("scripts.run_sr_scientist.DataLoader", return_value=object()),
+                  patch("scripts.run_sr_scientist._evaluate",
+                        return_value=(baseline_rows, baseline_stats)),
+                  patch("scripts.run_sr_scientist.load_baseline",
+                        return_value=({"psnr_db": 30.0, "ssim": 0.8},
+                                      {"name": "Iterative Auto Encoder"})),
+                  patch("scripts.run_sr_scientist.render_comparison"),
+                  patch("scripts.run_sr_scientist._run", side_effect=fake_run) as trainer):
+                with (patch.object(sys, "argv", command),
+                      self.assertRaisesRegex(RuntimeError, "interrupted after exporting")):
+                    main()
+                trial_id = "round_01_screen_01"
+                state_path = out / "sr_scientist_state.json"
+                state = json.loads(state_path.read_text())
+                self.assertEqual(state["runs"], [])
+                self.assertEqual(state["active_round"]["screened_ids"], [])
+                trial = out / trial_id
+                artifacts = {p.name: p.read_bytes() for p in trial.iterdir()}
+                self.assertEqual(set(artifacts), {"run.json", "model.pt", "val_per_image.csv"})
+                with patch.object(sys, "argv", command + ["--resume"]):
+                    main()
+                state = json.loads(state_path.read_text())
+                self.assertEqual(state["status"], "complete")
+                self.assertEqual(len(state["runs"]), PROPOSALS_PER_ROUND)
+                recovered = [run for run in state["runs"] if run["id"] == trial_id]
+                self.assertEqual(len(recovered), 1)
+                self.assertEqual(recovered[0]["psnr_db"], 29.0)
+                self.assertEqual(recovered[0]["ssim"], 0.7)
+                trained_ids = [call.kwargs["run_id"] for call in trainer.call_args_list]
+                self.assertEqual(trained_ids.count(trial_id), 1)
+                self.assertEqual(trainer.call_count, PROPOSALS_PER_ROUND)
+                self.assertEqual({p.name: p.read_bytes() for p in trial.iterdir()}, artifacts)
+
+    def test_resume_rejects_recovered_trial_with_different_id(self) -> None:
+        class Pairs:
+            _pairs = [(None, None, "one")]
+
+        interrupted = False
+
+        def fake_run(spec, **kwargs):
+            nonlocal interrupted
+            folder = kwargs["output"] / kwargs["run_id"]
+            folder.mkdir(parents=True)
+            checkpoint = folder / "model.pt"
+            per_image = folder / "val_per_image.csv"
+            checkpoint.write_bytes(b"weights")
+            per_image.write_text("sample_id,psnr_db,ssim\none,29,0.7\n")
+            result = {"id": kwargs["run_id"], "architecture": asdict(spec),
+                      "stage": kwargs["stage"], "epochs_this_stage": kwargs["epochs"],
+                      "learning_rate": kwargs["learning_rate"], "loss_id": kwargs["loss_id"],
+                      "loss_l1_weight": kwargs["loss_l1_weight"], "augment": kwargs["augment"],
+                      "resumed_from": None, "parameters": 100, "psnr_db": 29.0, "ssim": 0.7,
+                      "checkpoint": str(checkpoint), "per_image_csv": str(per_image)}
+            (folder / "run.json").write_text(json.dumps(result))
+            if not interrupted:
+                interrupted = True
+                raise RuntimeError("interrupted after exporting the completed trial")
+            return result
+
+        baseline_rows = [{"sample_id": "one", "psnr_db": 28.0, "ssim": 0.6}]
+        baseline_stats = {"psnr_db": {"mean": 28.0}, "ssim": {"mean": 0.6}}
+        with TemporaryDirectory() as directory:
+            out = Path(directory) / "results"
+            out.mkdir()
+            command = ["run_sr_scientist.py", "--splits-root", directory,
+                       "--out-dir", str(out), "--baseline-dir", directory,
+                       "--proposal-rounds", "1", "--device", "cpu"]
+            with (patch("scripts.run_sr_scientist.SRPairDataset", return_value=Pairs()),
+                  patch("scripts.run_sr_scientist.DataLoader", return_value=object()),
+                  patch("scripts.run_sr_scientist._evaluate",
+                        return_value=(baseline_rows, baseline_stats)),
+                  patch("scripts.run_sr_scientist.load_baseline",
+                        return_value=({"psnr_db": 30.0, "ssim": 0.8},
+                                      {"name": "Iterative Auto Encoder"})),
+                  patch("scripts.run_sr_scientist.render_comparison"),
+                  patch("scripts.run_sr_scientist._run", side_effect=fake_run) as trainer):
+                with (patch.object(sys, "argv", command),
+                      self.assertRaisesRegex(RuntimeError, "interrupted after exporting")):
+                    main()
+                trial_id = "round_01_screen_01"
+                trial_path = out / trial_id / "run.json"
+                record = json.loads(trial_path.read_text())
+                record["id"] = "round_01_screen_99"
+                trial_path.write_text(json.dumps(record))
+                with (patch.object(sys, "argv", command + ["--resume"]),
+                      self.assertRaisesRegex(
+                          ValueError,
+                          "completed run round_01_screen_01 differs from resume plan")):
+                    main()
+                self.assertEqual(trainer.call_count, 1)
+                state = json.loads((out / "sr_scientist_state.json").read_text())
+                self.assertEqual(state["runs"], [])
+
+    def test_non_finite_or_non_positive_learning_rate_exits_before_loading_data(
+        self,
+    ) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            out = root / "results"
+            for rate in ("nan", "inf", "-inf", "0", "-0.001"):
+                with self.subTest(learning_rate=rate):
+                    command = [
+                        "run_sr_scientist.py",
+                        "--splits-root",
+                        str(root),
+                        "--out-dir",
+                        str(out),
+                        "--baseline-dir",
+                        str(root),
+                        f"--learning-rate={rate}",
+                    ]
+                    stderr = io.StringIO()
+                    with (
+                        patch(
+                            "scripts.run_sr_scientist.SRPairDataset",
+                            side_effect=AssertionError("dataset should not be read"),
+                        ),
+                        patch.object(sys, "argv", command),
+                        redirect_stderr(stderr),
+                        self.assertRaises(SystemExit) as raised,
+                    ):
+                        main()
+                    self.assertEqual(raised.exception.code, 2)
+                    self.assertIn(
+                        "--learning-rate must be a finite positive number",
+                        stderr.getvalue(),
+                    )
+
+    def test_invalid_width_exits_before_loading_data(self) -> None:
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            out = root / "results"
+
+            for width in (1, 7):
+                with self.subTest(width=width):
+                    command = [
+                        "run_sr_scientist.py",
+                        "--splits-root",
+                        str(root),
+                        "--out-dir",
+                        str(out),
+                        "--baseline-dir",
+                        str(root),
+                        f"--width={width}",
+                    ]
+
+                    stderr = io.StringIO()
+
+                    with (
+                        patch(
+                            "scripts.run_sr_scientist.SRPairDataset",
+                            side_effect=AssertionError("dataset should not be read"),
+                        ),
+                        patch.object(sys, "argv", command),
+                        redirect_stderr(stderr),
+                        self.assertRaises(SystemExit) as raised,
+                    ):
+                        main()
+
+                    self.assertEqual(raised.exception.code, 2)
+                    self.assertIn(
+                        "--width must be at least 8",
+                        stderr.getvalue(),
+                    )
+                    self.assertFalse(out.exists())
+
     def test_rejected_resume_preserves_existing_bicubic_csv(self) -> None:
         class Pairs:
             _pairs = [(None, None, "train")]
@@ -693,6 +1456,53 @@ class SRScientistTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "training sample IDs"):
                 _restore_state(path, args, state["baseline"], 1,
                                "Iterative Auto Encoder", ["different"], ["val-one"])
+
+    def test_restore_state_rejects_run_ids_that_are_not_single_components(self) -> None:
+        from scripts.run_sr_scientist import _RESUME_CONFIG_KEYS
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            out = root / "new"
+            out.mkdir()
+            (out / "trial").mkdir()
+            (out / "trial" / "model.pt").write_bytes(b"checkpoint")
+            (out / "trial" / "val_per_image.csv").write_text("sample_id\n")
+            settings = {key: 1 for key in _RESUME_CONFIG_KEYS}
+            settings["families"] = ["srcnn"]
+            args = SimpleNamespace(**settings, out_dir=out, proposal_rounds=10)
+            baseline = {"psnr_db": 30.0, "ssim": 0.8}
+
+            def state_for(run: dict) -> Path:
+                state = {"state_version": 2, "metric_policy": METRIC_POLICY,
+                         "baseline_pairs": 1, "baseline_name": "Iterative Auto Encoder",
+                         "baseline": baseline,
+                         "training_sample_ids": ["one"], "validation_sample_ids": ["val-one"],
+                         "config": {**settings, "families": ["scnn"], "proposal_rounds": 10,
+                                    "proposals_per_round": 5},
+                         "selection_cycles": [], "runs": [run]}
+                path = out / "sr_scientist_state.json"
+                _write_state(path, state)
+                return path
+
+            def restore(path: Path) -> dict:
+                return _restore_state(path, args, baseline, 1,
+                                      "Iterative Auto Encoder", ["one"], ["val-one"])
+
+            valid = {"id": "trial", "resumed_from": None}
+            restored = restore(state_for(valid))
+            self.assertEqual(restored["runs"][0]["id"], "trial")
+
+            for bad_id in ("../evil", "a/b", "..\\evil", "/absolute/evil", "", ".", "..",
+                           ".. ", ".. .", "...", ". ", "evil.", "evil "):
+                with self.subTest(run_id=bad_id):
+                    with self.assertRaises(ValueError) as raised:
+                        restore(state_for({**valid, "id": bad_id}))
+                    self.assertIn(repr(bad_id), str(raised.exception))
+
+            with self.subTest(resumed_from="../evil"):
+                with self.assertRaises(ValueError) as raised:
+                    restore(state_for({**valid, "resumed_from": "../evil"}))
+                self.assertIn(repr("../evil"), str(raised.exception))
 
     def test_one_round_then_resume_uses_previous_winner_without_retraining(self) -> None:
         class Pairs:
@@ -780,37 +1590,64 @@ class SRScientistTests(unittest.TestCase):
                 self.assertIn("Final comparison across round winners", report)
 
     def test_run_continues_checkpoint_and_counts_additional_steps(self) -> None:
-        class Pairs(list):
-            augment = False
+        import numpy as np
+        from dlens.data.sr_dataset import SRPairDataset
+        from dlens.schemas._super_resolution import SRDatasetRef
 
-        lr = torch.rand(1, 15, 15)
-        hr = F.interpolate(lr[None], scale_factor=2, mode="bicubic",
-                           align_corners=False)[0]
-        pairs = Pairs([(lr, hr, "sample")])
         with TemporaryDirectory() as directory:
-            kwargs = {"train_set": pairs, "val_loader": DataLoader(pairs, batch_size=1),
-                      "device": torch.device("cpu"), "output": Path(directory), "epochs": 1,
-                      "batch_size": 1, "learning_rate": 3e-4, "loss_l1_weight": 1.0,
-                      "loss_id": "l1_edge",
-                      "augment": False, "max_train_batches": 1, "max_val_pairs": 1, "seed": 42}
-            spec = SRArchitecture("cnn", width=8, depth=1, image_size=15)
-            first = _run(spec, run_id="screen", **kwargs)
-            second = _run(spec, run_id="continue", stage="promotion",
-                          resume_from=first, **kwargs)
-            uninterrupted = _run(spec, run_id="two_epochs", **{**kwargs, "epochs": 2})
-            self.assertEqual(second["resumed_from"], "screen")
-            self.assertEqual(second["epochs"], 2)
-            self.assertEqual(second["optimizer_steps"], 2)
-            self.assertEqual(second["steps_this_stage"], 1)
-            checkpoint = torch.load(second["checkpoint"], weights_only=True)
-            self.assertEqual(checkpoint["epochs"], 2)
-            self.assertEqual(checkpoint["loss_config"]["loss_id"], "l1_edge")
-            self.assertIn("optimizer", checkpoint)
-            self.assertEqual(len(checkpoint["optimizer"]["state"]),
-                             len(torch.load(first["checkpoint"], weights_only=True)["optimizer"]["state"]))
-            direct = torch.load(uninterrupted["checkpoint"], weights_only=True)
-            for name, tensor in checkpoint["model"].items():
-                self.assertTrue(torch.equal(tensor, direct["model"][name]), name)
+            root = Path(directory)
+            for split in ("train", "val"):
+                (root / split / "LR").mkdir(parents=True)
+                (root / split / "HR").mkdir(parents=True)
+                for idx in range(4):
+                    lr = np.random.default_rng(idx).random((1, 15, 15)).astype(np.float32)
+                    hr = np.repeat(np.repeat(lr, 2, axis=-2), 2, axis=-1)
+                    np.save(root / split / "LR" / f"sample_{idx}.npy", lr)
+                    np.save(root / split / "HR" / f"sample_{idx}.npy", hr)
+
+            train_set = SRPairDataset(SRDatasetRef(
+                root=str(root / "train"), lr_shape=(15, 15), hr_shape=(30, 30),
+                scale_factor=2, channels=1, num_samples=4,
+            ))
+            val_loader = DataLoader(SRPairDataset(SRDatasetRef(
+                root=str(root / "val"), lr_shape=(15, 15), hr_shape=(30, 30),
+                scale_factor=2, channels=1, num_samples=4,
+            ), augment=False), batch_size=2, shuffle=False)
+
+            for family, loss_id, augment in (
+                ("cnn", "l1_edge", False),
+                ("cnn", "l1_edge", True),
+                ("sr3", "noise_mse", True),
+            ):
+                with self.subTest(family=family, loss_id=loss_id, augment=augment):
+                    out_dir = root / f"runs_{family}_{int(augment)}"
+                    kwargs = {
+                        "train_set": train_set, "val_loader": val_loader,
+                        "device": torch.device("cpu"), "output": out_dir, "epochs": 1,
+                        "batch_size": 2, "learning_rate": 3e-4, "loss_l1_weight": 1.0,
+                        "loss_id": loss_id, "augment": augment,
+                        "max_train_batches": 2, "max_val_pairs": 4, "seed": 42,
+                    }
+                    spec = SRArchitecture(family, width=8, depth=1, image_size=15)
+                    first = _run(spec, run_id="screen", **kwargs)
+                    second = _run(spec, run_id="continue", stage="promotion",
+                                  resume_from=first, **kwargs)
+                    uninterrupted = _run(spec, run_id="two_epochs", **{**kwargs, "epochs": 2})
+                    self.assertEqual(second["resumed_from"], "screen")
+                    self.assertEqual(second["epochs"], 2)
+                    self.assertEqual(second["optimizer_steps"], 4)
+                    self.assertEqual(second["steps_this_stage"], 2)
+                    checkpoint = torch.load(second["checkpoint"], weights_only=True)
+                    self.assertEqual(checkpoint["epochs"], 2)
+                    self.assertEqual(checkpoint["loss_config"]["loss_id"], loss_id)
+                    self.assertIn("optimizer", checkpoint)
+                    self.assertEqual(
+                        len(checkpoint["optimizer"]["state"]),
+                        len(torch.load(first["checkpoint"], weights_only=True)["optimizer"]["state"]),
+                    )
+                    direct = torch.load(uninterrupted["checkpoint"], weights_only=True)
+                    for name, tensor in checkpoint["model"].items():
+                        self.assertTrue(torch.equal(tensor, direct["model"][name]), name)
 
     def test_checkpoint_extra_does_not_move_discriminator(self) -> None:
         spec = SRArchitecture("realesrgan", width=8, depth=1, image_size=15)
@@ -847,6 +1684,42 @@ class SRScientistTests(unittest.TestCase):
                 for key, tensor in extra.items():
                     self.assertEqual(tensor.device.type, "cpu")
                     self.assertTrue(torch.equal(tensor, expected[key]))
+
+    def test_epoch_loss_weights_short_last_batch(self) -> None:
+        import numpy as np
+        from dlens.data.sr_dataset import SRPairDataset
+        from dlens.schemas._super_resolution import SRDatasetRef
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            for split in ("train", "val"):
+                (root / split / "LR").mkdir(parents=True)
+                (root / split / "HR").mkdir(parents=True)
+                for idx in range(5):
+                    lr = np.random.default_rng(idx).random((1, 15, 15)).astype(np.float32)
+                    hr = np.repeat(np.repeat(lr, 2, axis=-2), 2, axis=-1)
+                    np.save(root / split / "LR" / f"sample_{idx}.npy", lr)
+                    np.save(root / split / "HR" / f"sample_{idx}.npy", hr)
+            ref = {"lr_shape": (15, 15), "hr_shape": (30, 30), "scale_factor": 2,
+                   "channels": 1, "num_samples": 5}
+            train_set = SRPairDataset(SRDatasetRef(root=str(root / "train"), **ref))
+            val_loader = DataLoader(SRPairDataset(SRDatasetRef(root=str(root / "val"), **ref),
+                                                  augment=False), batch_size=2)
+
+            # 5 samples, batch_size 2: batches of 2, 2 and 1. The lone sample is hard.
+            def step(lr, hr, weight):
+                return 4.0 if lr.shape[0] == 1 else 1.0
+
+            with patch.object(SRTrainer, "step", side_effect=step):
+                result = _run(
+                    SRArchitecture("cnn", width=8, depth=1, image_size=15),
+                    train_set=train_set, val_loader=val_loader,
+                    device=torch.device("cpu"), output=root / "runs", epochs=1,
+                    batch_size=2, learning_rate=3e-4, loss_l1_weight=1.0, augment=False,
+                    max_train_batches=None, max_val_pairs=5, seed=42, run_id="short_last")
+
+        # (1*2 + 1*2 + 4*1) / 5 samples, not (1 + 1 + 4) / 3 batches
+        self.assertAlmostEqual(result["train_loss"][0], 1.6)
 
 
 if __name__ == "__main__":

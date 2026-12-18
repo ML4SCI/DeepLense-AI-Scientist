@@ -6,13 +6,12 @@ Suggestions never override code-side buildability, metric ranking, or budgets.
 from __future__ import annotations
 
 import json
-import os
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from dlens.agents._base import BaseAgentConfig, DLensBaseAgent, OutputSchema
-from dlens.config import build_model_from_env
+from dlens.config import _env, build_model_from_env
 from dlens.sr_losses import ALL_LOSSES, allowed_losses, default_loss
 from dlens.sr_models import FAMILIES
 
@@ -24,7 +23,7 @@ LossID = Literal[*ALL_LOSSES]
 
 def _sr_model_settings() -> dict[str, int] | None:
     """Apply an optional output cap to every SR LLM call."""
-    raw = os.getenv("DLENS_MODEL_MAX_TOKENS")
+    raw = _env("DLENS_MODEL_MAX_TOKENS")
     if raw is None:
         return None
     try:
@@ -96,19 +95,29 @@ def planner_context(history: list[dict], config: dict, best: dict,
             "measured_history": compact}
 
 
+def _brief(run: dict | None) -> dict | None:
+    return ({"id": run["id"], "architecture": run["architecture"],
+             "psnr_db": run["psnr_db"], "ssim": run["ssim"]}
+            if run is not None else None)
+
+
 def proposal_context(history: list[dict], best: dict | None, baseline: dict,
                      allowed_families: list[str], round_number: int,
                      rejected: list[str], winner_selected: bool = True,
                      judge_feedback: dict | None = None,
-                     screening_epoch_bounds: tuple[int, int] = (1, 10)) -> dict:
-    """Give the generator one completed selection before a whole batch."""
+                     screening_epoch_bounds: tuple[int, int] = (1, 10),
+                     current_best: dict | None = None) -> dict:
+    """Give the generator one completed selection before a whole batch.
+
+    ``best`` is the previous round's leader: its selected run, or its best finite
+    run when none was selected (``winner_selected=False``). ``current_best`` is the
+    best round winner so far, ranked like the final selection.
+    """
     compact = [{"id": run["id"], "architecture": run["architecture"],
                 "psnr_db": run["psnr_db"], "ssim": run["ssim"],
                 "loss_id": run.get("loss_id", default_loss(run["architecture"]["family"])),
                 "parameters": run["parameters"]} for run in history]
-    winner = ({"id": best["id"], "architecture": best["architecture"],
-               "psnr_db": best["psnr_db"], "ssim": best["ssim"]}
-              if best is not None else None)
+    leader = _brief(best)
     measured_architectures = list({
         (run["architecture"]["family"], run["architecture"]["width"],
          run["architecture"]["depth"], run.get("loss_id", default_loss(run["architecture"]["family"]))):
@@ -118,11 +127,11 @@ def proposal_context(history: list[dict], best: dict | None, baseline: dict,
     }.values())
     return {"task": "Propose 5 different x2 super-resolution experiments together for one batch round",
             "round_number": round_number,
-            "previous_cycle_winner": winner if winner_selected else None,
-            "previous_cycle_leader": winner,
+            "previous_cycle_winner": leader if winner_selected else None,
+            "previous_cycle_leader": leader,
             "previous_judge_feedback": judge_feedback,
             "latest_measured_run": compact[-1] if compact else None,
-            "current_best": winner,
+            "current_best": _brief(current_best),
             "selection_baseline": baseline,
             "screening_epoch_bounds": {"min": screening_epoch_bounds[0],
                                        "max": screening_epoch_bounds[1]},
@@ -161,10 +170,12 @@ class SRGenerator(DLensBaseAgent):
                             baseline: dict, allowed_families: list[str],
                             round_number: int, winner_selected: bool = True,
                             judge_feedback: dict | None = None,
-                            screening_epoch_bounds: tuple[int, int] = (1, 10)) -> SRBatchCandidates:
+                            screening_epoch_bounds: tuple[int, int] = (1, 10),
+                            current_best: dict | None = None) -> SRBatchCandidates:
         return (await self.arun(json.dumps(proposal_context(
             history, best, baseline, allowed_families, round_number,
-            [], winner_selected, judge_feedback, screening_epoch_bounds)))).output
+            [], winner_selected, judge_feedback, screening_epoch_bounds,
+            current_best=current_best)))).output
 
 
 class SREpochPlanner(DLensBaseAgent):

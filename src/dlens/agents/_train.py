@@ -65,6 +65,13 @@ class TrainAgent(DLensBaseAgent):
         self, dataset: DatasetRef, architecture: ArchitectureSpec, training_config: TrainingConfig
     ):
         """Convenience: run the agent on typed inputs."""
+        deps = TrainDeps(
+            backend=self._deps.backend,
+            dataset=dataset,
+            architecture=architecture,
+            training_config=training_config,
+        )
+        self._deps = deps
         query = json.dumps(
             {
                 "dataset": dataset.model_dump(mode="json"),
@@ -72,7 +79,7 @@ class TrainAgent(DLensBaseAgent):
                 "training_config": training_config.model_dump(mode="json"),
             }
         )
-        return await self.arun(query, deps=self._deps)
+        return await self.arun(query, deps=deps)
 
     @property
     def last_result(self) -> TrainResult | None:

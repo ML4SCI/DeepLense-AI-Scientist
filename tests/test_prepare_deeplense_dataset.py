@@ -9,7 +9,7 @@ import pytest
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/prepare_deeplense_dataset.py"
 
 
-def run(src, out, frac="0.2", seed="0"):
+def run(src, out, frac="0.2", seed="0", *, classes="no_sub", dry_run=False):
     return subprocess.run(
         [
             sys.executable,
@@ -19,11 +19,12 @@ def run(src, out, frac="0.2", seed="0"):
             "--out",
             out,
             "--classes",
-            "no_sub",
+            classes,
             "--val-frac",
             frac,
             "--seed",
             seed,
+            *(["--dry-run"] if dry_run else []),
         ],
         check=False,
         capture_output=True,
@@ -67,14 +68,68 @@ def test_existing_partial_split(tmp_path):
     assert list(out.rglob("*")) == [out / "train"]
 
 
-def test_alias_across_splits(tmp_path):
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_alias_across_splits(tmp_path, dry_run):
     source = tmp_path / "no_sub_0.npy"
     source.touch()
     os.link(source, tmp_path / "no_sub_1.npy")
     out = tmp_path / "out"
-    result = run(tmp_path, out, "0.5")
+    result = run(tmp_path, out, "0.5", dry_run=dry_run)
+    assert result.returncode != 0
     assert "both train and val" in result.stderr
     assert not out.exists()
+
+
+def test_dry_run_counts_match_real_split_without_creating_output(tmp_path):
+    for cls, count in (("no_sub", 10), ("cdm", 8)):
+        for i in range(count):
+            (tmp_path / f"{cls}_{i}.npy").touch()
+    out = tmp_path / "new-parent" / "out"
+    options = {"classes": "no_sub,cdm", "frac": "0.25", "seed": "7"}
+
+    preview = run(tmp_path, out, **options, dry_run=True)
+    assert preview.returncode == 0, preview.stderr
+    assert "does not exist" in preview.stdout
+    assert not out.parent.exists()
+
+    result = run(tmp_path, out, **options)
+    assert result.returncode == 0, result.stderr
+    assert preview.stdout.splitlines()[:-1] == result.stdout.splitlines()[:-1] == [
+        "no_sub: 8 train / 2 val",
+        "cdm: 6 train / 2 val",
+    ]
+    assert not preview.stderr
+    assert not result.stderr
+
+
+def test_dry_run_reports_existing_output_without_changing_it(tmp_path):
+    (tmp_path / "no_sub_0.npy").touch()
+    out = tmp_path / "out"
+    out.mkdir()
+    marker = out / "existing.txt"
+    marker.write_text("keep me", encoding="utf-8")
+
+    preview = run(tmp_path, out, dry_run=True)
+
+    assert preview.returncode == 0, preview.stderr
+    assert "no_sub: 1 train / 0 val" in preview.stdout
+    assert "already exists" in preview.stdout
+    assert list(out.iterdir()) == [marker]
+    assert marker.read_text(encoding="utf-8") == "keep me"
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize(("frac", "empty_split"), [("0.05", "validation"), ("1.0", "training")])
+def test_warns_when_class_has_no_images_in_a_split(tmp_path, dry_run, frac, empty_split):
+    for i in range(10):
+        (tmp_path / f"no_sub_{i}.npy").touch()
+    out = tmp_path / "out"
+
+    result = run(tmp_path, out, frac, dry_run=dry_run)
+
+    assert result.returncode == 0, result.stderr
+    assert f"warning: class 'no_sub' has 0 {empty_split} images" in result.stderr
+    assert out.exists() == (not dry_run)
 
 
 @pytest.mark.parametrize(
@@ -178,7 +233,25 @@ def test_prefix_only_match_does_not_satisfy_shorter_class(tmp_path):
 
 @pytest.mark.parametrize(
     ("literal_name", "sibling_name"),
-    [("raw[1]", "raw1"), ("raw*set", "rawXset"), ("raw?set", "rawXset")],
+    [
+        ("raw[1]", "raw1"),
+        pytest.param(
+            "raw*set",
+            "rawXset",
+            marks=pytest.mark.skipif(
+                sys.platform == "win32",
+                reason="Windows does not allow '*' in directory names",
+            ),
+        ),
+        pytest.param(
+            "raw?set",
+            "rawXset",
+            marks=pytest.mark.skipif(
+                sys.platform == "win32",
+                reason="Windows does not allow '?' in directory names",
+            ),
+        ),
+    ],
 )
 def test_src_with_glob_metacharacters_does_not_read_sibling(
     tmp_path, literal_name, sibling_name
@@ -261,3 +334,33 @@ def test_literal_class_name_does_not_read_glob_sibling(tmp_path):
     assert result.returncode == 0, result.stderr
     assert literal.samefile(out / "train" / "a[1]_00000.npy")
     assert len(list(out.rglob("*.npy"))) == 1
+
+
+def test_classes_with_spaces_after_commas(tmp_path):
+    src = tmp_path / "raw"
+    src.mkdir()
+    (src / "no_sub_0.npy").touch()
+    (src / "cdm_0.npy").touch()
+    out = tmp_path / "out"
+    result = subprocess.run(
+        [
+            sys.executable,
+            SCRIPT,
+            "--src",
+            src,
+            "--out",
+            out,
+            "--classes",
+            "no_sub, cdm",
+            "--val-frac",
+            "0.0",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert sorted(p.name for p in (out / "train").iterdir()) == [
+        "cdm_00000.npy",
+        "no_sub_00000.npy",
+    ]

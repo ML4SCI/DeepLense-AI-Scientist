@@ -28,10 +28,11 @@ Every phase is timed (``timings``) for the demo-runtime estimate.
 from __future__ import annotations
 
 import math
+import random
 import time
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_serializer
 
 from dlens.agents._base import BaseAgentConfig, DLensBaseAgent, OutputSchema
 from dlens.config import build_llm
@@ -69,6 +70,14 @@ class CandidateEval(BaseModel):
     gap: float
     macro_auc: Optional[float]
     train_seconds: float
+    source: Optional[Literal["judge", "explore"]] = None
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler: Any) -> dict[str, Any]:
+        data = handler(self)
+        if self.source is None:
+            data.pop("source", None)
+        return data
 
 
 class RoundRecord(BaseModel):
@@ -83,11 +92,19 @@ class RoundRecord(BaseModel):
     judge_ranking: list[int] = Field(description="Judge order over this round's kept candidates.")
     judge_reasoning: str = ""
     shortlist: list[str] = Field(default_factory=list, description="Names the judge promoted.")
+    explored: Optional[list[str]] = None
     evals: list["CandidateEval"] = Field(default_factory=list)
     round_winner: str = ""
     generate_s: float = 0.0
     judge_s: float = 0.0
     train_s: float = 0.0
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler: Any) -> dict[str, Any]:
+        data = handler(self)
+        if self.explored is None:
+            data.pop("explored", None)
+        return data
 
 
 class ArchSearchResult(BaseModel):
@@ -197,9 +214,20 @@ class ArchitectureSearch:
                                     # gone; kept so existing call sites still work
         rounds: int = 3,
         candidate_epochs: int = 4,
+        explore_k: int = 0,
+        explore_seed: int | None = None,
     ) -> None:
-        if isinstance(top_k, bool) or top_k < 1:
-            raise ValueError(f"top_k must be >= 1, got {top_k!r}")
+        for name, value in (
+            ("top_k", top_k),
+            ("num_candidates", num_candidates),
+            ("candidate_epochs", candidate_epochs),
+        ):
+            if isinstance(value, bool) or value < 1:
+                raise ValueError(f"{name} must be >= 1, got {value!r}")
+        if isinstance(explore_k, bool) or explore_k < 0:
+            raise ValueError(f"explore_k must be >= 0, got {explore_k!r}")
+        if explore_seed is not None and isinstance(explore_seed, bool):
+            raise ValueError(f"explore_seed must be an int or None, got {explore_seed!r}")
         self.generator = generator or ArchitectureGenerator()
         self.judge = judge or ArchitectureJudge()
         self.train_backend = train_backend
@@ -209,6 +237,8 @@ class ArchitectureSearch:
         self.refine_variants = refine_variants  # unused; see __init__ signature
         self.rounds = max(1, rounds)
         self.candidate_epochs = candidate_epochs
+        self.explore_k = explore_k
+        self.explore_seed = explore_seed
 
     async def search(
         self, *, task_description: str, train_ref: DatasetRef, val_ref: DatasetRef
@@ -216,6 +246,9 @@ class ArchitectureSearch:
         timings: dict[str, float] = {}
         records: list[RoundRecord] = []
         rounds_evals: list[list[CandidateEval]] = []
+        # Keep exploration sampling isolated from global random state and
+        # repeatable across search() calls with the same explore_seed.
+        explore_rng = random.Random(self.explore_seed) if self.explore_k > 0 else None
 
         # Everything measured so far, in proposal order, so round r>1 can be told
         # what has already been tried and how it scored.
@@ -255,6 +288,16 @@ class ArchitectureSearch:
             for c in proposed:
                 if not c.is_buildable():
                     continue
+                # Match TorchTrainBackend without changing the proposals kept for audit.
+                updates: dict[str, Any] = {}
+                if c.num_classes != train_ref.num_classes:
+                    updates["num_classes"] = train_ref.num_classes
+                if tuple(c.input_shape) != tuple(train_ref.image_shape):
+                    updates["input_shape"] = train_ref.image_shape
+                if c.channels != 1:
+                    updates["channels"] = 1
+                if updates:
+                    c = c.model_copy(update=updates)
                 key = _structure_key(c)
                 if key in evaluated or key in round_seen:
                     dropped_duplicate.append(c.name)
@@ -290,19 +333,32 @@ class ArchitectureSearch:
             judge_s = round(time.monotonic() - t0, 1)
             timings[f"round{rnd}_judge_s"] = judge_s
             top = [candidates[i] for i in ranking[: self.top_k]]
+            explored: list[ArchitectureSpec] = []
+            if explore_rng is not None:
+                remaining = [candidates[i] for i in ranking[self.top_k :]]
+                if remaining:
+                    explored = explore_rng.sample(remaining, min(self.explore_k, len(remaining)))
+            pool = [*top, *explored]
             print(f"[search] judge ranking: {ranking} -> top-{self.top_k}: "
                   f"{[c.name for c in top]} ({judge_s}s)", flush=True)
+            if explored:
+                print(f"[search] explore-{self.explore_k}: {[c.name for c in explored]}", flush=True)
             print(f"    judge reasoning: {verdict.output.reasoning[:300]}", flush=True)
 
             # --- RUN + PRUNE ---
             t0 = time.monotonic()
-            evals = await self._evaluate(top, train_ref, val_ref, timings, tag=f"round{rnd}")
+            evals = await self._evaluate(pool, train_ref, val_ref, timings, tag=f"round{rnd}")
+            if self.explore_k > 0:
+                evals = [
+                    ev.model_copy(update={"source": "judge" if i < len(top) else "explore"})
+                    for i, ev in enumerate(evals)
+                ]
             train_s = round(time.monotonic() - t0, 1)
             rounds_evals.append(evals)
-            history.extend(zip(top, evals))
-            evaluated.update(_structure_key(c) for c in top)
+            history.extend(zip(pool, evals))
+            evaluated.update(_structure_key(c) for c in pool)
 
-            round_spec, round_eval = self._best(top, evals)
+            round_spec, round_eval = self._best(pool, evals)
             if (
                 best_eval is None
                 or not math.isfinite(best_eval.val_accuracy)
@@ -317,7 +373,9 @@ class ArchitectureSearch:
                 round_index=rnd, proposed=proposed,
                 dropped_unbuildable=dropped_unbuildable, dropped_duplicate=dropped_duplicate,
                 judge_ranking=ranking, judge_reasoning=verdict.output.reasoning,
-                shortlist=[c.name for c in top], evals=evals,
+                shortlist=[c.name for c in top],
+                explored=[c.name for c in explored] if self.explore_k > 0 else None,
+                evals=evals,
                 round_winner=round_eval.name,
                 generate_s=generate_s, judge_s=judge_s, train_s=train_s,
             ))

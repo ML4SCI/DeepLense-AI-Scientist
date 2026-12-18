@@ -91,6 +91,9 @@ class TwoStageSimulationAgent:
         # AST diff proves it used the validated parameters. Divergence triggers
         # a fresh pass carrying the exact per-field feedback (bounded).
         base_notes = params_to_codegen_notes(params)
+        # The AST diff only reads numPix from the script; the sandbox check must
+        # confirm that the saved image actually has that size.
+        num_pix = params.kwargs_data.numPix
         notes = base_notes
         codegen_result = None
         comparison = None
@@ -99,7 +102,9 @@ class TwoStageSimulationAgent:
         pass_log: list[CodegenPassRecord] = []
         for cpass in range(1, self.max_codegen_passes + 1):
             codegen_spec = SimSpec(description=spec.description, notes=notes)
-            codegen_result = await self.codegen.generate_and_validate(codegen_spec)
+            codegen_result = await self.codegen.generate_and_validate(
+                codegen_spec, expected_shape=(num_pix, num_pix)
+            )
             record = CodegenPassRecord(
                 pass_index=cpass,
                 code=codegen_result.code,
@@ -110,6 +115,8 @@ class TwoStageSimulationAgent:
                 codegen_attempts=codegen_result.attempts,
             )
             if not codegen_result.ok:
+                # The final script did not reach L3; keep prior comparisons only in the pass log.
+                comparison = None
                 pass_log.append(record)
                 break
             comparison = compare_code_to_params(codegen_result.code, params)
