@@ -58,6 +58,14 @@ def _prepend_comment(monkeypatch, comment: str) -> None:
     )
 
 
+def _run_with_prompts(monkeypatch, out_dir: Path, prompts: str) -> int:
+    monkeypatch.setattr(sys, "argv", [
+        "run_two_stage_eval.py", "--offline", "--out-dir", str(out_dir),
+        "--prompts", prompts,
+    ])
+    return asyncio.run(script.main())
+
+
 @pytest.mark.parametrize("comment", NON_ASCII_COMMENTS)
 def test_generated_program_is_written_as_utf8(monkeypatch, tmp_path, comment):
     """A non-ASCII comment survives a cp1252 default, as UTF-8 bytes."""
@@ -81,3 +89,20 @@ def test_generated_program_uses_lf_and_matches_the_json_copy(monkeypatch, tmp_pa
     record = json.loads((tmp_path / "two_stage_eval.json").read_text(encoding="utf-8"))
     in_json = record["runs"]["Model_I_no_sub"]["raw_two_stage_result"]["codegen"]["code"]
     assert saved.decode("utf-8") == in_json
+
+
+@pytest.mark.parametrize(
+    ("prompts", "needle"),
+    [
+        pytest.param(",", "at least one", id="empty-list"),
+        pytest.param("Model_I_no_sub,Model_I_no_sub", "Model_I_no_sub",
+                     id="repeated-name"),
+    ],
+)
+def test_bad_prompts_list_is_rejected_before_out_dir(monkeypatch, tmp_path, capsys,
+                                                     prompts, needle):
+    """An empty or repeated --prompts list exits 2 and creates no out-dir."""
+    out_dir = tmp_path / "out"
+    assert _run_with_prompts(monkeypatch, out_dir, prompts) == 2
+    assert not out_dir.exists()
+    assert needle in capsys.readouterr().err

@@ -110,7 +110,14 @@ async def main() -> int:
     if unknown:
         print(f"unknown prompt name(s): {unknown}\nknown: {sorted(table)}", file=sys.stderr)
         return 2
-
+    if not names:
+        print("--prompts must name at least one prompt (got an empty list)",
+              file=sys.stderr)
+        return 2
+    repeated = sorted({n for n in names if names.count(n) > 1})
+    if repeated:
+        print(f"repeated prompt name(s): {repeated}", file=sys.stderr)
+        return 2
     os.makedirs(args.out_dir, exist_ok=True)
 
     if args.offline:
