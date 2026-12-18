@@ -217,6 +217,26 @@ def test_execute_dataset_plan_chunks_exceeding_100_and_writes_manifest(tmp_path:
     assert ref.num_samples == 110
 
 
+@pytest.mark.parametrize(
+    "status",
+    [DatasetPlanStatus.FAILED, DatasetPlanStatus.RUNNING],
+    ids=["failed", "running"],
+)
+def test_to_dataset_ref_rejects_non_completed_manifest_status(
+    tmp_path: Path, status: DatasetPlanStatus
+):
+    manifest = execute_dataset_plan(
+        _three_class_plan(count=2, model_config_name=SimModelConfig.MODEL_II),
+        backend=MockBackend(seed=0),
+        output_root=tmp_path,
+    )
+
+    non_completed_manifest = manifest.model_copy(update={"status": status})
+
+    with pytest.raises(ValueError, match=rf"current status: {status.value}"):
+        non_completed_manifest.to_dataset_ref()
+
+
 def test_seeded_plan_is_deterministic_regenerates_single_image_and_avoids_neighbor_overlap(
     tmp_path: Path,
 ):

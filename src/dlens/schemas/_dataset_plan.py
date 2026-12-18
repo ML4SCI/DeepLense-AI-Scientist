@@ -290,6 +290,12 @@ class DatasetManifest(BaseModel):
 
     def to_dataset_ref(self) -> DatasetRef:
         """Build a :class:`DatasetRef` pointing at this completed dataset directory."""
+        if self.status != DatasetPlanStatus.COMPLETED:
+            raise ValueError(
+                f"Dataset plan {self.plan_id!r} is not completed; "
+                f"current status: {self.status.value}."
+            )
+
         if self.image_shape is None or self.total_generated <= 0:
             raise ValueError(
                 f"Dataset plan {self.plan_id!r} has no generated images yet."
