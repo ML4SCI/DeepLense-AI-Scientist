@@ -588,7 +588,12 @@ def _stage_condition_dir(
     ordered_rows: list[dict[str, Any]],
     condition: str,
 ) -> tuple[Path, DatasetRef]:
-    """Stage ``<class>_<group:03d>.npy`` symlinks for ``TorchInferBackend``."""
+    """Stage ``<class>_<group:03d>.npy`` files for ``TorchInferBackend``.
+
+    Each staged file is a symlink to the benchmark image. Where symlinks cannot
+    be created (e.g. Windows without the symlink privilege), it is a copy of
+    the image instead, so the evaluated bytes are the same either way.
+    """
     cond_dir = stage_root / condition
     cond_dir.mkdir(parents=True, exist_ok=True)
     expected_names: list[str] = []
@@ -597,7 +602,12 @@ def _stage_condition_dir(
         label = str(row["label"])
         staged_name = f"{label}_{group:03d}.npy"
         expected_names.append(staged_name)
-        (cond_dir / staged_name).symlink_to(benchmark_root / str(row["path"]))
+        source = benchmark_root / str(row["path"])
+        staged = cond_dir / staged_name
+        try:
+            staged.symlink_to(source)
+        except OSError:
+            shutil.copy2(source, staged)
 
     actual_names = [
         Path(fp).name
@@ -1252,7 +1262,8 @@ def run_evaluation(
         radial_ckpt_sha = _sha256_file(radial_ckpt_path)
 
         # Stage per-condition directories once inside a temporary folder so
-        # TorchInferBackend evaluates identical ordered files without disk bloat.
+        # TorchInferBackend evaluates identical ordered files. Symlinks avoid
+        # disk bloat; images are copied only where symlinks are not permitted.
         cnn_predictions: dict[int, dict[str, Any]] = {}
         checkpoint_records: list[dict[str, Any]] = [
             {
