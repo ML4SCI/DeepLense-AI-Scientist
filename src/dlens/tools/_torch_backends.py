@@ -16,6 +16,7 @@ from contextlib import ExitStack, contextmanager
 import glob
 import hashlib
 import os
+import time
 import uuid
 from pathlib import Path
 
@@ -345,8 +346,22 @@ class TorchTrainBackend:
         return self._rng_isolation
 
     def train(
-        self, dataset: DatasetRef, architecture: ArchitectureSpec, config: TrainingConfig
+        self,
+        dataset: DatasetRef,
+        architecture: ArchitectureSpec,
+        config: TrainingConfig,
+        *,
+        deadline: float | None = None,
     ) -> TrainResult:
+        """Train ``architecture`` on ``dataset``.
+
+        ``deadline`` is a soft monotonic clock cutoff (`time.monotonic()`). It is
+        checked only between epochs when ``epochs_run < config.epochs``, so an
+        epoch that starts before ``deadline`` always finishes before stopping.
+        When cut short, the best checkpoint seen so far is restored/saved if
+        early stopping is enabled (otherwise the last completed epoch is saved),
+        and ``metrics["timed_out"]`` is set to ``1.0``.
+        """
         if dataset.num_classes < 2:
             raise ValueError(
                 "Classification training requires at least two classes; "
@@ -496,6 +511,7 @@ class TorchTrainBackend:
         best_acc, best_state, since_best = -1.0, None, 0
         best_loss, best_epoch = 0.0, 0
         epochs_run = 0
+        timed_out = False
         for epoch in range(config.epochs):
             tot, correct, loss_sum = 0, 0, 0.0
             for xb, yb in loader:
@@ -527,6 +543,13 @@ class TorchTrainBackend:
             print(line, flush=True)
             if es_x is not None and since_best >= config.early_stop_patience:
                 print(f"    early stop at epoch {epochs_run} (best holdout={best_acc:.4f})", flush=True)
+                break
+            if deadline is not None and epochs_run < config.epochs and time.monotonic() >= deadline:
+                timed_out = True
+                print(
+                    f"    time cap reached after epoch {epochs_run}/{config.epochs}",
+                    flush=True,
+                )
                 break
         if best_state is not None:
             # Report the loss of the epoch whose weights are restored and saved,
@@ -567,6 +590,8 @@ class TorchTrainBackend:
             metrics["holdout_accuracy"] = round(best_acc, 4)
         if best_state is not None:
             metrics["best_epoch"] = float(best_epoch)
+        if timed_out:
+            metrics["timed_out"] = 1.0
         return TrainResult(
             run_id=run_id,
             weights_path=weights_path,

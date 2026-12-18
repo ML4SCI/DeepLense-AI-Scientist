@@ -1371,3 +1371,142 @@ def test_checkpoint_without_rng_isolation_field_remains_loadable(tmp_path: Path)
 
     assert ProvenanceRecord.model_validate(ckpt["provenance"]).rng_isolation is False
     assert TorchInferBackend(device="cpu").infer(str(legacy_ckpt_path), ds).num_samples == ds.num_samples
+
+
+def test_torch_train_respects_epoch_deadline(tmp_path: Path, monkeypatch):
+    from types import SimpleNamespace
+
+    ds = _tiny_dataset(tmp_path, n_per=8)
+    arch = ArchitectureSpec(
+        name="cnn_deadline",
+        family=ArchFamily.CNN,
+        input_shape=(16, 16),
+        channels=1,
+        num_classes=2,
+        depths=[1, 1],
+        widths=[8, 8],
+    )
+    cfg = TrainingConfig(loss="cross_entropy", epochs=5, batch_size=8, learning_rate=1e-3)
+
+    # Without deadline, runs all 5 epochs and omits timed_out from metrics.
+    full = TorchTrainBackend(output_root=str(tmp_path / "full"), device="cpu").train(ds, arch, cfg)
+    assert full.epochs_run == 5
+    assert "timed_out" not in full.metrics
+
+    # Advance clock past deadline=10.0 on the 2nd epoch boundary check.
+    ticks = iter([1.0, 12.0])
+    monkeypatch.setattr("dlens.tools._torch_backends.time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    capped = TorchTrainBackend(output_root=str(tmp_path / "capped"), device="cpu").train(
+        ds, arch, cfg, deadline=10.0
+    )
+    assert capped.epochs_run == 2
+    assert capped.metrics["timed_out"] == 1.0
+    ir = TorchInferBackend(device="cpu").infer(capped.weights_path, ds)
+    assert ir.accuracy is not None and 0.0 <= ir.accuracy <= 1.0
+
+    # Mutant 1 (> vs >=): exact equality time.monotonic() == deadline still triggers timeout.
+    exact_ticks = iter([1.0, 10.0])
+    monkeypatch.setattr(
+        "dlens.tools._torch_backends.time", SimpleNamespace(monotonic=lambda: next(exact_ticks))
+    )
+    exact_capped = TorchTrainBackend(output_root=str(tmp_path / "exact"), device="cpu").train(
+        ds, arch, cfg, deadline=10.0
+    )
+    assert exact_capped.epochs_run == 2
+    assert exact_capped.metrics["timed_out"] == 1.0
+
+    # Mutant 2 (dropping epochs_run < config.epochs): finishing the final epoch at/after
+    # deadline completes all epochs cleanly without marking timed_out.
+    cfg2 = TrainingConfig(loss="cross_entropy", epochs=2, batch_size=8, learning_rate=1e-3)
+    final_ticks = iter([1.0, 50.0])
+    monkeypatch.setattr(
+        "dlens.tools._torch_backends.time", SimpleNamespace(monotonic=lambda: next(final_ticks))
+    )
+    finished = TorchTrainBackend(output_root=str(tmp_path / "finished"), device="cpu").train(
+        ds, arch, cfg2, deadline=10.0
+    )
+    assert finished.epochs_run == 2
+    assert "timed_out" not in finished.metrics
+
+
+def test_torch_train_restores_best_weights_on_deadline_timeout(tmp_path: Path, monkeypatch):
+    """Mutant 3: cutting training short still restores the best holdout weights."""
+    from types import SimpleNamespace
+
+    import torch
+
+    from dlens.tools import _torch_backends
+
+    ds = _tiny_dataset(tmp_path, n_per=10)
+    arch = ArchitectureSpec(
+        name="cnn_restore",
+        family=ArchFamily.CNN,
+        input_shape=(16, 16),
+        channels=1,
+        num_classes=2,
+        depths=[1, 1],
+        widths=[8, 8],
+    )
+    cfg = TrainingConfig(
+        loss="cross_entropy",
+        epochs=4,
+        batch_size=8,
+        learning_rate=1e-1,
+        early_stop_patience=4,
+    )
+
+    import numpy as np
+
+    orig_load = _torch_backends._load_images
+    holdout_labels: list[torch.Tensor] = []
+
+    def spy_load(dataset_ref):
+        xs, ys = orig_load(dataset_ref)
+        n_hold = max(1, len(ys) // 10)
+        hold = np.random.default_rng(0).permutation(len(ys))[:n_hold]
+        holdout_labels.append(torch.from_numpy(ys[hold].copy()))
+        return xs, ys
+
+    orig_build = _torch_backends._build_resnet
+    eval_pass = 0
+    snapshots: list[dict[str, torch.Tensor]] = []
+
+    def spy_build(spec, dropout=0.0):
+        model = orig_build(spec, dropout=dropout)
+        orig_forward = model.forward
+
+        def wrapped_forward(xb):
+            nonlocal eval_pass
+            if not model.training:
+                eval_pass += 1
+                snapshots.append({k: v.detach().cpu().clone() for k, v in model.state_dict().items()})
+                logits = torch.zeros((len(xb), 2), dtype=xb.dtype, device=xb.device)
+                ys = holdout_labels[0].to(xb.device)
+                if eval_pass == 1 and len(xb) == len(ys):
+                    logits[torch.arange(len(xb)), ys] = 10.0  # 1.0 holdout accuracy
+                    return logits
+                if eval_pass == 2 and len(xb) == len(ys):
+                    logits[torch.arange(len(xb)), 1 - ys] = 10.0  # 0.0 holdout accuracy
+                    return logits
+            return orig_forward(xb)
+
+        model.forward = wrapped_forward
+        return model
+
+    monkeypatch.setattr(_torch_backends, "_load_images", spy_load)
+    monkeypatch.setattr(_torch_backends, "_build_resnet", spy_build)
+    ticks = iter([1.0, 12.0])
+    monkeypatch.setattr("dlens.tools._torch_backends.time", SimpleNamespace(monotonic=lambda: next(ticks)))
+    capped = TorchTrainBackend(output_root=str(tmp_path / "restore"), device="cpu").train(
+        ds, arch, cfg, deadline=10.0
+    )
+
+    assert capped.epochs_run == 2
+    assert capped.metrics["timed_out"] == 1.0
+    assert capped.metrics["best_epoch"] == 1.0
+    assert capped.metrics["holdout_accuracy"] == 1.0
+    saved = torch.load(capped.weights_path, map_location="cpu", weights_only=True)["state_dict"]
+    # Restored weights must match epoch 1 snapshot and differ from epoch 2 snapshot.
+    assert any(not torch.equal(snapshots[0][k], snapshots[1][k]) for k in saved)
+    for k in saved:
+        assert torch.equal(saved[k], snapshots[0][k])
