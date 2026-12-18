@@ -353,6 +353,14 @@ class TorchTrainBackend:
         *,
         deadline: float | None = None,
     ) -> TrainResult:
+        """Train ``architecture`` on ``dataset``.
+
+        ``deadline`` is a soft monotonic clock cutoff (`time.monotonic()`). It is
+        checked only between epochs when ``epochs_run < config.epochs``, so an
+        epoch that starts before ``deadline`` always finishes before stopping.
+        When cut short, the best checkpoint seen so far is still restored/saved
+        and ``metrics["timed_out"]`` is set to ``1.0``.
+        """
         if dataset.num_classes < 2:
             raise ValueError(
                 "Classification training requires at least two classes; "

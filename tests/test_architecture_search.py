@@ -973,14 +973,20 @@ def test_search_default_matches_baseline_arch_search_result(monkeypatch):
     ):
         assert dumped == expected_dump
         assert "explored" not in dumped["round_records"][0]
+        assert "probe_times_s" not in dumped["round_records"][0]
         assert all(
-            "source" not in ev and "timed_out" not in ev and "epochs_completed" not in ev
+            "source" not in ev
+            and "timed_out" not in ev
+            and "over_budget" not in ev
+            and "epochs_completed" not in ev
             for ev in dumped["round_records"][0]["evals"]
         )
         assert "source" not in dumped["winner_eval"]
         assert "timed_out" not in dumped["winner_eval"]
+        assert "over_budget" not in dumped["winner_eval"]
         assert "epochs_completed" not in dumped["winner_eval"]
     assert "explored" not in result.round_records[0].model_dump()
+    assert "probe_times_s" not in result.round_records[0].model_dump()
     assert ArchSearchResult.model_validate(result.model_dump(mode="json")) == result
 
 
@@ -1347,6 +1353,8 @@ def test_search_probe_cost_shows_epoch_time_to_judge_only_when_enabled(monkeypat
     from types import SimpleNamespace
 
     def _run_probe(probe_cost: bool):
+        import random
+
         clock = [0.0]
         seen_judge_prompts: list[str] = []
 
@@ -1359,9 +1367,10 @@ def test_search_probe_cost_shows_epoch_time_to_judge_only_when_enabled(monkeypat
             "dlens.agents._architecture_search.time", SimpleNamespace(monotonic=lambda: clock[0])
         )
         monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
-        batch = [_cand("fast_net", "cnn"), _cand("slow_eq", "equivariant", [1, 2], [8, 16])]
-        backend = _TimedMockTrainBackend({"fast_net": (0.125, False), "slow_eq": (2.5, False)}, clock)
-        infer = _NamedValInferBackend({"fast_net": 0.5, "slow_eq": 0.5})
+        # Slow candidate appears first in proposal order to catch fastest-first reordering (Mutant 9).
+        batch = [_cand("slow_first", "equivariant", [1, 2], [8, 16]), _cand("fast_net", "cnn")]
+        backend = _TimedMockTrainBackend({"fast_net": (0.125, False), "slow_first": (2.5, False)}, clock)
+        infer = _NamedValInferBackend({"fast_net": 0.5, "slow_first": 0.5})
         search = ArchitectureSearch(
             generator=ArchitectureGenerator(model=make_scripted_generator([batch])),
             judge=RecordingJudge(model=make_scripted_judge([0, 1])),
@@ -1374,16 +1383,197 @@ def test_search_probe_cost_shows_epoch_time_to_judge_only_when_enabled(monkeypat
             probe_cost=probe_cost,
         )
         dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(16, 16), num_samples=4)
+        rng_before = random.getstate()
         res = asyncio.run(search.search(task_description="probe", train_ref=dataset, val_ref=dataset))
+        assert random.getstate() == rng_before  # Mutant 8: probe/search must not touch global RNG
         return res, seen_judge_prompts[0], backend.calls
 
     res_off, prompt_off, calls_off = _run_probe(False)
     assert "round1_probe_s" not in res_off.timings
-    assert "est_epoch_s=" not in prompt_off
+    assert res_off.round_records[0].probe_times_s is None
+    assert "probe_call_s=" not in prompt_off
     assert len(calls_off) == 1  # top_k=1 only
+    assert calls_off[0][2] is None  # Mutant 4: time_cap_s=None must not pass deadline
 
     res_on, prompt_on, calls_on = _run_probe(True)
     assert res_on.timings["round1_probe_s"] == 2.6
-    assert "est_epoch_s=0.125s" in prompt_on
-    assert "est_epoch_s=2.500s" in prompt_on
+    assert res_on.round_records[0].probe_times_s == {"slow_first": 2.5, "fast_net": 0.125}
+    assert "1-epoch training call" in prompt_on
+    assert "probe_call_s=2.500s" in prompt_on
+    assert "probe_call_s=0.125s" in prompt_on
+    # Mutant 9: candidate indices and proposal order stay unchanged after probing.
+    assert prompt_on.index("[0] name=slow_first") < prompt_on.index("[1] name=fast_net")
+    assert res_on.round_records[0].shortlist == ["slow_first"]
     assert [c[1] for c in calls_on] == [1, 1, 4]  # 2x 1-epoch probes + 1 full candidate eval
+    assert all(c[2] is None for c in calls_on)
+
+
+def test_search_distinguishes_timed_out_vs_over_budget_and_checks_exact_deadlines(monkeypatch):
+    """Mutants 4, 5, 6, 7: exact deadline = t0 + time_cap_s; backend flag vs elapsed budget."""
+    from types import SimpleNamespace
+
+    seen_gen_prompts: list[str] = []
+
+    class RecordingGen(ArchitectureGenerator):
+        async def arun(self, prompt, *a, **kw):  # type: ignore[override]
+            seen_gen_prompts.append(prompt)
+            return await super().arun(prompt, *a, **kw)
+
+    class _DetailedMockTrainBackend:
+        name = "detailed-mock"
+
+        def __init__(self, spec_plan: dict[str, tuple[float, bool]], clock_ref: list[float]) -> None:
+            self._plan = spec_plan
+            self._clock = clock_ref
+            self.calls: list[tuple[str, int, float | None, float]] = []
+
+        def train(self, dataset, architecture, config, *, deadline=None):
+            t_start = self._clock[0]
+            duration, flag_timed_out = self._plan[architecture.name]
+            self.calls.append((architecture.name, config.epochs, deadline, t_start))
+            self._clock[0] += duration
+            metrics = {"train_accuracy": 0.6}
+            if flag_timed_out:
+                metrics["timed_out"] = 1.0
+            return TrainResult(
+                run_id=architecture.name,
+                weights_path=f"/tmp/{architecture.name}/best.pt",
+                backend=self.name,
+                num_classes=dataset.num_classes,
+                metrics=metrics,
+                epochs_run=1 if flag_timed_out else config.epochs,
+            )
+
+    clock = [100.0]
+    monkeypatch.setattr("dlens.agents._architecture_search.time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+
+    # - cut_fast: elapsed 1.0 < cap 5.0, backend sets timed_out=1.0 -> timed_out=True, over_budget=False (Mutant 6)
+    # - slow_complete: elapsed 8.0 > cap 5.0, backend finishes all epochs -> timed_out=False, over_budget=True (Mutant 7)
+    #   and MUST remain eligible to win since it was not cut short (Review #1).
+    # - fast_r2: elapsed 1.0, finishes within cap.
+    batch1 = [_cand("cut_fast", "equivariant"), _cand("slow_complete", "cnn", [1, 1], [8, 16])]
+    batch2 = [_cand("fast_r2", "cnn", [1, 2], [8, 16])]
+    backend = _DetailedMockTrainBackend(
+        {"cut_fast": (1.0, True), "slow_complete": (8.0, False), "fast_r2": (1.0, False)},
+        clock,
+    )
+    infer = _NamedValInferBackend({"cut_fast": 1.0, "slow_complete": 1.0, "fast_r2": 0.5})
+    search = ArchitectureSearch(
+        generator=RecordingGen(model=make_scripted_generator([batch1, batch2])),
+        judge=ArchitectureJudge(model=make_scripted_judge([0, 1])),
+        train_backend=backend,
+        infer_backend=infer,
+        num_candidates=2,
+        top_k=2,
+        rounds=2,
+        candidate_epochs=4,
+        time_cap_s=5.0,
+        probe_cost=True,
+    )
+    dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(16, 16), num_samples=4)
+    result = asyncio.run(search.search(task_description="budget vs timeout", train_ref=dataset, val_ref=dataset))
+
+    r1 = result.round_records[0]
+    assert r1.evals[0].timed_out is True and r1.evals[0].over_budget is False
+    assert r1.evals[1].timed_out is False and r1.evals[1].over_budget is True
+    # slow_complete finished all epochs slowly, so it still wins over cut_fast.
+    assert r1.round_winner == "slow_complete"
+    assert result.winner.name == "slow_complete"
+    assert result.winner_eval.timed_out is False
+    assert result.winner_eval.over_budget is True
+    assert "[TIMED OUT after 1/4 epochs" in seen_gen_prompts[1]
+    assert "[OVER BUDGET:" in seen_gen_prompts[1]
+    # Mutant 5: every deadline equals exact t_start + time_cap_s (not doubled).
+    for _name, _ep, deadline, t_start in backend.calls:
+        assert deadline == pytest.approx(t_start + 5.0)
+
+
+def test_search_probe_writes_checkpoints_to_temp_dir_only(tmp_path: Path, monkeypatch):
+    """Review #4: probe checkpoints go into a temporary directory, leaving output_root clean."""
+    from dlens.tools._torch_backends import TorchTrainBackend
+
+    run_dir = tmp_path / "run_output"
+    probe_roots: list[str] = []
+    orig_train = TorchTrainBackend.train
+
+    def spy_train(self_b, ds, spec, cfg, *, deadline=None):
+        probe_roots.append(self_b._output_root)
+        return TrainResult(
+            run_id="fake",
+            weights_path=str(Path(self_b._output_root) / "model.pt"),
+            backend="torch",
+            num_classes=ds.num_classes,
+            metrics={"train_accuracy": 0.5},
+            epochs_run=cfg.epochs,
+        )
+
+    del orig_train
+    monkeypatch.setattr(TorchTrainBackend, "train", spy_train)
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+
+    backend = TorchTrainBackend(output_root=str(run_dir), device="cpu")
+    batch = [_cand("c_a", "cnn"), _cand("c_b", "cnn", [1, 2], [8, 16])]
+    infer = _NamedValInferBackend({"run_output": 0.5})
+    search = ArchitectureSearch(
+        generator=ArchitectureGenerator(model=make_scripted_generator([batch])),
+        judge=ArchitectureJudge(model=make_scripted_judge([0, 1])),
+        train_backend=backend,
+        infer_backend=infer,
+        num_candidates=2,
+        top_k=1,
+        rounds=1,
+        candidate_epochs=2,
+        probe_cost=True,
+    )
+    dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(16, 16), num_samples=4)
+    asyncio.run(search.search(task_description="tmp probe dir", train_ref=dataset, val_ref=dataset))
+
+    # First 2 calls are probes -> redirected away from run_dir; 3rd call is real eval -> run_dir.
+    assert len(probe_roots) == 3
+    assert probe_roots[0] != str(run_dir)
+    assert probe_roots[1] != str(run_dir)
+    assert probe_roots[2] == str(run_dir)
+    assert backend._output_root == str(run_dir)
+    assert not Path(probe_roots[0]).exists()  # TemporaryDirectory cleaned up automatically
+
+
+def test_search_time_cap_does_not_pass_deadline_when_backend_omits_kwarg(monkeypatch):
+    """Mutant 4: _train_with_cap omits deadline when time_cap_s=None and for simple backends."""
+
+    class _NoDeadlineBackend:
+        name = "no-deadline"
+
+        def __init__(self) -> None:
+            self.called = False
+
+        def train(self, dataset, architecture, config):
+            self.called = True
+            return TrainResult(
+                run_id=architecture.name,
+                weights_path=f"/tmp/{architecture.name}/best.pt",
+                backend=self.name,
+                num_classes=dataset.num_classes,
+                metrics={"train_accuracy": 0.5},
+                epochs_run=config.epochs,
+            )
+
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+    backend = _NoDeadlineBackend()
+    batch = [_cand("plain", "cnn")]
+    search = ArchitectureSearch(
+        generator=ArchitectureGenerator(model=make_scripted_generator([batch])),
+        judge=ArchitectureJudge(model=make_scripted_judge([0])),
+        train_backend=backend,
+        infer_backend=_NamedValInferBackend({"plain": 0.5}),
+        num_candidates=1,
+        top_k=1,
+        rounds=1,
+        candidate_epochs=2,
+        time_cap_s=5.0,
+        probe_cost=True,
+    )
+    dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(16, 16), num_samples=4)
+    result = asyncio.run(search.search(task_description="no deadline kwarg", train_ref=dataset, val_ref=dataset))
+    assert backend.called is True
+    assert result.winner.name == "plain"

@@ -30,6 +30,7 @@ from __future__ import annotations
 import inspect
 import math
 import random
+import tempfile
 import time
 from typing import Any, Literal, Optional
 
@@ -73,12 +74,13 @@ class CandidateEval(BaseModel):
     train_seconds: float
     source: Optional[Literal["judge", "explore"]] = None
     timed_out: Optional[bool] = None
+    over_budget: Optional[bool] = None
     epochs_completed: Optional[int] = None
 
     @model_serializer(mode="wrap")
     def _serialize(self, handler: Any) -> dict[str, Any]:
         data = handler(self)
-        for field in ("source", "timed_out", "epochs_completed"):
+        for field in ("source", "timed_out", "over_budget", "epochs_completed"):
             if getattr(self, field) is None:
                 data.pop(field, None)
         return data
@@ -97,6 +99,7 @@ class RoundRecord(BaseModel):
     judge_reasoning: str = ""
     shortlist: list[str] = Field(default_factory=list, description="Names the judge promoted.")
     explored: Optional[list[str]] = None
+    probe_times_s: Optional[dict[str, float]] = None
     evals: list["CandidateEval"] = Field(default_factory=list)
     round_winner: str = ""
     generate_s: float = 0.0
@@ -106,8 +109,9 @@ class RoundRecord(BaseModel):
     @model_serializer(mode="wrap")
     def _serialize(self, handler: Any) -> dict[str, Any]:
         data = handler(self)
-        if self.explored is None:
-            data.pop("explored", None)
+        for field in ("explored", "probe_times_s"):
+            if getattr(self, field) is None:
+                data.pop(field, None)
         return data
 
 
@@ -223,6 +227,19 @@ class ArchitectureSearch:
         time_cap_s: float | None = None,
         probe_cost: bool = False,
     ) -> None:
+        """Configure iterative architecture search.
+
+        Args:
+            time_cap_s: Optional soft per-candidate training time cap in
+                seconds. Compatible backends check the deadline at epoch
+                boundaries, so an epoch already in progress finishes before
+                stopping early (`timed_out=True`). Completed runs whose full
+                evaluation still exceeds `time_cap_s` are flagged as
+                `over_budget=True` without being marked `timed_out`.
+            probe_cost: If True, run an untuned 1-epoch training call per novel
+                candidate into a temporary directory before judge ranking so the
+                judge sees measured `probe_call_s` timings.
+        """
         for name, value in (
             ("top_k", top_k),
             ("num_candidates", num_candidates),
@@ -285,15 +302,24 @@ class ArchitectureSearch:
         train_ref: DatasetRef,
         timings: dict[str, float],
         rnd: int,
-    ) -> list[float]:
+    ) -> dict[str, float]:
         probe_cfg = TrainingConfig(loss="cross_entropy", epochs=1, batch_size=32)
-        probe_times: list[float] = []
-        for spec in candidates:
-            p0 = time.monotonic()
-            deadline = p0 + self.time_cap_s if self.time_cap_s is not None else None
-            self._train_with_cap(train_ref, spec, probe_cfg, deadline)
-            probe_times.append(round(time.monotonic() - p0, 3))
-        timings[f"round{rnd}_probe_s"] = round(sum(probe_times), 1)
+        probe_times: dict[str, float] = {}
+        has_output_root = hasattr(self.train_backend, "_output_root")
+        orig_root = getattr(self.train_backend, "_output_root", None)
+        with tempfile.TemporaryDirectory(prefix="dlens_probe_") as tmp_dir:
+            if has_output_root:
+                self.train_backend._output_root = tmp_dir
+            try:
+                for spec in candidates:
+                    p0 = time.monotonic()
+                    deadline = p0 + self.time_cap_s if self.time_cap_s is not None else None
+                    self._train_with_cap(train_ref, spec, probe_cfg, deadline)
+                    probe_times[spec.name] = round(time.monotonic() - p0, 3)
+            finally:
+                if has_output_root:
+                    self.train_backend._output_root = orig_root
+        timings[f"round{rnd}_probe_s"] = round(sum(probe_times.values()), 1)
         return probe_times
 
     async def search(
@@ -330,6 +356,8 @@ class ArchitectureSearch:
                     if ev.timed_out:
                         ep = ev.epochs_completed if ev.epochs_completed is not None else "?"
                         line += f" [TIMED OUT after {ep}/{self.candidate_epochs} epochs in {ev.train_seconds}s]"
+                    elif ev.over_budget:
+                        line += f" [OVER BUDGET: {ev.train_seconds}s]"
                     lines.append(line)
                 table = "\n".join(lines)
                 prompt = f"{task_description}" + ARCH_GENERATOR_ITERATIVE_SUFFIX.format(
@@ -379,7 +407,7 @@ class ArchitectureSearch:
                 break
 
             # --- PROBE + JUDGE ---
-            probe_times: list[float] | None = None
+            probe_times: dict[str, float] | None = None
             if self.probe_cost:
                 probe_times = self._probe_candidates(candidates, train_ref, timings, rnd)
 
@@ -396,12 +424,12 @@ class ArchitectureSearch:
             else:
                 listing = "\n".join(
                     f"[{i}] name={c.name} family={c.family.value} depths={c.depths} "
-                    f"widths={c.widths} params={_params_m(c)}M est_epoch_s={probe_times[i]:.3f}s"
+                    f"widths={c.widths} params={_params_m(c)}M probe_call_s={probe_times[c.name]:.3f}s"
                     for i, c in enumerate(candidates)
                 )
                 judge_prompt = (
                     f"{task_description}\n\n"
-                    f"Candidates (est_epoch_s = measured 1-epoch training time):\n{listing}\n\n"
+                    f"Candidates (probe_call_s = measured 1-epoch training call):\n{listing}\n\n"
                     f"Rank all candidate indices."
                 )
             verdict = await self.judge.arun(judge_prompt)
@@ -471,6 +499,7 @@ class ArchitectureSearch:
                 judge_ranking=ranking, judge_reasoning=verdict.output.reasoning,
                 shortlist=[c.name for c in top],
                 explored=[c.name for c in explored] if self.explore_k > 0 else None,
+                probe_times_s=probe_times,
                 evals=evals,
                 round_winner=round_winner_name,
                 generate_s=generate_s, judge_s=judge_s, train_s=train_s,
@@ -517,11 +546,11 @@ class ArchitectureSearch:
                     f"candidate {spec.name!r} produced a non-finite validation accuracy"
                 )
             timed_out: Optional[bool] = None
+            over_budget: Optional[bool] = None
             epochs_completed: Optional[int] = None
             if self.time_cap_s is not None:
-                timed_out = bool(tr.metrics.get("timed_out")) or (
-                    train_elapsed is not None and train_elapsed > self.time_cap_s
-                )
+                timed_out = bool(tr.metrics.get("timed_out"))
+                over_budget = bool(train_elapsed is not None and train_elapsed > self.time_cap_s)
                 epochs_completed = tr.epochs_run
             evals.append(CandidateEval(
                 name=spec.name, params_m=_params_m(spec),
@@ -529,6 +558,7 @@ class ArchitectureSearch:
                 gap=round(train_acc - val_acc, 4), macro_auc=ar.macro_auc,
                 train_seconds=dt,
                 timed_out=timed_out,
+                over_budget=over_budget,
                 epochs_completed=epochs_completed,
             ))
             timings[f"{tag}_c{idx}_{spec.name}_s"] = dt
@@ -537,7 +567,11 @@ class ArchitectureSearch:
                 if ar.macro_auc is None
                 else f"{ar.macro_auc:.4f}" if math.isfinite(ar.macro_auc) else "invalid"
             )
-            cap_note = " [TIMED OUT]" if timed_out else ""
+            cap_note = (
+                " [TIMED OUT]"
+                if timed_out
+                else (" [OVER BUDGET]" if over_budget else "")
+            )
             print(f"    [{tag}] {spec.name:<18} val={val_acc:.4f} gap={train_acc - val_acc:+.4f} "
                   f"auc={auc} ({dt}s){cap_note}", flush=True)
         return evals
