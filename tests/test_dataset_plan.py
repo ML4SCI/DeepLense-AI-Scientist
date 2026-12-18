@@ -180,6 +180,8 @@ def test_execute_dataset_plan_chunks_exceeding_100_and_writes_manifest(tmp_path:
     assert manifest.backend == "mock"
     assert manifest.seed == 10
     assert manifest.seed_rule == CHUNK_SEED_RULE
+    assert "(w[0] << 32) | w[1]" in manifest.seed_rule
+    assert "k = file index - start_index" in manifest.seed_rule
     assert manifest.software_versions["python"] is not None
     assert manifest.software_versions["numpy"] is not None
 

@@ -34,8 +34,10 @@ from dlens.tools._sim_runner import validate_images
 _PLAN_ID_ATTEMPTS = 5
 _PLAN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 CHUNK_SEED_RULE = (
-    "chunk_seed = uint64(numpy.random.SeedSequence([seed, chunk_index]).generate_state(2)); "
-    f"each chunk passes seed=chunk_seed ({IMAGE_SEED_RULE})"
+    "chunk_seed = (w[0] << 32) | w[1] with "
+    "w = numpy.random.SeedSequence([seed, chunk_index]).generate_state(2); "
+    "image k of a chunk (k = file index - start_index) uses "
+    f"{IMAGE_SEED_RULE} with seed=chunk_seed, index=k"
 )
 _TRACKED_PACKAGES = (
     "dlens",
