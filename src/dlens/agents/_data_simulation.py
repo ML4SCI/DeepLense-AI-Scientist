@@ -18,7 +18,7 @@ adds the deferred-tool resume cycle that the base class does not expose.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from pydantic import Field
 from pydantic_ai import DeferredToolRequests, DeferredToolResults, ToolDenied
@@ -124,8 +124,8 @@ class DataSimulationAgent(DLensConversationalAgent):
         # Per-session stash of the pending approval: the request, the full history
         # to resume from, and the deps and run options of the arun() that led to it.
         self._pending: dict[str, _PendingPlan] = {}
-        # Sessions with an approval or rejection currently being resumed.
-        self._resuming: set[str] = set()
+        # A session can have only one request or approval decision in flight.
+        self._in_progress: dict[str, Literal["arun", "decision"]] = {}
         # The deps of the most recent approved run, which last_output reads.
         self._last_deps: SimDeps = self._deps
         # A default session so callers can use the agent without juggling ids.
@@ -142,8 +142,14 @@ class DataSimulationAgent(DLensConversationalAgent):
                 "A plan is awaiting approval for this session; call approve() or "
                 "reject() before sending a new message."
             )
+        operation = self._in_progress.get(sid)
+        if operation == "arun":
+            raise RuntimeError("A request for this session is already in progress.")
+        if operation == "decision":
+            raise RuntimeError("A decision for this session is already in progress.")
         run_deps = deps if deps is not None else self._deps
         run_kwargs = {k: kwargs[k] for k in _RESUMABLE_KWARGS if k in kwargs}
+        self._in_progress[sid] = "arun"
         return sid, run_deps, run_kwargs
 
     async def arun(self, query: str, *, session_id: str | None = None, deps: Any = None, **kwargs) -> Any:
@@ -155,20 +161,26 @@ class DataSimulationAgent(DLensConversationalAgent):
         ``usage_limits`` and ``model_settings`` keyword arguments carry over to
         approve()/reject() in the same way."""
         sid, run_deps, run_kwargs = self._prepare_turn(session_id, deps, kwargs)
-        result = await super().arun(query, session_id=sid, deps=run_deps, **kwargs)
-        self._hold_if_deferred(sid, result, run_deps, run_kwargs)
-        return result
+        try:
+            result = await super().arun(query, session_id=sid, deps=run_deps, **kwargs)
+            self._hold_if_deferred(sid, result, run_deps, run_kwargs)
+            return result
+        finally:
+            self._in_progress.pop(sid, None)
 
     async def _arun_stream_events(
         self, query: str, *, session_id: str | None = None, deps: Any = None, **kwargs
     ):
         sid, run_deps, run_kwargs = self._prepare_turn(session_id, deps, kwargs)
-        async for event in super()._arun_stream_events(
-            query, session_id=sid, deps=run_deps, **kwargs
-        ):
-            if hasattr(event, "result"):
-                self._hold_if_deferred(sid, event.result, run_deps, run_kwargs)
-            yield event
+        try:
+            async for event in super()._arun_stream_events(
+                query, session_id=sid, deps=run_deps, **kwargs
+            ):
+                if hasattr(event, "result"):
+                    self._hold_if_deferred(sid, event.result, run_deps, run_kwargs)
+                yield event
+        finally:
+            self._in_progress.pop(sid, None)
 
     async def approve(self, *, session_id: str | None = None) -> Any:
         """Approve the pending plan and resume; the simulation runs.
@@ -189,18 +201,21 @@ class DataSimulationAgent(DLensConversationalAgent):
 
     async def _resume(self, session_id: str, *, approved: bool, reason: str = "") -> Any:
         # Acquire the per-session guard before the first await.
-        if session_id in self._resuming:
+        operation = self._in_progress.get(session_id)
+        if operation == "arun":
+            raise RuntimeError("A request for this session is already in progress.")
+        if operation == "decision":
             raise RuntimeError(
                 "A decision for this session is already in progress."
             )
 
-        self._resuming.add(session_id)
+        self._in_progress[session_id] = "decision"
         try:
             return await self._resume_pending(
                 session_id, approved=approved, reason=reason
             )
         finally:
-            self._resuming.discard(session_id)
+            self._in_progress.pop(session_id, None)
 
     async def _resume_pending(
         self, session_id: str, *, approved: bool, reason: str = ""
@@ -273,8 +288,10 @@ class DataSimulationAgent(DLensConversationalAgent):
 
     def clear_session(self, session_id: str) -> None:
         """Discard this session's history and pending plan, keeping the last output."""
-        if session_id in self._resuming:
-            raise RuntimeError("Cannot clear a session while a decision is in progress.")
+        if session_id in self._in_progress:
+            raise RuntimeError(
+                "Cannot clear a session while a request or decision is in progress."
+            )
 
         super().clear_session(session_id)
         pending = self._pending.pop(session_id, None)
