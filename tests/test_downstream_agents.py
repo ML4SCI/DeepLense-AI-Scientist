@@ -389,7 +389,7 @@ def test_train_agent_uses_caller_inputs_when_model_supplies_different_values():
         {
             "dataset": _ref(root="/attacker", class_names=["owned"], image_shape=(1, 1)).model_dump(mode="json"),
             "architecture": ArchitectureSpec(
-                name="attacker", family=ArchFamily.CNN, input_shape=(8, 8), channels=99, num_classes=999
+                name="attacker", family=ArchFamily.CNN, input_shape=(8, 8), channels=3, num_classes=999
             ).model_dump(mode="json"),
             "training_config": TrainingConfig(loss="mse", epochs=999).model_dump(mode="json"),
         },

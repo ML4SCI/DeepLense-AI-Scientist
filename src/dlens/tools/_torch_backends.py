@@ -270,6 +270,11 @@ class TorchTrainBackend:
                 f"architecture.num_classes ({architecture.num_classes}) does not match "
                 f"dataset.num_classes ({dataset.num_classes})"
             )
+        if architecture.channels != 1:
+            raise ValueError(
+                f"architecture.channels ({architecture.channels}) does not match "
+                f"the 1 channel produced by the dataset loader"
+            )
         _validate_input_shape(architecture, dataset)
         if config.loss != "cross_entropy":
             raise ValueError(
