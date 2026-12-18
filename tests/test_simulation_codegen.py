@@ -87,7 +87,6 @@ def test_validate_output_carries_provenance():
     assert v2.provenance["image_id"] == "sha256:test-image"
 
 
-
 @pytest.mark.parametrize(
     "dtype",
     ["U1", "S1", "bool", "datetime64[D]", "timedelta64[D]", [("value", "f8")]],

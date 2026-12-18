@@ -45,7 +45,8 @@ the corresponding environment variable; otherwise the existing defaults remain
 Each Docker-backed `ExecResult` includes an optional `provenance` record. The
 sandbox resolves the configured image to its immutable image ID before starting
 the container and reads version labels from that same image. The Dockerfile uses
-the `org.dlens.*` labels for lenstronomy, pyHalo, DeepLenseSim and colossus; an
+the `org.dlens.*` labels for lenstronomy, numpy, scipy, astropy, pyHalo,
+DeepLenseSim and colossus; an
 older or externally built image without those labels still records its image ID,
 with the individual version fields left empty.
 
