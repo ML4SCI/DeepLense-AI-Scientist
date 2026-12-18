@@ -69,6 +69,10 @@ class ProvenanceRecord(BaseModel):
     )
     device: str = Field(description="Effective device used for training.")
     seed: Optional[int] = Field(default=None, description="Random seed used by training.")
+    rng_isolation: bool = Field(
+        default=False,
+        description="Whether RNG streams were isolated across training components.",
+    )
     backend: str = Field(description="Training backend used.")
     architecture: ArchitectureSpec = Field(description="Architecture configuration.")
     training_config: TrainingConfig = Field(description="Training configuration.")

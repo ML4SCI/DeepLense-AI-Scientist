@@ -38,7 +38,7 @@ class PlannerDecision(BaseModel):
     updated_params: dict[str, Any] = Field(
         default_factory=dict, description="Parameter overrides for the next stage."
     )
-    source: SkipJsonSchema[Literal["planner", "loop_guard"]] = Field(
+    source: SkipJsonSchema[Literal["planner", "loop_guard", "random_search"]] = Field(
         default="planner",
         description="Component that generated the effective decision.",
     )

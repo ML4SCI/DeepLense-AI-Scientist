@@ -192,3 +192,26 @@ def test_centroid_backend_records_cpu_provenance(tmp_path):
     assert result.provenance.backend == "centroid"
     assert result.provenance.device == "cpu"
     assert result.provenance.seed is None
+    assert result.provenance.rng_isolation is False
+
+
+def test_provenance_records_rng_isolation_and_loads_legacy_payload():
+    from dlens.schemas._downstream import ProvenanceRecord
+
+    arch, config = _inputs()
+    isolated = _provenance.make_provenance(
+        backend="torch",
+        device="cpu",
+        seed=3,
+        rng_isolation=True,
+        architecture=arch,
+        training_config=config,
+    )
+    assert isolated.rng_isolation is True
+
+    legacy_payload = isolated.model_dump(mode="json")
+    del legacy_payload["rng_isolation"]
+    restored = ProvenanceRecord.model_validate(legacy_payload)
+    assert restored.rng_isolation is False
+    assert restored.seed == 3
+    assert restored.backend == "torch"

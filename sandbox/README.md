@@ -44,3 +44,18 @@ and sum. The baseline and pinned images both produced SHA-256
   container rather than the host; the version pins in the Dockerfile are a starting
   point and may need tuning.
 - Reference approach: https://medium.com/@kacperwlodarczyk/ai-agents-in-a-sandbox-docker-execution-ci-cd-integration-with-pydantic-deep-acc6e5647148
+
+## Seed check (#422)
+`seed_check.py` checks that seeded DeepLenseSim renders are reproducible. For each
+model (Model_I, Model_II, Model_III) and substructure (no_sub, cdm, vortex), it
+renders an image with a fixed seed twice and checks the arrays are identical, and
+checks that a different image index or seed gives a different array. Run it in the
+built image:
+```bash
+docker run --rm --network=none -v "$PWD/sandbox":/check:ro \
+  dlens-lenstronomy:latest python /check/seed_check.py
+```
+It prints one JSON line per combination and exits non-zero if any check fails.
+The image has no `dlens`, so the script copies the seed rule and the call sequence
+from `src/dlens/tools/_sim_backends.py`; `tests/test_sandbox_seed_check.py` checks
+that the copies still match.

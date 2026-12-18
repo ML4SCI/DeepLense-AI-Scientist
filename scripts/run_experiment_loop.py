@@ -7,6 +7,10 @@ observe train-vs-val metrics -> decide ONE change -> retrain -> re-score.
 Usage:
     OPENAI_API_KEY=... uv run python scripts/run_experiment_loop.py \
         --data-root ~/data/model1 --train-dir train_small --model gpt-5.2
+
+For the offline planner, use --strategy random --planner-seed 42. The seed
+controls proposals only. Training still uses the real Torch backend. Random
+runs write experiment_loop_random.json and loop_runs_random/ by default.
 """
 
 from __future__ import annotations
@@ -20,6 +24,7 @@ import time
 from dlens.agents._experiment_loop import ExperimentLoop
 from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStrategy
 from dlens.agents._models import OpenAIModel
+from dlens.agents._random_planner import RandomSearchPlannerStrategy
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
 from dlens.tools._training import build_dataset_ref as _ref
@@ -32,7 +37,9 @@ async def main() -> int:
     p.add_argument("--train-dir", default="train_small", help="Subdir with the training subset.")
     p.add_argument("--val-dir", default="val")
     p.add_argument("--classes", default="no_sub,cdm,axion")
-    p.add_argument("--model", default="gpt-5.2")
+    p.add_argument("--strategy", choices=("react", "random"), default="react")
+    p.add_argument("--planner-seed", type=int, help="Nonnegative random search seed (default 0).")
+    p.add_argument("--model", default="gpt-5.2", help="Ignored with --strategy random.")
     p.add_argument("--max-iterations", type=int, default=4)
     p.add_argument("--epochs", type=int, default=12, help="Baseline epochs (iteration 0).")
     p.add_argument("--out-json", default=None)
@@ -42,11 +49,19 @@ async def main() -> int:
         help="Enable opt-in diagnostic_summary context in ExperimentPlanner.",
     )
     args = p.parse_args()
+    random_search = args.strategy == "random"
+    if random_search and args.planner_diagnostics:
+        p.error("--planner-diagnostics requires the ReAct planner")
+    if not random_search and args.planner_seed is not None:
+        p.error("--planner-seed requires --strategy random")
+    if args.planner_seed is not None and args.planner_seed < 0:
+        p.error("--planner-seed must be nonnegative")
     classes = [c.strip() for c in args.classes.split(",")]
     if not all(classes) or len(set(classes)) != len(classes):
         p.error("--classes must contain unique, nonempty class names")
 
-    out = args.out_json or os.path.join(args.data_root, "experiment_loop_trajectory.json")
+    filename = "experiment_loop_random.json" if random_search else "experiment_loop_trajectory.json"
+    out = args.out_json or os.path.join(args.data_root, filename)
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
 
     train_path = os.path.join(args.data_root, args.train_dir)
@@ -65,16 +80,25 @@ async def main() -> int:
         batch_size=32, epochs=args.epochs, weight_decay=1e-4, lr_scheduler="cosine",
     )
 
-    print(f"data: {train_ref.num_samples} train / {val_ref.num_samples} val "
-          f"({len(classes)} classes, {train_ref.image_shape}px) | planner: {args.model}")
+    if random_search:
+        seed = args.planner_seed or 0
+        strategy = RandomSearchPlannerStrategy(seed=seed)
+        label = f"random search (seed={seed})"
+    else:
+        planner = ExperimentPlanner(
+            model=OpenAIModel(model_name=args.model),
+            include_diagnostics=args.planner_diagnostics,
+        )
+        strategy = ReActPlannerStrategy(planner)
+        label = args.model
 
-    planner = ExperimentPlanner(
-        model=OpenAIModel(model_name=args.model),
-        include_diagnostics=args.planner_diagnostics,
-    )
+    print(f"data: {train_ref.num_samples} train / {val_ref.num_samples} val "
+          f"({len(classes)} classes, {train_ref.image_shape}px) | planner: {label}")
+
+    run_dir = "loop_runs_random" if random_search else "loop_runs"
     loop = ExperimentLoop(
-        strategy=ReActPlannerStrategy(planner),
-        train_backend=TorchTrainBackend(output_root=os.path.join(args.data_root, "loop_runs")),
+        strategy=strategy,
+        train_backend=TorchTrainBackend(output_root=os.path.join(args.data_root, run_dir)),
         infer_backend=TorchInferBackend(),
     )
     t0 = time.monotonic()
@@ -113,14 +137,20 @@ async def main() -> int:
             print(f"     reasoning: {d.rationale[:220]}")
     print("=" * 78)
 
-    out = args.out_json or os.path.join(args.data_root, "experiment_loop_trajectory.json")
     compact = {
-        "include_diagnostics": bool(planner.include_diagnostics),
+        "include_diagnostics": args.planner_diagnostics,
         **state.model_dump(
             mode="json",
             exclude={"runs": {"__all__": {"infer_result": {"predictions", "probabilities", "true_labels"}}}},
         ),
     }
+    if random_search:
+        compact.update(
+            strategy=strategy.name,
+            planner_seed=seed,
+            epochs_run=sum(run.train_result.epochs_run for run in state.runs),
+            wall_seconds=wall,
+        )
     with open(out, "w") as fh:
         json.dump(compact, fh, indent=2)
     print(f"trajectory -> {out}")

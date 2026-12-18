@@ -120,6 +120,10 @@ async def main() -> int:
     train_path = os.path.join(root, args.train_dir)
     val_path = os.path.join(root, args.val_dir)
     require_distinct_dirs(p, "--train-dir", train_path, "--val-dir", val_path)
+    if args.stage == "tune":
+        test_path = os.path.expanduser(args.test_root)
+        require_distinct_dirs(p, "--test-root", test_path, "--train-dir", train_path)
+        require_distinct_dirs(p, "--test-root", test_path, "--val-dir", val_path)
     train_ref = _ref(train_path, classes)
     val_ref = _ref(val_path, classes)
     train_backend = TorchTrainBackend(
@@ -210,7 +214,7 @@ async def main() -> int:
     # Select on validation only, then touch the test set exactly once.
     trajectory = trajectory_json(state)
     best_run = max(state.runs, key=lambda r: r.infer_result.accuracy)
-    test_ref = _ref(os.path.expanduser(args.test_root), classes)
+    test_ref = _ref(test_path, classes)
     ir = infer_backend.infer(best_run.train_result.weights_path, test_ref)
     ar = compute_analysis(ir, classes)
 

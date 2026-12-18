@@ -203,6 +203,21 @@ def test_train_rejects_mismatched_num_classes(tmp_path: Path):
     assert not (tmp_path / "models").exists()
 
 
+def test_train_rejects_non_single_channel_architecture(tmp_path: Path):
+    ds = _tiny_dataset(tmp_path, n_per=2)
+    arch = ArchitectureSpec(
+        name="resnet18", family=ArchFamily.RESNET, input_shape=(16, 16), channels=3, num_classes=2
+    )
+    cfg = TrainingConfig(loss="cross_entropy", epochs=1, batch_size=4, learning_rate=1e-3)
+
+    with pytest.raises(ValueError) as exc_info:
+        TorchTrainBackend(output_root=str(tmp_path / "models"), device="cpu").train(ds, arch, cfg)
+
+    msg = str(exc_info.value)
+    assert "channels" in msg and "3" in msg
+    assert not (tmp_path / "models").exists()
+
+
 def test_train_accuracy_matches_saved_checkpoint_eval_mode(tmp_path: Path):
     # High dropout + augmentation diverges between training-mode step logits and
     # eval-mode checkpoint inference; train_accuracy must match the saved checkpoint.
@@ -860,3 +875,499 @@ def test_torch_train_respects_optimizer_and_lr_scheduler(tmp_path: Path, monkeyp
     )
     assert isinstance(sgd_opt, torch.optim.SGD)
     assert sgd_opt.defaults["momentum"] == 0.9
+
+
+# --------------------------------------------------------------------------- #
+# Opt-in RNG isolation & legacy baseline compatibility (#419)
+# --------------------------------------------------------------------------- #
+
+_DEVICE_PARAMS = [
+    "cpu",
+    pytest.param(
+        "cuda",
+        marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available"),
+    ),
+]
+
+
+def _cnn(depths=(1, 1), widths=(8, 16)) -> ArchitectureSpec:
+    return ArchitectureSpec(
+        name=f"cnn_{len(depths)}x{widths[0]}",
+        family=ArchFamily.CNN,
+        input_shape=(16, 16),
+        channels=1,
+        num_classes=2,
+        depths=list(depths),
+        widths=list(widths),
+    )
+
+
+def _cfg(**overrides) -> TrainingConfig:
+    params = {"loss": "cross_entropy", "epochs": 2, "batch_size": 4, "learning_rate": 1e-2}
+    params.update(overrides)
+    return TrainingConfig(**params)
+
+
+def _override_stream_seed(monkeypatch, tb_mod, target_stream: str, offset: int) -> None:
+    real_derive = tb_mod._derive_stream_seed
+    monkeypatch.setattr(
+        tb_mod,
+        "_derive_stream_seed",
+        lambda base, stream: (
+            real_derive(base + offset, stream)
+            if stream in (target_stream if isinstance(target_stream, tuple) else (target_stream,))
+            else real_derive(base, stream)
+        ),
+    )
+
+
+def _legacy_reference_train(
+    ds: DatasetRef, arch: ArchitectureSpec, cfg: TrainingConfig, *, seed: int = 0, device_str: str = "cpu"
+) -> dict:
+    """Exact pre-#419 training sequence for legacy compatibility verification."""
+    from torch import nn
+    from torch.utils.data import DataLoader, TensorDataset
+
+    from dlens.tools._torch_backends import _build_optimizer, _build_scheduler, _normalize_images, build_model
+
+    device = torch.device(device_str)
+    torch.manual_seed(seed)
+    x, y = _load_images(ds)
+    es_x = es_y = None
+    if cfg.early_stop_patience > 0:
+        n_hold = max(1, len(y) // 10)
+        idx = np.random.default_rng(seed).permutation(len(y))
+        hold, keep = idx[:n_hold], idx[n_hold:]
+        es_x, es_y, x, y = x[hold], y[hold], x[keep], y[keep]
+
+    mean, std = float(x.mean()), float(x.std()) or 1.0
+    x = _normalize_images(x, mean, std)
+    if es_x is not None:
+        es_x = _normalize_images(es_x, mean, std)
+
+    model = build_model(arch, dropout=cfg.dropout).to(device)
+    init_sd = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+    cpu_after_build = torch.get_rng_state().clone()
+    cuda_after_build = torch.cuda.get_rng_state(device).clone() if device.type == "cuda" else None
+
+    opt = _build_optimizer(torch, model, cfg)
+    loader = DataLoader(
+        TensorDataset(torch.from_numpy(x), torch.from_numpy(y)),
+        batch_size=cfg.batch_size,
+        shuffle=True,
+        drop_last=(len(y) % cfg.batch_size == 1),
+    )
+    sched = _build_scheduler(torch, opt, cfg)
+    loss_fn = nn.CrossEntropyLoss()
+    aug_decisions: list[tuple[int, int, int]] = []
+    batches: list[tuple[list[float], list[int]]] = []
+
+    def _augment(xb):
+        h, v = int(torch.randint(0, 2, (1,))), None
+        if h == 1:
+            xb = torch.flip(xb, dims=[3])
+        v = int(torch.randint(0, 2, (1,)))
+        if v == 1:
+            xb = torch.flip(xb, dims=[2])
+        k = int(torch.randint(0, 4, (1,)))
+        aug_decisions.append((h, v, k))
+        return torch.rot90(xb, k=k, dims=[2, 3])
+
+    model.train()
+    best_acc, best_state, since_best = -1.0, None, 0
+    for _ in range(cfg.epochs):
+        for xb, yb in loader:
+            batches.append((xb[:, 0, 0, 0].tolist(), yb.tolist()))
+            xb, yb = xb.to(device), yb.to(device)
+            if cfg.augment:
+                xb = _augment(xb)
+            opt.zero_grad()
+            loss_fn(model(xb), yb).backward()
+            opt.step()
+        if sched is not None:
+            sched.step()
+        if es_x is not None:
+            model.eval()
+            with torch.no_grad():
+                hold_acc = float(
+                    (model(torch.from_numpy(es_x).to(device)).argmax(1) == torch.from_numpy(es_y).to(device)).sum()
+                ) / len(es_y)
+            model.train()
+            if hold_acc > best_acc + 1e-4:
+                best_acc, since_best = hold_acc, 0
+                best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+            else:
+                since_best += 1
+            if since_best >= cfg.early_stop_patience:
+                break
+    if best_state is not None:
+        model.load_state_dict(best_state)
+
+    return {
+        "init_sd": init_sd,
+        "final_sd": {k: v.detach().cpu().clone() for k, v in model.state_dict().items()},
+        "batches": batches,
+        "aug_decisions": aug_decisions,
+        "cpu_after_build": cpu_after_build,
+        "cuda_after_build": cuda_after_build,
+        "cpu_after_train": torch.get_rng_state().clone(),
+        "cuda_after_train": torch.cuda.get_rng_state(device).clone() if device.type == "cuda" else None,
+    }
+
+
+def _observe_backend_train(
+    monkeypatch,
+    backend: TorchTrainBackend,
+    ds: DatasetRef,
+    arch: ArchitectureSpec,
+    cfg: TrainingConfig,
+    *,
+    device_str: str = "cpu",
+) -> dict:
+    """Run ``backend.train`` while passively recording init, batches, aug, and dropout."""
+    from torch.utils.data import DataLoader
+
+    import dlens.tools._torch_backends as tb
+
+    orig_build, orig_iter, orig_randint = tb._build_resnet, DataLoader.__iter__, torch.randint
+    init_sd: dict[str, torch.Tensor] = {}
+    batches: list[tuple[list[float], list[int]]] = []
+    loader_generators: list[object | None] = []
+    randint_calls: list[tuple[dict, int]] = []
+    dropout_masks: list[tuple[torch.Tensor, torch.Tensor]] = []
+    dropout_rng: list[torch.Tensor] = []
+    rng_checkpoints: dict[str, torch.Tensor | None] = {}
+
+    def spy_build(a, dropout=0.0):
+        m = orig_build(a, dropout=dropout)
+        rng_checkpoints["cpu_after_build"] = torch.get_rng_state().clone()
+        if device_str.startswith("cuda"):
+            rng_checkpoints["cuda_after_build"] = torch.cuda.get_rng_state(torch.device(device_str)).clone()
+        for k, v in m.state_dict().items():
+            init_sd[k] = v.detach().cpu().clone()
+        for mod in m.modules():
+            if isinstance(mod, torch.nn.Dropout):
+
+                def _hook(module, inputs, output):
+                    if module.training and module.p > 0:
+                        state = (
+                            torch.cuda.get_rng_state(output.device)
+                            if output.is_cuda
+                            else torch.get_rng_state()
+                        )
+                        dropout_rng.append(state.clone())
+                        dropout_masks.append(
+                            ((output.detach().cpu() == 0).clone(), (inputs[0].detach().cpu() != 0).clone())
+                        )
+
+                mod.register_forward_hook(_hook)
+        return m
+
+    def spy_iter(self):
+        loader_generators.append(self.generator)
+        for xb, yb in orig_iter(self):
+            batches.append((xb[:, 0, 0, 0].tolist(), yb.tolist()))
+            yield xb, yb
+
+    def spy_randint(*args, **kwargs):
+        res = orig_randint(*args, **kwargs)
+        randint_calls.append((dict(kwargs), int(res)))
+        return res
+
+    with monkeypatch.context() as mp:
+        mp.setattr(tb, "_build_resnet", spy_build)
+        mp.setattr(DataLoader, "__iter__", spy_iter)
+        mp.setattr(torch, "randint", spy_randint)
+        tr = backend.train(ds, arch, cfg)
+    rng_checkpoints["cpu_after_train"] = torch.get_rng_state().clone()
+    if device_str.startswith("cuda"):
+        rng_checkpoints["cuda_after_train"] = torch.cuda.get_rng_state(torch.device(device_str)).clone()
+
+    ckpt = torch.load(tr.weights_path, map_location="cpu", weights_only=False)
+    return {
+        "result": tr,
+        "checkpoint": ckpt,
+        "init_sd": init_sd,
+        "final_sd": {k: v.detach().cpu().clone() for k, v in ckpt["state_dict"].items()},
+        "batches": batches,
+        "loader_generators": loader_generators,
+        "aug_decisions": [(randint_calls[i][1], randint_calls[i + 1][1], randint_calls[i + 2][1]) for i in range(0, len(randint_calls), 3)],
+        "randint_kwargs": [kw for kw, _ in randint_calls],
+        "dropout_masks": dropout_masks,
+        "dropout_rng": dropout_rng,
+        "rng_checkpoints": rng_checkpoints,
+    }
+
+
+def _assert_state_dicts_equal(actual: dict, expected: dict) -> None:
+    assert list(actual.keys()) == list(expected.keys())
+    for k in expected:
+        assert torch.equal(actual[k], expected[k]), f"state_dict mismatch at {k}"
+
+
+def _assert_dropout_masks_agree(obs1: dict, obs2: dict) -> None:
+    """Assert identical dropout Bernoulli draws at positions where both inputs are nonzero."""
+    assert len(obs1["dropout_masks"]) == len(obs2["dropout_masks"]) > 0
+    compared = 0
+    for (z1, nz1), (z2, nz2) in zip(obs1["dropout_masks"], obs2["dropout_masks"]):
+        common = nz1 & nz2
+        if common.any():
+            assert torch.equal(z1[common], z2[common])
+            compared += int(common.sum())
+    assert compared > 0
+
+
+def test_derive_stream_seed_deterministic_and_independent():
+    from dlens.tools._torch_backends import _RNG_STREAMS, _derive_stream_seed
+
+    seen = set()
+    for base in (-1, 0, 1, 2, 3, 42, 2**31):
+        derived = [_derive_stream_seed(base, s) for s in _RNG_STREAMS]
+        assert derived == [_derive_stream_seed(base, s) for s in _RNG_STREAMS]
+        assert len(set(derived)) == len(_RNG_STREAMS)
+        for val in derived:
+            assert 0 <= val < (1 << 63)
+            torch.Generator(device="cpu").manual_seed(val)
+            seen.add(val)
+    assert len(seen) == 7 * len(_RNG_STREAMS)
+
+
+def test_rng_isolation_defaults_to_false(tmp_path: Path):
+    assert TorchTrainBackend(output_root=str(tmp_path)).rng_isolation is False
+
+
+@pytest.mark.parametrize(
+    ("device_str", "explicit_flag"),
+    [
+        ("cpu", None),
+        ("cpu", False),
+        pytest.param(
+            "cuda",
+            False,
+            marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available"),
+        ),
+    ],
+)
+def test_disabled_rng_isolation_matches_legacy_baseline(
+    tmp_path: Path, monkeypatch, device_str: str, explicit_flag
+):
+    ds = _tiny_dataset(tmp_path, n_per=6)
+    arch, cfg = _cnn(), _cfg(dropout=0.3, augment=True, early_stop_patience=1)
+    ref = _legacy_reference_train(ds, arch, cfg, seed=0, device_str=device_str)
+
+    kwargs = {"output_root": str(tmp_path / "m"), "device": device_str, "seed": 0}
+    if explicit_flag is not None:
+        kwargs["rng_isolation"] = explicit_flag
+    backend = TorchTrainBackend(**kwargs)
+    assert backend.rng_isolation is False
+
+    obs = _observe_backend_train(monkeypatch, backend, ds, arch, cfg, device_str=device_str)
+    _assert_state_dicts_equal(obs["init_sd"], ref["init_sd"])
+    _assert_state_dicts_equal(obs["final_sd"], ref["final_sd"])
+    assert obs["batches"] == ref["batches"]
+    assert obs["loader_generators"] and all(g is None for g in obs["loader_generators"])
+    assert obs["aug_decisions"] == ref["aug_decisions"]
+    assert all("generator" not in kw for kw in obs["randint_kwargs"])
+    assert torch.equal(obs["rng_checkpoints"]["cpu_after_build"], ref["cpu_after_build"])
+    assert torch.equal(obs["rng_checkpoints"]["cpu_after_train"], ref["cpu_after_train"])
+    if device_str == "cuda":
+        assert torch.equal(obs["rng_checkpoints"]["cuda_after_build"], ref["cuda_after_build"])
+        assert torch.equal(obs["rng_checkpoints"]["cuda_after_train"], ref["cuda_after_train"])
+    assert obs["result"].provenance is not None
+    assert obs["result"].provenance.rng_isolation is False
+    assert obs["checkpoint"]["provenance"]["rng_isolation"] is False
+
+
+@pytest.mark.parametrize("device_str", _DEVICE_PARAMS)
+def test_isolated_init_restores_global_rng(device_str: str):
+    from dlens.tools._torch_backends import _build_model_isolated
+
+    device = torch.device(device_str)
+    if device_str == "cuda":
+        torch.zeros(1, device=device)
+        torch.cuda.manual_seed_all(888)
+    torch.manual_seed(555)
+    cpu_before = torch.get_rng_state().clone()
+    cuda_before = torch.cuda.get_rng_state(0).clone() if device_str == "cuda" else None
+
+    model = _build_model_isolated(torch, _cnn(widths=(16, 32)), dropout=0.2, device=device, init_seed=42)
+    assert next(model.parameters()).device.type == device_str
+    assert torch.equal(torch.get_rng_state(), cpu_before)
+    if device_str == "cuda":
+        assert torch.equal(torch.cuda.get_rng_state(0), cuda_before)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
+def test_cpu_isolated_init_does_not_overwrite_uninitialized_cuda_seed_queue():
+    import subprocess
+    import sys
+
+    code = """
+import torch
+from dlens.schemas._model_design import ArchFamily, ArchitectureSpec
+from dlens.tools._torch_backends import _build_model_isolated
+arch = ArchitectureSpec(
+    name="cnn_cpu", family=ArchFamily.CNN, input_shape=(16, 16),
+    channels=1, num_classes=2, depths=[1, 1], widths=[8, 16],
+)
+torch.manual_seed(777)
+_build_model_isolated(torch, arch, dropout=0.2, device=torch.device("cpu"), init_seed=42)
+assert not torch.cuda.is_initialized()
+torch.zeros(1, device="cuda")
+assert int(torch.cuda.initial_seed()) == 777
+"""
+    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+
+
+@pytest.mark.parametrize("device_str", _DEVICE_PARAMS)
+def test_isolated_rng_reproducible_and_seed_sensitive(tmp_path: Path, device_str: str):
+    ds = _tiny_dataset(tmp_path, n_per=8)
+    arch, cfg = _cnn(), _cfg(dropout=0.4, augment=True)
+
+    def _run(tag: str, seed: int, iso: bool):
+        tr = TorchTrainBackend(
+            output_root=str(tmp_path / tag), device=device_str, seed=seed, rng_isolation=iso
+        ).train(ds, arch, cfg)
+        return tr, torch.load(tr.weights_path, map_location="cpu", weights_only=False)
+
+    tr0a, ck0a = _run("s0a", 0, True)
+    tr0b, ck0b = _run("s0b", 0, True)
+    _, ck1 = _run("s1", 1, True)
+    tr_leg, ck_leg = _run("leg", 0, False)
+
+    _assert_state_dicts_equal(ck0a["state_dict"], ck0b["state_dict"])
+    assert any(not torch.equal(ck0a["state_dict"][k], ck1["state_dict"][k]) for k in ck0a["state_dict"])
+    assert any(not torch.equal(ck0a["state_dict"][k], ck_leg["state_dict"][k]) for k in ck0a["state_dict"])
+    assert tr0a.provenance is not None and tr0a.provenance.device == device_str
+    assert tr0a.provenance.rng_isolation is True and ck0a["provenance"]["rng_isolation"] is True
+    assert tr_leg.provenance is not None and tr_leg.provenance.rng_isolation is False
+    assert TorchInferBackend(device=device_str).infer(tr0a.weights_path, ds).num_samples == ds.num_samples
+
+
+@pytest.mark.parametrize("device_str", _DEVICE_PARAMS)
+def test_isolated_data_order_and_augmentation_independence(
+    tmp_path: Path, monkeypatch, device_str: str
+):
+    import dlens.tools._torch_backends as tb
+
+    ds = _tiny_dataset(tmp_path, n_per=6)
+    arch_narrow, arch_wide = _cnn(), _cnn(widths=(16, 32))
+    cfg = _cfg(augment=True)
+
+    def _obs(tag: str, arch: ArchitectureSpec, *, iso: bool = True):
+        return _observe_backend_train(
+            monkeypatch,
+            TorchTrainBackend(output_root=str(tmp_path / tag), device=device_str, seed=0, rng_isolation=iso),
+            ds, arch, cfg, device_str=device_str,
+        )
+
+    obs_narrow = _obs("in", arch_narrow)
+    obs_wide = _obs("iw", arch_wide)
+    assert obs_narrow["loader_generators"] and all(g is not None for g in obs_narrow["loader_generators"])
+    assert all(kw.get("generator") is not None for kw in obs_narrow["randint_kwargs"])
+    assert obs_narrow["batches"] == obs_wide["batches"]
+    assert obs_narrow["aug_decisions"] == obs_wide["aug_decisions"]
+
+    # Contrast: legacy mode couples width changes into DataLoader batch order.
+    assert _obs("ln", arch_narrow, iso=False)["batches"] != _obs("lw", arch_wide, iso=False)["batches"]
+
+    # Extra randomness consumed inside model construction leaves data order & aug unchanged.
+    real_build = tb._build_resnet
+    with monkeypatch.context() as mp:
+        mp.setattr(tb, "_build_resnet", lambda a, dropout=0.0: (torch.randn(50, 50), real_build(a, dropout=dropout))[1])
+        obs_noisy = _obs("noisy", arch_narrow)
+    assert obs_noisy["batches"] == obs_narrow["batches"]
+    assert obs_noisy["aug_decisions"] == obs_narrow["aug_decisions"]
+
+    # Changing data_order seed leaves augmentation unchanged.
+    with monkeypatch.context() as mp:
+        _override_stream_seed(mp, tb, "data_order", 99)
+        obs_reordered = _obs("reord", arch_narrow)
+    assert obs_reordered["batches"] != obs_narrow["batches"]
+    assert obs_reordered["aug_decisions"] == obs_narrow["aug_decisions"]
+
+    # Changing augmentation seed leaves data_order and init unchanged.
+    with monkeypatch.context() as mp:
+        _override_stream_seed(mp, tb, "augmentation", 31)
+        obs_reaug = _obs("reaug", arch_narrow)
+    assert obs_reaug["aug_decisions"] != obs_narrow["aug_decisions"]
+    assert obs_reaug["batches"] == obs_narrow["batches"]
+    _assert_state_dicts_equal(obs_reaug["init_sd"], obs_narrow["init_sd"])
+
+
+@pytest.mark.parametrize("device_str", _DEVICE_PARAMS)
+def test_isolated_dropout_determinism_and_independence(
+    tmp_path: Path, monkeypatch, device_str: str
+):
+    import dlens.tools._torch_backends as tb
+
+    ds = _tiny_dataset(tmp_path, n_per=6)
+    arch_shallow, arch_deeper = _cnn(), _cnn(depths=(2, 2))
+    cfg = _cfg(dropout=0.5, augment=True)
+
+    def _obs(tag: str, arch: ArchitectureSpec = arch_shallow):
+        return _observe_backend_train(
+            monkeypatch,
+            TorchTrainBackend(output_root=str(tmp_path / tag), device=device_str, seed=0, rng_isolation=True),
+            ds, arch, cfg, device_str=device_str,
+        )
+
+    obs_a, obs_b = _obs("a"), _obs("b")
+    assert len(obs_a["dropout_rng"]) == len(obs_a["dropout_masks"]) == 6
+    assert any((z & nz).any() for z, nz in obs_a["dropout_masks"])
+    assert all(torch.equal(r1, r2) for r1, r2 in zip(obs_a["dropout_rng"], obs_b["dropout_rng"]))
+    _assert_dropout_masks_agree(obs_a, obs_b)
+
+    # Deeper architecture and changed init seed leave dropout RNG & active masks unchanged.
+    obs_deeper = _obs("deeper", arch_deeper)
+    assert all(torch.equal(r1, r2) for r1, r2 in zip(obs_a["dropout_rng"], obs_deeper["dropout_rng"]))
+    _assert_dropout_masks_agree(obs_a, obs_deeper)
+
+    with monkeypatch.context() as mp:
+        _override_stream_seed(mp, tb, "initialization", 11)
+        obs_other_init = _obs("oi")
+    assert any(not torch.equal(obs_a["init_sd"][k], obs_other_init["init_sd"][k]) for k in obs_a["init_sd"])
+    assert obs_other_init["batches"] == obs_a["batches"]
+    assert obs_other_init["aug_decisions"] == obs_a["aug_decisions"]
+    assert all(torch.equal(r1, r2) for r1, r2 in zip(obs_a["dropout_rng"], obs_other_init["dropout_rng"]))
+    _assert_dropout_masks_agree(obs_a, obs_other_init)
+
+    # Changed data_order + augmentation seeds leave dropout RNG & active masks unchanged.
+    with monkeypatch.context() as mp:
+        _override_stream_seed(mp, tb, ("data_order", "augmentation"), 17)
+        obs_other_data = _obs("od")
+    assert obs_other_data["batches"] != obs_a["batches"]
+    assert obs_other_data["aug_decisions"] != obs_a["aug_decisions"]
+    assert all(torch.equal(r1, r2) for r1, r2 in zip(obs_a["dropout_rng"], obs_other_data["dropout_rng"]))
+    _assert_dropout_masks_agree(obs_a, obs_other_data)
+
+    # Changed dropout seed changes dropout RNG & masks while init/data/aug stay identical.
+    with monkeypatch.context() as mp:
+        _override_stream_seed(mp, tb, "dropout", 5)
+        obs_diff_drop = _obs("dd")
+    _assert_state_dicts_equal(obs_diff_drop["init_sd"], obs_a["init_sd"])
+    assert obs_diff_drop["batches"] == obs_a["batches"]
+    assert obs_diff_drop["aug_decisions"] == obs_a["aug_decisions"]
+    assert not torch.equal(obs_a["dropout_rng"][0], obs_diff_drop["dropout_rng"][0])
+    assert any(
+        not torch.equal(z1[nz1 & nz2], z2[nz1 & nz2])
+        for (z1, nz1), (z2, nz2) in zip(obs_a["dropout_masks"], obs_diff_drop["dropout_masks"])
+        if (nz1 & nz2).any()
+    )
+
+
+def test_checkpoint_without_rng_isolation_field_remains_loadable(tmp_path: Path):
+    from dlens.schemas._downstream import ProvenanceRecord
+
+    ds = _tiny_dataset(tmp_path, n_per=4)
+    tr = TorchTrainBackend(output_root=str(tmp_path / "m"), device="cpu").train(
+        ds, _cnn(), _cfg(epochs=1)
+    )
+    ckpt = torch.load(tr.weights_path, map_location="cpu", weights_only=False)
+    ckpt["provenance"].pop("rng_isolation", None)
+    legacy_ckpt_path = tmp_path / "legacy_model.pt"
+    torch.save(ckpt, legacy_ckpt_path)
+
+    assert ProvenanceRecord.model_validate(ckpt["provenance"]).rng_isolation is False
+    assert TorchInferBackend(device="cpu").infer(str(legacy_ckpt_path), ds).num_samples == ds.num_samples

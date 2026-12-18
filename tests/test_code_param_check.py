@@ -2880,6 +2880,97 @@ def test_mid_try_and_with_option_b_non_regressions():
         assert comp.passed, (snippet, comp.messages)
 
 
+@pytest.mark.parametrize(
+    "suffix",
+    [
+        # Mid-except conflict reaching finally (with outer try catching the exception).
+        (
+            "try:\n    try:\n        raise KeyError\n    except KeyError:\n"
+            f"        kwargs_lens = {_BAD_KL}\n        int('boom')\n        kwargs_lens = {_GOOD_KL}\n"
+            "    finally:\n        image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+            "except ValueError:\n    pass\n"
+        ),
+        # Mid-else conflict reaching finally.
+        (
+            "try:\n    try:\n        pass\n    except KeyError:\n        pass\n    else:\n"
+            f"        kwargs_lens = {_BAD_KL}\n        int('boom')\n        kwargs_lens = {_GOOD_KL}\n"
+            "    finally:\n        image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+            "except ValueError:\n    pass\n"
+        ),
+        # Mid-try conflict before return reaching finally (no fall-through path).
+        (
+            "def go():\n    global kwargs_lens\n    try:\n"
+            f"        kwargs_lens = {_BAD_KL}\n        int('boom')\n        kwargs_lens = {_GOOD_KL}\n"
+            "        return\n"
+            "    finally:\n        image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+            "try:\n    go()\nexcept ValueError:\n    pass\n"
+        ),
+        # Same pattern with break, continue, sys.exit(), and os._exit() before finally.
+        (
+            "try:\n    for _ in [1]:\n        try:\n"
+            f"            kwargs_lens = {_BAD_KL}\n            int('boom')\n            kwargs_lens = {_GOOD_KL}\n"
+            "            break\n"
+            "        finally:\n            image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+            "except ValueError:\n    pass\n"
+        ),
+        (
+            "try:\n    for _ in [1]:\n        try:\n"
+            f"            kwargs_lens = {_BAD_KL}\n            int('boom')\n            kwargs_lens = {_GOOD_KL}\n"
+            "            continue\n"
+            "        finally:\n            image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+            "except ValueError:\n    pass\n"
+        ),
+        (
+            "try:\n    try:\n"
+            f"        kwargs_lens = {_BAD_KL}\n        int('boom')\n        kwargs_lens = {_GOOD_KL}\n"
+            "        sys.exit(0)\n"
+            "    finally:\n        image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+            "except ValueError:\n    pass\n"
+        ),
+        (
+            "import os\ntry:\n    try:\n"
+            f"        kwargs_lens = {_BAD_KL}\n        int('boom')\n        kwargs_lens = {_GOOD_KL}\n"
+            "        os._exit(0)\n"
+            "    finally:\n        image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+            "except ValueError:\n    pass\n"
+        ),
+        # Mid-except and mid-else conflicts before return reaching finally.
+        (
+            "def go():\n    global kwargs_lens\n    try:\n        raise KeyError\n    except KeyError:\n"
+            f"        kwargs_lens = {_BAD_KL}\n        int('boom')\n        kwargs_lens = {_GOOD_KL}\n"
+            "        return\n"
+            "    finally:\n        image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+            "try:\n    go()\nexcept ValueError:\n    pass\n"
+        ),
+        (
+            "def go():\n    global kwargs_lens\n    try:\n        pass\n    except KeyError:\n        pass\n"
+            f"    else:\n        kwargs_lens = {_BAD_KL}\n        int('boom')\n        kwargs_lens = {_GOOD_KL}\n"
+            "        return\n"
+            "    finally:\n        image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+            "try:\n    go()\nexcept ValueError:\n    pass\n"
+        ),
+        # Mid-try conflict before return with finally: return swallowing the runtime exception.
+        (
+            "def go():\n    global kwargs_lens\n    try:\n"
+            f"        kwargs_lens = {_BAD_KL}\n        int('boom')\n        kwargs_lens = {_GOOD_KL}\n"
+            "        return\n    finally:\n        return\n"
+            "go()\nimage = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+        ),
+        # Mid-try conflict on a helper variable reassigned to kwargs_lens in finally after return.
+        (
+            "def go():\n    global kwargs_lens\n    old_kl = kwargs_lens\n    try:\n"
+            f"        old_kl = {_BAD_KL}\n        int('boom')\n        old_kl = {_GOOD_KL}\n"
+            "        return\n    finally:\n        kwargs_lens = old_kl\n"
+            "try:\n    go()\nexcept ValueError:\n    pass\n"
+            "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+        ),
+    ],
+)
+def test_mid_exception_in_except_else_or_abrupt_exit_reaches_finally(suffix):
+    comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM + suffix, _PARAMS)
+    assert not comp.passed, suffix
+
+
 _RENDER = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
 
 
@@ -2945,3 +3036,40 @@ def test_render_flag_computed_at_runtime_is_unresolved_never_matched(call, expec
     assert expected <= set(comp.unresolved), (call, comp.unresolved)
     assert not expected & set(comp.matched)
     assert not expected & {c.field for c in comp.diverged}
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        # The default is the tracked object itself, and the body edits it through the
+        # parameter. The function runs where the walker can't follow the call, so the
+        # parameter's value is unknown, but it still aliases the default.
+        "f = lambda d=kwargs_lens[0]: d.update(theta_E=9.9)\nf()",
+        "(lambda d=kwargs_lens[0]: d.update(theta_E=9.9))()",
+        "f = lambda d=kwargs_lens[0]: d.__setitem__('theta_E', 9.9)\nf()",
+        "f = lambda L=kwargs_lens: L[0].update(theta_E=9.9)\nf()",
+        "def f(d=kwargs_lens[0]):\n    d['theta_E'] = 9.9\nfs = [f]\nfs[0]()",
+        "def f(d=kwargs_lens[0]):\n    d['theta_E'] = 9.9\ng = f\ng()",
+        "def f(*, d=kwargs_lens[0]):\n    d['theta_E'] = 9.9\nfs = [f]\nfs[0]()",
+        "def f(d=kwargs_lens[0]):\n    d['theta_E'] = 9.9\nfs = {'run': f}\nfs['run']()",
+        "def f(*, d=kwargs_lens[0]):\n    d['theta_E'] = 9.9\ng = f\ng()",
+        "fs = [lambda d=kwargs_lens[0]: d.__setitem__('theta_E', 9.9)]\nfs[0]()",
+    ],
+)
+def test_edit_through_default_of_escaped_function_is_unresolved(snippet):
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+    assert not comp.passed
+    assert any(f.startswith("kwargs_lens") for f in comp.unresolved), comp.unresolved
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "f = lambda d=kwargs_lens[0]: d['theta_E'] * 2\nx = f()",
+        "def f(d=kwargs_lens[0]):\n    return d.get('theta_E')\nfs = [f]\nx = fs[0]()",
+        "f = lambda s=2.0: s * 3\nx = f()",
+    ],
+)
+def test_read_only_default_of_escaped_function_still_passes(snippet):
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+    assert comp.passed, comp.messages

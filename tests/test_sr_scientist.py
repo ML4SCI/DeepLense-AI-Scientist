@@ -36,6 +36,7 @@ from dlens.sr_losses import (
     reconstruction_loss,
     validate_loss,
 )
+from dlens.sr_advanced_models import WindowAttentionBlock
 from dlens.sr_models import FAMILIES, SRArchitecture, build_sr_model
 from dlens.sr_selection import rank_runs, rank_with_fallback, ranking_details
 from dlens.sr_training import SRTrainer
@@ -341,6 +342,18 @@ class SRScientistTests(unittest.TestCase):
             handle.remove()
         self.assertEqual(seen_shapes, [(2, 1, 22, 26)])
         self.assertEqual(tuple(prediction.shape), (2, 1, 22, 26))
+
+    def test_window_attention_block_does_not_duplicate_residual(self) -> None:
+        torch.manual_seed(0)
+        x = torch.randn(2, 16, 11, 13)
+        block = WindowAttentionBlock(16, "swinir", shifted=False).eval()
+        with torch.no_grad():
+            block.attn.out_proj.weight.zero_()
+            block.attn.out_proj.bias.zero_()
+            block.mlp[-1].weight.zero_()
+            block.mlp[-1].bias.zero_()
+        with torch.inference_mode():
+            torch.testing.assert_close(block(x), x, rtol=1e-5, atol=1e-6)
 
     def test_llm_schema_uses_supported_families_and_losses(self) -> None:
         fields = SRCandidate.model_json_schema()["properties"]

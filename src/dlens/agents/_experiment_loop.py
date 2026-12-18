@@ -58,6 +58,21 @@ _CFG_KEYS = (
 )
 
 
+def _validate_threshold(
+    name: str,
+    value: float,
+    *,
+    lower: float | None = None,
+    upper: float | None = None,
+) -> None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f"{name} must be a finite number, got {value!r}")
+    if lower is not None and value < lower:
+        raise ValueError(f"{name} must be >= {lower}, got {value!r}")
+    if upper is not None and value > upper:
+        raise ValueError(f"{name} must be <= {upper}, got {value!r}")
+
+
 @runtime_checkable
 class PlannerStrategy(Protocol):
     """Strategy interface: read the experiment history, return the next decision."""
@@ -100,6 +115,14 @@ class ExperimentLoop:
     ) -> ExperimentState:
         if isinstance(patience, bool) or patience < 1:
             raise ValueError(f"patience must be >= 1, got {patience!r}")
+        _validate_threshold("gap_threshold", gap_threshold)
+        _validate_threshold("min_val_delta", min_val_delta, lower=0.0)
+        _validate_threshold("min_val_above_chance", min_val_above_chance, lower=0.0)
+        _validate_threshold("max_val_regression", max_val_regression, lower=0.0)
+        if min_val_accuracy is not None:
+            _validate_threshold(
+                "min_val_accuracy", min_val_accuracy, lower=0.0, upper=1.0
+            )
         state = ExperimentState(hypothesis=hypothesis, max_iterations=max_iterations)
         arch, cfg = architecture, training_config
         best_val, no_improve = -1.0, 0
@@ -200,8 +223,11 @@ class ExperimentLoop:
                 decision = await decide_with_context(state, loop_context)
             else:
                 decision = await self.strategy.decide(state)
-            if decision.source != "planner":
-                decision = decision.model_copy(update={"source": "planner"})
+            # Attribute decisions to the strategy, never to a model-supplied source.
+            is_random = getattr(self.strategy, "decision_source", None) == "random_search"
+            source = "random_search" if is_random else "planner"
+            if decision.source != source:
+                decision = decision.model_copy(update={"source": source})
             run.planner_decision = decision
             print(f"    planner[{self.strategy.name}]: {decision.action.value} "
                   f"{decision.updated_params}\n    reasoning: {decision.rationale[:300]}",
