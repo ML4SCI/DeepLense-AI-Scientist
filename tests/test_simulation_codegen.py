@@ -178,6 +178,170 @@ def test_agent_retries_then_succeeds():
     assert res.ok and res.attempts == 2
 
 
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        pytest.param(
+            "Traceback (most recent call last):\n"
+            '  File "prog.py", line 3, in <module>\n'
+            "\tindented with a tab\n"
+            "ValueError: plain failure\n",
+            "Traceback (most recent call last):\n"
+            '  File "prog.py", line 3, in <module>\n'
+            "\tindented with a tab\n"
+            "ValueError: plain failure\n",
+            id="plain-traceback-unchanged",
+        ),
+        pytest.param(
+            "\x1b[1;31mWARNING\x1b[0m\x1b[2Kdone\r\nnext\n",
+            "WARNINGdone\nnext\n",
+            id="csi-and-carriage-return",
+        ),
+        pytest.param(
+            "a\x1b]8;;http://example.invalid\x07link\x1b]8;;\x07b\x1b]0;title",
+            "alinkb",
+            id="osc-terminated-and-unterminated",
+        ),
+        pytest.param(
+            "a\x1b7\x1bPz$rg\x1b\\b\x1b(Bascii\x1bc!",
+            "abascii!",
+            id="dcs-and-other-esc-sequences",
+        ),
+        pytest.param(
+            "a\x1bPpayload\x9ckeep",
+            "akeep",
+            id="dcs-terminated-by-c1-string-terminator",
+        ),
+        pytest.param(
+            "a\x9b31mred\x9b0mb\x9dhttp://example.invalid\x07c",
+            "aredbc",
+            id="c1-csi-and-osc",
+        ),
+        pytest.param(
+            "a\rb\x00c\vd\fe\x7ff\x85g\th\ni\xa0j",
+            "abcdefg\th\ni\xa0j",
+            id="controls-except-tab-and-newline",
+        ),
+        pytest.param("abc\x1b[31", "abc", id="unterminated-csi-at-end"),
+        pytest.param("abc\x1b", "abc", id="lone-escape-at-end"),
+        pytest.param("\x1b[" * 5000 + "31mred", "red", id="repeated-incomplete-csi"),
+    ],
+)
+def test_clean_program_output(raw, expected):
+    from dlens.agents._simulation_codegen import _clean_program_output
+
+    assert _clean_program_output(raw) == expected
+
+
+def _prompt_text(messages):
+    chunks = []
+    for message in messages:
+        for part in getattr(message, "parts", []):
+            content = getattr(part, "content", None)
+            if isinstance(content, str):
+                chunks.append(content)
+            elif isinstance(content, (list, tuple)):
+                for item in content:
+                    text = getattr(item, "content", item)
+                    chunks.append(text if isinstance(text, str) else str(text))
+            elif content is not None:
+                chunks.append(str(content))
+    return "\n".join(chunks)
+
+
+def _capturing_codegen_model(captured, code="pass\n"):
+    from pydantic_ai import ModelResponse, ToolCallPart
+    from pydantic_ai.models.function import FunctionModel
+
+    def respond(messages, info):
+        captured.append(_prompt_text(messages))
+        return ModelResponse(parts=[ToolCallPart(
+            info.output_tools[0].name,
+            {"reasoning": "scripted", "code": code},
+        )])
+
+    return FunctionModel(respond)
+
+
+class _StubSandbox:
+    name = "stub"
+
+    def __init__(self, result):
+        self.result = result
+
+    def run(self, code, *, timeout=120.0):
+        return self.result
+
+
+def _retry_prompts(result):
+    captured = []
+    agent = SimulationCodegenAgent(
+        model=_capturing_codegen_model(captured),
+        sandbox=_StubSandbox(result),
+        max_retries=2,
+    )
+    res = asyncio.run(agent.generate_and_validate(SimSpec(description="x")))
+    assert not res.ok and res.attempts == 2
+    assert len(captured) == 2
+    return captured
+
+
+def test_retry_feedback_keeps_tail_of_long_stderr_between_markers():
+    frames = "".join(
+        f'  File "prog.py", line {i}, in frame_{i}\n    raise ValueError("frame")\n'
+        for i in range(40)
+    )
+    stderr = (
+        "\x1b[31mWARNING\x1b[0m something\rprogress 10%\rprogress 20%\n"
+        + frames
+        + "\x1b[31mWARNING\x1b[0m something\rprogress 10%\rprogress 20%\n"
+        + "ValueError: the actual error"
+    )
+    assert len(stderr) > 2000
+    prompts = _retry_prompts(ExecResult(ok=False, stderr=stderr))
+    retry = prompts[1]
+    assert "\x1b" not in retry
+    assert "\r" not in retry
+    assert "process failed before producing output" in retry
+    header = "--- program stderr (last 2000 characters) ---"
+    end = "--- end of program stderr ---"
+    assert header in retry and end in retry
+    assert retry.count("WARNING") == 1
+    assert retry.index(header) < retry.index("WARNING somethingprogress 10%progress 20%") < retry.index(end)
+    segment = retry.split(header + "\n", 1)[1].split("\n" + end, 1)[0]
+    assert len(segment) == 2000
+    assert segment.endswith("ValueError: the actual error")
+    assert "program stderr" not in prompts[0]
+
+
+def test_retry_feedback_marks_short_stderr_without_a_count():
+    prompts = _retry_prompts(ExecResult(ok=False, stderr="short boom\n"))
+    retry = prompts[1]
+    assert "--- program stderr ---\nshort boom\n--- end of program stderr ---" in retry
+    assert "(last 2000 characters)" not in retry
+    assert "process failed before producing output" in retry
+
+
+def test_retry_feedback_without_program_output_has_no_empty_block():
+    prompts = _retry_prompts(ExecResult(ok=False, stderr="", error=None))
+    retry = prompts[1]
+    assert (
+        "The previous attempt failed validation:\n"
+        "process failed before producing output\nFix the code."
+    ) in retry
+    assert "program stderr" not in retry
+    assert "program error" not in retry
+
+
+def test_retry_feedback_cleans_error_fallback_and_labels_it():
+    prompts = _retry_prompts(
+        ExecResult(ok=False, stderr="", error="docker not found\x1b[31m!\n")
+    )
+    retry = prompts[1]
+    assert "\x1b" not in retry
+    assert "--- program error ---\ndocker not found!\n--- end of program error ---" in retry
+
+
 def test_agent_fails_after_max_retries():
     agent = SimulationCodegenAgent(
         model=make_scripted_codegen_model(code=_NO_OUTPUT), sandbox=LocalSandbox(), max_retries=2

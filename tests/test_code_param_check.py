@@ -142,6 +142,74 @@ def test_two_stage_regenerates_on_divergence():
     assert res.code_param_comparison is not None and res.code_param_comparison.passed
 
 
+def _two_stage_prompt_text(messages):
+    chunks = []
+    for message in messages:
+        for part in getattr(message, "parts", []):
+            content = getattr(part, "content", None)
+            if isinstance(content, str):
+                chunks.append(content)
+            elif isinstance(content, (list, tuple)):
+                for item in content:
+                    text = getattr(item, "content", item)
+                    chunks.append(text if isinstance(text, str) else str(text))
+            elif content is not None:
+                chunks.append(str(content))
+    return "\n".join(chunks)
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("short message", "short message"),
+        ("a" * 300, "a" * 300),
+        ("a" * 301, "a" * 300 + "... [truncated 1 characters]"),
+    ],
+    ids=["short-unchanged", "exactly-300-unchanged", "301-capped-with-overflow-count"],
+)
+def test_limit_note_message(message, expected):
+    from dlens.agents._two_stage_codegen import _limit_note_message
+
+    assert _limit_note_message(message) == expected
+
+
+def test_two_stage_notes_cap_long_literal_from_comparison_message():
+    from pydantic_ai import ModelResponse, ToolCallPart
+    from pydantic_ai.models.function import FunctionModel
+
+    long_type = "X" * 20000
+    tampered = copy.deepcopy(GOOD_PARAMS)
+    tampered["kwargs_psf"] = dict(tampered["kwargs_psf"], psf_type=long_type)
+    responses = iter([render_offline_program(tampered), _MATCHING_PROGRAM])
+    prompts = []
+
+    def respond(messages, info):
+        prompts.append(_two_stage_prompt_text(messages))
+        return ModelResponse(parts=[ToolCallPart(
+            info.output_tools[0].name,
+            {"reasoning": "scripted", "code": next(responses)},
+        )])
+
+    agent = TwoStageSimulationAgent(
+        extractor=ParamExtractionAgent(model=make_scripted_extraction_model()),
+        codegen=SimulationCodegenAgent(model=FunctionModel(respond), sandbox=LocalSandbox()),
+    )
+    res = asyncio.run(agent.run(SimSpec(description="x")))
+    assert res.ok
+    assert res.codegen_passes == 2
+    assert len(prompts) == 2
+    retry = prompts[1]
+    message = res.codegen_pass_log[0].comparison.messages[0]
+    assert len(message) > 20000
+    assert "psf_type" in message
+    assert message not in retry
+    assert long_type not in retry
+    assert "X" * 400 not in retry
+    assert message[:300] in retry
+    assert f"... [truncated {len(message) - 300} characters]" in retry
+    assert "The previous script did not verifiably use the validated parameters:" in retry
+
+
 def test_two_stage_final_sandbox_failure_has_no_stale_comparison():
     # Pass 1 produces an image but uses a different Einstein radius.
     # Pass 2 fails in the sandbox, so L3 must not be reported for that script.
