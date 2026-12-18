@@ -10,6 +10,7 @@ workflow agreed on 2026-07-11; the validated code is what gets handed to Michael
 from __future__ import annotations
 
 import io
+from dataclasses import asdict
 from typing import Any, Optional
 
 import numpy as np
@@ -33,6 +34,11 @@ class GeneratedProgram(OutputSchema):
     code: str = Field(description="A self-contained, runnable lenstronomy script.")
 
 
+def _provenance_dict(result: ExecResult) -> dict[str, object] | None:
+    prov = result.provenance
+    return asdict(prov) if prov else None
+
+
 def validate_output(
     result: ExecResult, expected_shape: tuple[int, int] | None = None
 ) -> ValidationResult:
@@ -40,7 +46,11 @@ def validate_output(
 
     When ``expected_shape`` is given (i.e. the request specified an image size),
     the produced image must match it exactly.
+
+    Carries ``result.provenance`` (sandbox image ID + baked-in version labels)
+    into the returned ``ValidationResult`` so eval scripts can persist it.
     """
+    provenance = _provenance_dict(result)
     checks = {
         "ran": result.ok,
         "produced_output": result.output is not None,
@@ -55,11 +65,16 @@ def validate_output(
             msg = result.error or "script ran (exit 0) but wrote no output to the DLENS_OUTPUT path"
         else:
             msg = result.error or "process failed before producing output"
-        return ValidationResult(passed=False, checks=checks, message=msg)
+        return ValidationResult(
+            passed=False, checks=checks, message=msg, provenance=provenance,
+        )
     try:
         arr = np.load(io.BytesIO(result.output), allow_pickle=False)
     except Exception as exc:  # noqa: BLE001 - report any load failure
-        return ValidationResult(passed=False, checks=checks, message=f"output not loadable: {exc}")
+        return ValidationResult(
+            passed=False, checks=checks, message=f"output not loadable: {exc}",
+            provenance=provenance,
+        )
 
     if not isinstance(arr, np.ndarray):
         close = getattr(arr, "close", None)
@@ -69,6 +84,7 @@ def validate_output(
             passed=False,
             checks=checks,
             message=f"output must be a single .npy array, got {type(arr).__name__}",
+            provenance=provenance,
         )
 
     checks["is_2d"] = arr.ndim == 2
@@ -81,6 +97,7 @@ def validate_output(
             checks=checks,
             image_shape=image_shape,
             message=f"unsupported output dtype {arr.dtype}: expected integer or floating array",
+            provenance=provenance,
         )
 
     checks["finite"] = bool(np.all(np.isfinite(arr)))
@@ -100,6 +117,7 @@ def validate_output(
         checks=checks,
         image_shape=image_shape,
         message="ok" if passed else "failed checks: " + ", ".join(failed),
+        provenance=provenance,
     )
 
 
@@ -171,9 +189,11 @@ class SimulationCodegenAgent(DLensBaseAgent):
                 return CodegenResult(
                     reasoning=reasoning, spec=spec, code=code, ok=True,
                     attempts=attempt, validation=validation,
+                    provenance=validation.provenance,
                 )
             last_error = f"{validation.message}\n{exec_result.stderr or exec_result.error or ''}"[:2000]
         return CodegenResult(
             reasoning=reasoning, spec=spec, code=code, ok=False,
             attempts=self.max_retries, validation=validation,
+            provenance=validation.provenance,
         )
