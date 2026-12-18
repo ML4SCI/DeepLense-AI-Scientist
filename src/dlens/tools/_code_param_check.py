@@ -384,6 +384,77 @@ def _bound_names(tree: ast.Module) -> frozenset[str]:
     return frozenset(names)
 
 
+def _numpy_aliases(tree: ast.Module) -> frozenset[str]:
+    """Return NumPy module aliases that are not rebound or mutated."""
+    aliases: set[str] = set()
+
+    # Identify aliases introduced by importing NumPy.
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "numpy":
+                    aliases.add(alias.asname or "numpy")
+
+    unsafe_aliases: set[str] = set()
+
+    for node in ast.walk(tree):
+        # Ordinary assignments and deletions.
+        if isinstance(node, ast.Name) and node.id in aliases:
+            if isinstance(node.ctx, (ast.Store, ast.Del)):
+                unsafe_aliases.add(node.id)
+
+        # Attribute mutation, e.g. np.clip = custom_function.
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            if node.value.id in aliases and isinstance(
+                node.ctx, (ast.Store, ast.Del)
+            ):
+                unsafe_aliases.add(node.value.id)
+
+        # Import rebinding, e.g. import mymod as np.
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                bound_name = alias.asname or alias.name.split(".")[0]
+                if bound_name in aliases and alias.name != "numpy":
+                    unsafe_aliases.add(bound_name)
+
+        # From-import rebinding, e.g. from mymod import thing as np.
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+
+                bound_name = alias.asname or alias.name
+                if bound_name in aliases:
+                    unsafe_aliases.add(bound_name)
+
+        # Exception-handler rebinding, e.g. except Exception as np.
+        if isinstance(node, ast.ExceptHandler) and node.name in aliases:
+            unsafe_aliases.add(node.name)
+
+        # Function/class definitions that shadow an alias.
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if node.name in aliases:
+                unsafe_aliases.add(node.name)
+
+        # Parameters that shadow an alias.
+        if isinstance(node, ast.arg) and node.arg in aliases:
+            unsafe_aliases.add(node.arg)
+
+        # Structural pattern matching bindings.
+        if isinstance(node, (ast.MatchAs, ast.MatchStar)):
+            if node.name in aliases:
+                unsafe_aliases.add(node.name)
+
+        if isinstance(node, ast.MatchMapping) and node.rest in aliases:
+            unsafe_aliases.add(node.rest)
+
+        if _TYPE_PARAM_NODES and isinstance(node, _TYPE_PARAM_NODES):
+            if node.name in aliases:
+                unsafe_aliases.add(node.name)
+
+    return frozenset(aliases - unsafe_aliases)
+
+
 def _shadowed_exit_names(tree: ast.Module) -> frozenset[str]:
     """Exit/module names in ``{"exit", "quit", "sys", "os"}`` that may be shadowed or mutated.
 
@@ -1285,9 +1356,11 @@ class _Walker:
         self,
         bound_names: frozenset[str] = frozenset(),
         shadowed_exits: frozenset[str] = frozenset(),
+        numpy_aliases: frozenset[str] = frozenset(),
     ) -> None:
         self.bound_names = bound_names
         self.shadowed_exits = shadowed_exits
+        self.numpy_aliases = numpy_aliases
         self.functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
         self.active: list[str] = []
         self.returns: list[list[_State]] = []  # one list per running function
@@ -1310,6 +1383,11 @@ class _Walker:
         self._lambdas: dict[int, ast.FunctionDef] = {}
         self._defs = 0  # function definitions seen, to refresh the cached reads
         self._reads: dict[int, tuple[int, frozenset[str]]] = {}
+        self._safe_reads: dict[int, tuple[int, frozenset[str]]] = {}
+        self._own_names_cache: dict[
+            ast.FunctionDef | ast.AsyncFunctionDef,
+            tuple[frozenset[str], frozenset[str]],
+        ] = {}
         self._exc_scopes: list[_ExcScope] = []
         self._call_frames: list[tuple[frozenset[str], frozenset[str], frozenset[str], int]] = []
         self._isolated_scope_depth = 0
@@ -1318,6 +1396,18 @@ class _Walker:
     def _alloc(self) -> int:
         self._next_obj_id += 1
         return self._next_obj_id
+
+    def _own_names_cached(
+        self, fn: ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> tuple[frozenset[str], frozenset[str]]:
+        cached = self._own_names_cache.get(fn)
+        if cached is not None:
+            return cached
+
+        own, declared = _own_names(fn)
+        cached = (frozenset(own), frozenset(declared))
+        self._own_names_cache[fn] = cached
+        return cached
 
     def _record_built(self, value: Any) -> None:
         if isinstance(value, _Built):
@@ -2130,8 +2220,18 @@ class _Walker:
         rebound (see run_escaped).
         """
         self._escaped[id(fn)] = fn
+
+        names = tuple(sorted(self.read_names(fn) - self.safe_rebound_names(fn)))
+        before = state.walked.get(id(fn))
+        if (
+            before is not None
+            and before[0] == names
+            and _same_snapshot(before[1], _snapshot(state, names))
+        ):
+            return
+
         if not self._escaping:
-            self._escape_seen = set()  # a new walk, not one inside another
+            self._escape_seen = set()
         if fn.name in self.active or id(fn) in self._escape_seen:
             return
         self._escape_seen.add(id(fn))
@@ -2142,6 +2242,7 @@ class _Walker:
                      escaped=True)
         finally:
             self._escaping = was
+        state.walked = trial.walked
         self.invalidate(trial.mutated, state)
         state.found = _merge([state, trial]).found
         shared = {n for node in ast.walk(fn) if isinstance(node, ast.Global) for n in node.names}
@@ -2150,7 +2251,7 @@ class _Walker:
             state.symbols[name] = UNRESOLVED
             state.aliases.pop(name, None)
             state.value_aliases.pop(name, None)
-        names = tuple(sorted(self.read_names(fn)))
+        names = tuple(sorted(self.read_names(fn) - self.safe_rebound_names(fn)))
         state.walked[id(fn)] = (names, _snapshot(state, names))
         self._record_exc_point(state)
 
@@ -2180,7 +2281,7 @@ class _Walker:
         todo, seen = [fn], {id(fn)}
         while todo:
             current = todo.pop()
-            own, declared = _own_names(current)
+            own, declared = self._own_names_cached(current)
             for node in ast.walk(current):
                 if isinstance(node, ast.Name):
                     if node.id in own:
@@ -2197,6 +2298,151 @@ class _Walker:
         self._reads[id(fn)] = (self._defs, out)
         return out
 
+
+    def safe_rebound_names(
+        self, fn: ast.FunctionDef | ast.AsyncFunctionDef
+    ) -> frozenset[str]:
+        """Names used only in values that flow to local assignments or returns."""
+        cached = self._safe_reads.get(id(fn))
+        if cached and cached[0] == self._defs:
+            return cached[1]
+
+        safe: set[str] = set()
+        unsafe: set[str] = set()
+        functions: list[ast.FunctionDef | ast.AsyncFunctionDef] = [fn]
+        seen_functions: set[int] = set()
+
+        while functions:
+            current = functions.pop()
+            if id(current) in seen_functions:
+                continue
+            seen_functions.add(id(current))
+
+            own, _ = self._own_names_cached(current)
+            nodes = list(ast.walk(current))
+            parents: dict[ast.AST, ast.AST] = {}
+            loads_by_name: dict[str, list[ast.Name]] = {}
+
+            for parent in nodes:
+                for child in ast.iter_child_nodes(parent):
+                    parents[child] = parent
+
+                if isinstance(parent, ast.Name) and isinstance(parent.ctx, ast.Load):
+                    loads_by_name.setdefault(parent.id, []).append(parent)
+
+            def is_within(node: ast.AST, ancestor: ast.AST) -> bool:
+                current = node
+                if current is ancestor:
+                    return True
+
+                while current in parents:
+                    current = parents[current]
+                    if current is ancestor:
+                        return True
+                return False
+
+            def pure_numpy_call(node: ast.Call) -> bool:
+                func = node.func
+                if not (
+                    isinstance(func, ast.Attribute)
+                    and isinstance(func.value, ast.Name)
+                    and func.value.id in self.numpy_aliases
+                    and func.value.id not in own
+                    and func.attr in {"asarray", "clip"}
+                ):
+                    return False
+
+                 # NumPy calls with an output argument may mutate external state.
+                if any(keyword.arg == "out" for keyword in node.keywords):
+                    return False
+
+                return True
+
+            def uses_are_safe(
+                name: str, active: frozenset[str]
+            ) -> tuple[bool, bool]:
+                """Return (all uses safe, at least one terminal return found)."""
+                if name in active:
+                    return True, False
+
+                loads = loads_by_name.get(name, [])
+                if not loads:
+                    return False, False
+
+                all_safe = True
+                has_return = False
+                next_active = active | {name}
+
+                for load in loads:
+                    result, returned = safe_use(load, next_active)
+                    all_safe &= result
+                    has_return |= returned
+
+                return all_safe and has_return, has_return
+
+            def safe_use(
+                node: ast.Name, active: frozenset[str]
+            ) -> tuple[bool, bool]:
+                current_node: ast.AST = node
+
+                while current_node in parents:
+                    parent = parents[current_node]
+
+                    if isinstance(parent, ast.Return):
+                        return True, True
+
+                    if isinstance(
+                        parent,
+                        (ast.List, ast.Tuple, ast.Set, ast.BinOp, ast.UnaryOp),
+                    ):
+                        current_node = parent
+                        continue
+
+                    if isinstance(parent, ast.Call) and pure_numpy_call(parent):
+                        if current_node is parent.func:
+                            return True, False
+                        current_node = parent
+                        continue
+
+                    if isinstance(parent, (ast.Assign, ast.AnnAssign)):
+                        value = parent.value
+                        targets = parent.targets if isinstance(parent, ast.Assign) else [parent.target]
+
+                        if not is_within(current_node, value):
+                            return False, False
+
+                        if len(targets) == 1 and isinstance(targets[0], ast.Name):
+                            target = targets[0].id
+                            if target in own:
+                                return uses_are_safe(target, active)
+
+                        return False, False
+
+                    return False, False
+
+                return False, False
+
+            for node in nodes:
+                if not isinstance(node, ast.Name) or not isinstance(node.ctx, ast.Load):
+                    continue
+                if node.id in own:
+                    continue
+
+                other = self.functions.get(node.id)
+                if other is not None:
+                    functions.append(other)
+
+                allowed, returned = safe_use(node, frozenset())
+                if allowed and returned:
+                    safe.add(node.id)
+                else:
+                    unsafe.add(node.id)
+
+        out = frozenset(safe - unsafe)
+        self._safe_reads[id(fn)] = (self._defs, out)
+        return out
+
+
     def run_escaped(self, state: _State) -> None:
         """A call the check cannot follow may run any function that escaped earlier.
 
@@ -2207,7 +2453,7 @@ class _Walker:
             return
         for fn in list(self._escaped.values()):
             before = state.walked.get(id(fn))
-            names = tuple(sorted(self.read_names(fn)))
+            names = tuple(sorted(self.read_names(fn) - self.safe_rebound_names(fn)))
             if before is not None and before[0] == names and _same_snapshot(before[1], _snapshot(state, names)):
                 continue
             self.escape_function(fn, state)
@@ -3051,6 +3297,7 @@ class _Walker:
             self._record_exc_point(state)
             return True
         final = _merge(paths)
+        state.walked = final.walked
         state.found = final.found
         self.invalidate(final.mutated, state)
         for name in shared:
@@ -3126,7 +3373,11 @@ def extract_lenstronomy_inputs(code: str) -> _Extracted:
             setattr(found, attr, UNRESOLVED)
         return found
     state = _State()
-    walker = _Walker(_bound_names(tree), _shadowed_exit_names(tree))
+    walker = _Walker(
+        _bound_names(tree),
+        _shadowed_exit_names(tree),
+        _numpy_aliases(tree),
+    )
     ended = walker.block(tree.body, state)
     # The script ends where it falls off the end or calls sys.exit(); if every path
     # raises (or a shadowed possible exit preceded a raise), keep the walked state too.
