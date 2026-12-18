@@ -54,6 +54,7 @@ from dlens.tools._analysis import compute_analysis
 from dlens.tools._seed_intervals import MIN_N_FOR_INTERVAL, SEED_METRICS, summarize_seeds
 from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
 from dlens.tools._training import build_dataset_ref as dataset_ref
+from dlens.tools._training import require_distinct_dirs
 
 RULE = "=" * 78
 
@@ -566,8 +567,11 @@ async def main() -> int:
     if len(set(args.seeds)) != len(args.seeds):
         p.error("--seeds must contain unique integers")
 
-    train_ref = dataset_ref(os.path.join(args.data_root, args.train_dir), classes)
-    val_ref = dataset_ref(os.path.join(args.data_root, args.val_dir), classes)
+    train_path = os.path.join(args.data_root, args.train_dir)
+    val_path = os.path.join(args.data_root, args.val_dir)
+    require_distinct_dirs(p, "--train-dir", train_path, "--val-dir", val_path)
+    train_ref = dataset_ref(train_path, classes)
+    val_ref = dataset_ref(val_path, classes)
 
     llm = build_llm()  # DLENS_LLM
     llm_id = _llm_model_id()

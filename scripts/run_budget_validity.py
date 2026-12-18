@@ -74,11 +74,15 @@ def main() -> int:
     from dlens.schemas._model_design import ArchitectureSpec, TrainingConfig
     from dlens.tools._analysis import compute_analysis
     from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
+    from dlens.tools._training import require_distinct_dirs
 
     root = os.path.expanduser(args.data_root)
     classes = [c.strip() for c in args.classes.split(",")]
-    train_ref = _ref(os.path.join(root, args.train_dir), classes)
-    val_ref = _ref(os.path.join(root, args.val_dir), classes)
+    train_path = os.path.join(root, args.train_dir)
+    val_path = os.path.join(root, args.val_dir)
+    require_distinct_dirs(p, "--train-dir", train_path, "--val-dir", val_path)
+    train_ref = _ref(train_path, classes)
+    val_ref = _ref(val_path, classes)
 
     # This branch predates the multi-seed backend: training is seeded internally
     # with torch.manual_seed(0), which is exactly what the search itself used, so

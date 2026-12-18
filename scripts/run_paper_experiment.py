@@ -34,6 +34,7 @@ from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingCo
 from dlens.tools._analysis import compute_analysis
 from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
 from dlens.tools._training import build_dataset_ref as _ref
+from dlens.tools._training import require_distinct_dirs
 
 RULE = "=" * 78
 _ARMS_COMPLETE = {"done": False}  # set only after both tuning arms finish
@@ -105,8 +106,11 @@ async def main() -> int:
     out = args.out_json or os.path.join(args.data_root, "paper_run.json")
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
 
-    train_ref = _ref(os.path.join(args.data_root, args.train_dir), classes)
-    val_ref = _ref(os.path.join(args.data_root, args.val_dir), classes)
+    train_path = os.path.join(args.data_root, args.train_dir)
+    val_path = os.path.join(args.data_root, args.val_dir)
+    require_distinct_dirs(p, "--train-dir", train_path, "--val-dir", val_path)
+    train_ref = _ref(train_path, classes)
+    val_ref = _ref(val_path, classes)
 
     llm = build_llm()  # from DLENS_LLM
     llm_id = _llm_model_id()
