@@ -1249,6 +1249,66 @@ class SRScientistTests(unittest.TestCase):
                 self.assertEqual(trainer.call_count, PROPOSALS_PER_ROUND)
                 self.assertEqual({p.name: p.read_bytes() for p in trial.iterdir()}, artifacts)
 
+    def test_resume_rejects_recovered_trial_with_different_id(self) -> None:
+        class Pairs:
+            _pairs = [(None, None, "one")]
+
+        interrupted = False
+
+        def fake_run(spec, **kwargs):
+            nonlocal interrupted
+            folder = kwargs["output"] / kwargs["run_id"]
+            folder.mkdir(parents=True)
+            checkpoint = folder / "model.pt"
+            per_image = folder / "val_per_image.csv"
+            checkpoint.write_bytes(b"weights")
+            per_image.write_text("sample_id,psnr_db,ssim\none,29,0.7\n")
+            result = {"id": kwargs["run_id"], "architecture": asdict(spec),
+                      "stage": kwargs["stage"], "epochs_this_stage": kwargs["epochs"],
+                      "learning_rate": kwargs["learning_rate"], "loss_id": kwargs["loss_id"],
+                      "loss_l1_weight": kwargs["loss_l1_weight"], "augment": kwargs["augment"],
+                      "resumed_from": None, "parameters": 100, "psnr_db": 29.0, "ssim": 0.7,
+                      "checkpoint": str(checkpoint), "per_image_csv": str(per_image)}
+            (folder / "run.json").write_text(json.dumps(result))
+            if not interrupted:
+                interrupted = True
+                raise RuntimeError("interrupted after exporting the completed trial")
+            return result
+
+        baseline_rows = [{"sample_id": "one", "psnr_db": 28.0, "ssim": 0.6}]
+        baseline_stats = {"psnr_db": {"mean": 28.0}, "ssim": {"mean": 0.6}}
+        with TemporaryDirectory() as directory:
+            out = Path(directory) / "results"
+            out.mkdir()
+            command = ["run_sr_scientist.py", "--splits-root", directory,
+                       "--out-dir", str(out), "--baseline-dir", directory,
+                       "--proposal-rounds", "1", "--device", "cpu"]
+            with (patch("scripts.run_sr_scientist.SRPairDataset", return_value=Pairs()),
+                  patch("scripts.run_sr_scientist.DataLoader", return_value=object()),
+                  patch("scripts.run_sr_scientist._evaluate",
+                        return_value=(baseline_rows, baseline_stats)),
+                  patch("scripts.run_sr_scientist.load_baseline",
+                        return_value=({"psnr_db": 30.0, "ssim": 0.8},
+                                      {"name": "Iterative Auto Encoder"})),
+                  patch("scripts.run_sr_scientist.render_comparison"),
+                  patch("scripts.run_sr_scientist._run", side_effect=fake_run) as trainer):
+                with (patch.object(sys, "argv", command),
+                      self.assertRaisesRegex(RuntimeError, "interrupted after exporting")):
+                    main()
+                trial_id = "round_01_screen_01"
+                trial_path = out / trial_id / "run.json"
+                record = json.loads(trial_path.read_text())
+                record["id"] = "round_01_screen_99"
+                trial_path.write_text(json.dumps(record))
+                with (patch.object(sys, "argv", command + ["--resume"]),
+                      self.assertRaisesRegex(
+                          ValueError,
+                          "completed run round_01_screen_01 differs from resume plan")):
+                    main()
+                self.assertEqual(trainer.call_count, 1)
+                state = json.loads((out / "sr_scientist_state.json").read_text())
+                self.assertEqual(state["runs"], [])
+
     def test_non_finite_or_non_positive_learning_rate_exits_before_loading_data(
         self,
     ) -> None:
@@ -1396,6 +1456,52 @@ class SRScientistTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "training sample IDs"):
                 _restore_state(path, args, state["baseline"], 1,
                                "Iterative Auto Encoder", ["different"], ["val-one"])
+
+    def test_restore_state_rejects_run_ids_that_are_not_single_components(self) -> None:
+        from scripts.run_sr_scientist import _RESUME_CONFIG_KEYS
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            out = root / "new"
+            out.mkdir()
+            (out / "trial").mkdir()
+            (out / "trial" / "model.pt").write_bytes(b"checkpoint")
+            (out / "trial" / "val_per_image.csv").write_text("sample_id\n")
+            settings = {key: 1 for key in _RESUME_CONFIG_KEYS}
+            settings["families"] = ["srcnn"]
+            args = SimpleNamespace(**settings, out_dir=out, proposal_rounds=10)
+            baseline = {"psnr_db": 30.0, "ssim": 0.8}
+
+            def state_for(run: dict) -> Path:
+                state = {"state_version": 2, "metric_policy": METRIC_POLICY,
+                         "baseline_pairs": 1, "baseline_name": "Iterative Auto Encoder",
+                         "baseline": baseline,
+                         "training_sample_ids": ["one"], "validation_sample_ids": ["val-one"],
+                         "config": {**settings, "families": ["scnn"], "proposal_rounds": 10,
+                                    "proposals_per_round": 5},
+                         "selection_cycles": [], "runs": [run]}
+                path = out / "sr_scientist_state.json"
+                _write_state(path, state)
+                return path
+
+            def restore(path: Path) -> dict:
+                return _restore_state(path, args, baseline, 1,
+                                      "Iterative Auto Encoder", ["one"], ["val-one"])
+
+            valid = {"id": "trial", "resumed_from": None}
+            restored = restore(state_for(valid))
+            self.assertEqual(restored["runs"][0]["id"], "trial")
+
+            for bad_id in ("../evil", "a/b", "..\\evil", "/absolute/evil", "", ".", ".."):
+                with self.subTest(run_id=bad_id):
+                    with self.assertRaises(ValueError) as raised:
+                        restore(state_for({**valid, "id": bad_id}))
+                    self.assertIn(repr(bad_id), str(raised.exception))
+
+            with self.subTest(resumed_from="../evil"):
+                with self.assertRaises(ValueError) as raised:
+                    restore(state_for({**valid, "resumed_from": "../evil"}))
+                self.assertIn(repr("../evil"), str(raised.exception))
 
     def test_one_round_then_resume_uses_previous_winner_without_retraining(self) -> None:
         class Pairs:
