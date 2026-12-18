@@ -9,7 +9,7 @@ from one or more ``SimOutput`` batches produced by the Simulation Agent.
 from __future__ import annotations
 
 from enum import Enum
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -75,9 +75,13 @@ class ArchitectureSpec(BaseModel):
 
     name: str = Field(description="Concrete architecture label, e.g. 'resnet18' or 'cnn_s3w64'.")
     family: ArchFamily = Field(description="Architecture family.")
-    input_shape: tuple[int, int] = Field(description="(H, W) the model expects.")
-    channels: int = Field(default=1, description="Input channels.")
-    num_classes: Optional[int] = Field(default=None, description="Output classes, if classification.")
+    input_shape: tuple[
+        Annotated[int, Field(ge=1, le=4096)], Annotated[int, Field(ge=1, le=4096)]
+    ] = Field(description="(H, W) the model expects.")
+    channels: int = Field(default=1, ge=1, le=64, description="Input channels.")
+    num_classes: Optional[int] = Field(
+        default=None, ge=1, le=1000, description="Output classes, if classification."
+    )
     depths: Optional[list[int]] = Field(
         default=None,
         description=(
@@ -135,8 +139,8 @@ class TrainingConfig(BaseModel):
         allow_inf_nan=False,
         description="Learning rate.",
     )
-    batch_size: int = Field(default=64, ge=1, description="Batch size.")
-    epochs: int = Field(default=30, ge=1, description="Number of epochs.")
+    batch_size: int = Field(default=64, ge=1, le=4096, description="Batch size.")
+    epochs: int = Field(default=30, ge=1, le=1000, description="Number of epochs.")
     weight_decay: float = Field(
         default=1e-4,
         ge=0,
