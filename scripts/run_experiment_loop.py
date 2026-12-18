@@ -23,6 +23,7 @@ from dlens.agents._models import OpenAIModel
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
 from dlens.tools._training import build_dataset_ref as _ref
+from dlens.tools._training import require_distinct_dirs
 
 
 async def main() -> int:
@@ -48,8 +49,11 @@ async def main() -> int:
     out = args.out_json or os.path.join(args.data_root, "experiment_loop_trajectory.json")
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
 
-    train_ref = _ref(os.path.join(args.data_root, args.train_dir), classes)
-    val_ref = _ref(os.path.join(args.data_root, args.val_dir), classes)
+    train_path = os.path.join(args.data_root, args.train_dir)
+    val_path = os.path.join(args.data_root, args.val_dir)
+    require_distinct_dirs(p, "--train-dir", train_path, "--val-dir", val_path)
+    train_ref = _ref(train_path, classes)
+    val_ref = _ref(val_path, classes)
 
     # Iteration-0 config: what overfit in the baseline run (no regularization).
     arch = ArchitectureSpec(

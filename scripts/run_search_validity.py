@@ -72,6 +72,7 @@ def main() -> int:
     from dlens.tools._analysis import compute_analysis
     from dlens.tools._rank_validity import judge_ranks, kendall_tau_b
     from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
+    from dlens.tools._training import require_distinct_dirs
 
     sec = load_search(args.source)
     proposed = sec.get("proposed") or sec.get("candidates")
@@ -95,8 +96,11 @@ def main() -> int:
 
     root = os.path.expanduser(args.data_root)
     classes = [c.strip() for c in args.classes.split(",") if c.strip()]
-    train_ref = _ref(os.path.join(root, args.train_dir), classes)
-    val_ref = _ref(os.path.join(root, args.val_dir), classes)
+    train_path = os.path.join(root, args.train_dir)
+    val_path = os.path.join(root, args.val_dir)
+    require_distinct_dirs(p, "--train-dir", train_path, "--val-dir", val_path)
+    train_ref = _ref(train_path, classes)
+    val_ref = _ref(val_path, classes)
 
     print(f"=== {args.mode.upper()} — {label} ===")
     print(f"  source {args.source}")

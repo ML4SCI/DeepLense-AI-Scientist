@@ -68,6 +68,14 @@ def build_dataset_ref(root: str, class_names: Sequence[str]) -> DatasetRef:
     )
 
 
+def require_distinct_dirs(parser, flag_a: str, path_a: str, flag_b: str, path_b: str) -> None:
+    """Exit with a parser error when two dataset flags point to the same directory."""
+    if os.path.isdir(path_a) and os.path.isdir(path_b) and os.path.samefile(path_a, path_b):
+        parser.error(
+            f"{flag_a} ({path_a}) and {flag_b} ({path_b}) must point to different directories."
+        )
+
+
 def load_dataset(ref: DatasetRef) -> tuple[np.ndarray, np.ndarray]:
     """Load ``<class>_*.npy`` arrays under ``ref.root`` into (X[N, D], y[N])."""
     xs: list[np.ndarray] = []
