@@ -6,6 +6,7 @@ import asyncio
 import importlib.util
 import io
 import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -327,6 +328,47 @@ def test_docker_sandbox_reports_missing_docker_binary(monkeypatch, tmp_path):
     assert r.error == "docker not found on PATH"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
+def test_docker_sandbox_lets_the_container_user_run_the_program(monkeypatch, tmp_path):
+    """#420: the job dir is 0700 and owned by the host user, but the image runs as
+    uid 10001. It must be able to read prog.py and write the output, and nothing else."""
+    from dlens.tools import _sandbox
+
+    monkeypatch.setenv("DLENS_SANDBOX_DIR", str(tmp_path))
+    modes = {}
+
+    def fake_run(cmd, **kwargs):
+        job_dir = cmd[cmd.index("-v") + 1].removesuffix(":/work")
+        for name in (".", "prog.py", "output.npy"):
+            modes[name] = stat.S_IMODE(os.stat(os.path.join(job_dir, name)).st_mode)
+        modes["output_size"] = os.path.getsize(os.path.join(job_dir, "output.npy"))
+        return _fake_completed_process(cmd, 0, kwargs=kwargs)
+
+    monkeypatch.setattr(_sandbox.subprocess, "run", fake_run)
+    DockerSandbox().run(_GOOD)
+    # Others may pass through the dir but not list it or create files in it.
+    assert modes["."] == 0o711
+    assert modes["prog.py"] == 0o644
+    assert modes["output.npy"] == 0o666
+    assert modes["output_size"] == 0
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_docker_sandbox_reports_no_output_when_the_program_writes_none(monkeypatch, tmp_path):
+    """The output file is made before the run, so an empty one still means no output."""
+    from dlens.tools import _sandbox
+
+    monkeypatch.setenv("DLENS_SANDBOX_DIR", str(tmp_path))
+    monkeypatch.setattr(
+        _sandbox.subprocess,
+        "run",
+        lambda cmd, **kwargs: _fake_completed_process(cmd, 0, kwargs=kwargs),
+    )
+    r = DockerSandbox().run("print(1)\n")
+    assert r.ok
+    assert r.output is None
+    assert not validate_output(r).passed
+
 def test_local_sandbox_replaces_non_utf8_output():
     code = "import sys; sys.stderr.buffer.write(b'warning: \\xff\\n')\n"
     r = LocalSandbox().run(code, timeout=30)
@@ -448,7 +490,12 @@ def test_docker_sandbox_rejects_symlink_output(monkeypatch, tmp_path):
 
     def fake_run(cmd, **kwargs):
         job_dir = cmd[cmd.index("-v") + 1].removesuffix(":/work")
-        os.symlink(canary, os.path.join(job_dir, "output.npy"))
+        # The container can't replace the pre-made output file (#420), but keep the
+        # host-side guard covered in case it ever can.
+        out = os.path.join(job_dir, "output.npy")
+        if os.path.lexists(out):
+            os.remove(out)
+        os.symlink(canary, out)
         return _fake_completed_process(cmd, 0, kwargs=kwargs)
 
     monkeypatch.setattr(_sandbox.subprocess, "run", fake_run)
