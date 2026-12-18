@@ -70,7 +70,8 @@ def execute_simulation(
         images = backend.generate(config)
         if not images:
             raise RuntimeError("Backend returned no images.")
-            validate_images(images)
+
+        _validate_images(images)
 
         filenames: list[str] = []
         for i, img in enumerate(images):
@@ -107,6 +108,7 @@ def execute_simulation(
         _write_preview(images, output, output_dir / "preview.png")
 
     return output
+
 
 def _validate_images(images: list[np.ndarray]) -> None:
     """Check every image is 2-D, matches the first image's shape, and is finite.
