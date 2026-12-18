@@ -27,6 +27,7 @@ from dlens.config import DEFAULT_LLM, _llm_model_id, build_llm
 from dlens.schemas._model_design import TrainingConfig
 from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
 from dlens.tools._training import build_dataset_ref as _ref
+from dlens.tools._training import require_distinct_dirs
 
 RULE = "=" * 78
 
@@ -58,10 +59,7 @@ async def main() -> int:
 
     train_path = os.path.join(args.data_root, args.train_dir)
     val_path = os.path.join(args.data_root, args.val_dir)
-    if os.path.isdir(train_path) and os.path.isdir(val_path) and os.path.samefile(train_path, val_path):
-        p.error(
-            f"--train-dir ({train_path}) and --val-dir ({val_path}) must point to different directories."
-        )
+    require_distinct_dirs(p, "--train-dir", train_path, "--val-dir", val_path)
 
     train_ref = _ref(train_path, classes)
     val_ref = _ref(val_path, classes)

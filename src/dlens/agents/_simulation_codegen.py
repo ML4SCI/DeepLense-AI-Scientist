@@ -118,6 +118,8 @@ class SimulationCodegenAgent(DLensBaseAgent):
         debug: bool = False,
         retries: int = 2,
     ) -> None:
+        if isinstance(max_retries, bool) or max_retries < 1:
+            raise ValueError(f"max_retries must be >= 1, got {max_retries!r}")
         if config is None:
             config = BaseAgentConfig(
                 name="SimulationCodegenAgent",

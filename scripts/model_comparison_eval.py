@@ -74,7 +74,9 @@ async def eval_prompt(agent: SimulationCodegenAgent, spec: SimSpec, max_retries:
         validation = validate_output(exec_result)
         att["validated"] = validation.passed
         if not validation.passed:
-            att["error"] = (validation.message + " | " + (exec_result.stderr or exec_result.error or "").strip().splitlines()[-1:][0] if (exec_result.stderr or exec_result.error) else validation.message)[:300]
+            lines = (exec_result.stderr or exec_result.error or "").strip().splitlines()
+            detail = lines[-1] if lines else ""
+            att["error"] = (validation.message + (f" | {detail}" if detail else ""))[:300]
         rec["attempts"].append(att)
         if validation.passed:
             rec["ok"] = True

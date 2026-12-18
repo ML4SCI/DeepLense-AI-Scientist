@@ -901,6 +901,7 @@ _ALL_CHECKED_PARAMS = {
     "lens_model_list", "source_model_list", "kwargs_lens", "kwargs_source",
     "numPix", "deltaPix", "exposure_time", "background_rms",
     "psf_type", "psf_fwhm", "psf_pixel_size",
+    "unconvolved", "source_add",
 }
 
 
@@ -1966,6 +1967,72 @@ def test_a_def_name_that_is_rebound_is_not_walked_as_the_old_body():
     assert comp.passed
 
 
+def test_rebinding_a_scalar_global_still_reruns_escaped_mutation():
+    snippet = (
+        "enabled = False\n"
+        "def tweak():\n"
+        "    if enabled:\n"
+        "        kwargs_lens[0]['theta_E'] = 9.9\n"
+        "fs = [tweak]\n"
+        "unknown_call()\n"
+        "enabled = True\n"
+        "unknown_call()\n"
+        "fs[0]()\n"
+    )
+    comp = compare_code_to_params(
+        _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS
+    )
+    assert not comp.passed
+    assert comp.unresolved
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "for i in range(limit):\n        kwargs_lens[0]['theta_E'] = 9.9",
+        "target[limit] = 9.9",
+        "target.attr = limit",
+    ],
+)
+def test_rebinding_a_scalar_used_in_an_effectful_context_reruns_escaped_mutation(body):
+    snippet = (
+        "limit = 1\n"
+        "target = kwargs_lens[0]\n"
+        "def tweak():\n"
+        + "".join(f"    {line}\n" for line in body.splitlines())
+        + "fs = [tweak]\n"
+        "unknown_call()\n"
+        "limit = 2\n"
+        "unknown_call()\n"
+        "fs[0]()\n"
+    )
+    comp = compare_code_to_params(
+        _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS
+    )
+    assert not comp.passed
+    assert comp.unresolved
+
+
+def test_rebinding_a_scalar_with_both_safe_and_unsafe_uses_reruns_escaped_mutation():
+    snippet = (
+        "enabled = False\n"
+        "def tweak():\n"
+        "    if enabled:\n"
+        "        kwargs_lens[0]['theta_E'] = 9.9\n"
+        "    return enabled * 2\n"
+        "fs = [tweak]\n"
+        "unknown_call()\n"
+        "enabled = True\n"
+        "unknown_call()\n"
+        "fs[0]()\n"
+    )
+    comp = compare_code_to_params(
+        _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS
+    )
+    assert not comp.passed
+    assert comp.unresolved
+
+
 def _escape_walks(monkeypatch, snippet):
     """Compare the script with the snippet before the render line; also count the walks of escaped code."""
     from dlens.tools import _code_param_check as check
@@ -1979,8 +2046,190 @@ def _escape_walks(monkeypatch, snippet):
         return original(self, *args, **kwargs)
 
     monkeypatch.setattr(check._Walker, "run", counting)
-    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+    comp = compare_code_to_params(
+        _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS
+    )
     return comp, len(walks)
+
+
+def test_numpy_clip_out_argument_forces_escaped_function_rewalk(monkeypatch):
+    snippet = (
+        "import numpy as np\n"
+        "values = np.ones(10)\n"
+        "external = np.zeros(10)\n"
+        "SCALE = 1.0\n"
+        "def helper():\n"
+        "    return np.clip(values * SCALE, 0, 10, out=external)\n"
+        "unknown_call(helper)\n"
+        "SCALE = 2.0\n"
+        "unknown_call()\n"
+    )
+
+    comp, walks = _escape_walks(monkeypatch, snippet)
+
+    assert comp.passed, comp.messages
+    assert walks >= 2, walks
+
+
+@pytest.mark.parametrize(
+    "numpy_mutation",
+    [
+        "np.clip = custom_function",
+        "del np.asarray",
+    ],
+)
+def test_numpy_alias_mutation_forces_escaped_function_rewalk(
+    monkeypatch, numpy_mutation
+):
+    snippet = (
+        "import numpy as np\n"
+        "values = np.ones(10)\n"
+        "SCALE = 1.0\n"
+        "def custom_function(*args, **kwargs):\n"
+        "    return args[0]\n"
+        f"{numpy_mutation}\n"
+        "def helper():\n"
+        "    return np.clip(values * SCALE, 0, 10)\n"
+        "unknown_call(helper)\n"
+        "SCALE = 2.0\n"
+        "unknown_call()\n"
+    )
+
+    comp, walks = _escape_walks(monkeypatch, snippet)
+
+    assert comp.passed, comp.messages
+    assert walks >= 2, walks
+
+
+def test_locally_shadowed_numpy_alias_forces_escaped_function_rewalk(
+    monkeypatch,
+):
+    snippet = (
+        "import numpy as np\n"
+        "values = np.ones(10)\n"
+        "SCALE = 1.0\n"
+        "def custom_function(*args, **kwargs):\n"
+        "    return args[0]\n"
+        "def helper():\n"
+        "    np = custom_function\n"
+        "    return np.clip(values * SCALE, 0, 10)\n"
+        "unknown_call(helper)\n"
+        "SCALE = 2.0\n"
+        "unknown_call()\n"
+    )
+
+    comp, walks = _escape_walks(monkeypatch, snippet)
+
+    assert comp.passed, comp.messages
+    assert walks >= 2, walks
+
+
+@pytest.mark.parametrize(
+    "rebind",
+    [
+        "import mymod as np",
+        "from mymod import thing as np",
+        "try:\n    raise Exception\nexcept Exception as np:\n    pass",
+    ],
+)
+def test_numpy_alias_rebinding_forces_escaped_function_rewalk(
+    monkeypatch, rebind
+):
+    snippet = (
+        "import numpy as np\n"
+        "values = np.ones(10)\n"
+        "SCALE = 1.0\n"
+        f"{rebind}\n"
+        "def helper():\n"
+        "    return np.clip(values * SCALE, 0, 10)\n"
+        "unknown_call(helper)\n"
+        "SCALE = 2.0\n"
+        "unknown_call()\n"
+    )
+
+    comp, walks = _escape_walks(monkeypatch, snippet)
+
+    assert comp.passed, comp.messages
+    assert walks >= 2, walks
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "unknown_call(limit)",
+        "limit()",
+    ],
+)
+def test_rebinding_a_scalar_used_in_a_call_triggers_escaped_rewalk(body, monkeypatch):
+    snippet = (
+        "limit = 1\n"
+        "def tweak():\n"
+        + f"    {body}\n"
+        + "fs = [tweak]\n"
+        "unknown_call()\n"
+        "limit = 2\n"
+        "unknown_call()\n"
+    )
+    comp, walks = _escape_walks(monkeypatch, snippet)
+    assert comp.passed, comp.messages
+    assert walks >= 2, walks
+
+
+def test_nested_function_effectful_global_use_triggers_escaped_rewalk(
+    monkeypatch,
+):
+    snippet = (
+        "enabled = False\n"
+        "def tweak():\n"
+        "    def nested():\n"
+        "        if enabled:\n"
+        "            kwargs_lens[0]['theta_E'] = 9.9\n"
+        "    nested()\n"
+        "fs = [tweak]\n"
+        "unknown_call()\n"
+        "enabled = True\n"
+        "unknown_call()\n"
+        "fs[0]()\n"
+    )
+
+    comp, walks = _escape_walks(monkeypatch, snippet)
+
+    assert not comp.passed, comp.messages
+    assert walks >= 2, walks
+
+
+def test_rebinding_a_scalar_used_only_in_return_value_skips_escaped_rewalk(monkeypatch):
+    snippet = (
+        "SCALE = 1.5\n"
+        "class T:\n"
+        "    def calculate(self):\n"
+        "        return SCALE * 2\n"
+        "t = T()\n"
+        "unknown_call()\n"
+        "SCALE = 2.5\n"
+        "unknown_call()\n"
+    )
+    comp, walks = _escape_walks(monkeypatch, snippet)
+    assert comp.passed, comp.messages
+    assert walks == 1, walks
+
+
+def test_rebinding_a_scalar_used_only_in_helper_return_skips_escaped_rewalk(monkeypatch):
+    snippet = (
+        "SCALE = 1.5\n"
+        "def calculate():\n"
+        "    return SCALE * 2\n"
+        "class T:\n"
+        "    def run(self):\n"
+        "        return calculate()\n"
+        "t = T()\n"
+        "unknown_call()\n"
+        "SCALE = 2.5\n"
+        "unknown_call()\n"
+    )
+    comp, walks = _escape_walks(monkeypatch, snippet)
+    assert comp.passed, comp.messages
+    assert walks == 1, walks
 
 
 def _methods(count, body="return {i}", params="self"):
@@ -1991,6 +2240,40 @@ def _methods(count, body="return {i}", params="self"):
 
 
 _NAMES_OF_8 = ", ".join(f"f{j}" for j in range(8))
+def _mesh(count):
+    names = ", ".join(f"g{i}" for i in range(count))
+    return "".join(
+        f"def g{i}():\n    return [{names}]\n"
+        for i in range(count)
+    )
+
+
+def _function_registry(count):
+    names = ", ".join(f"g{i}" for i in range(count))
+    return (
+        "".join(f"def g{i}():\n    return {i}\n" for i in range(count))
+        + f"fs = [{names}]\n"
+        + "unknown_call()\n"
+    )
+
+
+def _helper_chain(depth, with_ifs=False):
+    functions = []
+    for i in range(depth):
+        body = f"return h{i + 1}()\n" if i + 1 < depth else "return 1\n"
+        if with_ifs:
+            body = (
+                "if unknown_flag:\n"
+                + "".join(f"        {line}\n" for line in body.rstrip().splitlines())
+                + "    return 0\n"
+            )
+        functions.append(f"def h{i}():\n    " + body)
+
+    return (
+        "".join(functions)
+        + _methods(20, body="return h0()")
+        + "unknown_call()\n"
+    )
 _SHAPES = {
     "if": (20, _methods(20) + "unknown_call(1)\nif unknown_flag:\n    y = 1\n" * 300),
     "for": (20, _methods(20) + "for k in range(3):\n    np.arange(k)\n" * 100),
@@ -2017,6 +2300,85 @@ _SHAPES = {
         8,
         "".join(f"def f{i}():\n    return [{_NAMES_OF_8}]\n" for i in range(8)) + "fs = [f0]\n",
     ),
+    "module_global_rebound_repeatedly": (
+        20,
+        _methods(
+            20,
+            body="return v * SCALE",
+            params="self, v",
+        )
+        + "unknown_call(1)\n"
+        + "".join(
+            f"SCALE = {i}.5\na{i} = np.random.normal(0, 1, size=10)\n"
+            for i in range(300)
+        ),
+    ),
+    "function_registry_100": (
+        100,
+        _function_registry(100),
+    ),
+    "helper_chain_15": (
+        20,
+        _helper_chain(15),
+    ),
+    "helper_chain_15_with_ifs": (
+        20,
+        _helper_chain(15, with_ifs=True),
+    ),
+    "function_mesh_8": (
+        8,
+        "import os\n" + _mesh(8) + "fs = [g0]\nos.getcwd()\n",
+    ),
+    "function_mesh_12": (
+        12,
+        "import os\n" + _mesh(12) + "fs = [g0]\nos.getcwd()\n",
+    ),
+    "function_mesh_16": (
+        16,
+        "import os\n" + _mesh(16) + "fs = [g0]\nos.getcwd()\n",
+    ),
+    "function_mesh_24": (
+        24,
+        "import os\n" + _mesh(24) + "fs = [g0]\nos.getcwd()\n",
+    ),
+    "issue_252_100_calls": (
+        20,
+        "import numpy as np\n"
+        "class Helper:\n"
+        + "".join(
+            f"    def m{i}(self, v):\n"
+            "        w = np.asarray(v) * SCALE\n"
+            "        for k in range(4):\n"
+            "            w = np.clip(w + k, 0, 10)\n"
+            "        return w\n"
+            for i in range(20)
+        )
+        + "h = Helper()\n"
+        + "".join(
+            f"SCALE = {i}.5\n"
+            f"a{i} = np.random.normal(0, 1, size=10)\n"
+            for i in range(100)
+        ),
+    ),
+    "issue_252_300_calls": (
+        20,
+        "import numpy as np\n"
+        "class Helper:\n"
+        + "".join(
+            f"    def m{i}(self, v):\n"
+            "        w = np.asarray(v) * SCALE\n"
+            "        for k in range(4):\n"
+            "            w = np.clip(w + k, 0, 10)\n"
+            "        return w\n"
+            for i in range(20)
+        )
+        + "h = Helper()\n"
+        + "".join(
+            f"SCALE = {i}.5\n"
+            f"a{i} = np.random.normal(0, 1, size=10)\n"
+            for i in range(300)
+        ),
+    ),
 }
 
 
@@ -2026,7 +2388,7 @@ def test_escaped_code_is_walked_about_once_not_at_every_call(monkeypatch, shape)
     count, snippet = _SHAPES[shape]
     comp, walks = _escape_walks(monkeypatch, snippet)
     assert comp.passed, comp.messages
-    assert walks <= count * 1.5, walks  # one walk each, with some room
+    assert walks == count, walks  # exactly one walk per escaped function
 
 
 _ALIASED = (
@@ -2594,3 +2956,70 @@ def test_mid_try_and_with_option_b_non_regressions():
 def test_mid_exception_in_except_else_or_abrupt_exit_reaches_finally(suffix):
     comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM + suffix, _PARAMS)
     assert not comp.passed, suffix
+
+
+_RENDER = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+
+
+def _with_render(call: str) -> str:
+    return _IMAGE_MODEL_PROGRAM.replace(_RENDER, call)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+        "image = image_model.image(kwargs_lens, kwargs_source)",
+        "image = image_model.image(kwargs_lens, kwargs_source, unconvolved=False, source_add=True)",
+        "image = image_model.image(kwargs_lens, kwargs_source, lens_light_add=False)",
+        "image = image_model.image(kwargs_lens, kwargs_source, point_source_add=False)",
+    ],
+)
+def test_render_flags_at_their_defaults_still_pass(call):
+    comp = compare_code_to_params(_with_render(call), _PARAMS)
+    assert comp.passed, (call, comp.diverged, comp.unresolved)
+    assert "unconvolved" in comp.matched and "source_add" in comp.matched
+
+
+@pytest.mark.parametrize(
+    ("call", "flag", "actual"),
+    [
+        ("image = image_model.image(kwargs_lens, kwargs_source, unconvolved=True)", "unconvolved", True),
+        ("image = image_model.image(kwargs_lens, kwargs_source, source_add=False)", "source_add", False),
+        # unconvolved is the seventh parameter: kwargs_extinction and kwargs_special sit in between.
+        ("image = image_model.image(kwargs_lens, kwargs_source, None, None, None, None, True)",
+         "unconvolved", True),
+        # lenstronomy tests `source_add is True`, so 1 drops the source just as False does.
+        ("image = image_model.image(kwargs_lens, kwargs_source, source_add=1)", "source_add", 1),
+        ("flag = True\nimage = image_model.image(kwargs_lens, kwargs_source, unconvolved=flag)",
+         "unconvolved", True),
+        ("extra = {'source_add': False}\nimage = image_model.image(kwargs_lens, kwargs_source, **extra)",
+         "source_add", False),
+    ],
+)
+def test_render_flag_that_drops_the_psf_or_the_source_diverges(call, flag, actual):
+    comp = compare_code_to_params(_with_render(call), _PARAMS)
+    assert not comp.passed, call
+    assert _diverged(comp) == {flag: actual}
+    assert flag not in comp.matched
+
+
+@pytest.mark.parametrize(
+    ("call", "expected"),
+    [
+        ("import os\nflag = os.environ.get('X') == '1'\n"
+         "image = image_model.image(kwargs_lens, kwargs_source, unconvolved=flag)",
+         {"unconvolved"}),
+        ("import os\nextra = dict(os.environ)\n"
+         "image = image_model.image(kwargs_lens, kwargs_source, **extra)",
+         {"unconvolved", "source_add"}),
+        ("args = [kwargs_lens, kwargs_source]\nimage = image_model.image(*args)",
+         {"unconvolved", "source_add"}),
+    ],
+)
+def test_render_flag_computed_at_runtime_is_unresolved_never_matched(call, expected):
+    comp = compare_code_to_params(_with_render(call), _PARAMS)
+    assert not comp.passed, call
+    assert expected <= set(comp.unresolved), (call, comp.unresolved)
+    assert not expected & set(comp.matched)
+    assert not expected & {c.field for c in comp.diverged}

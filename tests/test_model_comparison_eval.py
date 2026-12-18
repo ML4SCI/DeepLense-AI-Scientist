@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 
+from dlens.tools._sandbox import ExecResult
 from scripts import model_comparison_eval
 
 
@@ -99,3 +101,39 @@ def test_valid_numeric_flags_run_normally(
     assert seen["agent_max_retries"] == 2
     assert all(call == (2, 1.5) for call in seen["calls"])
     assert out.exists()
+
+
+class _Sandbox:
+    def __init__(self, result):
+        self._result = result
+
+    def run(self, code, timeout):
+        return self._result
+
+
+class _Agent:
+    def __init__(self, result):
+        self.sandbox = _Sandbox(result)
+
+    async def generate(self, spec, last_error=None):
+        return SimpleNamespace(output=SimpleNamespace(code="pass"))
+
+
+def _failed_attempt_error(stderr: str, error: str = "process exited with code 1") -> str:
+    result = ExecResult(ok=False, returncode=1, stderr=stderr, error=error)
+    rec = asyncio.run(
+        model_comparison_eval.eval_prompt(_Agent(result), spec=None, max_retries=1, timeout=1.0)
+    )
+    assert rec["ok"] is False
+    assert rec["n_attempts"] == 1
+    return rec["attempts"][0]["error"]
+
+
+@pytest.mark.parametrize("stderr", ["\n", "   \n\t\n  "])
+def test_blank_stderr_records_the_validation_message_alone(stderr: str) -> None:
+    assert _failed_attempt_error(stderr) == "process exited with code 1"
+
+
+def test_traceback_keeps_the_last_line_after_the_message() -> None:
+    stderr = "Traceback (most recent call last):\n  File \"x.py\", line 1\nValueError: boom\n"
+    assert _failed_attempt_error(stderr) == "process exited with code 1 | ValueError: boom"
