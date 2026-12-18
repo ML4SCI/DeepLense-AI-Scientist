@@ -72,13 +72,6 @@ def _build_model_isolated(
     torch, architecture: ArchitectureSpec, dropout: float, device, init_seed: int
 ):
     """Build and move the model using an isolated initialization RNG stream."""
-    if device.type == "cpu":
-        # Seed only the CPU default generator so CPU initialization neither
-        # initializes CUDA nor overwrites CUDA's lazy seed queue or MPS RNG.
-        with torch.random.fork_rng(devices=[]):
-            torch.default_generator.manual_seed(init_seed)
-            return _build_resnet(architecture, dropout=dropout).to(device)
-
     with ExitStack() as stack:
         stack.enter_context(torch.random.fork_rng(devices=_fork_rng_devices(torch, device)))
         if device.type == "mps":
