@@ -18,9 +18,18 @@ from dlens.schemas import (
     SimModelConfig,
     SubstructureType,
 )
-from dlens.tools._dataset_plan import execute_dataset_plan, load_manifest
-from dlens.tools._sim_backends import MockBackend
+from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
+from dlens.tools._dataset_plan import (
+    CHUNK_SEED_RULE,
+    chunk_seed,
+    execute_dataset_plan,
+    load_manifest,
+)
+from dlens.tools._inference import CentroidInferBackend
+from dlens.tools._sim_backends import MockBackend, image_seed
 from dlens.tools._sim_runner import validate_images
+from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend, _load_images
+from dlens.tools._training import CentroidTrainBackend, build_dataset_ref, load_dataset
 
 
 def _three_class_plan(*, count: int = 5, max_chunk_size: int = 100, **kw) -> DatasetPlan:
@@ -149,10 +158,11 @@ def test_execute_dataset_plan_chunks_exceeding_100_and_writes_manifest(tmp_path:
         model_config_name=SimModelConfig.MODEL_II,
         axion_mass=1e-23,
         z_source=1.5,
+        seed=10,
     )
     manifest = execute_dataset_plan(
         plan,
-        backend=MockBackend(seed=10),
+        backend=MockBackend(),
         output_root=tmp_path,
         plan_id="plan_gt100",
     )
@@ -168,6 +178,10 @@ def test_execute_dataset_plan_chunks_exceeding_100_and_writes_manifest(tmp_path:
     assert manifest.per_class_requested == {"no_sub": 105, "axion": 5}
     assert manifest.per_class_generated == {"no_sub": 105, "axion": 5}
     assert manifest.backend == "mock"
+    assert manifest.seed == 10
+    assert manifest.seed_rule == CHUNK_SEED_RULE
+    assert "(w[0] << 32) | w[1]" in manifest.seed_rule
+    assert "k = file index - start_index" in manifest.seed_rule
     assert manifest.software_versions["python"] is not None
     assert manifest.software_versions["numpy"] is not None
 
@@ -178,6 +192,8 @@ def test_execute_dataset_plan_chunks_exceeding_100_and_writes_manifest(tmp_path:
         ("no_sub", 100, 5, 5, ChunkStatus.COMPLETED),
         ("axion", 0, 5, 5, ChunkStatus.COMPLETED),
     ]
+    assert [c.seed for c in manifest.chunks] == [chunk_seed(10, i) for i in range(3)]
+    assert len({c.seed for c in manifest.chunks}) == 3
 
     # Unique 5-digit filenames in one directory, and chunk 1 differs from chunk 0.
     assert (out_dir / "no_sub_00000.npy").is_file()
@@ -201,16 +217,81 @@ def test_execute_dataset_plan_chunks_exceeding_100_and_writes_manifest(tmp_path:
     assert ref.num_samples == 110
 
 
-def test_execute_dataset_plan_mock_backend_is_deterministic(tmp_path: Path):
+def test_seeded_plan_is_deterministic_regenerates_single_image_and_avoids_neighbor_overlap(
+    tmp_path: Path,
+):
     plan = _three_class_plan(count=7, max_chunk_size=3, model_config_name=SimModelConfig.MODEL_III)
-    m1 = execute_dataset_plan(plan, backend=MockBackend(seed=42), output_root=tmp_path / "r1")
-    m2 = execute_dataset_plan(plan, backend=MockBackend(seed=42), output_root=tmp_path / "r2")
+    # Per-call seed controls output regardless of MockBackend constructor seed, including seed=0.
+    m1 = execute_dataset_plan(plan, backend=MockBackend(seed=0), output_root=tmp_path / "r1", seed=42)
+    m2 = execute_dataset_plan(plan, backend=MockBackend(seed=99), output_root=tmp_path / "r2", seed=42)
 
     for chunk in m1.chunks:
         for fname in chunk.filenames:
             a = np.load(Path(m1.output_dir) / fname, allow_pickle=False)
             b = np.load(Path(m2.output_dir) / fname, allow_pickle=False)
             assert np.array_equal(a, b)
+
+    # Regenerate a single image from a later chunk using the manifest's chunk seed and offset.
+    chunk_1 = m1.chunks[1]
+    single_cfg = plan.to_sim_config(plan.classes[0], num_images=2)
+    regenerated = MockBackend().generate(single_cfg, seed=chunk_1.seed)[1]
+    saved = np.load(Path(m1.output_dir) / chunk_1.filenames[1], allow_pickle=False)
+    assert np.array_equal(regenerated, saved)
+
+    # Direct per-image seed matches image_seed(chunk.seed, local_idx).
+    one_cfg = plan.to_sim_config(plan.classes[0], num_images=1)
+    direct = MockBackend()._one(one_cfg, 64, np.random.default_rng(image_seed(chunk_1.seed, 1)))
+    assert np.array_equal(direct, saved)
+
+    # seed=0 is honored as a real seed (not treated as falsy/None), and adjacent seeds do not collide.
+    m0 = execute_dataset_plan(plan, backend=MockBackend(), output_root=tmp_path / "s0", seed=0)
+    m_adj = execute_dataset_plan(plan, backend=MockBackend(), output_root=tmp_path / "s1", seed=1)
+    assert m0.seed == 0
+    assert m0.seed_rule == CHUNK_SEED_RULE
+    assert m0.chunks[1].seed != m_adj.chunks[0].seed
+
+
+def test_seed_validation_and_unseeded_call_semantics(tmp_path: Path):
+    seen_kwargs: list[dict] = []
+
+    class RecordingBackend:
+        name = "recording"
+
+        def generate(self, config, **kwargs):
+            seen_kwargs.append(kwargs)
+            return [np.zeros((8, 8)) for _ in range(config.num_images)]
+
+    plan = _three_class_plan(count=3, max_chunk_size=2)
+    unseeded = execute_dataset_plan(plan, backend=RecordingBackend(), output_root=tmp_path / "u")
+    assert unseeded.seed is None
+    assert unseeded.seed_rule is None
+    assert all(chunk.seed is None for chunk in unseeded.chunks)
+    assert all(kw == {} for kw in seen_kwargs)
+
+    for bad_seed in (-1, True, False):
+        with pytest.raises(ValidationError):
+            _three_class_plan(count=2, seed=bad_seed)
+        with pytest.raises(ValueError, match="seed"):
+            execute_dataset_plan(plan, backend=MockBackend(), output_root=tmp_path, seed=bad_seed)
+
+    seeded_plan = _three_class_plan(count=2, seed=5)
+    with pytest.raises(ValueError, match="Conflicting seeds"):
+        execute_dataset_plan(seeded_plan, backend=MockBackend(), output_root=tmp_path, seed=6)
+
+
+def test_unseeded_mock_backend_chunks_of_same_class_differ(tmp_path: Path):
+    plan = _three_class_plan(count=4, max_chunk_size=2, model_config_name=SimModelConfig.MODEL_II)
+    manifest = execute_dataset_plan(plan, backend=MockBackend(), output_root=tmp_path)
+
+    assert manifest.seed is None
+    assert manifest.seed_rule is None
+    assert all(chunk.seed is None for chunk in manifest.chunks)
+
+    out_dir = Path(manifest.output_dir)
+    for cls_name in manifest.class_names:
+        chunk0_img0 = np.load(out_dir / f"{cls_name}_00000.npy", allow_pickle=False)
+        chunk1_img0 = np.load(out_dir / f"{cls_name}_00002.npy", allow_pickle=False)
+        assert not np.array_equal(chunk0_img0, chunk1_img0)
 
 
 def test_execute_dataset_plan_uses_custom_backend_and_respects_max_chunk_size(tmp_path: Path):
@@ -289,3 +370,96 @@ def test_existing_or_invalid_plan_id_is_rejected(tmp_path: Path):
         execute_dataset_plan(plan, backend=MockBackend(seed=0), output_root=tmp_path, plan_id="same_id")
     with pytest.raises(ValueError, match="plan_id"):
         execute_dataset_plan(plan, backend=MockBackend(seed=0), output_root=tmp_path, plan_id="../bad")
+
+
+@pytest.mark.parametrize(
+    ("model_cfg", "expected_shape"),
+    [
+        (SimModelConfig.MODEL_I, (150, 150)),
+        (SimModelConfig.MODEL_II, (64, 64)),
+        (SimModelConfig.MODEL_III, (64, 64)),
+    ],
+)
+def test_dataset_ref_and_both_classification_loaders_read_plan_output(
+    tmp_path: Path, model_cfg: SimModelConfig, expected_shape: tuple[int, int]
+):
+    plan = _three_class_plan(count=7, max_chunk_size=4, model_config_name=model_cfg, seed=123)
+    manifest = execute_dataset_plan(plan, backend=MockBackend(), output_root=tmp_path)
+
+    ref_from_manifest = manifest.to_dataset_ref()
+    ref_from_discovery = build_dataset_ref(manifest.output_dir, manifest.class_names)
+    assert ref_from_manifest == ref_from_discovery
+    assert ref_from_manifest.class_names == ["no_sub", "cdm", "axion"]
+    assert ref_from_manifest.image_shape == expected_shape
+    assert ref_from_manifest.num_samples == 21
+
+    # Classification loader 1: dlens.tools._training.load_dataset -> (N, H * W) float64
+    x_flat, y_flat = load_dataset(ref_from_manifest)
+    h, w = expected_shape
+    assert x_flat.shape == (21, h * w)
+    assert x_flat.dtype == np.float64
+    assert np.isfinite(x_flat).all()
+    assert y_flat.tolist() == [0] * 7 + [1] * 7 + [2] * 7
+
+    # Classification loader 2: dlens.tools._torch_backends._load_images -> (N, 1, H, W) float32
+    x_img, y_img = _load_images(ref_from_manifest)
+    assert x_img.shape == (21, 1, h, w)
+    assert x_img.dtype == np.float32
+    assert np.isfinite(x_img).all()
+    assert y_img.dtype == np.int64
+    assert y_img.tolist() == [0] * 7 + [1] * 7 + [2] * 7
+
+    # Exact sample parity across chunks with files on disk (manifest.json ignored).
+    out_dir = Path(manifest.output_dir)
+    for idx, fname in ((0, "no_sub_00000.npy"), (4, "no_sub_00004.npy"), (18, "axion_00004.npy")):
+        sample = np.load(out_dir / fname, allow_pickle=False)
+        assert np.array_equal(x_flat[idx], sample.astype(np.float64).ravel())
+        assert np.array_equal(x_img[idx, 0], sample.astype(np.float32))
+
+
+def test_loaders_read_custom_class_name_override_and_train_backends_roundtrip(tmp_path: Path):
+    plan = DatasetPlan(
+        classes=[
+            DatasetClassSpec(substructure_type=SubstructureType.NO_SUBSTRUCTURE, num_images=6),
+            DatasetClassSpec(substructure_type=SubstructureType.CDM, num_images=6),
+            DatasetClassSpec(
+                substructure_type=SubstructureType.VORTEX,
+                num_images=6,
+                class_name="vortex",
+            ),
+        ],
+        model_config_name=SimModelConfig.MODEL_II,
+        axion_mass=1e-23,
+        z_source=1.5,
+        max_chunk_size=4,
+        seed=9,
+    )
+    manifest = execute_dataset_plan(plan, backend=MockBackend(), output_root=tmp_path / "data")
+    ref = manifest.to_dataset_ref()
+    assert ref == build_dataset_ref(manifest.output_dir, ["no_sub", "cdm", "vortex"])
+    assert manifest.class_mapping == {"no_sub": "no_sub", "cdm": "cdm", "vortex": "vortex"}
+
+    arch = ArchitectureSpec(
+        name="tiny_resnet",
+        family=ArchFamily.RESNET,
+        input_shape=(64, 64),
+        channels=1,
+        num_classes=3,
+        depths=[1, 1],
+        widths=[8, 16],
+    )
+    cfg = TrainingConfig(loss="cross_entropy", epochs=1, batch_size=6, learning_rate=1e-3)
+
+    centroid_train = CentroidTrainBackend(
+        output_root=str(tmp_path / "centroid_m")
+    ).train(ref, arch, cfg)
+    centroid_infer = CentroidInferBackend().infer(centroid_train.weights_path, ref)
+    assert centroid_train.num_classes == 3
+    assert centroid_infer.num_samples == 18 and centroid_infer.num_classes == 3
+
+    torch_train = TorchTrainBackend(
+        output_root=str(tmp_path / "torch_m"), device="cpu", seed=0
+    ).train(ref, arch, cfg)
+    torch_infer = TorchInferBackend(device="cpu").infer(torch_train.weights_path, ref)
+    assert torch_train.num_classes == 3
+    assert torch_infer.num_samples == 18 and torch_infer.num_classes == 3

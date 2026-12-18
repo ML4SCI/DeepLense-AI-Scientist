@@ -28,11 +28,17 @@ from dlens.schemas._dataset_plan import (
     DatasetPlan,
     DatasetPlanStatus,
 )
-from dlens.tools._sim_backends import MockBackend, SimBackend, get_backend
+from dlens.tools._sim_backends import IMAGE_SEED_RULE, MockBackend, SimBackend, get_backend
 from dlens.tools._sim_runner import validate_images
 
 _PLAN_ID_ATTEMPTS = 5
 _PLAN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
+CHUNK_SEED_RULE = (
+    "chunk_seed = (w[0] << 32) | w[1] with "
+    "w = numpy.random.SeedSequence([seed, chunk_index]).generate_state(2); "
+    "image k of a chunk (k = file index - start_index) uses "
+    f"{IMAGE_SEED_RULE} with seed=chunk_seed, index=k"
+)
 _TRACKED_PACKAGES = (
     "dlens",
     "numpy",
@@ -92,12 +98,36 @@ def _plan_chunks(plan: DatasetPlan) -> list[_ChunkTask]:
     return tasks
 
 
-def _backend_for_chunk(backend: SimBackend, chunk_index: int) -> SimBackend:
-    """Private stopgap until #422 adds per-image seeding across backends.
+def chunk_seed(base_seed: int, chunk_index: int) -> int:
+    """Derive a deterministic 64-bit seed for ``chunk_index`` from ``base_seed``."""
+    _validate_seed(base_seed)
+    words = np.random.SeedSequence([base_seed, chunk_index]).generate_state(2)
+    return int((int(words[0]) << 32) | int(words[1]))
 
-    ``MockBackend.generate()`` resets ``np.random.default_rng(self._seed)`` on
-    every call, so stepping its seed per chunk prevents duplicate chunks without
-    touching custom backends or exposing a premature seed API.
+
+def _validate_seed(seed: int) -> int:
+    if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
+        raise ValueError(f"seed must be a non-negative integer; got {seed!r}.")
+    return seed
+
+
+def _resolve_plan_seed(plan: DatasetPlan, seed: int | None) -> int | None:
+    if seed is not None:
+        _validate_seed(seed)
+    if plan.seed is not None and seed is not None and plan.seed != seed:
+        raise ValueError(
+            f"Conflicting seeds: plan.seed={plan.seed} does not match seed={seed}."
+        )
+    return seed if seed is not None else plan.seed
+
+
+def _backend_for_chunk(backend: SimBackend, chunk_index: int) -> SimBackend:
+    """Private stopgap for unseeded ``MockBackend`` chunks (#423).
+
+    When ``seed is None``, ``MockBackend.generate()`` resets
+    ``np.random.default_rng(self._seed)`` on every call, which would clone chunk 0
+    across later chunks. Stepping ``_seed`` per chunk keeps unseeded chunks
+    distinct while leaving seeded runs and custom backends untouched.
     """
     if isinstance(backend, MockBackend):
         return MockBackend(seed=backend._seed + chunk_index)
@@ -182,8 +212,10 @@ def execute_dataset_plan(
     backend: SimBackend | None = None,
     output_root: str | os.PathLike[str] = "datasets",
     plan_id: str | None = None,
+    seed: int | None = None,
 ) -> DatasetManifest:
     """Execute ``plan`` into one directory with unique filenames and ``manifest.json``."""
+    resolved_seed = _resolve_plan_seed(plan, seed)
     backend = backend or get_backend("auto")
     resolved_id, output_dir = _allocate_output_dir(output_root, plan_id)
 
@@ -209,6 +241,8 @@ def execute_dataset_plan(
         },
         per_class_generated={name: 0 for name in class_names},
         backend=backend.name,
+        seed=resolved_seed,
+        seed_rule=CHUNK_SEED_RULE if resolved_seed is not None else None,
         software_versions=_collect_software_versions(),
         chunks=[
             ChunkRecord(
@@ -217,6 +251,11 @@ def execute_dataset_plan(
                 class_name=task.disk_name,
                 start_index=task.start_index,
                 requested_count=task.count,
+                seed=(
+                    chunk_seed(resolved_seed, task.chunk_index)
+                    if resolved_seed is not None
+                    else None
+                ),
             )
             for task in tasks
         ],
@@ -227,10 +266,12 @@ def execute_dataset_plan(
     for task in tasks:
         chunk_rec = manifest.chunks[task.chunk_index]
         chunk_cfg = plan.to_sim_config(task.spec, num_images=task.count)
-        chunk_backend = _backend_for_chunk(backend, task.chunk_index)
 
         try:
-            images = chunk_backend.generate(chunk_cfg)
+            if chunk_rec.seed is None:
+                images = _backend_for_chunk(backend, task.chunk_index).generate(chunk_cfg)
+            else:
+                images = backend.generate(chunk_cfg, seed=chunk_rec.seed)
             dataset_shape = validate_images(
                 images,
                 expected_shape=dataset_shape,

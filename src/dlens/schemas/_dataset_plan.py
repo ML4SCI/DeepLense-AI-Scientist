@@ -12,7 +12,7 @@ import re
 from enum import Enum
 from typing import Optional
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from dlens.schemas._downstream import DatasetRef
 from dlens.schemas._simulation import (
@@ -163,6 +163,21 @@ class DatasetPlan(BaseModel):
         le=100,
         description="Maximum images per SimConfig chunk (capped at 100).",
     )
+    seed: Optional[int] = Field(
+        default=None,
+        ge=0,
+        description=(
+            "Optional base seed for reproducible dataset generation (#422). "
+            "When set, each chunk receives a deterministic derived seed."
+        ),
+    )
+
+    @field_validator("seed", mode="before")
+    @classmethod
+    def _reject_bool_seed(cls, value: object) -> object:
+        if isinstance(value, bool):
+            raise ValueError("seed must be a non-negative integer, not bool.")
+        return value
 
     def disk_name_for(self, spec: DatasetClassSpec) -> str:
         """Return the validated on-disk class prefix for ``spec``."""
@@ -234,6 +249,7 @@ class ChunkRecord(BaseModel):
     start_index: int
     requested_count: int
     generated_count: int = 0
+    seed: Optional[int] = None
     status: ChunkStatus = ChunkStatus.PENDING
     filenames: list[str] = Field(default_factory=list)
     pixel_value_range: Optional[tuple[float, float]] = None
@@ -267,6 +283,8 @@ class DatasetManifest(BaseModel):
     per_class_requested: dict[str, int]
     per_class_generated: dict[str, int]
     backend: str
+    seed: Optional[int] = None
+    seed_rule: Optional[str] = None
     software_versions: dict[str, Optional[str]] = Field(default_factory=dict)
     chunks: list[ChunkRecord] = Field(default_factory=list)
 
