@@ -32,6 +32,7 @@ import math
 import random
 import tempfile
 import time
+from collections.abc import Sequence
 from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field, model_serializer
@@ -100,6 +101,7 @@ class RoundRecord(BaseModel):
     shortlist: list[str] = Field(default_factory=list, description="Names the judge promoted.")
     explored: Optional[list[str]] = None
     probe_times_s: Optional[list[float]] = None
+    rung_evals: Optional[list[list["CandidateEval"]]] = None
     evals: list["CandidateEval"] = Field(default_factory=list)
     round_winner: str = ""
     generate_s: float = 0.0
@@ -109,7 +111,7 @@ class RoundRecord(BaseModel):
     @model_serializer(mode="wrap")
     def _serialize(self, handler: Any) -> dict[str, Any]:
         data = handler(self)
-        for field in ("explored", "probe_times_s"):
+        for field in ("explored", "probe_times_s", "rung_evals"):
             if getattr(self, field) is None:
                 data.pop(field, None)
         return data
@@ -226,6 +228,9 @@ class ArchitectureSearch:
         explore_seed: int | None = None,
         time_cap_s: float | None = None,
         probe_cost: bool = False,
+        strategy: Literal["fixed", "halving"] = "fixed",
+        halving_rungs: Sequence[int] | None = None,
+        halving_eta: int = 2,
     ) -> None:
         """Configure iterative architecture search.
 
@@ -239,6 +244,16 @@ class ArchitectureSearch:
             probe_cost: If True, run an untuned 1-epoch training call per novel
                 candidate into a temporary directory before judge ranking so the
                 judge sees measured `probe_call_s` timings.
+            strategy: Candidate evaluation strategy, either ``"fixed"``
+                (default: train every pooled candidate for ``candidate_epochs``)
+                or ``"halving"`` (successive halving across epoch rungs).
+            halving_rungs: Optional strictly increasing positive epoch counts
+                used when ``strategy="halving"``. When omitted, rungs are
+                derived by integer division by ``halving_eta`` down from
+                ``candidate_epochs``.
+            halving_eta: Reduction divisor (>= 2, default 2) controlling how
+                many survivors advance per rung:
+                ``max(1, math.ceil(len(eligible) / halving_eta))``.
         """
         for name, value in (
             ("top_k", top_k),
@@ -262,6 +277,30 @@ class ArchitectureSearch:
             )
         if not isinstance(probe_cost, bool):
             raise ValueError(f"probe_cost must be a bool, got {probe_cost!r}")
+        if strategy not in ("fixed", "halving"):
+            raise ValueError(f"strategy must be 'fixed' or 'halving', got {strategy!r}")
+        if isinstance(halving_eta, bool) or not isinstance(halving_eta, int) or halving_eta < 2:
+            raise ValueError(f"halving_eta must be an integer >= 2, got {halving_eta!r}")
+        validated_rungs: tuple[int, ...] | None = None
+        if halving_rungs is not None:
+            if isinstance(halving_rungs, (str, bytes)) or not isinstance(halving_rungs, Sequence):
+                raise ValueError(
+                    f"halving_rungs must be a sequence of positive integers, got {halving_rungs!r}"
+                )
+            rungs_list = list(halving_rungs)
+            if not rungs_list:
+                raise ValueError("halving_rungs must not be empty")
+            for r in rungs_list:
+                if isinstance(r, bool) or not isinstance(r, int) or r < 1:
+                    raise ValueError(
+                        f"halving_rungs entries must be integers >= 1, got {r!r}"
+                    )
+            for a, b in zip(rungs_list, rungs_list[1:]):
+                if a >= b:
+                    raise ValueError(
+                        f"halving_rungs must be strictly increasing, got {rungs_list!r}"
+                    )
+            validated_rungs = tuple(rungs_list)
         self.generator = generator or ArchitectureGenerator()
         self.judge = judge or ArchitectureJudge()
         self.train_backend = train_backend
@@ -275,6 +314,21 @@ class ArchitectureSearch:
         self.explore_seed = explore_seed
         self.time_cap_s = float(time_cap_s) if time_cap_s is not None else None
         self.probe_cost = probe_cost
+        self.strategy = strategy
+        self.halving_rungs = validated_rungs
+        self.halving_eta = halving_eta
+
+    def _resolve_halving_rungs(self) -> tuple[int, ...]:
+        if self.halving_rungs is not None:
+            return self.halving_rungs
+        derived: list[int] = [self.candidate_epochs]
+        while derived[-1] > 1:
+            nxt = derived[-1] // self.halving_eta
+            if nxt < 1 or nxt == derived[-1]:
+                break
+            derived.append(nxt)
+        derived.reverse()
+        return tuple(derived)
 
     def _train_with_cap(
         self,
@@ -355,9 +409,18 @@ class ArchitectureSearch:
                     )
                     if ev.timed_out:
                         ep = ev.epochs_completed if ev.epochs_completed is not None else "?"
-                        line += f" [TIMED OUT after {ep}/{self.candidate_epochs} epochs in {ev.train_seconds}s]"
-                    elif ev.over_budget:
-                        line += f" [OVER BUDGET: {ev.train_seconds}s]"
+                        max_ep = (
+                            self._resolve_halving_rungs()[-1]
+                            if self.strategy == "halving"
+                            else self.candidate_epochs
+                        )
+                        line += f" [TIMED OUT after {ep}/{max_ep} epochs in {ev.train_seconds}s]"
+                    else:
+                        if self.strategy == "halving" and ev.epochs_completed is not None:
+                            max_ep = self._resolve_halving_rungs()[-1]
+                            line += f" [epochs={ev.epochs_completed}/{max_ep}]"
+                        if ev.over_budget:
+                            line += f" [OVER BUDGET: {ev.train_seconds}s]"
                     lines.append(line)
                 table = "\n".join(lines)
                 prompt = f"{task_description}" + ARCH_GENERATOR_ITERATIVE_SUFFIX.format(
@@ -454,19 +517,28 @@ class ArchitectureSearch:
 
             # --- RUN + PRUNE ---
             t0 = time.monotonic()
-            evals = await self._evaluate(pool, train_ref, val_ref, timings, tag=f"round{rnd}")
-            if self.explore_k > 0:
-                evals = [
-                    ev.model_copy(update={"source": "judge" if i < len(top) else "explore"})
-                    for i, ev in enumerate(evals)
-                ]
+            if self.strategy == "halving":
+                evals, rung_evals, winner_indices = await self._run_halving(
+                    pool, len(top), train_ref, val_ref, timings, rnd
+                )
+            else:
+                evals = await self._evaluate(pool, train_ref, val_ref, timings, tag=f"round{rnd}")
+                if self.explore_k > 0:
+                    evals = [
+                        ev.model_copy(update={"source": "judge" if i < len(top) else "explore"})
+                        for i, ev in enumerate(evals)
+                    ]
+                rung_evals = None
+                winner_indices = list(range(len(pool)))
             train_s = round(time.monotonic() - t0, 1)
             rounds_evals.append(evals)
             history.extend(zip(pool, evals))
             evaluated.update(_structure_key(c) for c in pool)
 
-            if any(math.isfinite(ev.val_accuracy) and not ev.timed_out for ev in evals):
-                round_spec, round_eval = self._best(pool, evals)
+            final_specs = [pool[i] for i in winner_indices]
+            final_evals = [evals[i] for i in winner_indices]
+            if any(math.isfinite(ev.val_accuracy) and not ev.timed_out for ev in final_evals):
+                round_spec, round_eval = self._best(final_specs, final_evals)
                 round_winner_name = round_eval.name
                 if (
                     best_eval is None
@@ -500,6 +572,7 @@ class ArchitectureSearch:
                 shortlist=[c.name for c in top],
                 explored=[c.name for c in explored] if self.explore_k > 0 else None,
                 probe_times_s=probe_times,
+                rung_evals=rung_evals,
                 evals=evals,
                 round_winner=round_winner_name,
                 generate_s=generate_s, judge_s=judge_s, train_s=train_s,
@@ -525,13 +598,83 @@ class ArchitectureSearch:
             timings=timings,
         )
 
+    async def _run_halving(
+        self,
+        pool: list[ArchitectureSpec],
+        top_count: int,
+        train_ref: DatasetRef,
+        val_ref: DatasetRef,
+        timings: dict[str, float],
+        rnd: int,
+    ) -> tuple[list[CandidateEval], list[list[CandidateEval]], list[int]]:
+        """Evaluate ``pool`` via successive halving across epoch rungs."""
+        rungs = self._resolve_halving_rungs()
+        active_indices = list(range(len(pool)))
+        latest_by_idx: dict[int, CandidateEval] = {}
+        rung_evals: list[list[CandidateEval]] = []
+
+        for r_idx, rung_epochs in enumerate(rungs):
+            active_specs = [pool[i] for i in active_indices]
+            stage_evals = await self._evaluate(
+                active_specs,
+                train_ref,
+                val_ref,
+                timings,
+                tag=f"round{rnd}_e{rung_epochs}",
+                epochs=rung_epochs,
+                indices=active_indices,
+                record_epochs=True,
+            )
+            if self.explore_k > 0:
+                stage_evals = [
+                    ev.model_copy(
+                        update={"source": "judge" if pool_idx < top_count else "explore"}
+                    )
+                    for pool_idx, ev in zip(active_indices, stage_evals)
+                ]
+            rung_evals.append(stage_evals)
+            for pool_idx, ev in zip(active_indices, stage_evals):
+                latest_by_idx[pool_idx] = ev
+
+            if r_idx == len(rungs) - 1:
+                break
+
+            eligible = [
+                pool_idx
+                for pool_idx, ev in zip(active_indices, stage_evals)
+                if math.isfinite(ev.val_accuracy) and not ev.timed_out
+            ]
+            if not eligible:
+                # No candidate finished this rung within cap; stop promoting so
+                # the round leaves no winner and preserves any prior incumbent.
+                active_indices = []
+                break
+            keep_n = max(1, math.ceil(len(eligible) / self.halving_eta))
+            promoted_set = set(
+                sorted(
+                    eligible,
+                    key=lambda pool_idx: latest_by_idx[pool_idx].val_accuracy,
+                    reverse=True,
+                )[:keep_n]
+            )
+            active_indices = [i for i in active_indices if i in promoted_set]
+
+        latest_evals = [latest_by_idx[i] for i in range(len(pool))]
+        return latest_evals, rung_evals, active_indices
+
     async def _evaluate(
         self, specs: list[ArchitectureSpec], train_ref: DatasetRef, val_ref: DatasetRef,
         timings: dict[str, float], tag: str,
+        *,
+        epochs: int | None = None,
+        indices: Sequence[int] | None = None,
+        record_epochs: bool = False,
     ) -> list[CandidateEval]:
-        cfg = TrainingConfig(loss="cross_entropy", epochs=self.candidate_epochs, batch_size=32)
+        run_epochs = self.candidate_epochs if epochs is None else epochs
+        cfg = TrainingConfig(loss="cross_entropy", epochs=run_epochs, batch_size=32)
+        pool_indices = list(range(len(specs))) if indices is None else list(indices)
         evals: list[CandidateEval] = []
-        for idx, spec in enumerate(specs):
+        for idx, spec in zip(pool_indices, specs):
             t0 = time.monotonic()
             deadline = t0 + self.time_cap_s if self.time_cap_s is not None else None
             tr = self._train_with_cap(train_ref, spec, cfg, deadline)
@@ -551,6 +694,8 @@ class ArchitectureSearch:
             if self.time_cap_s is not None:
                 timed_out = bool(tr.metrics.get("timed_out"))
                 over_budget = bool(train_elapsed is not None and train_elapsed > self.time_cap_s)
+                epochs_completed = tr.epochs_run
+            elif record_epochs:
                 epochs_completed = tr.epochs_run
             evals.append(CandidateEval(
                 name=spec.name, params_m=_params_m(spec),
