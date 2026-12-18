@@ -901,6 +901,7 @@ _ALL_CHECKED_PARAMS = {
     "lens_model_list", "source_model_list", "kwargs_lens", "kwargs_source",
     "numPix", "deltaPix", "exposure_time", "background_rms",
     "psf_type", "psf_fwhm", "psf_pixel_size",
+    "unconvolved", "source_add",
 }
 
 
@@ -2503,3 +2504,70 @@ def test_mid_try_and_with_option_b_non_regressions():
             _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
         )
         assert comp.passed, (snippet, comp.messages)
+
+
+_RENDER = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+
+
+def _with_render(call: str) -> str:
+    return _IMAGE_MODEL_PROGRAM.replace(_RENDER, call)
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+        "image = image_model.image(kwargs_lens, kwargs_source)",
+        "image = image_model.image(kwargs_lens, kwargs_source, unconvolved=False, source_add=True)",
+        "image = image_model.image(kwargs_lens, kwargs_source, lens_light_add=False)",
+        "image = image_model.image(kwargs_lens, kwargs_source, point_source_add=False)",
+    ],
+)
+def test_render_flags_at_their_defaults_still_pass(call):
+    comp = compare_code_to_params(_with_render(call), _PARAMS)
+    assert comp.passed, (call, comp.diverged, comp.unresolved)
+    assert "unconvolved" in comp.matched and "source_add" in comp.matched
+
+
+@pytest.mark.parametrize(
+    ("call", "flag", "actual"),
+    [
+        ("image = image_model.image(kwargs_lens, kwargs_source, unconvolved=True)", "unconvolved", True),
+        ("image = image_model.image(kwargs_lens, kwargs_source, source_add=False)", "source_add", False),
+        # unconvolved is the seventh parameter: kwargs_extinction and kwargs_special sit in between.
+        ("image = image_model.image(kwargs_lens, kwargs_source, None, None, None, None, True)",
+         "unconvolved", True),
+        # lenstronomy tests `source_add is True`, so 1 drops the source just as False does.
+        ("image = image_model.image(kwargs_lens, kwargs_source, source_add=1)", "source_add", 1),
+        ("flag = True\nimage = image_model.image(kwargs_lens, kwargs_source, unconvolved=flag)",
+         "unconvolved", True),
+        ("extra = {'source_add': False}\nimage = image_model.image(kwargs_lens, kwargs_source, **extra)",
+         "source_add", False),
+    ],
+)
+def test_render_flag_that_drops_the_psf_or_the_source_diverges(call, flag, actual):
+    comp = compare_code_to_params(_with_render(call), _PARAMS)
+    assert not comp.passed, call
+    assert _diverged(comp) == {flag: actual}
+    assert flag not in comp.matched
+
+
+@pytest.mark.parametrize(
+    ("call", "expected"),
+    [
+        ("import os\nflag = os.environ.get('X') == '1'\n"
+         "image = image_model.image(kwargs_lens, kwargs_source, unconvolved=flag)",
+         {"unconvolved"}),
+        ("import os\nextra = dict(os.environ)\n"
+         "image = image_model.image(kwargs_lens, kwargs_source, **extra)",
+         {"unconvolved", "source_add"}),
+        ("args = [kwargs_lens, kwargs_source]\nimage = image_model.image(*args)",
+         {"unconvolved", "source_add"}),
+    ],
+)
+def test_render_flag_computed_at_runtime_is_unresolved_never_matched(call, expected):
+    comp = compare_code_to_params(_with_render(call), _PARAMS)
+    assert not comp.passed, call
+    assert expected <= set(comp.unresolved), (call, comp.unresolved)
+    assert not expected & set(comp.matched)
+    assert not expected & {c.field for c in comp.diverged}

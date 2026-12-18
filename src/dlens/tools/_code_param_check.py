@@ -91,9 +91,14 @@ _PARAMETERS = {
     "PSF": ("psf_type", "fwhm", "truncation", "pixel_size"),
     "ImageModel": ("data_class", "psf_class", "lens_model_class", "source_model_class"),
     "data_configure_simple": ("numPix", "deltaPix", "exposure_time", "background_rms"),
-    "image": ("kwargs_lens", "kwargs_source"),
+    "image": (
+        "kwargs_lens", "kwargs_source", "kwargs_lens_light", "kwargs_ps",
+        "kwargs_extinction", "kwargs_special", "unconvolved", "source_add",
+        "lens_light_add", "point_source_add",
+    ),
 }
 _PSF_DEFAULT_TYPE = "NONE"
+_RENDER_FLAG_DEFAULTS = {"unconvolved": False, "source_add": True}
 # The calls whose results the check follows through names.
 _BUILDERS = ("LensModel", "LightModel", "PSF", "ImageModel", "ImageData", "data_configure_simple")
 _LENSTRONOMY_OBJECTS = frozenset({"LensModel", "LightModel", "PSF", "ImageModel", "ImageData"})
@@ -136,6 +141,7 @@ _ALL_EXTRACTED_FIELDS = (
     "lens_model_list", "source_model_list", "kwargs_lens", "kwargs_source",
     "numPix", "deltaPix", "exposure_time", "background_rms",
     "psf_type", "psf_fwhm", "psf_pixel_size",
+    "unconvolved", "source_add",
 )
 _UNBOUND_MUTATOR_TYPES = frozenset({"dict", "list", "object", "ndarray"}) | _LENSTRONOMY_OBJECTS
 _ITER_WRAPPERS = frozenset({"iter", "list", "reversed", "tuple"})
@@ -342,6 +348,8 @@ class _Extracted:
         self.psf_type: Any = _MISSING
         self.psf_fwhm: Any = _MISSING
         self.psf_pixel_size: Any = _MISSING
+        self.unconvolved: Any = _MISSING
+        self.source_add: Any = _MISSING
 
 
 def _new_ids(alloc: Callable[[], int] | None) -> frozenset[int]:
@@ -2759,6 +2767,8 @@ class _Walker:
             found["rendered"] = {
                 "kwargs_lens": args.get("kwargs_lens", _MISSING),
                 "kwargs_source": args.get("kwargs_source", _MISSING),
+                "unconvolved": args.get("unconvolved", _RENDER_FLAG_DEFAULTS["unconvolved"]),
+                "source_add": args.get("source_add", _RENDER_FLAG_DEFAULTS["source_add"]),
                 "image_model": recv_val,
             }
             self._record_exc_point(state)
@@ -3130,9 +3140,11 @@ def extract_lenstronomy_inputs(code: str) -> _Extracted:
     image_model: Any = None
     if rendered == UNRESOLVED:
         found.kwargs_lens = found.kwargs_source = image_model = UNRESOLVED
+        found.unconvolved = found.source_add = UNRESOLVED
     elif rendered is not None:
         # The arguments of the last image() call outrank same-named assignments.
         found.kwargs_lens, found.kwargs_source = rendered["kwargs_lens"], rendered["kwargs_source"]
+        found.unconvolved, found.source_add = rendered["unconvolved"], rendered["source_add"]
         image_model = rendered["image_model"]
         if not (isinstance(image_model, _Built) and image_model.kind == "ImageModel"):
             image_model = UNRESOLVED  # the image() call's ImageModel cannot be identified
@@ -3175,6 +3187,12 @@ def extract_lenstronomy_inputs(code: str) -> _Extracted:
     for attr in ("lens_model_list", "source_model_list", "kwargs_lens", "kwargs_source"):
         setattr(found, attr, _unwrap(getattr(found, attr)))
     return found
+
+
+def _render_flag_is_default(flag: str, actual: Any) -> bool:
+    if flag == "source_add":
+        return actual is True
+    return not actual
 
 
 def _numbers_match(expected: float, actual: Any) -> bool:
@@ -3257,6 +3275,17 @@ def compare_code_to_params(code: str, params: LensParameterSet) -> CodeParamComp
         record("exposure_time", data.exposure_time, found.exposure_time)
     if data.background_rms is not None:
         record("background_rms", data.background_rms, found.background_rms)
+    for flag, default in _RENDER_FLAG_DEFAULTS.items():
+        actual = getattr(found, flag)
+        if actual is _MISSING:
+            continue
+        if actual == UNRESOLVED:
+            unresolved.append(flag)
+        elif _render_flag_is_default(flag, actual):
+            matched.append(flag)
+        else:
+            diverged.append(FieldComparison(field=flag, expected=default, actual=actual))
+
     psf = params.kwargs_psf
     for field, expected, actual in (("psf_type", psf.psf_type, found.psf_type),
                                     ("psf_fwhm", psf.fwhm, found.psf_fwhm),
