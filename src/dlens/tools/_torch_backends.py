@@ -341,7 +341,10 @@ class TorchTrainBackend:
 
         When enabled, ``train()`` isolates initialization, DataLoader shuffling,
         and augmentation, and reseeds the process-global RNG for dropout after
-        model construction (leaving the caller's global RNG modified).
+        model construction (leaving the caller's global RNG modified). Dropout
+        draws one number per mask element, so a width change before a dropout
+        layer still shifts subsequent masks after the first batch (depth
+        changes do not).
         """
         return self._rng_isolation
 
