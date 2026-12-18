@@ -137,7 +137,7 @@ def _validate_images(images: list[np.ndarray]) -> None:
                 f"Backend returned image {i} with {bad} non-finite "
                 f"(NaN or inf) pixel(s)."
             )
-        
+
 def _write_preview(images: list[np.ndarray], output: SimOutput, path: Path) -> None:
     """Write a sqrt-scaled grid preview. Best-effort: never fails the run."""
     try:
