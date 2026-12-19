@@ -16,6 +16,7 @@ import glob
 import os
 import random
 import sys
+from fractions import Fraction
 from pathlib import Path
 
 
@@ -62,7 +63,8 @@ def main() -> None:
         if not files:
             raise SystemExit(f"No files for class {cls!r} under {args.src}")
         rng.shuffle(files)
-        n_val = int(len(files) * args.val_frac)
+        # Exact decimal maths: 100 * 0.29 is 28.999999999999996 as a float.
+        n_val = int(len(files) * Fraction(str(args.val_frac)))
         for split, chunk in (("val", files[:n_val]), ("train", files[n_val:])):
             for i, fp in enumerate(chunk):
                 stat = os.stat(fp)
