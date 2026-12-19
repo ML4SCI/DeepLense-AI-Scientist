@@ -32,10 +32,16 @@ def _git_commit() -> str | None:
 
 
 def _git_dirty() -> bool | None:
-    """Return whether the checkout has uncommitted changes, or None if unavailable."""
+    """Return whether tracked files have uncommitted changes, or None if unavailable.
+
+    Untracked files are intentionally excluded. Run artifacts such as models,
+    simulations, and datasets can appear in a checkout and are not evidence that
+    the source code changed. A newly created source file is also not reported
+    until it is tracked by Git.
+    """
     try:
         completed = subprocess.run(
-            ["git", "status", "--porcelain"],
+            ["git", "status", "--porcelain", "--untracked-files=no"],
             cwd=Path(__file__).resolve().parent,
             check=True,
             capture_output=True,

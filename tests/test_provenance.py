@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import numpy as np
@@ -53,7 +54,7 @@ def test_provenance_records_git_and_configuration(monkeypatch):
     assert seen["cwd"] == Path(_provenance.__file__).resolve().parent
     assert seen["commands"] == [
         ["git", "rev-parse", "HEAD"],
-        ["git", "status", "--porcelain"],
+        ["git", "status", "--porcelain", "--untracked-files=no"],
     ]
     assert seen["timeouts"] == [5, 5]
     assert record.git_commit == "a" * 40
@@ -126,6 +127,42 @@ def test_provenance_rejects_non_commit_output(monkeypatch):
     assert record.git_commit is None
     assert record.git_dirty is False
     assert "TOKEN" not in record.model_dump_json()
+
+
+def _init_git_checkout(tmp_path: Path, monkeypatch) -> tuple[Path, Path]:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    source = repo / "src" / "dlens" / "tools" / "_provenance.py"
+    source.parent.mkdir(parents=True)
+    source.write_text("tracked provenance test fixture\n")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=Provenance Test",
+         "-c", "user.email=provenance@example.invalid",
+         "commit", "-qm", "initial"],
+        cwd=repo,
+        check=True,
+    )
+    monkeypatch.setattr(_provenance, "__file__", str(source))
+    return repo, source
+
+
+def test_git_dirty_ignores_untracked_run_outputs(tmp_path, monkeypatch):
+    repo, _ = _init_git_checkout(tmp_path, monkeypatch)
+    (repo / "models" / "abcd1234").mkdir(parents=True)
+    (repo / "models" / "abcd1234" / "centroids.npz").write_bytes(b"run output")
+    (repo / "simulations" / "efgh5678").mkdir(parents=True)
+    (repo / "simulations" / "efgh5678" / "metadata.json").write_text("{}")
+
+    assert _provenance._git_dirty() is False
+
+
+def test_git_dirty_detects_modified_tracked_file(tmp_path, monkeypatch):
+    _, source = _init_git_checkout(tmp_path, monkeypatch)
+    source.write_text("tracked provenance test fixture\nmodified\n")
+
+    assert _provenance._git_dirty() is True
 
 
 def test_automatic_device_selection_uses_mps_when_available():
