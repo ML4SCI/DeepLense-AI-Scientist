@@ -10,7 +10,7 @@ import pytest
 
 from dlens.schemas import SimConfig, SimModelConfig, SubstructureType
 from dlens.tools._sim_backends import MockBackend, deeplense_available, get_backend
-from dlens.tools._sim_runner import execute_simulation
+from dlens.tools._sim_runner import execute_simulation, validate_images
 
 
 def _cfg(**kw):
@@ -146,6 +146,31 @@ def _images_with_nan_pixel():
             "image 0 with 3 dimensions",
             id="3d-images",
         ),
+        pytest.param(
+            [np.ones((4, 4), dtype=np.float32), np.ones((4, 4), dtype=np.complex64)],
+            "image 1 .*unsupported dtype complex64",
+            id="complex64-image",
+        ),
+        pytest.param(
+            [np.ones((4, 4), dtype=np.float32), np.ones((4, 4), dtype=np.complex128)],
+            "image 1 .*unsupported dtype complex128",
+            id="complex128-image",
+        ),
+        pytest.param(
+            [np.ones((4, 4), dtype=np.float32), np.empty((0, 4), dtype=np.float32)],
+            "image 1 .*empty shape \\(0, 4\\)",
+            id="empty-rows",
+        ),
+        pytest.param(
+            [np.ones((4, 4), dtype=np.float32), np.empty((3, 0), dtype=np.float32)],
+            "image 1 .*empty shape \\(3, 0\\)",
+            id="empty-cols",
+        ),
+        pytest.param(
+            [np.empty((0, 4), dtype=np.float32)] * 2,
+            "image 0 .*empty shape \\(0, 4\\)",
+            id="all-empty",
+        ),
     ],
 )
 def test_runner_rejects_invalid_images_and_removes_run_directory(
@@ -162,6 +187,12 @@ def test_runner_rejects_invalid_images_and_removes_run_directory(
                            output_root=tmp_path, make_preview=False)
 
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.uint8, np.int16])
+def test_validate_images_accepts_real_numeric_dtypes(dtype):
+    images = [np.ones((4, 6), dtype=dtype), np.zeros((4, 6), dtype=dtype)]
+    assert validate_images(images) == (4, 6)
 
 
 def test_mock_center_jitter_is_independent_in_x_and_y():
