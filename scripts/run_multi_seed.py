@@ -439,6 +439,7 @@ async def experiment_b(args, classes, train_ref, val_ref, llm, llm_id, art_root)
             "judge_ranking": search_payload.get("judge_ranking"),
             "judge_reasoning": search_payload.get("judge_reasoning"),
             "shortlist_rounds": search_payload.get("rounds"),
+            "round_records": search_payload.get("round_records"),
             "search_checkpoints": search_ckpts,
         })
         write_json(os.path.join(run_dir, "metrics.json"), res)

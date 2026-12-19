@@ -79,7 +79,10 @@ def main() -> int:
     ranking = sec["judge_ranking"]
     rounds = sec.get("rounds") or sec.get("shortlist_rounds")
     shortlist = {e["name"]: e for e in rounds[0]}
-    ranks = judge_ranks(sec)
+    try:
+        ranks = judge_ranks(sec)
+    except ValueError as exc:
+        p.error(str(exc))
     records = sec.get("round_records")
     round1 = {c["name"]: c for c in (records[0]["proposed"] if records else proposed)}
     left_out = {

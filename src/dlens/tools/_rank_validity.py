@@ -239,8 +239,9 @@ def judge_ranks(search: Mapping[str, Any]) -> dict[str, Optional[int]]:
     """Map each candidate the round-1 judge saw to its 1-based rank, ``None`` if unranked.
 
     ``search`` is an ``ArchSearchResult`` dumped to JSON. With ``round_records``
-    (multi-round searches) round 1's record is read; without them (older records)
-    the top-level fields are, where ``proposed`` (or ``candidates``) is round 1's.
+    (multi-round searches) round 1's record is read. Older records use the
+    top-level fields when ``proposed`` is round 1's or the record has one round.
+    A multi-round ``candidates`` list without records is ambiguous and is rejected.
 
     The judge ranks indices into the candidates left after the dropped ones are
     removed (``dropped_unbuildable``, and ``dropped_duplicate`` in a round record),
@@ -260,6 +261,14 @@ def judge_ranks(search: Mapping[str, Any]) -> dict[str, Optional[int]]:
         ranking = first["judge_ranking"]
         dropped = [*first.get("dropped_unbuildable", []), *first.get("dropped_duplicate", [])]
     else:
+        rounds = search.get("rounds") or search.get("shortlist_rounds")
+        if (not search.get("proposed") and search.get("candidates")
+                and rounds is not None and len(rounds) > 1):
+            raise ValueError(
+                "search contains multiple shortlist rounds but no round_records; "
+                "cannot determine which candidates the round-1 judge saw. "
+                "Use the matching search_trajectory.json or include round_records."
+            )
         proposed = search.get("proposed") or search.get("candidates") or []
         ranking = search["judge_ranking"]
         dropped = list(search.get("dropped_unbuildable") or [])
