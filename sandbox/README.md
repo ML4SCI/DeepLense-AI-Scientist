@@ -29,9 +29,14 @@ docker run --rm --network=none --memory=2g --cpus=1 --pids-limit=256 \
 The generated script saves its final image to `$DLENS_OUTPUT`; the agent reads it back
 and validates it (runs cleanly, produces a finite, non-trivial 2-D array).
 
-`smoke_test.py` renders a fixed SIE/Sersic lens and prints its shape, dtype, SHA-256
-and sum. The baseline and pinned images both produced SHA-256
-`f8cdd17c901e45c38e88e9f3d7de56d9c5bab9ee35a6f66817452315e9d49dc0` for this render.
+`smoke_test.py` renders a fixed SIE/Sersic lens and checks that the result is a
+non-empty, finite 64×64 array. It also checks that the image sum matches the
+recorded value `161.80520726185625` within `rtol=1e-6`, and prints the shape,
+dtype, sum, SHA-256 and the match results. The baseline and pinned images produced
+SHA-256 `f8cdd17c901e45c38e88e9f3d7de56d9c5bab9ee35a6f66817452315e9d49dc0` during
+the initial comparison. CI reports the hash for drift diagnostics but does not
+require byte-for-byte equality: the same pinned numerical stack can produce
+different raw floating-point bytes across CPU/runtime environments.
 
 The `deeplense-docker` simulation backend runs `/opt/dlens/render_deeplense.py`
 inside this image; rebuild the image after pulling #425 Milestone 1 so that
