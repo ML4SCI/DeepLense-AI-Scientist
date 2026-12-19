@@ -44,6 +44,16 @@ def params_to_codegen_notes(params: LensParameterSet) -> str:
     )
 
 
+_MAX_NOTE_MESSAGE_CHARS = 300
+
+
+def _limit_note_message(message: str) -> str:
+    if len(message) <= _MAX_NOTE_MESSAGE_CHARS:
+        return message
+    overflow = len(message) - _MAX_NOTE_MESSAGE_CHARS
+    return f"{message[:_MAX_NOTE_MESSAGE_CHARS]}... [truncated {overflow} characters]"
+
+
 class TwoStageSimulationAgent:
     """Extract -> validate (deterministic, bounded retries) -> generate code."""
 
@@ -133,7 +143,7 @@ class TwoStageSimulationAgent:
                 base_notes
                 + "\n\nThe previous script did not verifiably use the validated "
                 "parameters:\n- "
-                + "\n- ".join(comparison.messages)
+                + "\n- ".join(_limit_note_message(m) for m in comparison.messages)
                 + "\nRewrite the script using the validated values as literals."
             )
         return TwoStageResult(

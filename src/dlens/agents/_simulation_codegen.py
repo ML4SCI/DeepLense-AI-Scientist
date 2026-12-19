@@ -10,6 +10,7 @@ workflow agreed on 2026-07-11; the validated code is what gets handed to Michael
 from __future__ import annotations
 
 import io
+import re
 from dataclasses import asdict
 from typing import Any, Optional
 
@@ -26,6 +27,21 @@ from dlens.tools._sandbox import ExecResult, Sandbox, get_sandbox
 # gpt-5.2 matches the paper protocol and works on chat completions (the Responses
 # API is only required for the gpt-5.6 family).
 DEFAULT_CODEGEN_MODEL = "gpt-5.2"
+
+_MAX_FEEDBACK_OUTPUT_CHARS = 2000
+_ANSI_ESCAPE_RE = re.compile(
+    r"\x1b\[[0-?]*+[ -/]*+(?:[@-~]|(?![\x40-\x7e]))"
+    r"|\x1b\][^\x07\x1b\x9c\n]*+(?=\x07|\x1b\\|\x9c|\x1b|\n|\Z)"
+    r"|\x1b[PX^_][^\x07\x1b\x9c\n]*+(?=\x1b\\|\x07|\x9c|\x1b|\n|\Z)"
+    r"|\x9b[0-?]*+[ -/]*+(?:[@-~]|(?![\x40-\x7e]))"
+    r"|\x9d[^\x07\x1b\x9c\n]*+(?=\x07|\x9c|\x1b|\n|\Z)"
+    r"|\x1b[ -/]*+[0-~]"
+)
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def _clean_program_output(text: str) -> str:
+    return _CONTROL_CHARS_RE.sub("", _ANSI_ESCAPE_RE.sub("", text))
 
 
 class GeneratedProgram(OutputSchema):
@@ -191,7 +207,21 @@ class SimulationCodegenAgent(DLensBaseAgent):
                     attempts=attempt, validation=validation,
                     provenance=validation.provenance,
                 )
-            last_error = f"{validation.message}\n{exec_result.stderr or exec_result.error or ''}"[:2000]
+            raw_output = exec_result.stderr or exec_result.error or ""
+            cleaned_output = _clean_program_output(raw_output)
+            message = _clean_program_output(validation.message)
+            if cleaned_output:
+                label = "program stderr" if exec_result.stderr else "program error"
+                tail = cleaned_output[-_MAX_FEEDBACK_OUTPUT_CHARS:]
+                if len(cleaned_output) > _MAX_FEEDBACK_OUTPUT_CHARS:
+                    header = f"--- {label} (last {_MAX_FEEDBACK_OUTPUT_CHARS} characters) ---"
+                else:
+                    header = f"--- {label} ---"
+                separator = "" if tail.endswith("\n") else "\n"
+                block = f"{header}\n{tail}{separator}--- end of {label} ---"
+                last_error = f"{message}\n{block}"
+            else:
+                last_error = message
         return CodegenResult(
             reasoning=reasoning, spec=spec, code=code, ok=False,
             attempts=self.max_retries, validation=validation,
