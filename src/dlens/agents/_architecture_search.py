@@ -285,9 +285,14 @@ class ArchitectureSearch:
             recheck_top_n: If > 0, retrain the top ``recheck_top_n`` uncapped
                 candidates across round history at ``recheck_epochs`` after
                 search rounds finish, and select ``winner`` from those runs.
-            recheck_epochs: Optional epoch budget (>= 1) for final re-check
-                when ``recheck_top_n > 0`` (defaults to ``candidate_epochs``).
-                Rejected when ``recheck_top_n == 0``.
+                When ``time_cap_s`` is set, the per-candidate recheck cap scales
+                by ``recheck_epochs / search_final_budget`` so longer recheck
+                runs keep the same per-epoch budget.
+            recheck_epochs: Explicit epoch budget (>= search final budget, i.e.
+                ``candidate_epochs`` under ``strategy="fixed"`` or
+                ``_resolve_halving_rungs()[-1]`` under ``strategy="halving"``)
+                required when ``recheck_top_n > 0``. Rejected when
+                ``recheck_top_n == 0``.
         """
         for name, value in (
             ("top_k", top_k),
@@ -347,6 +352,8 @@ class ArchitectureSearch:
             raise ValueError(f"recheck_epochs must be >= 1 or None, got {recheck_epochs!r}")
         if recheck_top_n == 0 and recheck_epochs is not None:
             raise ValueError("recheck_epochs requires recheck_top_n > 0")
+        if recheck_top_n > 0 and recheck_epochs is None:
+            raise ValueError("recheck_epochs is required when recheck_top_n > 0")
         self.generator = generator or ArchitectureGenerator()
         self.judge = judge or ArchitectureJudge()
         self.train_backend = train_backend
@@ -365,6 +372,17 @@ class ArchitectureSearch:
         self.halving_eta = halving_eta
         self.recheck_top_n = recheck_top_n
         self.recheck_epochs = recheck_epochs
+        if recheck_top_n > 0 and recheck_epochs is not None:
+            final_budget = self._search_final_budget()
+            if recheck_epochs < final_budget:
+                raise ValueError(
+                    f"recheck_epochs ({recheck_epochs}) must be >= search final budget ({final_budget})"
+                )
+
+    def _search_final_budget(self) -> int:
+        if self.strategy == "halving":
+            return self._resolve_halving_rungs()[-1]
+        return self.candidate_epochs
 
     def _resolve_halving_rungs(self) -> tuple[int, ...]:
         if self.halving_rungs is not None:
@@ -583,7 +601,7 @@ class ArchitectureSearch:
                 winner_indices = list(range(len(pool)))
             train_s = round(time.monotonic() - t0, 1)
             rounds_evals.append(evals)
-            history.extend(zip(pool, evals))
+            history.extend(zip(pool, evals, strict=True))
             evaluated.update(_structure_key(c) for c in pool)
 
             final_specs = [pool[i] for i in winner_indices]
@@ -671,7 +689,7 @@ class ArchitectureSearch:
             for sp, ev in history
             if math.isfinite(ev.val_accuracy) and not ev.timed_out
         ]
-        # Keep the best proxy entry per structural key before taking top-N.
+        # Defensive deduplication; evaluated/round_seen already keep history unique.
         best_by_key: dict[tuple, tuple[ArchitectureSpec, CandidateEval]] = {}
         for sp, ev in eligible:
             key = _structure_key(sp)
@@ -684,8 +702,12 @@ class ArchitectureSearch:
             reverse=True,
         )[: self.recheck_top_n]
         recheck_specs = [sp for sp, _ in ranked]
-        target_epochs = (
-            self.recheck_epochs if self.recheck_epochs is not None else self.candidate_epochs
+        assert self.recheck_epochs is not None
+        target_epochs = self.recheck_epochs
+        recheck_cap_s = (
+            self.time_cap_s * (target_epochs / self._search_final_budget())
+            if self.time_cap_s is not None
+            else None
         )
 
         evals = await self._evaluate(
@@ -696,6 +718,7 @@ class ArchitectureSearch:
             tag="recheck",
             epochs=target_epochs,
             record_epochs=True,
+            time_cap_s=recheck_cap_s,
         )
         if self.explore_k > 0:
             evals = [
@@ -784,16 +807,18 @@ class ArchitectureSearch:
         epochs: int | None = None,
         indices: Sequence[int] | None = None,
         record_epochs: bool = False,
+        time_cap_s: float | None = None,
     ) -> list[CandidateEval]:
         run_epochs = self.candidate_epochs if epochs is None else epochs
+        cap_s = self.time_cap_s if time_cap_s is None else time_cap_s
         cfg = TrainingConfig(loss="cross_entropy", epochs=run_epochs, batch_size=32)
         pool_indices = list(range(len(specs))) if indices is None else list(indices)
         evals: list[CandidateEval] = []
         for idx, spec in zip(pool_indices, specs, strict=True):
             t0 = time.monotonic()
-            deadline = t0 + self.time_cap_s if self.time_cap_s is not None else None
+            deadline = t0 + cap_s if cap_s is not None else None
             tr = self._train_with_cap(train_ref, spec, cfg, deadline)
-            train_elapsed = time.monotonic() - t0 if self.time_cap_s is not None else None
+            train_elapsed = time.monotonic() - t0 if cap_s is not None else None
             ir = self.infer_backend.infer(tr.weights_path, val_ref)
             ar = compute_analysis(ir, val_ref.class_names)
             dt = round(time.monotonic() - t0, 1)
@@ -806,9 +831,9 @@ class ArchitectureSearch:
             timed_out: Optional[bool] = None
             over_budget: Optional[bool] = None
             epochs_completed: Optional[int] = None
-            if self.time_cap_s is not None:
+            if cap_s is not None:
                 timed_out = bool(tr.metrics.get("timed_out"))
-                over_budget = bool(train_elapsed is not None and train_elapsed > self.time_cap_s)
+                over_budget = bool(train_elapsed is not None and train_elapsed > cap_s)
                 epochs_completed = tr.epochs_run
             elif record_epochs:
                 epochs_completed = tr.epochs_run
