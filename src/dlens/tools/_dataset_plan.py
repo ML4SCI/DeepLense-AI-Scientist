@@ -28,7 +28,14 @@ from dlens.schemas._dataset_plan import (
     DatasetPlan,
     DatasetPlanStatus,
 )
-from dlens.tools._sim_backends import IMAGE_SEED_RULE, MockBackend, SimBackend, get_backend
+from dlens.tools._sim_backends import (
+    _SHAPE_BY_MODEL,
+    IMAGE_SEED_RULE,
+    MockBackend,
+    SimBackend,
+    deeplense_available,
+    get_backend,
+)
 from dlens.tools._sim_runner import validate_images
 
 _PLAN_ID_ATTEMPTS = 5
@@ -58,6 +65,91 @@ class _ChunkTask:
     disk_name: str
     start_index: int
     count: int
+
+
+@dataclass(frozen=True)
+class DatasetPlanEstimate:
+    """Estimated image, chunk, disk, and runtime footprint for a ``DatasetPlan``."""
+
+    total_images: int
+    total_chunks: int
+    image_shape: tuple[int, int]
+    estimated_disk_bytes: int
+    estimated_disk_human: str
+    estimated_time_seconds: tuple[float, float]
+    estimated_time_human: str
+
+
+def _format_bytes(num_bytes: int) -> str:
+    value = float(num_bytes)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if value < 1024.0 or unit == "TB":
+            if unit == "B":
+                return f"{int(value)} B"
+            return f"{value:.1f} {unit}"
+        value /= 1024.0
+    return f"{num_bytes} B"
+
+
+def _format_duration(seconds: float) -> str:
+    if seconds < 1.0:
+        return "< 1s"
+    if seconds < 60.0:
+        return f"~{round(seconds)}s"
+    minutes = seconds / 60.0
+    if minutes < 60.0:
+        return f"~{minutes:.1f} min" if minutes < 10.0 else f"~{round(minutes)} min"
+    return f"~{seconds / 3600.0:.1f} hr"
+
+
+def estimate_dataset_plan_resources(
+    plan: DatasetPlan, *, backend_name: str = "auto"
+) -> DatasetPlanEstimate:
+    """Estimate chunk count, disk space, and runtime before executing ``plan``."""
+    tasks = _plan_chunks(plan)
+    total_images = sum(task.count for task in tasks)
+    total_chunks = len(tasks)
+    dim = _SHAPE_BY_MODEL[plan.model_config_name]
+    image_shape = (dim, dim)
+
+    # Conservative 8 bytes/pixel (float64/int64) + 128 B .npy header + manifest ledger.
+    estimated_disk_bytes = (
+        total_images * (dim * dim * 8 + 128)
+        + 512
+        + total_chunks * 320
+        + total_images * 28
+    )
+
+    resolved = (backend_name or "auto").lower()
+    if resolved == "auto":
+        resolved = "deeplense" if deeplense_available() else "mock"
+
+    if resolved == "mock":
+        lo_s = total_images * 0.001
+        hi_s = max(0.01, total_images * 0.005)
+        time_label = (
+            f"{_format_duration(hi_s)} (mock backend estimate)"
+            if hi_s >= 1.0
+            else "< 1s (mock backend estimate)"
+        )
+    else:
+        per_img = (0.1, 0.5) if dim == 150 else (1.0, 3.0)
+        lo_s = total_images * per_img[0]
+        hi_s = total_images * per_img[1]
+        time_label = (
+            f"{_format_duration(lo_s)} to {_format_duration(hi_s)} "
+            f"({resolved} backend approx.)"
+        )
+
+    return DatasetPlanEstimate(
+        total_images=total_images,
+        total_chunks=total_chunks,
+        image_shape=image_shape,
+        estimated_disk_bytes=estimated_disk_bytes,
+        estimated_disk_human=f"~{_format_bytes(estimated_disk_bytes)}",
+        estimated_time_seconds=(lo_s, hi_s),
+        estimated_time_human=time_label,
+    )
 
 
 def _utc_now() -> str:

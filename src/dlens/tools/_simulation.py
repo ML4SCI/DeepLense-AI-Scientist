@@ -13,7 +13,8 @@ from typing import Any
 
 from pydantic_ai import Agent, RunContext
 
-from dlens.schemas import SimConfig, SimOutput
+from dlens.schemas import DatasetManifest, DatasetPlan, SimConfig, SimOutput
+from dlens.tools._dataset_plan import execute_dataset_plan
 from dlens.tools._sim_backends import SimBackend
 from dlens.tools._sim_runner import execute_simulation
 
@@ -28,13 +29,17 @@ class SimDeps:
     # Populated by the tool so the agent wrapper can surface the authoritative
     # result instead of trusting the model to echo it.
     last_output: SimOutput | None = None
+    # Populated when the opt-in ``run_dataset_plan`` tool completes.
+    last_dataset_manifest: DatasetManifest | None = None
 
     # Successfully completed tool results, indexed by tool-call ID.
     completed_tool_calls: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
-def register_simulation_tool(agent: Agent) -> None:
-    """Register ``run_simulation`` (approval-gated) onto ``agent``."""
+def register_simulation_tool(
+    agent: Agent, *, enable_dataset_plan: bool = False
+) -> None:
+    """Register ``run_simulation`` (and optionally ``run_dataset_plan``) onto ``agent``."""
 
     @agent.tool(requires_approval=True)
     def run_simulation(ctx: RunContext[SimDeps], config: SimConfig) -> dict:
@@ -74,6 +79,48 @@ def register_simulation_tool(agent: Agent) -> None:
             "pixel_value_range": list(output.pixel_value_range),
             "output_dir": output.output_dir,
             "backend": output.backend,
+        }
+
+        if ctx.tool_call_id is not None:
+            ctx.deps.completed_tool_calls[ctx.tool_call_id] = result
+
+        return result
+
+    if not enable_dataset_plan:
+        return
+
+    @agent.tool(requires_approval=True)
+    def run_dataset_plan(ctx: RunContext[SimDeps], plan: DatasetPlan) -> dict[str, Any]:
+        """Generate a full multi-class dataset in one directory from one human approval.
+
+        Supports classes larger than 100 images by splitting into <=100-image
+        chunks with unique ``<class>_NNNNN.npy`` filenames and a ``manifest.json``
+        compatible with ``DatasetRef`` and both classification loaders.
+
+        Args:
+            plan: Complete, validated multi-class dataset specification.
+
+        Returns:
+            A compact summary of the completed dataset directory and manifest.
+        """
+        manifest = execute_dataset_plan(
+            plan,
+            backend=ctx.deps.backend,
+            output_root=ctx.deps.output_root,
+        )
+        ctx.deps.last_dataset_manifest = manifest
+        result = {
+            "plan_id": manifest.plan_id,
+            "status": manifest.status.value,
+            "class_names": list(manifest.class_names),
+            "class_mapping": dict(manifest.class_mapping),
+            "total_generated": manifest.total_generated,
+            "per_class_generated": dict(manifest.per_class_generated),
+            "image_shape": list(manifest.image_shape) if manifest.image_shape else None,
+            "num_chunks": len(manifest.chunks),
+            "output_dir": manifest.output_dir,
+            "backend": manifest.backend,
+            "seed": manifest.seed,
         }
 
         if ctx.tool_call_id is not None:

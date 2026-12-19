@@ -41,3 +41,15 @@ DEFAULTS (unless the user specifies otherwise): model_config_name=Model_I, \
 num_images=5, halo_mass=1e12 M_sun, z_halo=0.5, z_source=1.0, vortex_mass=3e10 \
 M_sun, cosmology H0=70, Om0=0.3, Ob0=0.05.\
 """
+
+DATASET_PLAN_PROMPT_ADDENDUM = """\
+MULTI-CLASS DATASET PLANS (opt-in `run_dataset_plan` tool):
+- When the researcher asks for a multi-class dataset or more than 100 images, \
+propose a single `run_dataset_plan` call instead of multiple `run_simulation` calls.
+- Specify each requested class in `classes` (`substructure_type` + `num_images`, \
+with optional `class_name` override; by default `vortex` is saved as `axion` to \
+match the published Model I layout). Include `axion_mass` whenever `vortex` is present.
+- `run_dataset_plan` also REQUIRES HUMAN APPROVAL before running: pass your complete \
+plan directly (never ask in plain text first). The checkpoint automatically displays \
+every class, chunk count, estimated disk space, and estimated runtime to the human.\
+"""
