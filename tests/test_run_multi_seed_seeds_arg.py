@@ -55,6 +55,22 @@ def test_run_multi_seed_rejects_negative_seeds(monkeypatch, tmp_path, capsys):
     assert "--seeds must contain only non-negative" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("seeds_arg", ["", ","])
+def test_run_multi_seed_rejects_empty_seed_list(
+    monkeypatch, tmp_path, capsys, seeds_arg
+):
+    with pytest.raises(SystemExit) as exc_info:
+        _run_main(monkeypatch, tmp_path, seeds_arg)
+    assert exc_info.value.code == 2
+    assert "--seeds must contain at least one seed" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("seeds_arg", ["1", "1,2", "10,20,30"])
+def test_run_multi_seed_accepts_nonempty_seed_lists(monkeypatch, tmp_path, seeds_arg):
+    with pytest.raises(_Parsed):
+        _run_main(monkeypatch, tmp_path, seeds_arg)
+
+
 @pytest.mark.parametrize(
     "flag",
     [
