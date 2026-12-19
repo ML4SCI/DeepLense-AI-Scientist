@@ -696,7 +696,7 @@ def test_search_deduplicates_repeated_judge_ranking_indices(monkeypatch):
 def test_search_does_not_ban_untrained_judge_rejected_candidates(monkeypatch):
     # Round 1: cand_b (vit [2,2]/[64,128]) is rejected by the judge (top_k=1) and never trained.
     # Round 2: re-proposing cand_b via an equivalent partition is allowed and trained
-    #          (while intra-round duplicate with depths=None is still dropped via round_seen,
+    #          (while an equivalent intra-round duplicate is still dropped via round_seen,
     #          and already-trained cand_a is dropped via evaluated).
     # Round 3: once cand_b has been evaluated in Round 2, re-proposing it in Round 3 is dropped.
     batch1 = [
@@ -706,7 +706,7 @@ def test_search_does_not_ban_untrained_judge_rejected_candidates(monkeypatch):
     batch2 = [
         _cand("cand_a", "cnn", [1, 1], [8, 16]),
         _cand("cand_b_revisited", "vit", [1, 3], [32, 128]),
-        _preset_cand("cand_b_intra_round_dup", "vit"),
+        _cand("cand_b_intra_round_dup", "vit", [3, 1], [16, 128]),
     ]
     batch3 = [
         _cand("cand_b_already_trained", "vit", [2, 2], [64, 128]),
@@ -1962,3 +1962,68 @@ def test_search_halving_respects_time_cap_and_preserves_incumbent(monkeypatch):
     assert r3.rung_evals is not None and len(r3.rung_evals) == 1  # stopped before rung 2
     assert res.winner.name == "r2_slow_ok"
     assert not any(name == "r3_all_cut" and ep == 4 for name, ep, _ in backend.calls)
+
+
+def _unsized(name: str, family: str = "resnet") -> dict:
+    cand = _cand(name, family)
+    del cand["depths"], cand["widths"]
+    return cand
+
+
+def _search_one_round(batch: list[dict]):
+    backend = _EpochCurveBackend()
+    search = ArchitectureSearch(
+        generator=ArchitectureGenerator(model=make_scripted_generator([batch])),
+        judge=ArchitectureJudge(model=make_scripted_judge(list(range(len(batch))))),
+        train_backend=backend,
+        infer_backend=_EpochScoreInferBackend({(c["name"], 1): 0.6 for c in batch}),
+        num_candidates=len(batch), top_k=len(batch), rounds=1, candidate_epochs=1,
+    )
+    dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(16, 16), num_samples=20)
+    result = asyncio.run(search.search(
+        task_description="missing depths", train_ref=dataset, val_ref=dataset,
+    ))
+    return result, [name for name, _, _ in backend.calls]
+
+
+@pytest.mark.parametrize(
+    ("name", "family"),
+    [
+        ("resnet50", "resnet"),
+        ("cnn_small", "cnn"),
+        ("vit_large", "vit"),
+        ("resnet18", "vit"),  # a preset name means nothing outside cnn/resnet
+        ("mixer_large", "mlpmixer"),
+        ("hybrid_large", "hybrid"),
+        ("c4_large", "equivariant"),
+    ],
+)
+def test_search_drops_candidates_that_would_get_a_default_size(name, family):
+    result, trained = _search_one_round([_unsized(name, family), _cand("sized")])
+    record = result.round_records[0]
+    assert record.dropped_unbuildable == [name]
+    assert result.dropped_unbuildable == [name]
+    assert [c.name for c in record.proposed] == [name, "sized"]  # kept for audit
+    assert trained == ["sized"]
+    assert result.winner.name == "sized"
+
+
+def test_search_keeps_presets_without_depths():
+    # resnet50 would build resnet18's blocks and push the real one out as a duplicate.
+    result, trained = _search_one_round(
+        [_unsized("resnet50"), _unsized("resnet18"), _unsized("ResNet34")]
+    )
+    record = result.round_records[0]
+    assert record.dropped_unbuildable == ["resnet50"]
+    assert record.dropped_duplicate == []
+    assert trained == ["resnet18", "ResNet34"]
+
+
+def test_default_size_candidate_does_not_push_out_a_sized_one():
+    result, trained = _search_one_round(
+        [_unsized("vit_large", "vit"), _cand("vit_small", "vit", [2, 2], [64, 128])]
+    )
+    record = result.round_records[0]
+    assert record.dropped_unbuildable == ["vit_large"]
+    assert record.dropped_duplicate == []
+    assert trained == ["vit_small"]

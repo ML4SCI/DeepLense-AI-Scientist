@@ -194,6 +194,22 @@ def _structure_key(spec: ArchitectureSpec) -> tuple:
     return (spec.family, in_ch, num_classes, depths, widths)
 
 
+def _has_default_size(spec: ArchitectureSpec) -> bool:
+    """True if ``build_model`` would pick a default size that ``spec.name`` doesn't describe.
+
+    Without ``depths``, only a cnn/resnet preset name says what gets built. The
+    other families have no presets.
+    """
+    from dlens.tools._torch_backends import _BLOCKS_BY_NAME
+
+    if spec.depths is not None:
+        return False
+    return (
+        spec.family not in (ArchFamily.CNN, ArchFamily.RESNET)
+        or spec.name.lower() not in _BLOCKS_BY_NAME
+    )
+
+
 def _params_m(spec: ArchitectureSpec) -> float:
     """Real parameter count (builds the model; torch required)."""
     from dlens.tools._torch_backends import build_model
@@ -434,12 +450,15 @@ class ArchitectureSearch:
             all_proposed.extend(proposed)
 
             # --- FILTER: buildable, then structurally novel ---
-            dropped_unbuildable = [c.name for c in proposed if not c.is_buildable()]
+            dropped_unbuildable: list[str] = []
             dropped_duplicate: list[str] = []
             candidates: list[ArchitectureSpec] = []
             round_seen: set[tuple] = set()
             for c in proposed:
-                if not c.is_buildable():
+                # A default-size candidate would be recorded under a name that doesn't
+                # match it, and could push out a real one as its duplicate.
+                if not c.is_buildable() or _has_default_size(c):
+                    dropped_unbuildable.append(c.name)
                     continue
                 # Match TorchTrainBackend without changing the proposals kept for audit.
                 updates: dict[str, Any] = {}

@@ -103,7 +103,10 @@ The planner now has TWO cooperating stages:
    generates ~10 buildable candidates -> LLM-as-judge takes the top-4 -> short REAL
    training ranks them -> code-side pruning keeps the best (one optional refinement
    round of variants). Candidates are constrained to the torch backend's buildable
-   space (`resnet`/`cnn` with typed depths/widths) and validated code-side.
+   space (`resnet`/`cnn` with typed depths/widths) and validated code-side. A
+   candidate without `depths` is dropped (listed in `dropped_unbuildable`) unless
+   it is a `resnet`/`cnn` named after a preset (`resnet18`, `resnet34`), because
+   it would train a default-size model under a name that doesn't describe it.
 2. **Closed-loop hyperparameter tuning** (this document's ReAct loop) then tunes
    the winning architecture.
 
