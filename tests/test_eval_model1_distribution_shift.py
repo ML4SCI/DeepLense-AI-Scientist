@@ -24,6 +24,8 @@ def _make_synthetic_benchmark(
     *,
     n_groups: int = 4,
     rng_seed: int = 123,
+    conditions: tuple[str, ...] = ev.CONDITIONS,
+    include_conditions_key: bool = True,
 ) -> dict:
     """Create a valid v2 generator directory for offline tests."""
     root.mkdir(parents=True, exist_ok=True)
@@ -38,6 +40,10 @@ def _make_synthetic_benchmark(
         "mass_105": 1.05,
         "ring_matched": 0.98,
         "noise_redraw": 1.0,
+        "bkg_002": 1.0,
+        "bkg_003": 1.0,
+        "psf_012": 1.0,
+        "psf_016": 1.0,
     }
     yy, xx = np.indices(ev.IMAGE_SHAPE, dtype=np.float32) - 74.5
     rr = np.hypot(yy, xx)
@@ -57,14 +63,14 @@ def _make_synthetic_benchmark(
                 + 0.05 * rng.normal(size=ev.IMAGE_SHAPE)
             ).astype(np.float32)
             nom_arr = np.clip(nom_arr, 0.0, None)
-            for cond in ev.CONDITIONS:
+            for cond in conditions:
                 name = f"{g:03d}_{cls}_{cond}.npy"
                 if cls == "no_sub" and cond == "ring_matched":
                     arr = nom_arr.copy()
                 elif cond == "nominal":
                     arr = nom_arr
                 else:
-                    scale = factors[cond] + 0.01 * (ev.CONDITIONS.index(cond) + 1)
+                    scale = factors[cond] + 0.01 * (conditions.index(cond) + 1)
                     arr = np.clip(
                         nom_arr * scale + 0.02 * rng.normal(size=ev.IMAGE_SHAPE),
                         0.0,
@@ -72,6 +78,9 @@ def _make_synthetic_benchmark(
                     ).astype(np.float32)
                 digest = _write_image(root / name, arr)
                 factor = 1.0 if (cls == "no_sub" and cond == "ring_matched") else factors[cond]
+                bkg, fwhm = ev.OBSERVATIONAL_PARAMS.get(
+                    cond, (ev.NOMINAL_BACKGROUND_RMS, ev.NOMINAL_PSF_FWHM)
+                )
                 row = {
                     "group": g,
                     "label": cls,
@@ -81,6 +90,9 @@ def _make_synthetic_benchmark(
                     "path": name,
                     "sha256": digest,
                 }
+                if conditions != ev.CONDITIONS:
+                    row["background_rms"] = bkg
+                    row["psf_fwhm"] = fwhm
                 if cond == "ring_matched" and cls != "no_sub":
                     row["target"] = 1.0
                     row["achieved"] = 1.0
@@ -100,6 +112,8 @@ def _make_synthetic_benchmark(
         "streams": streams,
         "images": rows,
     }
+    if include_conditions_key:
+        manifest["conditions"] = list(conditions)
     (root / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     return manifest
 
@@ -1021,3 +1035,411 @@ def test_end_to_end_pilot_reproducibility_and_cli(tmp_path: Path):
     rc = ev.main(["--recalculate-only", str(out_a)])
     assert rc == 0
     assert (out_a / "metrics.json").read_text(encoding="utf-8") == before
+
+
+def test_extended_11_condition_manifest_and_99_image_saliency(tmp_path: Path):
+    # Legacy 7-condition manifest without top-level 'conditions' key still loads cleanly.
+    bench7 = tmp_path / "bench7"
+    _make_synthetic_benchmark(
+        bench7, n_groups=3, conditions=ev.CONDITIONS, include_conditions_key=False
+    )
+    verified7 = ev.load_and_verify_benchmark(
+        bench7, expected_groups=3, allow_development=True
+    )
+    assert verified7["conditions"] == ev.CONDITIONS
+
+    # 11-condition extended manifest loads and produces exact 99-image saliency selection.
+    bench11 = tmp_path / "bench11"
+    manifest11 = _make_synthetic_benchmark(
+        bench11, n_groups=4, conditions=ev.EXTENDED_CONDITIONS, include_conditions_key=True
+    )
+    verified11 = ev.load_and_verify_benchmark(
+        bench11, expected_groups=4, allow_development=True
+    )
+    assert verified11["conditions"] == ev.EXTENDED_CONDITIONS
+    sal99 = ev.select_saliency_samples(
+        verified11["manifest"],
+        groups=(0, 1, 3),
+        manifest_sha256=verified11["manifest_sha256"],
+    )
+    assert sal99["schema_version"] == 1
+    assert sal99["source_manifest"]["version"] == 2
+    assert sal99["source_manifest"]["manifest_sha256"] == verified11["manifest_sha256"]
+    assert sal99["total_images"] == 99
+    assert sal99["nominal_images"] == 9
+    assert sal99["conditions"] == list(ev.EXTENDED_CONDITIONS)
+    obs_entries = [s for s in sal99["samples"] if s["condition"] in ev.OBSERVATIONAL_CONDITIONS]
+    assert len(obs_entries) == 9 * len(ev.OBSERVATIONAL_CONDITIONS)
+    assert all("background_rms" in s and "psf_fwhm" in s for s in obs_entries)
+
+    # C1: Reject missing observational metadata on 11-condition manifests.
+    missing_obs_manifest = dict(manifest11)
+    missing_obs_rows = [dict(r) for r in manifest11["images"]]
+    for r in missing_obs_rows:
+        if r["condition"] == "bkg_002":
+            r.pop("psf_fwhm", None)
+            break
+    missing_obs_manifest["images"] = missing_obs_rows
+    (bench11 / "manifest.json").write_text(json.dumps(missing_obs_manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="missing required metadata"):
+        ev.load_and_verify_benchmark(bench11, expected_groups=4, allow_development=True)
+
+    # Reject wrong background_rms / psf_fwhm metadata on observational rows.
+    bad_manifest = dict(manifest11)
+    bad_rows = [dict(r) for r in manifest11["images"]]
+    for r in bad_rows:
+        if r["condition"] == "bkg_003":
+            r["background_rms"] = 0.02
+            break
+    bad_manifest["images"] = bad_rows
+    (bench11 / "manifest.json").write_text(json.dumps(bad_manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="Unexpected background_rms"):
+        ev.load_and_verify_benchmark(bench11, expected_groups=4, allow_development=True)
+
+
+def test_checkpoint_reuse_read_only_and_validation(tmp_path: Path):
+    torch = pytest.importorskip("torch")
+    bench7 = tmp_path / "bench7"
+    bench11 = tmp_path / "bench11"
+    train_dir = tmp_path / "train"
+    _make_synthetic_benchmark(bench7, n_groups=3, rng_seed=777, conditions=ev.CONDITIONS)
+    _make_synthetic_benchmark(
+        bench11, n_groups=3, rng_seed=777, conditions=ev.EXTENDED_CONDITIONS
+    )
+    # Force exact byte-for-byte shared first 7 conditions between bench7 and bench11.
+    for p in bench7.glob("*.npy"):
+        if not any(c in p.name for c in ev.OBSERVATIONAL_CONDITIONS):
+            (bench11 / p.name).write_bytes(p.read_bytes())
+    m11 = json.loads((bench11 / "manifest.json").read_text(encoding="utf-8"))
+    for r in m11["images"]:
+        r["sha256"] = sha256((bench11 / r["path"]).read_bytes()).hexdigest()
+    (bench11 / "manifest.json").write_text(json.dumps(m11, indent=2), encoding="utf-8")
+    _make_synthetic_train(train_dir, per_class=4, rng_seed=888)
+
+    out7 = tmp_path / "eval_7"
+    ev.run_evaluation(
+        train_dir=train_dir,
+        benchmark_dir=bench7,
+        out_dir=out7,
+        seeds=[0, 1],
+        epochs=1,
+        n_boot=40,
+        bootstrap_seed=5,
+        expected_groups=3,
+        expected_train_per_class=4,
+        device="cpu",
+        saliency_groups=(0, 1, 2),
+        allow_development=True,
+    )
+
+    ckpt_dir = out7 / "checkpoints"
+    ckpt_bytes_before = {p.name: p.read_bytes() for p in ckpt_dir.iterdir()}
+
+    out11 = tmp_path / "eval_11_reused"
+    m11_eval = ev.run_evaluation(
+        train_dir=train_dir,
+        benchmark_dir=bench11,
+        out_dir=out11,
+        seeds=[0, 1],
+        epochs=1,
+        n_boot=40,
+        bootstrap_seed=5,
+        expected_groups=3,
+        expected_train_per_class=4,
+        device="cpu",
+        saliency_groups=(0, 1, 2),
+        allow_development=True,
+        checkpoints_dir=ckpt_dir,
+    )
+
+    # Source checkpoints remain read-only/untouched.
+    assert {p.name: p.read_bytes() for p in ckpt_dir.iterdir()} == ckpt_bytes_before
+    assert m11_eval["conditions"] == list(ev.EXTENDED_CONDITIONS)
+    assert m11_eval["total_eval_images"] == 3 * 3 * 11
+
+    # Predictions on shared 7 conditions match the original Phase 2 run identically.
+    for seed in (0, 1):
+        p7 = json.loads((out7 / "predictions" / f"cnn_seed{seed}.json").read_text())
+        p11 = json.loads((out11 / "predictions" / f"cnn_seed{seed}.json").read_text())
+        assert p11["train_result"]["reused"] is True
+        for cond in ev.CONDITIONS:
+            assert p11["conditions"][cond]["predictions"] == p7["conditions"][cond]["predictions"]
+            np.testing.assert_allclose(
+                p11["conditions"][cond]["probabilities"],
+                p7["conditions"][cond]["probabilities"],
+                atol=1e-6,
+            )
+
+    rad7 = json.loads((out7 / "predictions" / "radial_baseline.json").read_text())
+    rad11 = json.loads((out11 / "predictions" / "radial_baseline.json").read_text())
+    for cond in ev.CONDITIONS:
+        assert rad11["conditions"][cond]["predictions"] == rad7["conditions"][cond]["predictions"]
+
+    # Recalculate-only preserves all 11 conditions identically.
+    before11 = (out11 / "metrics.json").read_text(encoding="utf-8")
+    (out11 / "metrics.json").unlink()
+    assert ev.main(["--recalculate-only", str(out11)]) == 0
+    assert (out11 / "metrics.json").read_text(encoding="utf-8") == before11
+
+    # Tampered checkpoint metadata must be rejected before creating output directories.
+    bad_ckpt = tmp_path / "bad_ckpts"
+    bad_ckpt.mkdir()
+    for p in ckpt_dir.iterdir():
+        (bad_ckpt / p.name).write_bytes(p.read_bytes())
+    pt0 = bad_ckpt / "cnn_medium_s4_seed0.pt"
+    loaded = torch.load(pt0, map_location="cpu", weights_only=False)
+    loaded["class_names"] = ["axion", "cdm", "no_sub"]
+    torch.save(loaded, pt0)
+    with pytest.raises(ValueError, match="class_names"):
+        ev.run_evaluation(
+            train_dir=train_dir,
+            benchmark_dir=bench11,
+            out_dir=tmp_path / "rejected_eval",
+            seeds=[0, 1],
+            epochs=1,
+            expected_groups=3,
+            expected_train_per_class=4,
+            device="cpu",
+            saliency_groups=(0, 1, 2),
+            allow_development=True,
+            checkpoints_dir=bad_ckpt,
+        )
+    assert not (tmp_path / "rejected_eval").exists()
+
+    # C3: Reject radial checkpoint with zero std or wrong bin count before creating output dirs.
+    bad_rad_zero = tmp_path / "bad_rad_zero"
+    bad_rad_zero.mkdir()
+    for p in ckpt_dir.iterdir():
+        (bad_rad_zero / p.name).write_bytes(p.read_bytes())
+    with np.load(bad_rad_zero / "radial_baseline.npz", allow_pickle=False) as rd:
+        rad_arrays = {k: rd[k] for k in rd.files}
+    bad_std = rad_arrays["std"].copy()
+    bad_std[0] = 0.0
+    rad_arrays["std"] = bad_std
+    np.savez(bad_rad_zero / "radial_baseline.npz", **rad_arrays)
+    with pytest.raises(ValueError, match="strictly positive"):
+        ev.run_evaluation(
+            train_dir=train_dir,
+            benchmark_dir=bench11,
+            out_dir=tmp_path / "rejected_rad_zero",
+            seeds=[0, 1],
+            epochs=1,
+            expected_groups=3,
+            expected_train_per_class=4,
+            device="cpu",
+            saliency_groups=(0, 1, 2),
+            allow_development=True,
+            checkpoints_dir=bad_rad_zero,
+        )
+    assert not (tmp_path / "rejected_rad_zero").exists()
+
+    bad_rad_bins = tmp_path / "bad_rad_bins"
+    bad_rad_bins.mkdir()
+    for p in ckpt_dir.iterdir():
+        (bad_rad_bins / p.name).write_bytes(p.read_bytes())
+    np.savez(
+        bad_rad_bins / "radial_baseline.npz",
+        weights=np.zeros((6, 3)),
+        mean=np.zeros(5),
+        std=np.ones(5),
+        alpha=rad_arrays["alpha"],
+        bin_width=rad_arrays["bin_width"],
+        class_names=rad_arrays["class_names"],
+    )
+    with pytest.raises(ValueError, match="n_bins=36"):
+        ev.run_evaluation(
+            train_dir=train_dir,
+            benchmark_dir=bench11,
+            out_dir=tmp_path / "rejected_rad_bins",
+            seeds=[0, 1],
+            epochs=1,
+            expected_groups=3,
+            expected_train_per_class=4,
+            device="cpu",
+            saliency_groups=(0, 1, 2),
+            allow_development=True,
+            checkpoints_dir=bad_rad_bins,
+        )
+    assert not (tmp_path / "rejected_rad_bins").exists()
+
+    # P2: Reject corrupted CNN state_dict or mismatched training split at preflight.
+    bad_sd = tmp_path / "bad_sd"
+    bad_sd.mkdir()
+    for p in ckpt_dir.iterdir():
+        (bad_sd / p.name).write_bytes(p.read_bytes())
+    sd_ckpt = torch.load(bad_sd / "cnn_medium_s4_seed0.pt", map_location="cpu", weights_only=True)
+    sd_ckpt["state_dict"] = {"corrupted": torch.zeros(1)}
+    torch.save(sd_ckpt, bad_sd / "cnn_medium_s4_seed0.pt")
+    with pytest.raises(RuntimeError, match="Missing key|Unexpected key"):
+        ev.run_evaluation(
+            train_dir=train_dir,
+            benchmark_dir=bench11,
+            out_dir=tmp_path / "rejected_bad_sd",
+            seeds=[0, 1],
+            epochs=1,
+            expected_groups=3,
+            expected_train_per_class=4,
+            device="cpu",
+            saliency_groups=(0, 1, 2),
+            allow_development=True,
+            checkpoints_dir=bad_sd,
+        )
+    assert not (tmp_path / "rejected_bad_sd").exists()
+
+    other_train = tmp_path / "other_train"
+    _make_synthetic_train(other_train, per_class=4, rng_seed=9999)
+    with pytest.raises(ValueError, match="training set differs|does not match training directory"):
+        ev.run_evaluation(
+            train_dir=other_train,
+            benchmark_dir=bench11,
+            out_dir=tmp_path / "rejected_wrong_train",
+            seeds=[0, 1],
+            epochs=1,
+            expected_groups=3,
+            expected_train_per_class=4,
+            device="cpu",
+            saliency_groups=(0, 1, 2),
+            allow_development=True,
+            checkpoints_dir=ckpt_dir,
+        )
+    assert not (tmp_path / "rejected_wrong_train").exists()
+
+    # Standalone checkpoints dir without parent manifest still validates norm stats vs train_dir.
+    standalone_ckpts = tmp_path / "standalone_ckpts"
+    standalone_ckpts.mkdir()
+    for p in ckpt_dir.iterdir():
+        (standalone_ckpts / p.name).write_bytes(p.read_bytes())
+    with pytest.raises(ValueError, match="does not match training directory"):
+        ev.run_evaluation(
+            train_dir=other_train,
+            benchmark_dir=bench11,
+            out_dir=tmp_path / "rejected_standalone_wrong_train",
+            seeds=[0, 1],
+            epochs=1,
+            expected_groups=3,
+            expected_train_per_class=4,
+            device="cpu",
+            saliency_groups=(0, 1, 2),
+            allow_development=True,
+            checkpoints_dir=standalone_ckpts,
+        )
+    assert not (tmp_path / "rejected_standalone_wrong_train").exists()
+
+    # Isolate CNN norm-stat validation when radial stats match train_dir.
+    import torch
+
+    bad_cnn_ckpt_dir = tmp_path / "bad_cnn_mean_ckpts"
+    bad_cnn_ckpt_dir.mkdir()
+    for p in standalone_ckpts.iterdir():
+        (bad_cnn_ckpt_dir / p.name).write_bytes(p.read_bytes())
+    cnn0_path = bad_cnn_ckpt_dir / "cnn_medium_s4_seed0.pt"
+    cnn0_payload = torch.load(cnn0_path, map_location="cpu", weights_only=True)
+    cnn0_payload["mean"] = 9999.0
+    torch.save(cnn0_payload, cnn0_path)
+    with pytest.raises(ValueError, match="does not match training directory"):
+        ev.run_evaluation(
+            train_dir=train_dir,
+            benchmark_dir=bench11,
+            out_dir=tmp_path / "rejected_standalone_cnn_mean",
+            seeds=[0, 1],
+            epochs=1,
+            expected_groups=3,
+            expected_train_per_class=4,
+            device="cpu",
+            saliency_groups=(0, 1, 2),
+            allow_development=True,
+            checkpoints_dir=bad_cnn_ckpt_dir,
+        )
+    assert not (tmp_path / "rejected_standalone_cnn_mean").exists()
+
+    # P1: Reject extra/mismatched condition keys in predictions without modifying metrics.json.
+    p0_path = out11 / "predictions" / "cnn_seed0.json"
+    p0_orig = p0_path.read_text(encoding="utf-8")
+    p0_bad = json.loads(p0_orig)
+    p0_bad["conditions"]["bogus_extra"] = p0_bad["conditions"]["nominal"]
+    p0_path.write_text(json.dumps(p0_bad), encoding="utf-8")
+    try:
+        with pytest.raises(ValueError, match="conditions mismatch"):
+            ev.recalculate_metrics(out11)
+        assert (out11 / "metrics.json").read_text(encoding="utf-8") == before11
+    finally:
+        p0_path.write_text(p0_orig, encoding="utf-8")
+
+
+def test_phase3_additive_preserves_phase2_artifacts_on_disk(tmp_path: Path):
+    pytest.importorskip("torch")
+    bench7 = tmp_path / "bench7"
+    bench11 = tmp_path / "bench11"
+    train_dir = tmp_path / "train"
+    _make_synthetic_benchmark(bench7, n_groups=3, rng_seed=321, conditions=ev.CONDITIONS)
+    _make_synthetic_benchmark(
+        bench11, n_groups=3, rng_seed=321, conditions=ev.EXTENDED_CONDITIONS
+    )
+    _make_synthetic_train(train_dir, per_class=4, rng_seed=654)
+
+    out7 = tmp_path / "phase2_eval"
+    ev.run_evaluation(
+        train_dir=train_dir,
+        benchmark_dir=bench7,
+        out_dir=out7,
+        seeds=[0],
+        epochs=1,
+        n_boot=20,
+        bootstrap_seed=2,
+        expected_groups=3,
+        expected_train_per_class=4,
+        device="cpu",
+        saliency_groups=(0, 1, 2),
+        allow_development=True,
+    )
+
+    def _snapshot(root: Path) -> dict[str, bytes]:
+        return {
+            str(p.relative_to(root)): p.read_bytes()
+            for p in sorted(root.rglob("*"))
+            if p.is_file()
+        }
+
+    snap_bench7 = _snapshot(bench7)
+    snap_train = _snapshot(train_dir)
+    snap_out7 = _snapshot(out7)
+
+    # Attempting to overwrite the Phase 2 output directory fails without touching any file.
+    with pytest.raises(FileExistsError):
+        ev.run_evaluation(
+            train_dir=train_dir,
+            benchmark_dir=bench11,
+            out_dir=out7,
+            seeds=[0],
+            epochs=1,
+            expected_groups=3,
+            expected_train_per_class=4,
+            device="cpu",
+            saliency_groups=(0, 1, 2),
+            allow_development=True,
+            checkpoints_dir=out7 / "checkpoints",
+        )
+    assert _snapshot(out7) == snap_out7
+
+    # Evaluating into a fresh directory leaves all Phase 2 benchmark/train/eval files identical.
+    out11 = tmp_path / "phase3_eval"
+    ev.run_evaluation(
+        train_dir=train_dir,
+        benchmark_dir=bench11,
+        out_dir=out11,
+        seeds=[0],
+        epochs=1,
+        n_boot=20,
+        bootstrap_seed=2,
+        expected_groups=3,
+        expected_train_per_class=4,
+        device="cpu",
+        saliency_groups=(0, 1, 2),
+        allow_development=True,
+        checkpoints_dir=out7 / "checkpoints",
+    )
+    assert _snapshot(bench7) == snap_bench7
+    assert _snapshot(train_dir) == snap_train
+    assert _snapshot(out7) == snap_out7
+    assert (out11 / "metrics.json").is_file()
+    assert (out11 / "saliency_sample_selection.json").is_file()
