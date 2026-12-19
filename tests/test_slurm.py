@@ -263,3 +263,98 @@ def test_env_setup_stays_raw_multiline_shell_by_design():
     # single-line fields above it is not validated or quoted.
     script = render_sbatch(SlurmJobConfig(env_setup="source ~/a/bin/activate\nsource ~/b/bin/activate"))
     assert "source ~/a/bin/activate\nsource ~/b/bin/activate" in script
+
+
+def test_job_name_and_partition_reject_whitespace_quotes_and_controls():
+    bad_job_names = (
+        "sim --output=/tmp/steal.log --mail-user=a@b.c",
+        "sim\tjob",
+        'sim"job',
+        "sim'job",
+        "sim\x01job",
+    )
+    for bad in bad_job_names:
+        with pytest.raises(ValueError, match="job_name"):
+            SlurmJobConfig(job_name=bad)
+    for bad in ("gpu --exclusive", "gpu\tjobs", 'gpu"jobs', "gpu'jobs", "gpu\x01"):
+        with pytest.raises(ValueError, match="partition"):
+            SlurmJobConfig(partition=bad)
+
+
+def test_modules_reject_unsafe_or_invalid_names():
+    for bad in (
+        "python/3.10; touch /tmp/pwned",
+        "$(id)",
+        "python 3.10",
+        "",
+        "cuda/12.1'x",
+        'cuda/12.1"x',
+        "m\x01od",
+    ):
+        with pytest.raises(ValueError, match="modules"):
+            SlurmJobConfig(modules=[bad])
+
+
+def test_valid_module_names_render_exactly_as_before():
+    names = ["python/3.10", "cuda/12.1", "gcc/9.3.0-GCCcore", "custom_mod/1.0+local"]
+    script = render_sbatch(SlurmJobConfig(modules=names))
+    for name in names:
+        assert f"module load {name}\n" in script
+
+
+def test_render_revalidates_newly_checked_fields_changed_after_construction():
+    cfg = SlurmJobConfig()
+    cfg.job_name = "sim --output=/tmp/steal.log"
+    with pytest.raises(ValueError, match="job_name"):
+        render_sbatch(cfg)
+
+    cfg = SlurmJobConfig()
+    cfg.partition = "gpu --exclusive"
+    with pytest.raises(ValueError, match="partition"):
+        render_sbatch(cfg)
+
+    cfg = SlurmJobConfig()
+    cfg.modules = ["$(id)"]
+    with pytest.raises(ValueError, match="modules"):
+        render_sbatch(cfg)
+
+    for bad_cpus_per_task in (0, -2, 1.5, True, "4"):
+        cfg = SlurmJobConfig()
+        cfg.cpus_per_task = bad_cpus_per_task
+        with pytest.raises(ValueError, match="cpus_per_task"):
+            render_sbatch(cfg)
+
+    for bad_array_size in (0, -2, 2.5, True, "4"):
+        cfg = SlurmJobConfig()
+        cfg.array_size = bad_array_size
+        with pytest.raises(ValueError, match="array_size"):
+            render_sbatch(cfg)
+
+
+def test_render_rejects_unsafe_chdir():
+    for bad in ("/tmp/bad dir", "/tmp/bad'dir", '/tmp/bad"dir', "/tmp/bad\ndir"):
+        with pytest.raises(ValueError, match="chdir"):
+            render_sbatch(SlurmJobConfig(), chdir=bad)
+
+
+def test_write_job_rejects_unsafe_workdir_before_creating_anything(tmp_path: Path):
+    for name in ("bad dir", "bad'dir", 'bad"dir', "bad\ndir"):
+        work = tmp_path / name
+        with pytest.raises(ValueError, match="workdir"):
+            write_job(str(work), "print('hi')\n", SlurmJobConfig())
+        assert not work.exists()
+
+
+def test_write_job_rejects_invalid_config_before_creating_workdir(tmp_path: Path):
+    work = tmp_path / "job"
+    cfg = SlurmJobConfig()
+    cfg.cpus_per_task = 0
+    with pytest.raises(ValueError, match="cpus_per_task"):
+        write_job(str(work), "print('hi')\n", cfg)
+    assert not work.exists()
+
+    cfg = SlurmJobConfig()
+    cfg.output_dir = "bad dir"
+    with pytest.raises(ValueError, match="output_dir"):
+        write_job(str(work), "print('hi')\n", cfg)
+    assert not work.exists()
