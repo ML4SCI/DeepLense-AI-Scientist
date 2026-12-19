@@ -4,10 +4,10 @@
 
 The Experiment Planner is the reasoning core of the AI-Scientist loop (see
 [WORKFLOW_DESIGN.md](./WORKFLOW_DESIGN.md), agent #6). The earlier version of this
-document proposed two strategies — a ReAct loop vs agentic tree search. **This branch
-implements the ReAct option end to end** and runs it for real; tree search remains an
-open alternative to explore together (the interface below was kept swappable exactly
-for that).
+document proposed two strategies — a ReAct loop vs agentic tree search. **ReAct is the
+default and runs end to end for real.** Random search and a best-first tree search are
+available as opt-in baselines that need no LLM (see [Tree-search strategy](#tree-search-strategy-opt-in)
+below). Whether either beats ReAct at equal compute has not been measured yet (#494).
 
 ## The loop (implemented)
 
@@ -25,9 +25,8 @@ initial (arch, config)
 - **Code:** `agents/_experiment_loop.py` (loop + guards), `agents/_experiment_planner.py`
   (LLM planner + `ReActPlannerStrategy`), `prompts/_planner.py` (metrics-only prompt).
 - **Strategy is swappable:** the loop takes any `PlannerStrategy` (`async decide(state)
-  -> PlannerDecision`). A tree-search strategy (expand several candidate changes,
-  evaluate, prune) can drop in without touching the loop — that's the design space to
-  explore with Pranath.
+  -> PlannerDecision`). Random search (`--strategy random`) and tree search
+  (`--strategy tree`) are opt-in strategies on this same protocol; the loop is unchanged.
 - **Inference is not a decision point** — it only scores the trained model.
 
 ## Knobs the planner can turn (typed, re-validated on application)
