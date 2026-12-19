@@ -3450,6 +3450,9 @@ _REBIND_LENS = "old = kwargs_lens\nkwargs_lens = None\n"
         "first = kwargs_lens[0]\ndef f(d=first):\n    d['theta_E'] = 9.9\nfor first in [{}]:\n    pass\nf()",
         "first = kwargs_lens[0] if len(sys.argv) > 0 else {}\ndef f(d=first):\n    d['theta_E'] = 9.9\nf()",
         "def f(d=kwargs_lens[0] if len(sys.argv) > 0 else {}):\n    d['theta_E'] = 9.9\nf()",
+        # A def again in an `if` may not run, so the call may reach the first f.
+        "d = kwargs_lens[0]\ndef f(x=d):\n    x['theta_E'] = 9.9\nif len(sys.argv) > 5:\n    d = {}\n"
+        "    def f(x=d):\n        x['theta_E'] = 9.9\nfs = [f]\nfs[0]()",
     ],
 )
 def test_edit_through_default_bound_before_its_name_is_rebound_is_unresolved(snippet):
@@ -3487,6 +3490,17 @@ def _render_with_default(before: str, default: str, after: str) -> str:
     )
 
 
+def _render_redefined(opener: str, first: str, closer: str, default: str = "th") -> str:
+    """A render whose function is defined again inside a block that may not run."""
+    kl = "[{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+    body = f"    return image_model.image(kwargs_lens={kl}, kwargs_source=kwargs_source)\n"
+    return _with_render(
+        f"th = 2.5\ndef render(t={default}):\n{body}"
+        f"{opener}\n    {first}th = 1.0\n    def render(t={default}):\n    {body}"
+        f"{closer}image = render()"
+    )
+
+
 @pytest.mark.parametrize(
     "program",
     [
@@ -3494,13 +3508,23 @@ def _render_with_default(before: str, default: str, after: str) -> str:
         _render_with_default("th = 2.5\n", "th", "th = 1.0\n"),
         # A default that isn't known when the def runs isn't read again at the call.
         _render_with_default("for th in [2.5]:\n    pass\n", "th", "th = 1.0\n"),
+        # A def again in a block that may not run: the call may reach the first render (2.5).
+        _render_redefined("if len(sys.argv) > 5:", "", ""),
+        _render_redefined("try:", "int('x')\n    ", "except ValueError:\n    pass\n"),
+        _render_redefined("try:", "import some_optional_module\n    ", "except ImportError:\n    pass\n"),
     ],
-    ids=["rebound-scalar", "loop-variable"],
+    ids=["rebound-scalar", "loop-variable", "redefined-in-if", "redefined-in-try", "redefined-in-try-import"],
 )
 def test_scalar_default_uses_its_value_when_the_def_ran(program):
     comp = compare_code_to_params(program, _PARAMS)
     assert not comp.passed
     assert any(f.startswith("kwargs_lens[0]") for f in comp.unresolved + [d.field for d in comp.diverged])
+
+
+def test_function_defined_twice_with_constant_defaults_passes():
+    # Either render the call reaches uses the validated value.
+    comp = compare_code_to_params(_render_redefined("if len(sys.argv) > 5:", "", "", default="1.0"), _PARAMS)
+    assert comp.passed, comp.messages
 
 
 def test_scalar_default_with_the_validated_value_when_the_def_ran_passes():

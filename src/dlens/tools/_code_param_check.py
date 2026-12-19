@@ -2371,12 +2371,21 @@ class _Walker:
         positional = [p.arg for p in (*a.posonlyargs, *a.args)]
         pairs = list(zip(positional[len(positional) - len(a.defaults):], a.defaults))
         pairs += [(p.arg, d) for p, d in zip(a.kwonlyargs, a.kw_defaults) if d is not None]
+        earlier = self.functions.get(fn.name)
+        if earlier is not None and earlier is not fn:
+            # One table holds a name's last def, but a def in an `if` or `try` may not run, so
+            # a later call may reach the earlier one: trust no default that reads a name and
+            # fall back to the call-time ids.
+            reads = {name for name, expr in pairs if any(isinstance(n, ast.Name) for n in ast.walk(expr))}
+            pairs = [(name, expr) for name, expr in pairs if name not in reads]
+        else:
+            reads = set()
         self._default_ids[id(fn)] = {
             name: frozenset(self._default_target_ids(expr, state, built)) for name, expr in pairs
         }
         # A scalar, or a value not known when the def runs, is kept as it was then:
         # resolving the default again at the call would read names rebound since.
-        values: dict[str, Any] = {}
+        values: dict[str, Any] = dict.fromkeys(reads, UNRESOLVED)
         for name, expr in pairs:
             value = _resolve(expr, state.symbols, mutated=state.mutated, bound=self.bound_names)
             if _is_scalar(value):
