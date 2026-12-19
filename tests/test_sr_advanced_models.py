@@ -20,7 +20,7 @@ def _influence(block, size, src, dst):
     return float(x.grad[0, :, src[0], src[1]].abs().sum())
 
 
-@pytest.mark.parametrize("size", [15, 12])  # 12 is not a multiple of the window, so it is padded
+@pytest.mark.parametrize("size", [15, 13])  # 13 is padded, and its edges still share a window
 def test_shifted_block_does_not_attend_across_the_wrap(size: int):
     torch.manual_seed(0)
     block = WindowAttentionBlock(8, "swinir", shifted=True).eval()
