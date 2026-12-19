@@ -156,11 +156,28 @@ def test_bootstrap_returns_none_when_too_small_or_mostly_undefined():
     assert paired_bootstrap_ci([1, 2, 3, 4], [1, 2, 3, 4]) is None  # n < 5
     assert paired_bootstrap_ci([1, 2, 3, 4], [1, 2, 3, 4], min_n=2) is not None
     assert paired_bootstrap_ci([1] * 6, list(range(6))) is None  # always undefined
+    assert paired_bootstrap_ci([1] * 6, list(range(6)), min_valid_frac=0.0) is None
     assert paired_bootstrap_ci([0] * 7 + [1], list(range(8)), n_boot=300, min_valid_frac=0.9) is None
+    assert paired_bootstrap_ci(X10, Y10, n_boot=50, min_valid_frac=0) is not None
+    assert paired_bootstrap_ci(X10, Y10, n_boot=50, min_valid_frac=1) is not None
 
 
-@pytest.mark.parametrize("kwargs", [{"n_boot": 0}, {"n_boot": 1.5}, {"alpha": 0.0},
-                                    {"alpha": 1.0}, {"seed": "a"}])
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"n_boot": 0},
+        {"n_boot": 1.5},
+        {"alpha": 0.0},
+        {"alpha": 1.0},
+        {"seed": "a"},
+        {"min_n": 0},
+        {"min_n": True},
+        {"min_valid_frac": -0.1},
+        {"min_valid_frac": 1.5},
+        {"min_valid_frac": float("nan")},
+        {"min_valid_frac": True},
+    ],
+)
 def test_bootstrap_rejects_bad_parameters(kwargs):
     with pytest.raises(ValueError):
         paired_bootstrap_ci(X10, Y10, **kwargs)
