@@ -1,4 +1,3 @@
-
 import subprocess
 import sys
 from pathlib import Path
@@ -31,8 +30,10 @@ def test_cli_detects_cross_split_duplicates(tmp_path):
     write_file(val / "image2.npy", b"same-content")
 
     result = run_cli(
-        "--split", f"train={train}",
-        "--split", f"validation={val}",
+        "--split",
+        f"train={train}",
+        "--split",
+        f"validation={val}",
     )
 
     assert result.returncode == 0
@@ -49,8 +50,10 @@ def test_cli_failure_flag_returns_nonzero(tmp_path):
     write_file(val / "image.npy", b"same-content")
 
     result = run_cli(
-        "--split", f"train={train}",
-        "--split", f"validation={val}",
+        "--split",
+        f"train={train}",
+        "--split",
+        f"validation={val}",
         "--fail-on-cross-split-duplicates",
     )
 
@@ -66,13 +69,18 @@ def test_cli_clean_dataset_returns_zero(tmp_path):
     write_file(val / "image2.npy", b"validation-content")
 
     result = run_cli(
-        "--split", f"train={train}",
-        "--split", f"validation={val}",
+        "--split",
+        f"train={train}",
+        "--split",
+        f"validation={val}",
         "--fail-on-cross-split-duplicates",
     )
 
     assert result.returncode == 0
     assert "No duplicate" in result.stdout
+    assert "Scanned .npy files:" in result.stdout
+    assert "train: 1" in result.stdout
+    assert "validation: 1" in result.stdout
 
 
 def test_cli_rejects_duplicate_split_names(tmp_path):
@@ -82,8 +90,10 @@ def test_cli_rejects_duplicate_split_names(tmp_path):
     val.mkdir()
 
     result = run_cli(
-        "--split", f"train={train}",
-        "--split", f"train={val}",
+        "--split",
+        f"train={train}",
+        "--split",
+        f"train={val}",
     )
 
     assert result.returncode != 0
@@ -98,3 +108,77 @@ def test_cli_requires_two_splits(tmp_path):
 
     assert result.returncode != 0
     assert "At least two" in result.stderr
+
+
+def test_cli_within_split_duplicates_return_zero_with_failure_flag(tmp_path):
+    train = tmp_path / "train"
+    val = tmp_path / "validation"
+
+    write_file(train / "a.npy", b"same-content")
+    write_file(train / "b.npy", b"same-content")
+    write_file(val / "c.npy", b"different-content")
+
+    result = run_cli(
+        "--split",
+        f"train={train}",
+        "--split",
+        f"validation={val}",
+        "--fail-on-cross-split-duplicates",
+    )
+
+    assert result.returncode == 0
+    assert "Within-split duplicates" in result.stdout
+    assert "Cross-split duplicates" not in result.stdout
+
+
+def test_cli_missing_directory_returns_two(tmp_path):
+    train = tmp_path / "train"
+    missing = tmp_path / "missing"
+
+    write_file(train / "a.npy", b"train-content")
+
+    result = run_cli(
+        "--split",
+        f"train={train}",
+        "--split",
+        f"validation={missing}",
+    )
+
+    assert result.returncode == 2
+    assert "does not exist" in result.stderr
+
+
+def test_cli_empty_split_returns_two(tmp_path):
+    train = tmp_path / "train"
+    val = tmp_path / "validation"
+
+    write_file(train / "a.npy", b"train-content")
+    val.mkdir()
+
+    result = run_cli(
+        "--split",
+        f"train={train}",
+        "--split",
+        f"validation={val}",
+    )
+
+    assert result.returncode == 2
+    assert "No .npy files found" in result.stderr
+
+
+def test_cli_overlapping_directories_return_two(tmp_path):
+    train = tmp_path / "train"
+    val = train / "validation"
+
+    write_file(train / "a.npy", b"train-content")
+    write_file(val / "b.npy", b"validation-content")
+
+    result = run_cli(
+        "--split",
+        f"train={train}",
+        "--split",
+        f"validation={val}",
+    )
+
+    assert result.returncode == 2
+    assert "identical or nested" in result.stderr

@@ -163,10 +163,11 @@ The tag predates the `.python-version` pin, so `--python 3.12` keeps the environ
 | [Model configuration](docs/CONFIGURATION.md) | Settings for local and hosted models |
 | [Paper run results](docs/PAPER_RUN_RESULTS.md) | Protocol, tuning trajectories and per-class metrics |
 | [Agent reliability](docs/AGENT_RELIABILITY.md) | What the agents' decisions are actually worth |
+| [Dataset split-integrity audit](docs/DATASET_SPLIT_AUDIT.md) | Detecting byte-identical `.npy` files within and across dataset splits |
 | [Super-resolution workflow](docs/SR_WORKFLOW.md) | Data contract, baseline and scientist commands |
 
 The [docs folder](docs/) holds the other experiment write-ups.
-- **Dataset integrity:** [Dataset split-integrity audit](docs/DATASET_SPLIT_AUDIT.md) explains how to detect byte-identical `.npy` files within and across dataset splits.
+
 
 ## Contributing
 

@@ -1,4 +1,3 @@
-
 """Command-line interface for auditing dataset split integrity."""
 
 from __future__ import annotations
@@ -13,9 +12,7 @@ from dlens.tools._dataset_split_audit import audit_dataset_splits
 def parse_split(value: str) -> tuple[str, Path]:
     """Parse a split argument in NAME=DIR format."""
     if "=" not in value:
-        raise argparse.ArgumentTypeError(
-            "Split must use NAME=DIR format."
-        )
+        raise argparse.ArgumentTypeError("Split must use NAME=DIR format.")
 
     name, directory = value.split("=", 1)
 
@@ -65,11 +62,16 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
 
+    scanned_files = report["scanned_files"]
     within = report["within_split_duplicates"]
     cross = report["cross_split_duplicates"]
 
+    print("Scanned .npy files:")
+    for split_name, count in sorted(scanned_files.items()):
+        print(f"  {split_name}: {count}")
+
     if not within and not cross:
-        print("No duplicate .npy files found.")
+        print("\nNo duplicate .npy files found.")
     else:
         if within:
             print("\nWithin-split duplicates:")
@@ -84,10 +86,7 @@ def main(argv: list[str] | None = None) -> int:
             for group in cross:
                 print(f"\nSHA-256: {group['sha256']}")
                 for file_info in group["files"]:
-                    print(
-                        f"  - [{file_info['split']}] "
-                        f"{file_info['path']}"
-                    )
+                    print(f"  - [{file_info['split']}] {file_info['path']}")
 
     if args.fail_on_cross_split_duplicates and cross:
         return 1
