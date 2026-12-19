@@ -84,3 +84,54 @@ def test_distinct_train_and_val_dirs_pass_validation_before_llm(tmp_path, monkey
                 monkeypatch,
                 ["--data-root", str(data_root), "--train-dir", "train", "--val-dir", "val"],
             )
+
+
+@pytest.mark.parametrize(
+    ("flag", "value"),
+    [
+        (flag, value)
+        for flag in (
+            "--top-k",
+            "--num-candidates",
+            "--rounds",
+            "--candidate-epochs",
+            "--tune-epochs",
+            "--tune-iterations",
+        )
+        for value in ("0", "-1")
+    ],
+)
+def test_invalid_numeric_arguments_exit_before_initialization(
+    tmp_path, monkeypatch, capsys, flag, value
+):
+    data_root = tmp_path / "data"
+    _make_dataset_dir(data_root / "train_small")
+    _make_dataset_dir(data_root / "val")
+    out_json = tmp_path / "result.json"
+
+    with (
+        patch.object(
+            MODULE, "build_llm", side_effect=AssertionError("build_llm was called")
+        ),
+        patch.object(
+            MODULE,
+            "ArchitectureSearch",
+            side_effect=AssertionError("ArchitectureSearch was called"),
+        ),
+    ):
+        with pytest.raises(SystemExit) as exc_info:
+            _run_main_with_argv(
+                monkeypatch,
+                [
+                    "--data-root",
+                    str(data_root),
+                    "--out-json",
+                    str(out_json),
+                    flag,
+                    value,
+                ],
+            )
+
+    assert exc_info.value.code == 2
+    assert f"{flag} must be >= 1" in capsys.readouterr().err
+    assert not out_json.exists()
