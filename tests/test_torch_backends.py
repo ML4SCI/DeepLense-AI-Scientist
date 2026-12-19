@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import math
+
 import numpy as np
 import pytest
 
@@ -1564,3 +1566,182 @@ def test_torch_train_restores_best_weights_on_deadline_timeout(tmp_path: Path, m
     assert any(not torch.equal(snapshots[0][k], snapshots[1][k]) for k in saved)
     for k in saved:
         assert torch.equal(saved[k], snapshots[0][k])
+
+
+class _DivergingLoss:
+    """CrossEntropyLoss that returns a NaN loss from batch ``diverge_from`` onwards."""
+
+    def __init__(self, inner, diverge_from: int) -> None:
+        self._inner = inner
+        self._diverge_from = diverge_from
+        self.calls = 0
+
+    def __call__(self, logits, targets):
+        self.calls += 1
+        loss = self._inner(logits, targets)
+        if self.calls >= self._diverge_from:
+            loss = loss * float("nan")
+        return loss
+
+
+def _patch_diverging_loss(monkeypatch, diverge_from: int) -> None:
+    real = torch.nn.CrossEntropyLoss
+    holder = {}
+
+    def factory(*args, **kwargs):
+        holder.setdefault("loss", _DivergingLoss(real(*args, **kwargs), diverge_from))
+        return holder["loss"]
+
+    monkeypatch.setattr(torch.nn, "CrossEntropyLoss", factory)
+
+
+def _divergence_arch() -> ArchitectureSpec:
+    return ArchitectureSpec(
+        name="resnet18",
+        family=ArchFamily.RESNET,
+        input_shape=(16, 16),
+        channels=1,
+        num_classes=2,
+    )
+
+
+def test_train_raises_and_writes_nothing_when_loss_diverges(tmp_path: Path, monkeypatch):
+    from dlens.tools._training import TrainingDivergedError
+
+    ds = _tiny_dataset(tmp_path, n_per=10)
+    out_root = tmp_path / "models"
+    cfg = TrainingConfig(
+        loss="cross_entropy", epochs=3, batch_size=8, learning_rate=1e-3, early_stop_patience=0
+    )
+    _patch_diverging_loss(monkeypatch, diverge_from=1)
+
+    with pytest.raises(TrainingDivergedError) as excinfo:
+        TorchTrainBackend(output_root=str(out_root), device="cpu").train(
+            ds, _divergence_arch(), cfg
+        )
+
+    assert "epoch 1/3" in str(excinfo.value)
+    assert not list(out_root.rglob("*.pt"))
+    assert not out_root.exists()
+
+
+def test_train_restores_finite_best_state_when_a_later_epoch_diverges(
+    tmp_path: Path, monkeypatch, capsys
+):
+    ds = _tiny_dataset(tmp_path, n_per=10)
+    out_root = tmp_path / "models"
+    cfg = TrainingConfig(
+        loss="cross_entropy", epochs=3, batch_size=8, learning_rate=1e-3, early_stop_patience=3
+    )
+    # 18 training samples after the holdout split, batch_size 8 -> 3 batches per epoch,
+    # so batch 4 is the first of epoch 2.
+    _patch_diverging_loss(monkeypatch, diverge_from=4)
+
+    tr = TorchTrainBackend(output_root=str(out_root), device="cpu", seed=7).train(
+        ds, _divergence_arch(), cfg
+    )
+
+    epoch_lines = [
+        ln for ln in capsys.readouterr().out.splitlines() if ln.strip().startswith("epoch ")
+    ]
+    assert len(epoch_lines) == 2
+    assert "holdout=" in epoch_lines[0]
+    assert "loss=nan" in epoch_lines[1] and "holdout=" not in epoch_lines[1]
+
+    assert tr.epochs_run == 2
+    assert tr.metrics["best_epoch"] == 1.0
+    assert np.isfinite(tr.metrics["final_loss"])
+    saved = torch.load(tr.weights_path, map_location="cpu", weights_only=True)["state_dict"]
+    assert all(
+        bool(torch.isfinite(v).all()) for v in saved.values() if v.is_floating_point()
+    )
+
+
+def test_train_rejects_non_finite_state_dict_before_saving(tmp_path: Path, monkeypatch):
+    from dlens.tools import _torch_backends
+    from dlens.tools._training import TrainingDivergedError
+
+    ds = _tiny_dataset(tmp_path, n_per=10)
+    out_root = tmp_path / "models"
+    cfg = TrainingConfig(
+        loss="cross_entropy", epochs=1, batch_size=8, learning_rate=1e-3, early_stop_patience=0
+    )
+
+    orig_build = _torch_backends._build_resnet
+    poisoned: list[str] = []
+
+    def spy_build(spec, dropout=0.0):
+        model = orig_build(spec, dropout=dropout)
+        for name, buf in model.named_buffers():
+            if name.endswith("running_mean"):
+                with torch.no_grad():
+                    buf[0] = float("nan")
+                poisoned.append(name)
+                break
+        return model
+
+    monkeypatch.setattr(_torch_backends, "_build_resnet", spy_build)
+
+    with pytest.raises(TrainingDivergedError) as excinfo:
+        TorchTrainBackend(output_root=str(out_root), device="cpu").train(
+            ds, _divergence_arch(), cfg
+        )
+
+    message = str(excinfo.value)
+    assert poisoned and poisoned[0] in message
+    assert "num_batches_tracked" not in message
+    assert not list(out_root.rglob("*.pt"))
+    assert not out_root.exists()
+
+
+def test_train_raises_when_a_run_both_times_out_and_diverges(tmp_path: Path, monkeypatch):
+    from types import SimpleNamespace
+
+    from dlens.tools._training import TrainingDivergedError
+
+    ds = _tiny_dataset(tmp_path, n_per=10)
+    out_root = tmp_path / "models"
+    cfg = TrainingConfig(
+        loss="cross_entropy", epochs=4, batch_size=8, learning_rate=1e-3, early_stop_patience=0
+    )
+    # 20 samples, batch_size 8 -> 3 batches per epoch; batch 4 is the first of epoch 2.
+    _patch_diverging_loss(monkeypatch, diverge_from=4)
+    ticks = iter([1.0, 12.0])
+    monkeypatch.setattr(
+        "dlens.tools._torch_backends.time", SimpleNamespace(monotonic=lambda: next(ticks))
+    )
+
+    with pytest.raises(TrainingDivergedError) as excinfo:
+        TorchTrainBackend(output_root=str(out_root), device="cpu").train(
+            ds, _divergence_arch(), cfg, deadline=10.0
+        )
+
+    assert "epoch 2/4" in str(excinfo.value)
+    assert not list(out_root.rglob("*.pt"))
+    assert not out_root.exists()
+
+
+_FINITE_BASELINE = {
+    "train_accuracy": 0.5,
+    "holdout_accuracy": 0.5,
+    "best_epoch": 1.0,
+}
+
+
+def test_finite_run_metrics_are_unchanged(tmp_path: Path):
+    ds = _tiny_dataset(tmp_path, n_per=10)
+    cfg = TrainingConfig(
+        loss="cross_entropy", epochs=2, batch_size=8, learning_rate=1e-3, early_stop_patience=3
+    )
+
+    tr = TorchTrainBackend(output_root=str(tmp_path / "models"), device="cpu").train(
+        ds, _divergence_arch(), cfg
+    )
+
+    assert sorted(tr.metrics) == ["best_epoch", "final_loss", "holdout_accuracy", "train_accuracy"]
+    assert tr.epochs_run == 2
+    assert Path(tr.weights_path).exists()
+    assert tr.metrics["train_accuracy"] == pytest.approx(_FINITE_BASELINE["train_accuracy"])
+    assert tr.metrics["holdout_accuracy"] == pytest.approx(_FINITE_BASELINE["holdout_accuracy"])
+    assert tr.metrics["best_epoch"] == _FINITE_BASELINE["best_epoch"]
+    assert math.isfinite(tr.metrics["final_loss"])

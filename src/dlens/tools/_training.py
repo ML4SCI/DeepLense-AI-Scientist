@@ -104,6 +104,15 @@ def _standardize(x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     return (x - mu) / sd, mu, sd
 
 
+class TrainingDivergedError(RuntimeError):
+    """Training produced a non-finite loss or non-finite weights.
+
+    Raised instead of returning a :class:`TrainResult`, so a diverged run cannot be
+    recorded or saved. Defined here rather than in a backend module so callers can
+    catch it without importing torch.
+    """
+
+
 @runtime_checkable
 class TrainBackend(Protocol):
     name: str
