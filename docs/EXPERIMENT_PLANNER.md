@@ -147,9 +147,36 @@ requested name. The loop ends with a `[loop guard]` decision instead, also when 
 same decision changes the training config. A custom name set by the caller on the
 starting spec is not checked.
 
+## Tree-search strategy (opt-in)
+
+`TreeSearchPlannerStrategy` (`agents/_tree_planner.py`) is a second non-LLM baseline next to
+random search, built on the same `PlannerStrategy` protocol. It needs no API key and the
+default ReAct path is unchanged.
+
+```
+python scripts/run_experiment_loop.py --strategy tree --planner-seed 0 \
+    --tree-branching 3 --tree-max-depth 3 --max-iterations 8
+```
+
+- The loop still trains one config per iteration, so the budget is the number of training
+  runs (`--max-iterations`). The loop's stop guards (gap closed, patience, collapse,
+  iteration budget) apply exactly as for the other strategies.
+- The strategy keeps a tree of configs. Each node is a training config plus the
+  validation accuracy of the run that trained it. After a node is trained, it is
+  expanded with up to `--tree-branching` children, each one random change to a training
+  field (the same proposer as random search, seeded by `--planner-seed`).
+- The next config trained is the best unevaluated node in the tree: highest parent
+  validation accuracy first, ties to the node created earliest. It can be a sibling or
+  cousin of the config just trained, so the returned update is the difference between the
+  two configs, not a single child step.
+- No config is proposed twice, `--tree-max-depth` caps the depth, and an empty frontier
+  ends the run with a REPORT decision.
+- `experiment_loop_tree.json` records the strategy, seed, branching, depth, epochs run,
+  wall-clock seconds and the full tree (`tree`: node, parent, change, validation accuracy).
+  Decisions are attributed to `tree_search`, never to a model-supplied source.
+
 ## Open items (for discussion)
 
-- Tree-search strategy as an alternative `PlannerStrategy` (cost/benefit vs ReAct).
 - Routing `design_model` decisions through the ModelDesignAgent (currently the loop
   applies typed architecture deltas directly — the agent's recommender carries a
   baseline bias we deliberately keep out of the planner's loop).

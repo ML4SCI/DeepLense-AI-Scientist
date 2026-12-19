@@ -25,6 +25,7 @@ from dlens.agents._experiment_loop import ExperimentLoop
 from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStrategy
 from dlens.agents._models import OpenAIModel
 from dlens.agents._random_planner import RandomSearchPlannerStrategy
+from dlens.agents._tree_planner import TreeSearchPlannerStrategy
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
 from dlens.tools._training import build_dataset_ref as _ref
@@ -37,9 +38,20 @@ async def main() -> int:
     p.add_argument("--train-dir", default="train_small", help="Subdir with the training subset.")
     p.add_argument("--val-dir", default="val")
     p.add_argument("--classes", default="no_sub,cdm,axion")
-    p.add_argument("--strategy", choices=("react", "random"), default="react")
-    p.add_argument("--planner-seed", type=int, help="Nonnegative random search seed (default 0).")
-    p.add_argument("--model", default="gpt-5.2", help="Ignored with --strategy random.")
+    p.add_argument("--strategy", choices=("react", "random", "tree"), default="react")
+    p.add_argument(
+        "--planner-seed", type=int,
+        help="Nonnegative seed for --strategy random or tree (default 0).",
+    )
+    p.add_argument(
+        "--tree-branching", type=int,
+        help="Children added per expanded node with --strategy tree (default 3).",
+    )
+    p.add_argument(
+        "--tree-max-depth", type=int,
+        help="Deepest level a node is expanded with --strategy tree (default 3).",
+    )
+    p.add_argument("--model", default="gpt-5.2", help="Ignored with --strategy random or tree.")
     p.add_argument("--max-iterations", type=int, default=4)
     p.add_argument("--epochs", type=int, default=12, help="Baseline epochs (iteration 0).")
     p.add_argument("--out-json", default=None)
@@ -50,17 +62,27 @@ async def main() -> int:
     )
     args = p.parse_args()
     random_search = args.strategy == "random"
-    if random_search and args.planner_diagnostics:
+    tree_search = args.strategy == "tree"
+    if (random_search or tree_search) and args.planner_diagnostics:
         p.error("--planner-diagnostics requires the ReAct planner")
-    if not random_search and args.planner_seed is not None:
-        p.error("--planner-seed requires --strategy random")
+    if not (random_search or tree_search) and args.planner_seed is not None:
+        p.error("--planner-seed requires --strategy random or tree")
+    if not tree_search and (args.tree_branching is not None or args.tree_max_depth is not None):
+        p.error("--tree-branching and --tree-max-depth require --strategy tree")
+    if args.tree_branching is not None and args.tree_branching < 1:
+        p.error("--tree-branching must be at least 1")
+    if args.tree_max_depth is not None and args.tree_max_depth < 1:
+        p.error("--tree-max-depth must be at least 1")
     if args.planner_seed is not None and args.planner_seed < 0:
         p.error("--planner-seed must be nonnegative")
     classes = [c.strip() for c in args.classes.split(",")]
     if not all(classes) or len(set(classes)) != len(classes):
         p.error("--classes must contain unique, nonempty class names")
 
-    filename = "experiment_loop_random.json" if random_search else "experiment_loop_trajectory.json"
+    filename = {
+        "random": "experiment_loop_random.json",
+        "tree": "experiment_loop_tree.json",
+    }.get(args.strategy, "experiment_loop_trajectory.json")
     out = args.out_json or os.path.join(args.data_root, filename)
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
 
@@ -84,6 +106,12 @@ async def main() -> int:
         seed = args.planner_seed or 0
         strategy = RandomSearchPlannerStrategy(seed=seed)
         label = f"random search (seed={seed})"
+    elif tree_search:
+        seed = args.planner_seed or 0
+        branching = args.tree_branching or 3
+        max_depth = args.tree_max_depth or 3
+        strategy = TreeSearchPlannerStrategy(seed=seed, branching=branching, max_depth=max_depth)
+        label = f"tree search (seed={seed}, branching={branching}, max depth={max_depth})"
     else:
         planner = ExperimentPlanner(
             model=OpenAIModel(model_name=args.model),
@@ -95,7 +123,9 @@ async def main() -> int:
     print(f"data: {train_ref.num_samples} train / {val_ref.num_samples} val "
           f"({len(classes)} classes, {train_ref.image_shape}px) | planner: {label}")
 
-    run_dir = "loop_runs_random" if random_search else "loop_runs"
+    run_dir = {"random": "loop_runs_random", "tree": "loop_runs_tree"}.get(
+        args.strategy, "loop_runs"
+    )
     loop = ExperimentLoop(
         strategy=strategy,
         train_backend=TorchTrainBackend(output_root=os.path.join(args.data_root, run_dir)),
@@ -150,6 +180,17 @@ async def main() -> int:
             planner_seed=seed,
             epochs_run=sum(run.train_result.epochs_run for run in state.runs),
             wall_seconds=wall,
+        )
+    if tree_search:
+        strategy.finalize(state)
+        compact.update(
+            strategy=strategy.name,
+            planner_seed=seed,
+            tree_branching=branching,
+            tree_max_depth=max_depth,
+            epochs_run=sum(run.train_result.epochs_run for run in state.runs),
+            wall_seconds=wall,
+            tree=strategy.trace(),
         )
     with open(out, "w") as fh:
         json.dump(compact, fh, indent=2)
