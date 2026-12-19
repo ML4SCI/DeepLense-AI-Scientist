@@ -152,6 +152,18 @@ class DeepLensBackend:
     name = "deeplense"
 
     def generate(self, config: SimConfig, *, seed: int | None = None) -> list[np.ndarray]:
+        # simple_sim_2() (Model_II/III) fixes the lens model's source redshift at
+        # 1.0, and lenstronomy rejects any source behind it. Fail before rendering.
+        if (
+            config.model_config_name in (SimModelConfig.MODEL_II, SimModelConfig.MODEL_III)
+            and config.z_source > 1.0
+        ):
+            raise ValueError(
+                f"{config.model_config_name.value} supports z_source <= 1.0 only "
+                "(DeepLenseSim's simple_sim_2 fixes the lens model's source redshift "
+                f"at 1.0); got z_source={config.z_source}"
+            )
+
         from deeplense.lens import DeepLens  # lazy: heavy scientific deps
 
         images: list[np.ndarray] = []
