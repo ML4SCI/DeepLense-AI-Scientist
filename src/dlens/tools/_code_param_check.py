@@ -1383,6 +1383,8 @@ class _Walker:
         self._lambdas: dict[int, ast.FunctionDef] = {}
         # Tracked objects each parameter default held when its def or lambda ran, by id(fn).
         self._default_ids: dict[int, dict[str, frozenset[int]]] = {}
+        # Values of those defaults that are scalar or unknown when the def runs, by id(fn).
+        self._default_values: dict[int, dict[str, Any]] = {}
         self._defs = 0  # function definitions seen, to refresh the cached reads
         self._reads: dict[int, tuple[int, frozenset[str]]] = {}
         self._safe_reads: dict[int, tuple[int, frozenset[str]]] = {}
@@ -2295,6 +2297,16 @@ class _Walker:
         self._default_ids[id(fn)] = {
             name: frozenset(self._default_target_ids(expr, state, built)) for name, expr in pairs
         }
+        # A scalar, or a value not known when the def runs, is kept as it was then:
+        # resolving the default again at the call would read names rebound since.
+        values: dict[str, Any] = {}
+        for name, expr in pairs:
+            value = _resolve(expr, state.symbols, mutated=state.mutated, bound=self.bound_names)
+            if _is_scalar(value):
+                values[name] = value
+            elif _has_unresolved(value):
+                values[name] = UNRESOLVED
+        self._default_values[id(fn)] = values
 
     def lambda_def(self, node: ast.Lambda) -> ast.FunctionDef:
         """A lambda as a function, so that it can be walked and re-run like a def."""
@@ -3309,6 +3321,7 @@ class _Walker:
         defaults = dict(zip(positional[len(positional) - len(a.defaults):], a.defaults))
         defaults.update({p.arg: d for p, d in zip(a.kwonlyargs, a.kw_defaults) if d is not None})
         captured = self._default_ids.get(id(fn), {})
+        captured_values = self._default_values.get(id(fn), {})
 
         # Collect alias ids for arguments passed by position, keyword, *, or **.
         arg_aliases: dict[str, set[int]] = {}
@@ -3357,13 +3370,30 @@ class _Walker:
                 if p_vids:
                     local.value_aliases[p] = p_vids
             elif p in defaults and not escaped and (
-                p not in captured or captured[p] == self._default_target_ids(defaults[p], state, built)
+                p in captured_values
+                or p not in captured
+                or captured[p] == self._default_target_ids(defaults[p], state, built)
             ):
-                default_val = _resolve(
-                    defaults[p], state.symbols, self._alloc, built, state.mutated, self.bound_names
-                )
-                self._record_built(default_val)
+                if p in captured_values:
+                    # A scalar has no tracked objects, so the ids can't tell whether a name the
+                    # default reads was rebound; use the value it had when the def ran (or
+                    # UNRESOLVED, if it wasn't known then).
+                    default_val = captured_values[p]
+                else:
+                    default_val = _resolve(
+                        defaults[p], state.symbols, self._alloc, built, state.mutated, self.bound_names
+                    )
+                    self._record_built(default_val)
                 local.symbols[p] = default_val
+                if _has_unresolved(default_val):
+                    # The value is unknown, but the objects it may hold are not: an edit
+                    # through the parameter can still reach them.
+                    d_ids = (
+                        set(captured[p]) if p in captured
+                        else self._default_target_ids(defaults[p], state, built)
+                    )
+                    if d_ids:
+                        local.aliases[p] = d_ids
             else:
                 local.symbols[p] = UNRESOLVED
                 if p in defaults:
