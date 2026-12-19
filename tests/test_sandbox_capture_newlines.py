@@ -51,11 +51,32 @@ def test_crlf_over_the_cap_keeps_head_tail_and_marker_without_cr(tmp_path, monke
     assert "\r" not in text
 
 
-def test_cr_at_the_end_of_the_head_and_lf_at_the_start_of_the_tail(tmp_path, monkeypatch):
-    # A CRLF pair split by the truncation boundary: the \r ends the head bytes
-    # and the \n starts the tail bytes. Each half is normalised separately, so
-    # the head keeps its \r and the tail keeps its \n (the cut CRLF pair is not rejoined).
+def test_crlf_pair_split_by_the_truncation_boundary(tmp_path, monkeypatch):
+    # The CRLF pair straddles the head/tail cut: the head keeps a lone "\r".
     monkeypatch.setattr(sandbox, "_MAX_STREAM_BYTES", 64)
-    data = b"x" * 31 + b"\r" + b"y" * 200 + b"\n" + b"z" * 31
+    data = b"x" * 31 + b"\r\n" + b"y" * 200 + b"z" * 31
     text = _capture(tmp_path, data)
-    assert text == "x" * 31 + "\r" + _MARKER + "\n" + "z" * 31
+    assert text == "x" * 31 + "\r" + _MARKER + "y" + "z" * 31
+
+
+def test_tail_never_repeats_lines_from_the_head(tmp_path, monkeypatch):
+    # 13 numbered CRLF lines are 65 bytes, just over a 64-byte cap. The tail
+    # must start after the head ends, so no complete line appears on both sides.
+    monkeypatch.setattr(sandbox, "_MAX_STREAM_BYTES", 64)
+    data = "".join(f"L{i:02d}\r\n" for i in range(13)).encode()
+    text = _capture(tmp_path, data)
+    assert _MARKER in text
+    head, tail = text.split(_MARKER)
+    head_lines = set(head.split("\n")[:-1])  # drop the cut last line
+    tail_lines = set(tail.split("\n")[1:-1])  # drop the cut first line
+    assert head_lines and tail_lines
+    assert not head_lines & tail_lines
+
+
+def test_non_ascii_tail_is_the_last_bytes_of_the_file(tmp_path, monkeypatch):
+    # With LF-only output the tail is exactly the last half bytes, as before.
+    monkeypatch.setattr(sandbox, "_MAX_STREAM_BYTES", 64)
+    data = ("é" * 200 + "\n").encode()
+    text = _capture(tmp_path, data)
+    half = 32
+    assert text == data[:half].decode() + _MARKER + data[-half:].decode("utf-8", errors="replace")
