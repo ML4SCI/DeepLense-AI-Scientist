@@ -3289,3 +3289,126 @@ def test_class_body_global_declaration_is_honoured():
         "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
     )
     assert not compare_code_to_params(prog, _PARAMS).passed
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [
+        (
+            "import contextlib\n"
+            "with contextlib.suppress(Exception):\n"
+            "    from math import pi as theta\n"
+            "    1 / 0\n"
+            "    theta = 1.0\n"
+            "kwargs_lens = [{'theta_E': theta, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+        ),
+        (
+            "import contextlib\n"
+            "with contextlib.suppress(Exception):\n"
+            "    from math import pi as theta\n"
+            "    assert False\n"
+            "    theta = 1.0\n"
+            "kwargs_lens = [{'theta_E': theta, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+        ),
+    ],
+)
+def test_import_inside_suppress_records_exception_point(replacement):
+    prog = _IMAGE_MODEL_PROGRAM.replace(
+        "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+        replacement,
+    )
+    assert not compare_code_to_params(prog, _PARAMS).passed
+
+
+def test_import_rebinds_function_name():
+    snippet = (
+        "def g(d, k, v):\n"
+        "    return None\n"
+        "from operator import setitem as g\n"
+        "g(kwargs_lens[0], 'theta_E', 9.9)"
+    )
+    assert not compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS).passed
+
+
+def test_ordinary_imports_and_single_with_definition_still_pass():
+    prog = _IMAGE_MODEL_PROGRAM.replace(
+        "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+        "import contextlib\n"
+        "import numpy as np\n"
+        "with contextlib.suppress(ValueError):\n"
+        "    theta = 1.0\n"
+        "kwargs_lens = [{'theta_E': theta, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    )
+    comp = compare_code_to_params(prog, _PARAMS)
+    assert comp.passed, comp.messages
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        # Caller's own local overwriting callee's global write
+        (
+            f"def g():\n    global kwargs_lens\n    kwargs_lens = {_BAD_KL}\n"
+            f"def f():\n    g()\n    kwargs_lens = {_GOOD_KL}\nf()"
+        ),
+        # Escaped functions calling a global-writing helper
+        (
+            f"def g():\n    global kwargs_lens\n    kwargs_lens = {_BAD_KL}\n"
+            "def f():\n    g()\nh = f\nh()"
+        ),
+        (
+            f"def g():\n    global kwargs_lens\n    kwargs_lens = {_BAD_KL}\n"
+            "(lambda: g())()"
+        ),
+        (
+            f"def g():\n    global kwargs_lens\n    kwargs_lens = {_BAD_KL}\n"
+            "def deco(fn):\n    return fn\n@deco\ndef f():\n    g()\nf()"
+        ),
+        (
+            f"def g():\n    global kwargs_lens\n    kwargs_lens = {_BAD_KL}\n"
+            "def f():\n    g()\nfs = [f]\nfs[0]()"
+        ),
+        (
+            f"def g():\n    global kwargs_lens\n    kwargs_lens = {_BAD_KL}\n"
+            "def f(_):\n    g()\nlist(map(f, [0]))"
+        ),
+        (
+            f"def g():\n    global kwargs_lens\n    kwargs_lens = {_BAD_KL}\n"
+            "class K:\n    def m(self):\n        g()\nK().m()"
+        ),
+        # Class body calling a global-writing helper, nested class, and exception after write
+        (
+            f"def g():\n    global kwargs_lens\n    kwargs_lens = {_BAD_KL}\n"
+            "class C:\n    g()"
+        ),
+        (
+            f"class A:\n    class B:\n        global kwargs_lens\n        kwargs_lens = {_BAD_KL}"
+        ),
+        (
+            "import contextlib\n"
+            "with contextlib.suppress(ValueError):\n"
+            "    class C:\n"
+            "        global kwargs_lens\n"
+            f"        kwargs_lens = {_BAD_KL}\n"
+            "        int('boom')\n"
+            f"        kwargs_lens = {_GOOD_KL}"
+        ),
+        (
+            "try:\n"
+            "    class C:\n"
+            "        global kwargs_lens\n"
+            f"        kwargs_lens = {_BAD_KL}\n"
+            "        int('boom')\n"
+            f"        kwargs_lens = {_GOOD_KL}\n"
+            "except ValueError:\n"
+            "    pass"
+        ),
+        # Comprehension calling a global-writing helper
+        (
+            f"def g():\n    global kwargs_lens\n    kwargs_lens = {_BAD_KL}\n"
+            "[g() for _ in range(1)]"
+        ),
+    ],
+)
+def test_scoping_edge_cases_report_unresolved(snippet):
+    assert not compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS).passed
