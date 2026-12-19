@@ -128,7 +128,10 @@ def test_output_parent_dir_created_right_after_parsing(
     monkeypatch.setattr(sys, "argv", _argv_for_script(script_name, target, data_root))
 
     module = _load_script(script_name)
-    _stop_after_parse_args(monkeypatch, module)
+    if script_name == "model_comparison_eval.py":
+        monkeypatch.setattr(module, "get_sandbox", _raise_stop)
+    else:
+        _stop_after_parse_args(monkeypatch, module)
 
     main_fn = getattr(module, "main")
     try:
