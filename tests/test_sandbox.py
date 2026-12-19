@@ -38,13 +38,15 @@ def test_model_comparison_eval_rejects_local_sandbox(monkeypatch):
     assert exc_info.value.code == 2
 
 
-def test_docker_sandbox_run_script_uses_fixed_script_and_isolation_flags(monkeypatch):
+def test_docker_sandbox_run_script_uses_fixed_script_and_isolation_flags(monkeypatch, tmp_path):
     import json
     import subprocess
     from pathlib import Path
     from types import SimpleNamespace
 
     from dlens.tools._sandbox import DockerSandbox
+
+    monkeypatch.setenv("DLENS_SANDBOX_DIR", str(tmp_path))
 
     recorded: dict[str, object] = {}
 

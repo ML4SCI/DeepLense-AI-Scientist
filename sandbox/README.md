@@ -33,6 +33,10 @@ and validates it (runs cleanly, produces a finite, non-trivial 2-D array).
 and sum. The baseline and pinned images both produced SHA-256
 `f8cdd17c901e45c38e88e9f3d7de56d9c5bab9ee35a6f66817452315e9d49dc0` for this render.
 
+The `deeplense-docker` simulation backend runs `/opt/dlens/render_deeplense.py`
+inside this image; rebuild the image after pulling #425 Milestone 1 so that
+script is present.
+
 ## Configuration and provenance
 
 `DockerSandbox` accepts `image`, `memory`, `cpus` and `pids_limit` constructor

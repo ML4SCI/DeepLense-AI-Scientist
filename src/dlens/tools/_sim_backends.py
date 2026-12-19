@@ -337,7 +337,10 @@ class DeepLensDockerBackend:
             timeout=self._timeout,
         )
         if not result.ok or result.output is None:
-            detail = result.error or result.stderr.strip() or "no output produced"
+            detail = result.error or "no output produced"
+            stderr_tail = result.stderr.strip()[-2000:]
+            if stderr_tail:
+                detail = f"{detail}\n{stderr_tail}"
             raise RuntimeError(f"deeplense-docker render failed: {detail}")
 
         return _unpack_stack(

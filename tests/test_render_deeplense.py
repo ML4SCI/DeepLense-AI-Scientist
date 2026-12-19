@@ -11,6 +11,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from dlens.schemas import SimConfig, SimModelConfig, SubstructureType
 from dlens.tools import _sim_backends
 
 _SCRIPT_PATH = Path(__file__).resolve().parents[1] / "sandbox" / "render_deeplense.py"
@@ -203,3 +204,39 @@ def test_render_stack_rejects_invalid_seed(monkeypatch, bad_seed):
     _install_fake_deeplense(monkeypatch, calls=[])
     with pytest.raises(ValueError, match="seed must be a non-negative integer"):
         render_deeplense.render_stack(_base_payload(seed=bad_seed))
+
+
+@pytest.mark.parametrize("model", list(SimModelConfig))
+@pytest.mark.parametrize("sub", list(SubstructureType))
+def test_render_one_matches_deeplens_backend_call_sequence(monkeypatch, model, sub):
+    cfg = SimConfig(
+        substructure_type=sub,
+        model_config_name=model,
+        num_images=1,
+        halo_mass=2.5e12,
+        z_halo=0.4,
+        z_source=1.7,
+        vortex_mass=4e10,
+        axion_mass=2e-23 if sub == SubstructureType.VORTEX else None,
+        cosmology={"H0": 68.0, "Om0": 0.31, "Ob0": 0.049},
+    )
+    in_process, container = [], []
+    _install_fake_deeplense(monkeypatch, calls=in_process)
+    _sim_backends.DeepLensBackend._render_one(cfg, sys.modules["deeplense.lens"].DeepLens)
+    _install_fake_deeplense(monkeypatch, calls=container)
+    payload = json.loads(json.dumps(cfg.model_dump(mode="json")))
+    render_deeplense._render_one(payload, sys.modules["deeplense.lens"].DeepLens)
+    assert container == in_process
+
+
+def test_main_writes_into_precreated_output(monkeypatch, tmp_path):
+    _install_fake_deeplense(monkeypatch, calls=[])
+    cfg_path = tmp_path / "config.json"
+    out_path = tmp_path / "output.npy"
+    cfg_path.write_text(json.dumps(_base_payload(num_images=2, seed=11)), encoding="utf-8")
+    out_path.touch()  # DockerSandbox creates an empty output.npy (0o666) before the run
+    monkeypatch.setenv("DLENS_INPUT", str(cfg_path))
+    monkeypatch.setenv("DLENS_OUTPUT", str(out_path))
+    assert render_deeplense.main() == 0
+    assert np.load(out_path, allow_pickle=False).shape == (2, 150, 150)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["config.json", "output.npy"]

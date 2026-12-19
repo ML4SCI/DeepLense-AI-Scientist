@@ -126,6 +126,22 @@ def test_rejects_non_finite_wrong_shape_bad_dtype_and_container_error():
             sandbox=FakeSandbox(ExecResult(ok=False, error="timed out after 10s"))
         ).generate(_cfg())
 
+    # 1b. Container error includes stderr tail even when error is set
+    with pytest.raises(
+        RuntimeError,
+        match=r"docker run exited with code 1\nTraceback: boom",
+    ):
+        DeepLensDockerBackend(
+            sandbox=FakeSandbox(
+                ExecResult(
+                    ok=False,
+                    returncode=1,
+                    stderr="Traceback: boom\n",
+                    error="docker run exited with code 1",
+                )
+            )
+        ).generate(_cfg())
+
     # 2. Non-finite output
     bad_nan = np.ones((2, 64, 64), dtype=np.float64)
     bad_nan[0, 0, 0] = np.nan
