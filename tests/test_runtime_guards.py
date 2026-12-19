@@ -64,7 +64,66 @@ def test_finish_broader_search_tune_requires_test_root_at_parse_time(tmp_path, m
     assert exc_info.value.code == 2
     assert "--test-root is required for --stage tune" in capsys.readouterr().err
 
+@pytest.mark.parametrize("stage", ["round3", "tune"])
+def test_finish_broader_search_rejects_negative_seed_at_parse_time(
+    stage, tmp_path, monkeypatch, capsys
+):
+    import dlens.tools._torch_backends as tb
+    from scripts import finish_broader_search as script
 
+    def _fail(*args, **kwargs):
+        raise AssertionError("TorchTrainBackend must not be built for an invalid --seed")
+
+    monkeypatch.setattr(tb, "TorchTrainBackend", _fail)
+    _make_dataset_dirs(tmp_path, "train", "val")  # valid data: only the guard should stop the run
+
+    argv = [
+        "finish_broader_search.py",
+        "--stage", stage,
+        "--data-root", str(tmp_path),
+        "--seed", "-1",
+        "--out", str(tmp_path / "out.json"),
+    ]
+    if stage == "tune":
+        test_dir = tmp_path / "test"
+        test_dir.mkdir()
+        argv += ["--test-root", str(test_dir)]
+    monkeypatch.setattr("sys.argv", argv)
+
+    with pytest.raises(SystemExit) as exc_info:
+        asyncio.run(script.main())
+
+    assert exc_info.value.code == 2
+    assert "--seed must be >= 0" in capsys.readouterr().err
+
+
+def test_finish_broader_search_tune_rejects_missing_test_root_at_parse_time(
+    tmp_path, monkeypatch, capsys
+):
+    import dlens.tools._torch_backends as tb
+    from scripts import finish_broader_search as script
+
+    def _fail(*args, **kwargs):
+        raise AssertionError("TorchTrainBackend must not be built for a missing --test-root")
+
+    monkeypatch.setattr(tb, "TorchTrainBackend", _fail)
+    _make_dataset_dirs(tmp_path, "train", "val")  # valid data: only the guard should stop the run
+
+    missing = tmp_path / "tset"  # typo for "test"
+    monkeypatch.setattr("sys.argv", [
+        "finish_broader_search.py",
+        "--stage", "tune",
+        "--data-root", str(tmp_path),
+        "--test-root", str(missing),
+        "--out", str(tmp_path / "out.json"),
+    ])
+
+    with pytest.raises(SystemExit) as exc_info:
+        asyncio.run(script.main())
+
+    assert exc_info.value.code == 2
+    assert str(missing) in capsys.readouterr().err
+    
 def test_data_simulation_demo_show_outputs_raises_runtime_error_without_metadata(tmp_path):
     from scripts import data_simulation_demo as script
 
