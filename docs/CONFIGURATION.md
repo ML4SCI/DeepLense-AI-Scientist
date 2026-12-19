@@ -41,7 +41,7 @@ uv run python scripts/run_ai_scientist.py --data-root /path/to/model1 \
 |---|---|
 | `--planner-provider` | `ollama`, `vllm`, `llamacpp` or `openai_compatible`. Phase B only. |
 | `--planner-model` | Model id or tag. Defaults to the provider's tag (`qwen3:8b`), never to `DLENS_LLM`. |
-| `--planner-port` | Port of the local server. Defaults to the provider's (11434, 8000, 8080). |
+| `--planner-port` | Port of the local server. Defaults to the provider's (11434, 8000, 8080). Not used with `openai_compatible`, which takes a base URL. |
 
 `build_llm(model_id, provider=...)` builds these from the same wrappers as `build_model_from_env()`. When the options are not passed, `DLENS_MODEL_PORT`, `DLENS_MODEL_BASE_URL` and `DLENS_MODEL_API_KEY` supply the server settings. The planner keeps the typed `PlannerDecision` output and the existing retries: if the local model still cannot produce a valid decision, the run fails rather than falling back to the hosted model. Serve the model first with the [Ollama](../Tutorials/ollama-installation-guide.md) or [llama.cpp](../Tutorials/llama-cpp-guide.md) guide.
 

@@ -264,6 +264,12 @@ def test_default_run_builds_one_hosted_model_for_both_phases(tmp_path, monkeypat
     assert calls["search"]["generator"].config.model is built[0]["model"]
     assert calls["loop"]["strategy"].planner.config.model is built[0]["model"]
 
+    # The default run's JSON stays byte-identical: no planner block at all, and
+    # the keys stay in the order the previous release wrote them.
+    payload = json.loads((data_root / "ai_scientist_run.json").read_text())
+    assert "planner" not in payload
+    assert list(payload) == ["llm", "search", "tuning", "best_iteration", "runtime_s"]
+
 
 def test_planner_model_without_a_provider_is_a_usage_error(tmp_path, monkeypatch):
     data_root = tmp_path / "data"
@@ -273,6 +279,23 @@ def test_planner_model_without_a_provider_is_a_usage_error(tmp_path, monkeypatch
         _run_main_with_argv(
             monkeypatch,
             ["--data-root", str(data_root), "--planner-model", "qwen3:8b"],
+        )
+
+    assert exc_info.value.code != 0
+
+
+def test_planner_port_with_openai_compatible_is_a_usage_error(tmp_path, monkeypatch):
+    data_root = tmp_path / "data"
+    _make_dataset_dir(data_root / "train")
+
+    with pytest.raises(SystemExit) as exc_info:
+        _run_main_with_argv(
+            monkeypatch,
+            [
+                "--data-root", str(data_root),
+                "--planner-provider", "openai_compatible",
+                "--planner-port", "8000",
+            ],
         )
 
     assert exc_info.value.code != 0
