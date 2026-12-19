@@ -40,12 +40,16 @@ _MAX_OUTPUT_BYTES = 64 * 1024 * 1024
 # chars of stderr, and two scripts read its last line.
 _MAX_STREAM_BYTES = 1024 * 1024
 _TRUNCATED_OUTPUT_MARKER = "\n... [truncated: middle omitted] ...\n"
-# Per-file on-disk bound for each capture file, applied in the child via
-# RLIMIT_FSIZE (see _capture_file_size_limit_preexec). It equals the existing
-# output-file bound so legitimate output.npy writes up to that bound are not
-# newly broken, and it stays separate from the 1 MiB read-back stream budget
-# above: two capture files plus the output file are therefore bounded (three
-# times this limit) and confined to the job dir.
+# Per-file on-disk bound for each capture file, applied on POSIX only in the
+# child via RLIMIT_FSIZE (see _capture_file_size_limit_preexec). It equals the
+# existing output-file bound so legitimate output.npy writes up to that bound
+# are not newly broken, and it stays separate from the 1 MiB read-back stream
+# budget above. In LocalSandbox the child process writes all three files, so
+# two capture files plus output.npy are bounded on disk (three times this
+# limit) and confined to the job dir. In DockerSandbox the limit is set on the
+# host docker CLI: it bounds the two capture files the CLI writes, but not
+# output.npy, which the container writes itself (not a child of the CLI;
+# _read_output still bounds what is read back).
 _MAX_CAPTURE_FILE_BYTES = _MAX_OUTPUT_BYTES
 # GNU `timeout` returns 124 on timeout; 137 means SIGKILL (e.g. OOM). The `-k`
 # grace is how long a timed-out program gets between SIGTERM and SIGKILL, so a
@@ -347,9 +351,10 @@ class LocalSandbox:
             stderr_path = os.path.join(workdir, "stderr.txt")
             # Redirect to files in the job dir instead of capturing pipes: a run
             # writing unbounded output then grows a disk file rather than host
-            # memory, now also capped on disk by RLIMIT_FSIZE (preexec below)
-            # and by the timeout kill. _read_capped_stream below keeps only the
-            # head and tail when reading it back.
+            # memory, capped on disk on POSIX by RLIMIT_FSIZE (preexec below)
+            # and by the timeout kill; on Windows only the timeout bounds the
+            # capture files. _read_capped_stream below keeps only the head and
+            # tail when reading it back.
             with open(stdout_path, "wb") as stdout_fh, open(stderr_path, "wb") as stderr_fh:
                 try:
                     proc = subprocess.run(
@@ -536,9 +541,10 @@ class DockerSandbox:
             # As in LocalSandbox: the host docker client's stdout/stderr go to
             # capture files in the bind-mounted job dir, not host pipes, so an
             # oversized stream grows disk instead of host memory, and only head
-            # plus tail are read back. The same RLIMIT_FSIZE hook bounds the
-            # Docker CLI's writes to those host files; if the CLI dies by
-            # SIGXFSZ the signal cleanup below removes the daemon container.
+            # plus tail are read back. On POSIX, the same RLIMIT_FSIZE hook
+            # bounds the Docker CLI's writes to those host files (if the CLI
+            # dies by SIGXFSZ the signal cleanup below removes the daemon
+            # container); on Windows only the timeout bounds the capture files.
             with open(stdout_path, "wb") as stdout_fh, open(stderr_path, "wb") as stderr_fh:
                 try:
                     proc = subprocess.run(
