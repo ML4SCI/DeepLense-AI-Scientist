@@ -53,7 +53,10 @@ class ProvenanceRecord(BaseModel):
     )
     git_dirty: Optional[bool] = Field(
         default=None,
-        description="Whether the Git checkout has uncommitted changes, when status was available.",
+        description=(
+            "Whether tracked files in the Git checkout have uncommitted changes "
+            "(untracked files are excluded), when status was available."
+        ),
     )
     python_version: str = Field(description="Python runtime version.")
     pytorch_version: Optional[str] = Field(
