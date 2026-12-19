@@ -291,3 +291,24 @@ def test_run_calibration_help():
     assert "--fit-temperature" in help_text
     assert "--bootstrap-replicates" in help_text
     assert "--seed" in help_text
+
+
+@pytest.mark.parametrize("extra_args", [[], ["--bootstrap-replicates", "0"]])
+def test_run_calibration_rejects_negative_seed(tmp_path: Path, capsys, extra_args: list[str]):
+    prob_path = _write_probabilities_artifact(tmp_path / "p_probabilities.json")
+    out_path = tmp_path / "p_calibration.json"
+    with pytest.raises(SystemExit) as exc_info:
+        run_calibration.main(
+            [
+                "--probabilities-json",
+                str(prob_path),
+                "--out",
+                str(out_path),
+                "--seed",
+                "-1",
+                *extra_args,
+            ]
+        )
+    assert exc_info.value.code == 2
+    assert "--seed must be >= 0" in capsys.readouterr().err
+    assert not out_path.exists()

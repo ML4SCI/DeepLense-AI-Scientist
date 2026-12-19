@@ -93,6 +93,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.bootstrap_replicates < 0:
         parser.error("--bootstrap-replicates must be >= 0")
+    if args.seed < 0:
+        parser.error("--seed must be >= 0")
 
     prob_path = Path(args.probabilities_json)
     out_path = Path(args.out) if args.out else default_calibration_output_path(prob_path)
