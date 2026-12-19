@@ -215,7 +215,16 @@ def test_training_moves(key, expected):
             values.remove(0)
         base = getattr(cfg, key)
         assert min(values) < base < max(values)
+        if key == "learning_rate":
+            assert min(values) < 0.5 * base and max(values) > 2 * base
         assert all(0.1 * base <= v <= 10 * base for v in values)
+
+
+def test_disabled_patience_restarts_within_epoch_budget():
+    cfg = TrainingConfig(loss="cross_entropy", epochs=12, early_stop_patience=0)
+    strategy = RandomSearchPlannerStrategy(42)
+    values = [strategy._sample("early_stop_patience", cfg) for _ in range(64)]
+    assert all(1 <= value <= cfg.epochs for value in values)
 
 
 def test_skip_move_below_schema_bound(monkeypatch):
