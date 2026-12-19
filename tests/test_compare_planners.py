@@ -7,8 +7,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from dlens.agents._random_planner import RandomSearchPlannerStrategy
 from dlens.agents._scripted_planner import make_scripted_planner_model
 from dlens.schemas._downstream import InferResult
+from dlens.schemas._experiment import ExperimentRun, ExperimentState
+from dlens.schemas._model_design import TrainingConfig
 from dlens.tools._training import MockTrainBackend
 from scripts import compare_planners as cli
 
@@ -37,18 +40,74 @@ def test_mock_uses_same_budget_and_stop_guards(tmp_path, monkeypatch, budget, co
         assert row["provenance"]["backend"] == "mock"
         assert row["epochs_run"] == sum(t["epochs_run"] for t in row["trajectory"])
         assert 0 <= row["training_seconds"] <= row["wall_seconds"]
+        assert 0 <= row["planner_seconds"] <= row["wall_seconds"] - row["training_seconds"]
+        if budget == 1:
+            assert row["planner_seconds"] == 0
+        assert not row["stopped_out_of_scope"]
         assert row["trajectory"][-1]["decision"]["source"] == "loop_guard"
         assert report["summary"]["arms"][row["arm"]]["test_accuracy"]["ci95"] is None
     if budget > 1:
         assert group["random"]["trajectory"][0]["decision"]["source"] == "random_search"
 
 
-def test_real_path_pairs_seeds_and_tests_only_selected_checkpoint(tmp_path, monkeypatch):
+@pytest.fixture
+def data_root(tmp_path):
     for split in ("train_small", "val", "test"):
         (tmp_path / split).mkdir()
         for name in ("a", "b"):
             np.save(tmp_path / split / f"{name}_0.npy", np.zeros((8, 8)))
+    return tmp_path
 
+
+def test_model_setup_failure_leaves_output_path_available(data_root, monkeypatch):
+    def missing_credentials(model):
+        raise RuntimeError("Missing credentials")
+
+    monkeypatch.setattr(cli, "build_llm", missing_credentials)
+    out = data_root / "out"
+    with pytest.raises(RuntimeError, match="Missing credentials"):
+        _run(
+            out,
+            "--data-root",
+            str(data_root),
+            "--test-root",
+            str(data_root / "test"),
+            "--classes",
+            "a,b",
+        )
+    assert not out.exists()
+
+
+def test_failure_preserves_previous_seeds_and_completed_arm(tmp_path, monkeypatch):
+    original = cli._run_arm
+
+    async def fail_late(**kwargs):
+        if kwargs["seed"] == 1 and kwargs["arm"] == "random":
+            raise RuntimeError("Interrupted comparison")
+        return await original(**kwargs)
+
+    monkeypatch.setattr(cli, "_run_arm", fail_late)
+    out = tmp_path / "out"
+    with pytest.raises(RuntimeError, match="Interrupted comparison"):
+        _run(out, "--mock", "--seeds", "7,1", "--max-runs", "1")
+    for arm, seed in [("react", 7), ("random", 7), ("react", 1)]:
+        row = json.loads((out / arm / f"seed_{seed}.json").read_text(encoding="utf-8"))
+        assert (row["arm"], row["seed"]) == (arm, seed)
+    assert not (out / "random" / "seed_1.json").exists()
+    assert not (out / "comparison.json").exists()
+    assert not list(out.rglob("*.tmp"))
+
+
+def test_invalid_summary_leaves_no_partial_report(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "_summary", lambda groups: {"bad": float("nan")})
+    out = tmp_path / "out"
+    with pytest.raises(ValueError, match="Out of range float"):
+        _run(out, "--mock", "--seeds", "1", "--max-runs", "1")
+    assert not (out / "comparison.json").exists()
+    assert not list(out.rglob("*.tmp"))
+
+
+def test_real_path_pairs_seeds_and_tests_only_selected_checkpoint(data_root, monkeypatch):
     trained = []
     tested = []
 
@@ -99,13 +158,13 @@ def test_real_path_pairs_seeds_and_tests_only_selected_checkpoint(tmp_path, monk
     monkeypatch.setattr(cli, "build_llm", scripted)
     monkeypatch.setattr(cli, "TorchTrainBackend", Train)
     monkeypatch.setattr(cli, "TorchInferBackend", Infer)
-    out = tmp_path / "results"
+    out = data_root / "results"
     report = _run(
         out,
         "--data-root",
-        str(tmp_path),
+        str(data_root),
         "--test-root",
-        str(tmp_path / "test"),
+        str(data_root / "test"),
         "--classes",
         "a,b",
         "--model",
@@ -125,6 +184,9 @@ def test_real_path_pairs_seeds_and_tests_only_selected_checkpoint(tmp_path, monk
         seed = report["seeds"][i]
         react, random = group["react"], group["random"]
         assert react["seed"] == random["seed"] == seed
+        for arm, row in group.items():
+            saved = out / arm / f"seed_{seed}.json"
+            assert json.loads(saved.read_text(encoding="utf-8")) == row
         assert react["training_runs"] == 1 and random["training_runs"] == 3
         assert random["epochs_run"] == 3
         assert [t["best_val_accuracy"] for t in random["trajectory"]] == [0, 0.5, 0.5]
@@ -146,6 +208,24 @@ def test_real_path_pairs_seeds_and_tests_only_selected_checkpoint(tmp_path, monk
     assert lo < 0 < hi
 
 
+def test_random_proposals_replay_from_each_training_seed(tmp_path):
+    report = _run(tmp_path / "out", "--mock", "--seeds", "7,1", "--max-runs", "3")
+    for seed, group in zip((7, 1), report["runs"], strict=True):
+        strategy = RandomSearchPlannerStrategy(seed=seed)
+        state = ExperimentState(hypothesis="Replay")
+        trajectory = group["random"]["trajectory"]
+        assert len(trajectory) == 3
+        for step in trajectory[:-1]:
+            state.runs.append(
+                ExperimentRun(
+                    iteration=step["iteration"],
+                    training_config=TrainingConfig(**step["training_config"]),
+                )
+            )
+            expected = asyncio.run(strategy.decide(state))
+            assert step["decision"]["updated_params"] == expected.updated_params
+
+
 @pytest.mark.parametrize("params", [{"name": "resnet18"}, {"training": {"optimizer": "sgd"}}])
 def test_out_of_scope_decision_is_recorded_without_retraining(tmp_path, monkeypatch, params):
     proposal = {"action": "train", "updated_params": params, "rationale": "Try this"}
@@ -155,6 +235,7 @@ def test_out_of_scope_decision_is_recorded_without_retraining(tmp_path, monkeypa
     report = _run(tmp_path / "out", "--mock", "--seeds", "0")
     row = report["runs"][0]["react"]
     assert row["training_runs"] == 1
+    assert row["stopped_out_of_scope"]
     assert row["trajectory"][0]["decision"]["planner_decision"]["updated_params"] == params
 
 

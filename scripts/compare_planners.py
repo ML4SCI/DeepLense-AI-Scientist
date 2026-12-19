@@ -9,6 +9,8 @@ Measured run (Torch and hosted ReAct, requires OPENAI_API_KEY):
         --seeds 0,1,2 --max-runs 4 --epochs 12 --out-dir results/comparison
 
 Use a new output directory for each invocation. The baseline counts as run one.
+Each completed arm is saved to <arm>/seed_<seed>.json immediately. These files
+survive an interrupted run. Only a complete comparison produces comparison.json.
 Epochs can change during tuning. Wall time covers the loop, including planning
 and validation, but excludes the single held-out evaluation per arm and seed.
 Intervals in comparison.json are 95% Student-t intervals across seeds (at least
@@ -63,13 +65,18 @@ class TrainingOnly:
         self.strategy = strategy
         self.name = strategy.name
         self.decision_source = getattr(strategy, "decision_source", "planner")
+        self.planner_seconds = 0.0
+        self.stopped_out_of_scope = False
 
     async def decide(self, state: ExperimentState) -> PlannerDecision:
+        start = time.perf_counter()
         decision = await self.strategy.decide(state)
+        self.planner_seconds += time.perf_counter() - start
         if decision.action in (PlannerAction.REPORT, PlannerAction.STOP):
             return decision
         arch, cfg, _ = _split_params(decision.updated_params)
         if decision.action != PlannerAction.TRAIN or arch or {"loss", "optimizer"} & cfg.keys():
+            self.stopped_out_of_scope = True
             return PlannerDecision(
                 action=PlannerAction.STOP,
                 rationale="Proposal outside the training-only comparison space.",
@@ -132,7 +139,8 @@ async def _run_arm(
     )
     timed = TimedTraining(backend)
     infer = MockInferBackend() if args.mock else TorchInferBackend()
-    loop = ExperimentLoop(strategy=TrainingOnly(strategy), train_backend=timed, infer_backend=infer)
+    planner = TrainingOnly(strategy)
+    loop = ExperimentLoop(strategy=planner, train_backend=timed, infer_backend=infer)
     start = time.perf_counter()
     state = await loop.run(
         hypothesis=HYPOTHESIS,
@@ -180,7 +188,9 @@ async def _run_arm(
         "training_runs": len(state.runs),
         "epochs_run": sum(run.train_result.epochs_run for run in state.runs),
         "training_seconds": sum(timed.seconds),
+        "planner_seconds": planner.planner_seconds,
         "wall_seconds": wall,
+        "stopped_out_of_scope": planner.stopped_out_of_scope,
         "stop_reason": state.runs[-1].planner_decision.rationale,
         "best_iteration": best.iteration,
         "weights_path": best.train_result.weights_path,
@@ -198,6 +208,7 @@ def _summary(by_seed: list[dict]) -> dict:
         "training_runs",
         "epochs_run",
         "training_seconds",
+        "planner_seconds",
         "wall_seconds",
     )
     arms = {}
@@ -253,6 +264,17 @@ def _datasets(
     return tuple(build_dataset_ref(str(path), classes) for path in paths.values())
 
 
+def _write_json(path: Path, payload: dict) -> None:
+    """Publish only complete, strictly serializable results."""
+    text = json.dumps(payload, indent=2, allow_nan=False) + "\n"
+    temporary = path.with_suffix(".json.tmp")
+    try:
+        temporary.write_text(text, encoding="utf-8")
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 async def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Paired comparison of experiment planners")
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -285,17 +307,28 @@ async def main(argv: list[str] | None = None) -> int:
         parser.error("--out-dir must be a new directory")
     train, val, test = _datasets(parser, args)
     model = "scripted" if args.mock else _llm_model_id(args.model)
-    args.out_dir.mkdir(parents=True)
-    groups = []
+    result_paths = []
     for seed in seeds:
         strategies = _strategies(seed, args.mock, model)
-        group = {}
+        if not result_paths:
+            # Reserve a fresh directory only after planner credentials are checked.
+            args.out_dir.mkdir(parents=True)
+        paths = {}
         for arm, strategy in strategies.items():
             print(f"Comparing {arm} on seed {seed}", flush=True)
-            group[arm] = await _run_arm(
+            row = await _run_arm(
                 strategy=strategy, seed=seed, train=train, val=val, test=test, args=args, arm=arm
             )
-        groups.append(group)
+            path = args.out_dir / arm / f"seed_{seed}.json"
+            path.parent.mkdir(exist_ok=True)
+            _write_json(path, row)
+            paths[arm] = path
+        result_paths.append(paths)
+
+    groups = [
+        {arm: json.loads(path.read_text(encoding="utf-8")) for arm, path in paths.items()}
+        for paths in result_paths
+    ]
     report = {
         "mode": "mock" if args.mock else "torch",
         "seeds": seeds,
@@ -312,9 +345,7 @@ async def main(argv: list[str] | None = None) -> int:
         "summary": _summary(groups),
     }
     path = args.out_dir / "comparison.json"
-    with path.open("x", encoding="utf-8") as output:
-        json.dump(report, output, indent=2, allow_nan=False)
-        output.write("\n")
+    _write_json(path, report)
     print(f"Planner comparison ({report['mode']}) -> {path}")
     return 0
 
