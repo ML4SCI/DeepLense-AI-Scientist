@@ -190,13 +190,18 @@ def _read_output(path: str) -> Optional[bytes]:
         return data if len(data) <= _MAX_OUTPUT_BYTES else None
 
 
+def _normalize_newlines(text: str) -> str:
+    """Map CRLF to LF, as universal-newline pipe capture did."""
+    return text.replace("\r\n", "\n")
+
+
 def _read_capped_stream(path: str) -> str:
     """Read a captured stdout/stderr file, keeping head and tail when oversized.
 
     Returns "" for a missing, non-regular, or unreadable capture. The file is
-    seeked rather than read whole, so host memory stays bounded by the cap
+    seeked rather than read whole, so host memory stays bounded by about 1.5x the cap
     (read here, at call time, so tests can monkeypatch it) no matter how much
-    the run wrote. Small captures decode exactly as pipe capture did.
+    the run wrote. Captures decode as pipe capture did, with CRLF turned into LF.
     """
     try:
         lstat_info = os.lstat(path)
@@ -237,19 +242,25 @@ def _read_capped_stream(path: str) -> str:
             if size <= cap:
                 data = fh.read(cap + 1)
                 if len(data) <= cap:
-                    return data.decode("utf-8", errors="replace")
+                    return _normalize_newlines(data.decode("utf-8", errors="replace"))
                 # The file grew past the cap after fstat; size it for the tail.
                 fh.seek(0, os.SEEK_END)
                 size = fh.tell()
             half = cap // 2
             fh.seek(0)
             head = fh.read(half)
-            fh.seek(max(size - half, 0))
-            tail = fh.read(half)
+            # Up to 2*half raw bytes still leave half bytes after CRLF -> LF;
+            # never start before the head ends, so no byte is shown twice.
+            start = max(size - half * 2, half)
+            fh.seek(start)
+            tail = fh.read(size - start)
         except OSError:
             return ""
-    return head.decode("utf-8", errors="replace") + _TRUNCATED_OUTPUT_MARKER + tail.decode(
-        "utf-8", errors="replace"
+    tail = tail.replace(b"\r\n", b"\n")[-half:]
+    return (
+        _normalize_newlines(head.decode("utf-8", errors="replace"))
+        + _TRUNCATED_OUTPUT_MARKER
+        + tail.decode("utf-8", errors="replace")
     )
 
 
