@@ -51,8 +51,17 @@ async def main() -> int:
     classes = [c.strip() for c in args.classes.split(",")]
     if not all(classes) or len(set(classes)) != len(classes):
         p.error("--classes must contain unique, nonempty class names")
-    if args.top_k < 1:
-        p.error("--top-k must be >= 1")
+
+    for flag, val in (
+        ("--top-k", args.top_k),
+        ("--num-candidates", args.num_candidates),
+        ("--rounds", args.rounds),
+        ("--candidate-epochs", args.candidate_epochs),
+        ("--tune-epochs", args.tune_epochs),
+        ("--tune-iterations", args.tune_iterations),
+    ):
+        if val < 1:
+            p.error(f"{flag} must be >= 1")
 
     out = args.out_json or os.path.join(args.data_root, "ai_scientist_run.json")
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
