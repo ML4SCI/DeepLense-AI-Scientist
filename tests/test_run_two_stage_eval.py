@@ -81,3 +81,20 @@ def test_generated_program_uses_lf_and_matches_the_json_copy(monkeypatch, tmp_pa
     record = json.loads((tmp_path / "two_stage_eval.json").read_text(encoding="utf-8"))
     in_json = record["runs"]["Model_I_no_sub"]["raw_two_stage_result"]["codegen"]["code"]
     assert saved.decode("utf-8") == in_json
+
+
+@pytest.mark.parametrize("prompts, message", [
+    (",", "--prompts must contain at least one prompt name"),
+    ("Model_I_no_sub,Model_I_no_sub", "duplicate prompt name(s): ['Model_I_no_sub']"),
+])
+def test_invalid_prompt_lists_fail_before_output(monkeypatch, tmp_path, capsys, prompts, message):
+    """Empty and repeated prompt lists do not start agents or create artifacts."""
+    out_dir = tmp_path / "output"
+    monkeypatch.setattr(sys, "argv", [
+        "run_two_stage_eval.py", "--offline", "--out-dir", str(out_dir),
+        "--prompts", prompts,
+    ])
+
+    assert asyncio.run(script.main()) == 2
+    assert not out_dir.exists()
+    assert message in capsys.readouterr().err

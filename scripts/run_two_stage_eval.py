@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from collections import Counter
 import json
 import os
 import platform
@@ -111,6 +112,15 @@ async def main() -> int:
     unknown = [n for n in names if n not in table]
     if unknown:
         print(f"unknown prompt name(s): {unknown}\nknown: {sorted(table)}", file=sys.stderr)
+        return 2
+
+    # Reject empty or repeated names before any output or agent work can start.
+    duplicates = sorted(name for name, count in Counter(names).items() if count > 1)
+    if not names:
+        print("--prompts must contain at least one prompt name", file=sys.stderr)
+        return 2
+    if duplicates:
+        print(f"duplicate prompt name(s): {duplicates}", file=sys.stderr)
         return 2
 
     os.makedirs(args.out_dir, exist_ok=True)
