@@ -8,6 +8,7 @@ Mirrors DeepLenseSim/Model_I/sim_{no_sub,cdm,axion}.py exactly:
 Usage (in container): python gen_model1_dataset.py <class> <count> <outdir> [seed]
 """
 
+import glob
 import os
 import sys
 import time
@@ -37,6 +38,11 @@ def main() -> None:
         np.random.seed(int(sys.argv[4]))
     setup = CLASS_SETUP[cls]
     os.makedirs(outdir, exist_ok=True)
+    # The workflow in docs/CLASSIFICATION_RESULTS.md writes all classes into the same
+    # raw/ folder, so check for existing files belonging to this specific class ({cls}_*.npy).
+    existing_files = sorted(glob.glob(os.path.join(glob.escape(outdir), f"{glob.escape(cls)}_*.npy")))
+    if existing_files:
+        raise SystemExit(f"Output folder {outdir} already contains files for class {cls!r} (e.g. {os.path.basename(existing_files[0])}). Remove them or choose a new folder.")
     t0 = time.perf_counter()
     done = 0
     attempts = 0
