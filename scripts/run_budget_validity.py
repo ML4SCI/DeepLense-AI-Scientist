@@ -16,7 +16,7 @@ supports any claim about which architecture the search "converged on".
     .venv/bin/python scripts/run_budget_validity.py \\
         --data-root ~/GSoC/deeplense_data/model1 \\
         --train-dir train --val-dir val --epochs 25 \\
-        --out docs/broader_search/e4_budget_validity.json
+        --out /tmp/e4_budget_validity.json
 """
 
 from __future__ import annotations
@@ -26,7 +26,18 @@ import json
 import os
 import time
 
+from pathlib import Path as _Path
+
 from dlens.tools._rank_validity import kendall_tau_b
+
+_REPO_ROOT = _Path(__file__).resolve().parent.parent
+PUBLISHED_E4_ARTIFACTS = (
+    _REPO_ROOT / "docs" / "broader_search" / "e4_budget_validity.json",
+    _REPO_ROOT / "docs" / "broader_search" / "e4_shortlist_50ep.json",
+    _REPO_ROOT / "docs" / "broader_search" / "e4_rejected_10ep.json",
+    _REPO_ROOT / "docs" / "broader_search" / "e4_rejected_25ep.json",
+    _REPO_ROOT / "docs" / "broader_search" / "e4_rejected_50ep.json",
+)
 
 # The round-1 shortlist of the 2026-08-15 broadened search, with the validation
 # accuracy each reached at the 10-epoch budget. Specs are transcribed from the
@@ -69,6 +80,13 @@ def main() -> int:
     p.add_argument("--set", choices=["shortlist", "rejected"], default="shortlist")
     p.add_argument("--out", required=True)
     args = p.parse_args()
+    out_resolved = _Path(args.out).expanduser().resolve()
+    for protected in PUBLISHED_E4_ARTIFACTS:
+        if out_resolved == protected.resolve():
+            p.error(
+                f"argument --out: refusing to overwrite the published E4 artifact "
+                f"{protected}; pass a separate output path"
+            )
 
     from dlens.agents._architecture_search import _params_m
     from dlens.schemas._model_design import ArchitectureSpec, TrainingConfig
