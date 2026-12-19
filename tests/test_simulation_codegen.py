@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dlens.tools import _sandbox
+
 import asyncio
 import importlib.util
 import io
@@ -786,20 +788,8 @@ def test_docker_sandbox_writes_the_program_as_utf8(monkeypatch, tmp_path, code):
     r = DockerSandbox().run(code, timeout=30)
     assert r.ok, r.stderr
     assert validate_output(r).passed
-
-
-def _require_symlink_support(tmp_path):
-    probe_target = tmp_path / "probe_target"
-    probe_target.write_text("ok")
-    probe_link = tmp_path / "probe_link"
-    try:
-        os.symlink(probe_target, probe_link)
-    except OSError as exc:
-        pytest.skip(f"symlinks not permitted here: {exc}")
-
-
-def test_local_sandbox_rejects_symlink_output(tmp_path):
-    _require_symlink_support(tmp_path)
+    
+def test_local_sandbox_rejects_symlink_output(tmp_path, symlink_support):
     canary = tmp_path / "host_canary.txt"
     canary.write_text("HOST_CANARY_BYTES")
 
@@ -810,12 +800,8 @@ def test_local_sandbox_rejects_symlink_output(tmp_path):
     v = validate_output(r)
     assert not v.passed
     assert v.checks["produced_output"] is False
-
-
-def test_docker_sandbox_rejects_symlink_output(monkeypatch, tmp_path):
-    from dlens.tools import _sandbox
-
-    _require_symlink_support(tmp_path)
+    
+def test_docker_sandbox_rejects_symlink_output(monkeypatch, tmp_path, symlink_support):
     canary = tmp_path / "host_canary.txt"
     canary.write_text("HOST_CANARY_BYTES")
     jobs = tmp_path / "jobs"
@@ -841,8 +827,7 @@ def test_docker_sandbox_rejects_symlink_output(monkeypatch, tmp_path):
     assert list(jobs.iterdir()) == []
 
 
-def test_local_sandbox_ignores_dangling_symlink_output(tmp_path):
-    _require_symlink_support(tmp_path)
+def test_local_sandbox_ignores_dangling_symlink_output(tmp_path, symlink_support):
     missing = tmp_path / "does_not_exist"
 
     r = LocalSandbox().run(f"import os\nos.symlink({str(missing)!r}, os.environ['DLENS_OUTPUT'])\n")

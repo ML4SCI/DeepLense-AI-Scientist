@@ -20,7 +20,7 @@ def test_plan():
 @pytest.mark.parametrize(
     "name", ["docs", "model1_test", "test", "_artifacts", "agent_reliability"]
 )
-def test_protected(tmp_path, name):
+def test_protected(tmp_path, name, symlink_support):
     protected = tmp_path / name
     protected.mkdir()
     alias = tmp_path / "alias"
