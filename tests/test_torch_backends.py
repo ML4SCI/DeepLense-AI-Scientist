@@ -1568,10 +1568,11 @@ def test_train_raises_and_writes_nothing_when_loss_diverges(tmp_path: Path, monk
 
     assert "epoch 1/3" in str(excinfo.value)
     assert not list(out_root.rglob("*.pt"))
+    assert not out_root.exists()
 
 
 def test_train_restores_finite_best_state_when_a_later_epoch_diverges(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch, capsys
 ):
     ds = _tiny_dataset(tmp_path, n_per=10)
     out_root = tmp_path / "models"
@@ -1582,9 +1583,16 @@ def test_train_restores_finite_best_state_when_a_later_epoch_diverges(
     # so batch 4 is the first of epoch 2.
     _patch_diverging_loss(monkeypatch, diverge_from=4)
 
-    tr = TorchTrainBackend(output_root=str(out_root), device="cpu").train(
+    tr = TorchTrainBackend(output_root=str(out_root), device="cpu", seed=7).train(
         ds, _divergence_arch(), cfg
     )
+
+    epoch_lines = [
+        ln for ln in capsys.readouterr().out.splitlines() if ln.strip().startswith("epoch ")
+    ]
+    assert len(epoch_lines) == 2
+    assert "holdout=" in epoch_lines[0]
+    assert "loss=nan" in epoch_lines[1] and "holdout=" not in epoch_lines[1]
 
     assert tr.epochs_run == 2
     assert tr.metrics["best_epoch"] == 1.0
@@ -1629,6 +1637,7 @@ def test_train_rejects_non_finite_state_dict_before_saving(tmp_path: Path, monke
     assert poisoned and poisoned[0] in message
     assert "num_batches_tracked" not in message
     assert not list(out_root.rglob("*.pt"))
+    assert not out_root.exists()
 
 
 def test_train_raises_when_a_run_both_times_out_and_diverges(tmp_path: Path, monkeypatch):
@@ -1655,6 +1664,7 @@ def test_train_raises_when_a_run_both_times_out_and_diverges(tmp_path: Path, mon
 
     assert "epoch 2/4" in str(excinfo.value)
     assert not list(out_root.rglob("*.pt"))
+    assert not out_root.exists()
 
 
 _FINITE_BASELINE = {
