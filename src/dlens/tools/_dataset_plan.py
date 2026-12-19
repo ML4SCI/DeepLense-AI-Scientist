@@ -49,6 +49,9 @@ _TRACKED_PACKAGES = (
     "pyHalo",
     "colossus",
 )
+# importlib.metadata looks up the installed distribution, which is not always
+# named after the package it ships: DeepLenseSim is imported as ``deeplense``.
+_DISTRIBUTION_NAMES = {"deeplense": "DeepLenseSim"}
 
 
 @dataclass(frozen=True)
@@ -68,7 +71,7 @@ def _collect_software_versions() -> dict[str, str | None]:
     versions: dict[str, str | None] = {"python": platform.python_version()}
     for pkg in _TRACKED_PACKAGES:
         try:
-            versions[pkg] = importlib.metadata.version(pkg)
+            versions[pkg] = importlib.metadata.version(_DISTRIBUTION_NAMES.get(pkg, pkg))
         except importlib.metadata.PackageNotFoundError:
             versions[pkg] = None
     return versions

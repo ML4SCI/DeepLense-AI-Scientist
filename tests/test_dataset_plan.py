@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import importlib.metadata
+import json
 from pathlib import Path
 
 import numpy as np
@@ -21,6 +23,7 @@ from dlens.schemas import (
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.tools._dataset_plan import (
     CHUNK_SEED_RULE,
+    _collect_software_versions,
     chunk_seed,
     execute_dataset_plan,
     load_manifest,
@@ -235,6 +238,57 @@ def test_to_dataset_ref_rejects_non_completed_manifest_status(
 
     with pytest.raises(ValueError, match=rf"current status: {status.value}"):
         non_completed_manifest.to_dataset_ref()
+
+
+def _install_stand_in_deeplensesim(site: Path, monkeypatch, version: str = "0.1") -> None:
+    """Put the metadata pip writes for DeepLenseSim on ``sys.path``.
+
+    Upstream's ``setup.py`` names the distribution ``DeepLenseSim`` and ships the
+    ``deeplense`` package, so the name to import and the name to look up differ.
+    """
+    info = site / f"DeepLenseSim-{version}.dist-info"
+    info.mkdir(parents=True)
+    (info / "METADATA").write_text(
+        f"Metadata-Version: 2.1\nName: DeepLenseSim\nVersion: {version}\n"
+    )
+    (info / "top_level.txt").write_text("deeplense\n")
+    monkeypatch.syspath_prepend(str(site))
+
+
+def test_software_versions_reads_the_installed_deeplensesim_version(tmp_path: Path, monkeypatch):
+    _install_stand_in_deeplensesim(tmp_path / "site", monkeypatch, version="0.1")
+
+    assert _collect_software_versions()["deeplense"] == "0.1"
+
+
+def test_manifest_on_disk_records_the_deeplensesim_version(tmp_path: Path, monkeypatch):
+    _install_stand_in_deeplensesim(tmp_path / "site", monkeypatch, version="0.1")
+
+    manifest = execute_dataset_plan(
+        _three_class_plan(count=1),
+        backend=MockBackend(seed=0),
+        output_root=tmp_path / "out",
+    )
+
+    on_disk = json.loads((Path(manifest.output_dir) / "manifest.json").read_text())
+    assert on_disk["software_versions"]["deeplense"] == "0.1"
+
+
+def test_software_versions_records_none_for_packages_that_are_not_installed(monkeypatch):
+    real_version = importlib.metadata.version
+    missing = {"DeepLenseSim", "lenstronomy"}
+
+    def version(name: str) -> str:
+        if name in missing:
+            raise importlib.metadata.PackageNotFoundError(name)
+        return real_version(name)
+
+    monkeypatch.setattr(importlib.metadata, "version", version)
+
+    versions = _collect_software_versions()
+    assert versions["deeplense"] is None
+    assert versions["lenstronomy"] is None
+    assert versions["numpy"] == real_version("numpy")
 
 
 def test_seeded_plan_is_deterministic_regenerates_single_image_and_avoids_neighbor_overlap(
