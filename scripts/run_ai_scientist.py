@@ -64,7 +64,8 @@ async def main() -> int:
     p.add_argument(
         "--planner-port",
         default=None,
-        help="Port of the planner's local server (default: the provider's port).",
+        help="Port of the planner's local server (default: the provider's port; "
+        "not used with openai_compatible, which takes a base URL).",
     )
     p.add_argument("--num-candidates", type=int, default=10)
     p.add_argument("--top-k", type=int, default=4)
@@ -82,6 +83,11 @@ async def main() -> int:
         p.error("--top-k must be >= 1")
     if args.planner_provider is None and (args.planner_model or args.planner_port):
         p.error("--planner-model and --planner-port require --planner-provider")
+    if args.planner_provider == "openai_compatible" and args.planner_port:
+        p.error(
+            "--planner-port does not apply to --planner-provider openai_compatible; "
+            "set the gateway address with DLENS_MODEL_BASE_URL instead"
+        )
 
     out = args.out_json or os.path.join(args.data_root, "ai_scientist_run.json")
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
@@ -207,10 +213,6 @@ async def main() -> int:
     out = args.out_json or os.path.join(args.data_root, "ai_scientist_run.json")
     payload = {
         "llm": llm_id,
-        "planner": {
-            "provider": args.planner_provider,
-            "model": getattr(planner_llm, "model_name", None) if args.planner_provider else llm_id,
-        },
         "search": result.model_dump(mode="json"),
         "tuning": state.model_dump(mode="json", exclude={
             "runs": {"__all__": {"infer_result": {"predictions", "probabilities", "true_labels"}}}
@@ -219,6 +221,13 @@ async def main() -> int:
         "runtime_s": {"phase_a": round(phase_a, 1), "phase_b": round(phase_b, 1),
                       "total": round(phase_a + phase_b, 1)},
     }
+    # Only an opted-in run records the planner model, so a default run's JSON
+    # stays byte-identical to earlier releases.
+    if args.planner_provider:
+        payload["planner"] = {
+            "provider": args.planner_provider,
+            "model": getattr(planner_llm, "model_name", None) or "",
+        }
     with open(out, "w") as fh:
         json.dump(payload, fh, indent=2)
     print(f"  full log -> {out}")
