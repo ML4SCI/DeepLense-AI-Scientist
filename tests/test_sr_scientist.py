@@ -310,6 +310,22 @@ class SRScientistTests(unittest.TestCase):
                 result.mean().backward()
                 self.assertTrue(any(p.grad is not None for p in model.parameters()))
 
+    def test_mlpmixer_blocks_add_the_residual_once(self) -> None:
+        model = build_sr_model(SRArchitecture(
+            "mlpmixer", width=8, depth=3, patch=5, image_size=15))
+        # Zero the last layer of both MLPs so every block is an identity map.
+        for block in model.features.blocks:
+            for mlp in (block.token_mlp, block.channel_mlp):
+                nn.init.zeros_(mlp[-1].weight)
+                nn.init.zeros_(mlp[-1].bias)
+        tokens = torch.rand(2, 9, 8)
+        for block in model.features.blocks:
+            torch.testing.assert_close(block(tokens), tokens)
+        x = torch.rand(2, 1, 15, 15)
+        features = model.features
+        expected = features.decode(features.embed(x))
+        torch.testing.assert_close(features(x), expected)
+
     def test_token_families_reject_an_input_grid_other_than_image_size(self) -> None:
         for family in ("vit", "mlpmixer", "hybrid"):
             model = build_sr_model(SRArchitecture(
