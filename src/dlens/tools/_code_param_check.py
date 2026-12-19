@@ -1392,6 +1392,7 @@ class _Walker:
         self._call_frames: list[tuple[frozenset[str], frozenset[str], frozenset[str], int]] = []
         self._isolated_scope_depth = 0
         self._walrus_iso_depth = 0
+        self._global_writes: list[set[str]] = []
 
     def _alloc(self) -> int:
         self._next_obj_id += 1
@@ -2146,17 +2147,13 @@ class _Walker:
         elif isinstance(node, ast.Import):
             for alias in node.names:
                 name = alias.asname or alias.name.split(".")[0]
-                state.symbols[name] = UNRESOLVED
-                state.aliases.pop(name, None)
-                state.value_aliases.pop(name, None)
+                self.bind(ast.Name(id=name, ctx=ast.Store()), UNRESOLVED, state)
         elif isinstance(node, ast.ImportFrom):
             for alias in node.names:
                 if alias.name == "*":
                     continue
                 name = alias.asname or alias.name
-                state.symbols[name] = UNRESOLVED
-                state.aliases.pop(name, None)
-                state.value_aliases.pop(name, None)
+                self.bind(ast.Name(id=name, ctx=ast.Store()), UNRESOLVED, state)
         return False
 
     def with_stmt(self, node: ast.With | ast.AsyncWith, state: _State) -> bool:
@@ -2216,18 +2213,31 @@ class _Walker:
                 return True
         saved = dict(self.functions)
         body = state.copy()
+        class_globals = _direct_globals(node.body)
         self._isolated_scope_depth += 1
+        self._global_writes.append(set(class_globals))
         try:
-            self.block(node.body, body)  # class scope: what it binds is not visible outside
+            ended = self.block(node.body, body)  # class scope: what it binds is not visible outside
         finally:
             self._isolated_scope_depth -= 1
+            propagated_class_globals = self._global_writes.pop()
+            if self._global_writes:
+                self._global_writes[-1].update(propagated_class_globals)
+        class_globals |= propagated_class_globals
         self.functions = saved
         self._defs += 1
         self.invalidate(body.mutated, state)
         state.found = _merge([state, body]).found
-        class_globals = _direct_globals(node.body)
         if class_globals:
-            _copy_shared_bindings(class_globals, body, state)
+            if self._exc_scopes:
+                for name in class_globals:
+                    state.symbols[name] = UNRESOLVED
+                    state.aliases.pop(name, None)
+                    state.value_aliases.pop(name, None)
+            else:
+                _copy_shared_bindings(class_globals, body, state)
+        if ended:
+            return True
         for stmt in node.body:
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 self.escape_function(stmt, state)
@@ -2268,16 +2278,20 @@ class _Walker:
         self._escape_seen.add(id(fn))
         trial = state.copy()
         was, self._escaping = self._escaping, True
+        self._global_writes.append(set())
         try:
             self.run(fn, ast.Call(func=ast.Name(id=fn.name, ctx=ast.Load()), args=[], keywords=[]), trial,
                      escaped=True)
         finally:
             self._escaping = was
+            escaped_globals = self._global_writes.pop()
+            if self._global_writes:
+                self._global_writes[-1].update(escaped_globals)
         state.walked = trial.walked
         self.invalidate(trial.mutated, state)
         state.found = _merge([state, trial]).found
         shared = {n for node in ast.walk(fn) if isinstance(node, ast.Global) for n in node.names}
-        shared |= _propagated_nonlocals(fn)
+        shared |= _propagated_nonlocals(fn) | escaped_globals
         for name in shared:
             state.symbols[name] = UNRESOLVED
             state.aliases.pop(name, None)
@@ -2960,6 +2974,7 @@ class _Walker:
                 self._walrus_iso_depth = self._isolated_scope_depth
             comp = state.copy()
             self._isolated_scope_depth += 1
+            self._global_writes.append(set())
             try:
                 for gen in node.generators:
                     if self.calls(gen.iter, comp, built, in_loop_iter=True, walrus_state=enclosing):
@@ -2983,9 +2998,16 @@ class _Walker:
             finally:
                 self._isolated_scope_depth -= 1
                 self._walrus_iso_depth = prev_walrus_iso
+                comp_globals = self._global_writes.pop()
+                if self._global_writes:
+                    self._global_writes[-1].update(comp_globals)
             self._comp_value_ids[id(node)] = comp_ids
             self.invalidate(comp.mutated, state)
             state.found = _merge([state, comp]).found
+            for name in comp_globals:
+                state.symbols[name] = UNRESOLVED
+                state.aliases.pop(name, None)
+                state.value_aliases.pop(name, None)
             return False
         if isinstance(node, ast.Call):
             if isinstance(node.func, ast.Attribute):
@@ -3401,11 +3423,7 @@ class _Walker:
         fn_nonlocals = frozenset(_propagated_nonlocals(fn))
         fn_locals = frozenset(_direct_local_bindings(fn))
         shared = set(fn_globals | fn_nonlocals)
-        global_writes = getattr(self, "_global_writes", None)
-        if global_writes is None:
-            global_writes = []
-            self._global_writes = global_writes
-        global_writes.append(set(fn_globals))
+        self._global_writes.append(set(fn_globals))
         saved_functions = dict(self.functions)
         self.active.append(fn.name)
         self._call_frames.append((fn_globals, fn_nonlocals, fn_locals, self._isolated_scope_depth))
@@ -3415,9 +3433,9 @@ class _Walker:
         self._call_frames.pop()
         self.active.pop()
         functions_changed = self.functions != saved_functions
-        propagated_globals = global_writes.pop()
-        if global_writes:
-            global_writes[-1].update(propagated_globals)
+        propagated_globals = self._global_writes.pop()
+        if self._global_writes:
+            self._global_writes[-1].update(propagated_globals)
         shared |= propagated_globals
         self.functions = saved_functions
         if functions_changed:
@@ -3432,7 +3450,12 @@ class _Walker:
         state.walked = final.walked
         state.found = final.found
         self.invalidate(final.mutated, state)
-        _copy_shared_bindings(shared, final, state)
+        overwritten_globals = (propagated_globals - fn_globals) & fn_locals
+        _copy_shared_bindings(shared - overwritten_globals, final, state)
+        for name in overwritten_globals:
+            state.symbols[name] = UNRESOLVED
+            state.aliases.pop(name, None)
+            state.value_aliases.pop(name, None)
         self._record_exc_point(state)
         return False
 
