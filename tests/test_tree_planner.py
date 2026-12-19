@@ -299,6 +299,18 @@ def test_finalize_scores_the_last_trained_node_when_the_loop_stops_first():
     assert strategy.trace()[pending]["val_accuracy"] == 0.65
 
 
+def test_finalize_leaves_the_node_unevaluated_if_the_proposed_config_was_never_trained():
+    strategy = TreeSearchPlannerStrategy(seed=4)
+    walk = Walk(strategy, [0.5])
+    walk.step()  # the strategy proposes a node, but the loop never trains it
+    pending = strategy._pending
+    before = strategy.trace()
+    strategy.finalize(walk.state)  # the last run is still the root: no error, no change
+    assert strategy.trace() == before
+    assert strategy._pending == pending
+    assert not strategy.trace()[pending]["evaluated"]
+
+
 def test_deciding_twice_for_one_run_is_an_error():
     strategy = TreeSearchPlannerStrategy(seed=4)
     state = ExperimentState(hypothesis="x", runs=[run(0, base_config(), 0.5)])
@@ -307,7 +319,7 @@ def test_deciding_twice_for_one_run_is_an_error():
         asyncio.run(strategy.decide(state))
 
 
-def test_tree_cli_never_builds_llm_and_records_budget_epochs_and_time(monkeypatch, tmp_path):
+def _run_tree_cli(monkeypatch, tmp_path, *flags):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     monkeypatch.setattr(cli, "OpenAIModel", lambda **kw: pytest.fail("unexpected LLM"))
     monkeypatch.setattr(cli, "_ref", lambda *args: dataset())
@@ -319,20 +331,41 @@ def test_tree_cli_never_builds_llm_and_records_budget_epochs_and_time(monkeypatc
     monkeypatch.setattr(cli, "TorchTrainBackend", train_backend)
     monkeypatch.setattr(cli, "TorchInferBackend", MockInferBackend)
     monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "run_experiment_loop.py",
-            "--data-root", str(tmp_path),
-            "--strategy", "tree",
-            "--planner-seed", "5",
-            "--tree-branching", "2",
-            "--tree-max-depth", "2",
-            "--max-iterations", "3",
-        ],
+        sys, "argv",
+        ["run_experiment_loop.py", "--data-root", str(tmp_path), "--strategy", "tree", *flags],
     )
     assert asyncio.run(cli.main()) == 0
-    data = json.loads((tmp_path / "experiment_loop_tree.json").read_text())
+    return json.loads((tmp_path / "experiment_loop_tree.json").read_text())
+
+
+def _replay(data, *, seed, branching, max_depth):
+    """Feed the CLI's recorded runs to a fresh strategy and compare what it decides."""
+    strategy = TreeSearchPlannerStrategy(seed=seed, branching=branching, max_depth=max_depth)
+    state = ExperimentState(hypothesis="replay", max_iterations=99)
+    for recorded in data["runs"]:
+        state.runs.append(
+            run(
+                recorded["iteration"],
+                TrainingConfig(**recorded["training_config"]),
+                recorded["analysis_result"]["accuracy"],
+            )
+        )
+        decision = recorded["planner_decision"]
+        if decision["source"] != "tree_search":
+            continue  # a loop guard ended the run: the strategy was not asked
+        replayed = asyncio.run(strategy.decide(state))
+        assert replayed.action.value == decision["action"]
+        assert replayed.updated_params == decision["updated_params"]
+    strategy.finalize(state)
+    assert json.loads(json.dumps(strategy.trace())) == data["tree"]
+
+
+def test_tree_cli_never_builds_llm_and_records_budget_epochs_and_time(monkeypatch, tmp_path):
+    data = _run_tree_cli(
+        monkeypatch, tmp_path,
+        "--planner-seed", "5", "--tree-branching", "2", "--tree-max-depth", "2",
+        "--max-iterations", "3",
+    )
     assert data["strategy"] == "tree_search"
     assert data["planner_seed"] == 5
     assert (data["tree_branching"], data["tree_max_depth"]) == (2, 2)
@@ -343,6 +376,34 @@ def test_tree_cli_never_builds_llm_and_records_budget_epochs_and_time(monkeypatc
     assert sum(1 for n in data["tree"] if n["evaluated"]) == 3
     assert not (tmp_path / "experiment_loop_trajectory.json").exists()
     assert not (tmp_path / "experiment_loop_random.json").exists()
+
+
+def test_tree_cli_uses_the_seed_branching_and_depth_it_was_given(monkeypatch, tmp_path):
+    data = _run_tree_cli(
+        monkeypatch, tmp_path,
+        "--planner-seed", "5", "--tree-branching", "2", "--tree-max-depth", "2",
+        "--max-iterations", "3",
+    )
+    _replay(data, seed=5, branching=2, max_depth=2)
+    # The replay is sensitive to each option, so a hard-coded value would be caught.
+    with pytest.raises(AssertionError):
+        _replay(data, seed=0, branching=2, max_depth=2)
+    with pytest.raises(AssertionError):
+        _replay(data, seed=5, branching=3, max_depth=2)
+
+
+def test_tree_cli_reports_when_branching_and_depth_are_one(monkeypatch, tmp_path):
+    data = _run_tree_cli(
+        monkeypatch, tmp_path,
+        "--planner-seed", "5", "--tree-branching", "1", "--tree-max-depth", "1",
+        "--max-iterations", "6",
+    )
+    # Root plus one child: the tree is exhausted after two runs and reports.
+    assert len(data["runs"]) == 2
+    last = data["runs"][-1]["planner_decision"]
+    assert (last["action"], last["source"]) == ("report", "tree_search")
+    assert [n["depth"] for n in data["tree"]] == [0, 1]
+    _replay(data, seed=5, branching=1, max_depth=1)
 
 
 @pytest.mark.parametrize(
