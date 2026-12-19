@@ -10,6 +10,12 @@ from dlens.tools._sandbox import ExecResult
 from scripts import model_comparison_eval
 
 
+def test_published_model_comparison_results_points_to_docs_artifact() -> None:
+    assert model_comparison_eval.PUBLISHED_MODEL_COMPARISON_RESULTS == (
+        Path(__file__).resolve().parents[1] / "docs" / "model_comparison_results.json"
+    )
+
+
 @pytest.mark.parametrize(
     ("flag", "value"),
     [
@@ -132,7 +138,7 @@ def test_missing_out_exits_before_sandbox_or_model_construction(
         asyncio.run(model_comparison_eval.main())
 
     assert exc.value.code == 2
-    assert "--out" in capsys.readouterr().err
+    assert "the following arguments are required: --out" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("use_symlink", [False, True])
