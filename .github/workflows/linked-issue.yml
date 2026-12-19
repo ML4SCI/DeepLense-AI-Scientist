@@ -5,20 +5,20 @@ name: linked-issue
 # It never fails the pull request. If an issue is linked later, the reminder is
 # edited to say so.
 #
-# pull_request_target lets the token comment on pull requests from forks. This
-# workflow only reads the pull request through the API; it never checks out or
-# runs code from it. Like every pull_request_target workflow, it only runs once
-# it is on the default branch.
+# workflow_run runs from the default branch with a token that can comment on
+# pull requests from forks. It only reads the pull request through the API and
+# never checks out or runs code from it.
 
 on:
-  pull_request_target:
-    types: [opened, edited, reopened]
+  workflow_run:
+    workflows: [pr-checks]
+    types: [completed]
 
 permissions: {}
 
 jobs:
   remind:
-    if: github.event.pull_request.user.type != 'Bot'
+    if: github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -30,7 +30,19 @@ jobs:
           script: |
             const MARKER = '<!-- linked-issue-reminder -->';
             const BOT = 'github-actions[bot]';
-            const pr = context.payload.pull_request;
+            const run = context.payload.workflow_run;
+            const linkedPr = run.pull_requests && run.pull_requests[0];
+            if (!linkedPr) {
+              core.info('The workflow run is not associated with a pull request.');
+              return;
+            }
+            const { data: pr } = await github.rest.pulls.get({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: linkedPr.number,
+            });
+            // Keep automation-generated pull requests out of the reminder flow.
+            if (pr.user.type === 'Bot') return;
             const { owner, repo } = context.repo;
             const contributing = `https://github.com/${owner}/${repo}/blob/${context.payload.repository.default_branch}/CONTRIBUTING.md`;
 
