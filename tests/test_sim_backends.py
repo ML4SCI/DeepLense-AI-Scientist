@@ -3,13 +3,21 @@
 from __future__ import annotations
 
 import json
+import math
+import sys
+import types
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 from dlens.schemas import SimConfig, SimModelConfig, SubstructureType
-from dlens.tools._sim_backends import MockBackend, deeplense_available, get_backend
+from dlens.tools._sim_backends import (
+    DeepLensBackend,
+    MockBackend,
+    deeplense_available,
+    get_backend,
+)
 from dlens.tools._sim_runner import execute_simulation, validate_images
 
 
@@ -290,3 +298,84 @@ def test_failed_preview_leaves_no_open_pyplot_figures(tmp_path: Path, svg_backen
     # The run itself still succeeds; only the preview is skipped.
     assert (Path(out.output_dir) / "metadata.json").is_file()
     assert not (Path(out.output_dir) / "preview.png").exists()
+
+
+# --- DeepLensBackend source-redshift limit (#558) ----------------------------
+
+
+class _SpyDeepLens:
+    """Fake ``deeplense.lens.DeepLens`` that records each call made on it."""
+
+    calls: list = []
+
+    def __init__(self, **kwargs):
+        self.calls.append(("DeepLens", kwargs))
+
+    def __getattr__(self, name):
+        def method(*args):
+            self.calls.append((name, args))
+            if name in ("simple_sim", "simple_sim_2"):
+                self.image_real = np.zeros((2, 2))
+
+        return method
+
+
+@pytest.fixture
+def spy_deeplense(monkeypatch):
+    """Install the spy as ``deeplense.lens``, plus a stub HST band for Model_III."""
+    monkeypatch.setattr(_SpyDeepLens, "calls", [])
+    lens = types.ModuleType("deeplense.lens")
+    lens.DeepLens = _SpyDeepLens
+    hst = types.ModuleType("lenstronomy.SimulationAPI.ObservationConfig.HST")
+    hst.HST = lambda **kw: types.SimpleNamespace(kwargs_single_band=lambda: kw)
+    for mod in (lens, hst):
+        monkeypatch.setitem(sys.modules, mod.__name__, mod)
+    return _SpyDeepLens.calls
+
+
+@pytest.mark.parametrize("seed", [None, 7])
+@pytest.mark.parametrize(
+    ("model", "z_source"),
+    [
+        (SimModelConfig.MODEL_II, 1.5),
+        (SimModelConfig.MODEL_III, 1.5),
+        (SimModelConfig.MODEL_II, math.nextafter(1.0, 2.0)),
+    ],
+)
+def test_deeplens_rejects_z_source_above_1_for_model_ii_and_iii(
+    spy_deeplense, model, z_source, seed
+):
+    cfg = _cfg(model_config_name=model, z_source=z_source)
+    with pytest.raises(ValueError) as exc_info:
+        DeepLensBackend().generate(cfg, seed=seed)
+    message = str(exc_info.value)
+    assert model.value in message
+    assert f"z_source={z_source}" in message
+    assert "z_source <= 1.0" in message
+    assert spy_deeplense == []  # rejected before the simulator is constructed
+    assert cfg.z_source == z_source  # not clamped
+
+
+@pytest.mark.parametrize(
+    ("model", "z_source", "model_calls"),
+    [
+        (SimModelConfig.MODEL_I, 1.5, ["make_source_light", "simple_sim"]),
+        (SimModelConfig.MODEL_II, 0.8, ["set_instrument", "make_source_light_mag", "simple_sim_2"]),
+        (SimModelConfig.MODEL_II, 1.0, ["set_instrument", "make_source_light_mag", "simple_sim_2"]),
+        (SimModelConfig.MODEL_III, 1.0, ["make_source_light_mag", "simple_sim_2"]),
+    ],
+)
+def test_deeplens_still_renders_supported_source_redshifts(
+    spy_deeplense, model, z_source, model_calls
+):
+    cfg = _cfg(model_config_name=model, z_source=z_source, num_images=2)
+    images = DeepLensBackend().generate(cfg)
+    per_image = ["DeepLens", "make_single_halo", "make_old_cdm", *model_calls]
+    assert [name for name, _ in spy_deeplense] == per_image * 2
+    assert spy_deeplense[0][1]["z_gal"] == z_source
+    assert len(images) == 2
+
+
+def test_mock_backend_has_no_source_redshift_limit():
+    cfg = _cfg(model_config_name=SimModelConfig.MODEL_II, z_source=1.5)
+    assert [im.shape for im in MockBackend(seed=0).generate(cfg)] == [(64, 64)] * 3
