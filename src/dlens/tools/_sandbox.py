@@ -190,6 +190,11 @@ def _read_output(path: str) -> Optional[bytes]:
         return data if len(data) <= _MAX_OUTPUT_BYTES else None
 
 
+def _normalize_newlines(text: str) -> str:
+    """Map CRLF to LF, as universal-newline pipe capture did."""
+    return text.replace("\r\n", "\n")
+
+
 def _read_capped_stream(path: str) -> str:
     """Read a captured stdout/stderr file, keeping head and tail when oversized.
 
@@ -237,19 +242,23 @@ def _read_capped_stream(path: str) -> str:
             if size <= cap:
                 data = fh.read(cap + 1)
                 if len(data) <= cap:
-                    return data.decode("utf-8", errors="replace")
+                    return _normalize_newlines(data.decode("utf-8", errors="replace"))
                 # The file grew past the cap after fstat; size it for the tail.
                 fh.seek(0, os.SEEK_END)
                 size = fh.tell()
             half = cap // 2
             fh.seek(0)
             head = fh.read(half)
-            fh.seek(max(size - half, 0))
-            tail = fh.read(half)
+            # Normalising can only shorten the text, so reading up to 2*half raw
+            # bytes always yields at least half characters of tail.
+            fh.seek(max(size - half * 2, 0))
+            tail = fh.read(half * 2)
         except OSError:
             return ""
-    return head.decode("utf-8", errors="replace") + _TRUNCATED_OUTPUT_MARKER + tail.decode(
-        "utf-8", errors="replace"
+    return (
+        _normalize_newlines(head.decode("utf-8", errors="replace"))
+        + _TRUNCATED_OUTPUT_MARKER
+        + _normalize_newlines(tail.decode("utf-8", errors="replace"))[-half:]
     )
 
 
