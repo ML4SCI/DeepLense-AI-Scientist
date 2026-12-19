@@ -1,12 +1,19 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from dlens.tools._sandbox import ExecResult
 from scripts import model_comparison_eval
+
+
+def test_published_model_comparison_results_points_to_docs_artifact() -> None:
+    assert model_comparison_eval.PUBLISHED_MODEL_COMPARISON_RESULTS == (
+        Path(__file__).resolve().parents[1] / "docs" / "model_comparison_results.json"
+    )
 
 
 @pytest.mark.parametrize(
@@ -101,6 +108,147 @@ def test_valid_numeric_flags_run_normally(
     assert seen["agent_max_retries"] == 2
     assert all(call == (2, 1.5) for call in seen["calls"])
     assert out.exists()
+
+
+def test_missing_out_exits_before_sandbox_or_model_construction(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(
+        "sys.argv",
+        ["model_comparison_eval.py", "--models", "gpt-5.2"],
+    )
+    monkeypatch.setattr(
+        model_comparison_eval,
+        "get_sandbox",
+        lambda *_args, **_kwargs: pytest.fail("Sandbox must not be created"),
+    )
+    monkeypatch.setattr(
+        model_comparison_eval,
+        "build_model",
+        lambda *_args, **_kwargs: pytest.fail("Model must not be created"),
+    )
+    monkeypatch.setattr(
+        model_comparison_eval,
+        "SimulationCodegenAgent",
+        lambda **_kwargs: pytest.fail("Agent must not be constructed"),
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        asyncio.run(model_comparison_eval.main())
+
+    assert exc.value.code == 2
+    assert "the following arguments are required: --out" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("use_symlink", [False, True])
+def test_published_output_path_is_rejected(
+    use_symlink: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    published = tmp_path / "docs" / "model_comparison_results.json"
+    published.parent.mkdir()
+    original_bytes = b'{"published": true}\n'
+    published.write_bytes(original_bytes)
+
+    if use_symlink:
+        out = tmp_path / "published-link.json"
+        out.symlink_to(published)
+    else:
+        out = published
+
+    monkeypatch.setattr(
+        model_comparison_eval,
+        "PUBLISHED_MODEL_COMPARISON_RESULTS",
+        published,
+    )
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "model_comparison_eval.py",
+            "--models",
+            "gpt-5.2",
+            "--out",
+            str(out),
+        ],
+    )
+    monkeypatch.setattr(
+        model_comparison_eval,
+        "get_sandbox",
+        lambda *_args, **_kwargs: pytest.fail("Sandbox must not be created"),
+    )
+    monkeypatch.setattr(
+        model_comparison_eval,
+        "build_model",
+        lambda *_args, **_kwargs: pytest.fail("Model must not be created"),
+    )
+    monkeypatch.setattr(
+        model_comparison_eval,
+        "SimulationCodegenAgent",
+        lambda **_kwargs: pytest.fail("Agent must not be constructed"),
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        asyncio.run(model_comparison_eval.main())
+
+    assert exc.value.code == 2
+    assert "refusing to overwrite" in capsys.readouterr().err
+    assert published.read_bytes() == original_bytes
+
+
+@pytest.mark.parametrize(
+    ("models", "error_message"),
+    [
+        ("", "at least one"),
+        (",", "at least one"),
+        ("gpt-5.2,gpt-5.2", "duplicate"),
+    ],
+)
+def test_invalid_model_lists_exit_before_sandbox_or_model_construction(
+    models: str,
+    error_message: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    out = tmp_path / "nested" / "results.json"
+
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "model_comparison_eval.py",
+            "--models",
+            models,
+            "--out",
+            str(out),
+        ],
+    )
+    monkeypatch.setattr(
+        model_comparison_eval,
+        "get_sandbox",
+        lambda *_args, **_kwargs: pytest.fail("Sandbox must not be created"),
+    )
+    monkeypatch.setattr(
+        model_comparison_eval,
+        "build_model",
+        lambda *_args, **_kwargs: pytest.fail("Model must not be created"),
+    )
+    monkeypatch.setattr(
+        model_comparison_eval,
+        "SimulationCodegenAgent",
+        lambda **_kwargs: pytest.fail("Agent must not be constructed"),
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        asyncio.run(model_comparison_eval.main())
+
+    assert exc.value.code == 2
+    error = capsys.readouterr().err
+    assert "argument --models" in error
+    assert error_message in error
+    assert not out.parent.exists()
 
 
 class _Sandbox:
