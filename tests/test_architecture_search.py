@@ -484,7 +484,7 @@ def test_search_keeps_global_winner_across_rounds(monkeypatch):
     )
     scores = iter([0.0, 0.25])
 
-    async def evaluate(specs, train_ref, val_ref, timings, tag):
+    async def evaluate(specs, train_ref, val_ref, timings, tag, **kwargs):
         score = next(scores)
         return [CandidateEval(
             name=specs[0].name, params_m=0.1, train_accuracy=score,
@@ -2476,3 +2476,299 @@ def test_search_recheck_scales_time_cap_by_epoch_budget(monkeypatch):
     assert res_halving.winner.name == "fast_cnn"
     _name, ep, dl, t_start = b_halving.deadlines[-1]
     assert ep == 32 and dl == pytest.approx(t_start + 8.0)
+
+
+class _FailingTrainBackend:
+    """Train backend that raises a chosen error for named candidates."""
+
+    name = "failing-test"
+
+    def __init__(self, errors: dict[str, Exception]) -> None:
+        self._errors = errors
+        self.trained: list[str] = []
+
+    def train(self, dataset, architecture, config):
+        err = self._errors.get(architecture.name)
+        if err is not None:
+            raise err
+        self.trained.append(architecture.name)
+        return TrainResult(
+            run_id=architecture.name,
+            weights_path=str(Path("/tmp") / architecture.name / "best.pt"),
+            backend=self.name,
+            num_classes=dataset.num_classes,
+            metrics={"train_accuracy": 0.5},
+            epochs_run=config.epochs,
+        )
+
+
+def _failing_search(batches, errors, accuracies, *, ranking=None, rounds=1, **kwargs):
+    backend = _FailingTrainBackend(errors)
+    search = ArchitectureSearch(
+        generator=ArchitectureGenerator(model=make_scripted_generator(batches)),
+        judge=ArchitectureJudge(model=make_scripted_judge(ranking or [0, 1])),
+        train_backend=backend,
+        infer_backend=_NamedValInferBackend(accuracies),
+        num_candidates=2,
+        top_k=kwargs.pop("top_k", 2),
+        rounds=rounds,
+        candidate_epochs=1,
+        **kwargs,
+    )
+    return search, backend
+
+
+_DATASET = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(16, 16), num_samples=4)
+
+
+def _run(search):
+    return asyncio.run(search.search(
+        task_description="failure tolerance test", train_ref=_DATASET, val_ref=_DATASET,
+    ))
+
+
+def test_search_keeps_the_round_when_one_candidate_raises(monkeypatch):
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+    search, backend = _failing_search(
+        [[_cand("boom"), _cand("survivor", "cnn")]],
+        {"boom": RuntimeError("CUDA out of memory. Tried to allocate 2.00 GiB")},
+        {"survivor": 1.0},
+    )
+
+    result = _run(search)
+
+    assert backend.trained == ["survivor"]
+    assert result.winner.name == "survivor"
+    record = result.round_records[0]
+    assert [ev.name for ev in record.evals] == ["survivor"]
+    assert len(record.failed) == 1
+    failure = record.failed[0]
+    assert failure.name == "boom"
+    assert failure.stage == "evaluate"
+    assert failure.error == "RuntimeError"
+    assert "CUDA out of memory" in failure.message
+    assert record.round_winner == "survivor"
+
+
+def test_search_tolerates_a_diverged_candidate(monkeypatch):
+    from dlens.tools._training import TrainingDivergedError
+
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+    search, backend = _failing_search(
+        [[_cand("diverged"), _cand("stable", "cnn")]],
+        {"diverged": TrainingDivergedError("diverged at epoch 2/4 (loss=nan)")},
+        {"stable": 1.0},
+    )
+
+    result = _run(search)
+
+    assert backend.trained == ["stable"]
+    assert result.winner.name == "stable"
+    assert [f.error for f in result.round_records[0].failed] == ["TrainingDivergedError"]
+    assert "loss=nan" in result.round_records[0].failed[0].message
+
+
+def test_search_keeps_finished_rounds_when_a_later_round_fails_entirely(monkeypatch):
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+    search, backend = _failing_search(
+        [
+            [_cand("r1_a"), _cand("r1_b", "cnn")],
+            [_cand("r2_a", "vit", [1, 1], [16, 32]), _cand("r2_b", "mlpmixer", [1, 1], [16, 32])],
+        ],
+        {"r2_a": RuntimeError("boom a"), "r2_b": ValueError("boom b")},
+        {"r1_a": 1.0, "r1_b": 0.5},
+        rounds=2,
+    )
+
+    result = _run(search)
+
+    assert backend.trained == ["r1_a", "r1_b"]
+    assert result.winner.name == "r1_a"
+    assert result.winner_eval.val_accuracy == 1.0
+    assert len(result.round_records) == 2
+    second = result.round_records[1]
+    assert second.evals == []
+    assert second.round_winner == ""
+    assert [(f.name, f.error) for f in second.failed] == [
+        ("r2_a", "RuntimeError"), ("r2_b", "ValueError")
+    ]
+    assert len(result.rounds) == 2
+
+
+def test_search_keeps_the_incumbent_when_every_candidate_fails_to_build(monkeypatch):
+    def params_m(spec):
+        if spec.name.startswith("r2_"):
+            raise RuntimeError(f"cannot build {spec.name}")
+        return 0.1
+
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", params_m)
+    search, backend = _failing_search(
+        [
+            [_cand("r1_a")],
+            [_cand("r2_a", "vit", [1, 1], [16, 32])],
+            [_cand("r3_a", "cnn", [1, 2], [8, 16])],
+        ],
+        {},
+        {"r1_a": 0.5, "r3_a": 1.0},
+        top_k=1,
+        rounds=3,
+    )
+
+    result = _run(search)
+
+    assert backend.trained == ["r1_a", "r3_a"]
+    assert result.winner.name == "r3_a"
+    assert len(result.round_records) == 3
+    second = result.round_records[1]
+    assert second.round_winner == "" and second.evals == [] and second.judge_ranking == []
+    assert [(f.name, f.stage) for f in second.failed] == [("r2_a", "build")]
+
+
+def test_search_raises_chained_from_the_last_error_when_nothing_succeeds(monkeypatch):
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+    last = RuntimeError("second candidate blew up")
+    search, _ = _failing_search(
+        [[_cand("first"), _cand("second", "cnn")]],
+        {"first": RuntimeError("first candidate blew up"), "second": last},
+        {},
+    )
+
+    with pytest.raises(RuntimeError, match="produced no evaluable candidate") as excinfo:
+        _run(search)
+
+    assert excinfo.value.__cause__ is last
+
+
+def test_default_search_dump_has_no_failed_field(monkeypatch):
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+    search, _ = _failing_search([[_cand("clean")]], {}, {"clean": 1.0}, top_k=1)
+
+    dump = _run(search).model_dump()
+
+    assert all("failed" not in record for record in dump["round_records"])
+
+
+def test_search_drops_a_candidate_whose_model_cannot_be_built(monkeypatch):
+    def params_m(spec):
+        if spec.name == "unbuildable":
+            raise RuntimeError("shape mismatch while building")
+        return 0.1
+
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", params_m)
+    search, backend = _failing_search(
+        [[_cand("unbuildable"), _cand("fine", "cnn")]], {}, {"fine": 1.0}
+    )
+
+    result = _run(search)
+
+    assert backend.trained == ["fine"]
+    record = result.round_records[0]
+    assert [(f.name, f.stage) for f in record.failed] == [("unbuildable", "build")]
+    assert record.shortlist == ["fine"]
+
+
+def test_search_raises_when_the_weights_checksum_does_not_match(monkeypatch):
+    from dlens.tools._hashing import ChecksumMismatchError
+
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+
+    def verify_sha256(path, expected):
+        raise ChecksumMismatchError(path, "expected-digest", "actual-digest")
+
+    monkeypatch.setattr(
+        "dlens.agents._architecture_search.verify_sha256", verify_sha256
+    )
+    search, _ = _failing_search([[_cand("first"), _cand("second", "cnn")]], {}, {})
+
+    with pytest.raises(ChecksumMismatchError):
+        _run(search)
+
+
+def test_probe_drops_a_candidate_that_raises_and_keeps_the_listing_aligned(monkeypatch):
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+    seen: list[str] = []
+
+    class RecordingJudge(ArchitectureJudge):
+        async def arun(self, prompt, *a, **kw):  # type: ignore[override]
+            seen.append(prompt)
+            return await super().arun(prompt, *a, **kw)
+
+    backend = _FailingTrainBackend({"probe_boom": RuntimeError("probe blew up")})
+    search = ArchitectureSearch(
+        generator=ArchitectureGenerator(
+            model=make_scripted_generator([[_cand("probe_boom"), _cand("probe_ok", "cnn")]])
+        ),
+        judge=RecordingJudge(model=make_scripted_judge([0, 1])),
+        train_backend=backend,
+        infer_backend=_NamedValInferBackend({"probe_ok": 1.0}),
+        num_candidates=2, top_k=2, rounds=1, candidate_epochs=1, probe_cost=True,
+    )
+
+    result = _run(search)
+
+    record = result.round_records[0]
+    assert [(f.name, f.stage) for f in record.failed] == [("probe_boom", "probe")]
+    assert record.probe_times_s is not None and len(record.probe_times_s) == 1
+    assert "name=probe_boom" not in seen[0]
+    assert "[0] name=probe_ok" in seen[0]
+    assert result.winner.name == "probe_ok"
+
+
+def test_halving_drops_a_candidate_that_raises_at_a_rung(monkeypatch):
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+    backend = _FailingTrainBackend({"h_boom": RuntimeError("rung blew up")})
+    search = ArchitectureSearch(
+        generator=ArchitectureGenerator(
+            model=make_scripted_generator([[_cand("h_boom"), _cand("h_ok", "cnn")]])
+        ),
+        judge=ArchitectureJudge(model=make_scripted_judge([0, 1])),
+        train_backend=backend,
+        infer_backend=_NamedValInferBackend({"h_ok": 1.0}),
+        num_candidates=2, top_k=2, rounds=1, candidate_epochs=4,
+        strategy="halving", halving_rungs=[1, 2],
+    )
+
+    result = _run(search)
+
+    assert backend.trained == ["h_ok", "h_ok"]
+    assert result.winner.name == "h_ok"
+    record = result.round_records[0]
+    assert [(f.name, f.stage) for f in record.failed] == [("h_boom", "evaluate")]
+    assert [ev.name for ev in record.evals] == ["h_ok"]
+    assert [[ev.name for ev in rung] for rung in record.rung_evals or []] == [["h_ok"], ["h_ok"]]
+
+
+def test_explore_labels_stay_correct_when_a_judge_candidate_fails(monkeypatch):
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+    batch = [
+        _cand("judge_boom"),
+        _cand("judge_ok", "cnn"),
+        _cand("explored_one", "vit", [1, 1], [16, 32]),
+    ]
+    search, backend = _failing_search(
+        [batch],
+        {"judge_boom": RuntimeError("judge pick blew up")},
+        {"judge_ok": 0.5, "explored_one": 1.0},
+        ranking=[0, 1, 2],
+        top_k=2,
+        explore_k=1,
+        explore_seed=0,
+    )
+
+    result = _run(search)
+
+    evals = {ev.name: ev.source for ev in result.round_records[0].evals}
+    assert evals == {"judge_ok": "judge", "explored_one": "explore"}
+    assert backend.trained == ["judge_ok", "explored_one"]
+    assert result.winner.name == "explored_one"
+
+
+def test_evaluate_still_raises_when_called_without_a_failure_sink(monkeypatch):
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+    search, _ = _failing_search(
+        [[_cand("boom")]], {"boom": RuntimeError("no sink here")}, {}, top_k=1
+    )
+    spec = ArchitectureSpec(**_cand("boom"))
+
+    with pytest.raises(RuntimeError, match="no sink here"):
+        asyncio.run(search._evaluate([spec], _DATASET, _DATASET, {}, tag="test"))

@@ -33,6 +33,7 @@ import random
 import tempfile
 import time
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field, model_serializer
@@ -47,7 +48,7 @@ from dlens.prompts._arch_search import (
 from dlens.schemas._downstream import DatasetRef
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.tools._analysis import compute_analysis
-from dlens.tools._hashing import verify_sha256
+from dlens.tools._hashing import ChecksumMismatchError, verify_sha256
 from dlens.tools._inference import InferBackend
 from dlens.tools._training import TrainBackend
 
@@ -88,6 +89,15 @@ class CandidateEval(BaseModel):
         return data
 
 
+class CandidateFailure(BaseModel):
+    """A candidate that raised, and the stage it raised in."""
+
+    name: str
+    stage: Literal["build", "probe", "evaluate"]
+    error: str = Field(description="Exception class name.")
+    message: str
+
+
 class RoundRecord(BaseModel):
     """Everything one search round did, for the write-up and for auditing."""
 
@@ -104,6 +114,9 @@ class RoundRecord(BaseModel):
     probe_times_s: Optional[list[float]] = None
     rung_evals: Optional[list[list["CandidateEval"]]] = None
     evals: list["CandidateEval"] = Field(default_factory=list)
+    failed: list["CandidateFailure"] = Field(
+        default_factory=list, description="Candidates dropped because they raised."
+    )
     round_winner: str = ""
     generate_s: float = 0.0
     judge_s: float = 0.0
@@ -115,6 +128,8 @@ class RoundRecord(BaseModel):
         for field in ("explored", "probe_times_s", "rung_evals"):
             if getattr(self, field) is None:
                 data.pop(field, None)
+        if not self.failed:
+            data.pop("failed", None)
         return data
 
 
@@ -217,6 +232,34 @@ def _has_default_size(spec: ArchitectureSpec) -> bool:
         spec.family not in (ArchFamily.CNN, ArchFamily.RESNET)
         or spec.name.lower() not in _BLOCKS_BY_NAME
     )
+
+
+@dataclass
+class _Failed:
+    """A dropped candidate, its position in the list it came from, and the error."""
+
+    index: int
+    record: CandidateFailure
+    error: Exception
+
+
+def _failure_record(
+    name: str, stage: Literal["build", "probe", "evaluate"], err: Exception
+) -> CandidateFailure:
+    return CandidateFailure(
+        name=name, stage=stage, error=type(err).__name__, message=str(err)
+    )
+
+
+def _failure(
+    index: int, name: str, stage: Literal["build", "probe", "evaluate"], err: Exception
+) -> _Failed:
+    return _Failed(index=index, record=_failure_record(name, stage, err), error=err)
+
+
+def _print_failure(tag: str, name: str, err: Exception) -> None:
+    detail = str(err).splitlines()[0][:200] if str(err) else ""
+    print(f"    [{tag}] {name:<18} FAILED {type(err).__name__}: {detail}", flush=True)
 
 
 def _params_m(spec: ArchitectureSpec) -> float:
@@ -424,6 +467,7 @@ class ArchitectureSearch:
         train_ref: DatasetRef,
         timings: dict[str, float],
         rnd: int,
+        failures: list[_Failed] | None = None,
     ) -> list[float]:
         probe_cfg = TrainingConfig(loss="cross_entropy", epochs=1, batch_size=32)
         probe_times: list[float] = []
@@ -433,10 +477,17 @@ class ArchitectureSearch:
             if has_output_root:
                 self.train_backend._output_root = tmp_dir
             try:
-                for spec in candidates:
+                for i, spec in enumerate(candidates):
                     p0 = time.monotonic()
                     deadline = p0 + self.time_cap_s if self.time_cap_s is not None else None
-                    self._train_with_cap(train_ref, spec, probe_cfg, deadline)
+                    try:
+                        self._train_with_cap(train_ref, spec, probe_cfg, deadline)
+                    except Exception as err:
+                        if failures is None:
+                            raise
+                        failures.append(_failure(i, spec.name, "probe", err))
+                        _print_failure(f"round{rnd} probe", spec.name, err)
+                        continue
                     probe_times.append(round(time.monotonic() - p0, 3))
             finally:
                 if has_output_root:
@@ -462,6 +513,7 @@ class ArchitectureSearch:
         all_dropped: list[str] = []
         best_spec: ArchitectureSpec | None = None
         best_eval: CandidateEval | None = None
+        last_error: Exception | None = None
 
         for rnd in range(1, self.rounds + 1):
             # --- GENERATE ---
@@ -533,23 +585,62 @@ class ArchitectureSearch:
             print(f"\n[search] === ROUND {rnd}/{self.rounds} === generated "
                   f"{len(proposed)} ({len(dropped_unbuildable)} unbuildable, "
                   f"{len(dropped_duplicate)} duplicate) in {generate_s}s", flush=True)
+            round_failures: list[CandidateFailure] = []
+            buildable: list[ArchitectureSpec] = []
+            cand_params: list[float] = []
+            for c in candidates:
+                try:
+                    params = _params_m(c)
+                except Exception as err:
+                    round_failures.append(_failure_record(c.name, "build", err))
+                    last_error = err
+                    _print_failure(f"round{rnd}", c.name, err)
+                    continue
+                cand_params.append(params)
+                buildable.append(c)
+            candidates = buildable
             for i, c in enumerate(candidates):
                 print(f"    [{i}] {c.name:<34} {c.family.value:<12} depths={c.depths} "
-                      f"widths={c.widths} (~{_params_m(c)}M)", flush=True)
-            if not candidates:
-                print("[search] no usable candidates this round; stopping early", flush=True)
-                break
+                      f"widths={c.widths} (~{cand_params[i]}M)", flush=True)
 
             # --- PROBE + JUDGE ---
             probe_times: list[float] | None = None
-            if self.probe_cost:
-                probe_times = self._probe_candidates(candidates, train_ref, timings, rnd)
+            if self.probe_cost and candidates:
+                probe_failures: list[_Failed] = []
+                probe_times = self._probe_candidates(
+                    candidates, train_ref, timings, rnd, failures=probe_failures
+                )
+                if probe_failures:
+                    dropped = {f.index for f in probe_failures}
+                    round_failures.extend(f.record for f in probe_failures)
+                    last_error = probe_failures[-1].error
+                    candidates = [c for i, c in enumerate(candidates) if i not in dropped]
+                    cand_params = [v for i, v in enumerate(cand_params) if i not in dropped]
+
+            if not candidates:
+                if not round_failures:
+                    print("[search] no usable candidates this round; stopping early", flush=True)
+                    break
+                print(f"[search] round-{rnd} winner: none (every candidate failed); "
+                      "keeping the incumbent", flush=True)
+                rounds_evals.append([])
+                records.append(RoundRecord(
+                    round_index=rnd, proposed=proposed,
+                    dropped_unbuildable=dropped_unbuildable,
+                    dropped_duplicate=dropped_duplicate,
+                    judge_ranking=[], judge_reasoning="", shortlist=[],
+                    explored=[] if self.explore_k > 0 else None,
+                    probe_times_s=probe_times, rung_evals=None, evals=[],
+                    failed=round_failures, round_winner="",
+                    generate_s=generate_s, judge_s=0.0, train_s=0.0,
+                ))
+                continue
 
             t0 = time.monotonic()
             if probe_times is None:
                 listing = "\n".join(
                     f"[{i}] name={c.name} family={c.family.value} depths={c.depths} "
-                    f"widths={c.widths} params={_params_m(c)}M"
+                    f"widths={c.widths} params={cand_params[i]}M"
                     for i, c in enumerate(candidates)
                 )
                 judge_prompt = (
@@ -558,7 +649,7 @@ class ArchitectureSearch:
             else:
                 listing = "\n".join(
                     f"[{i}] name={c.name} family={c.family.value} depths={c.depths} "
-                    f"widths={c.widths} params={_params_m(c)}M probe_call_s={probe_times[i]:.3f}s"
+                    f"widths={c.widths} params={cand_params[i]}M probe_call_s={probe_times[i]:.3f}s"
                     for i, c in enumerate(candidates)
                 )
                 judge_prompt = (
@@ -588,26 +679,38 @@ class ArchitectureSearch:
 
             # --- RUN + PRUNE ---
             t0 = time.monotonic()
+            eval_failures: list[_Failed] = []
             if self.strategy == "halving":
-                evals, rung_evals, winner_indices = await self._run_halving(
-                    pool, len(top), train_ref, val_ref, timings, rnd
+                evals, rung_evals, winner_indices, eval_indices = await self._run_halving(
+                    pool, len(top), train_ref, val_ref, timings, rnd, eval_failures
                 )
             else:
-                evals = await self._evaluate(pool, train_ref, val_ref, timings, tag=f"round{rnd}")
+                evals = await self._evaluate(
+                    pool, train_ref, val_ref, timings, tag=f"round{rnd}",
+                    failures=eval_failures,
+                )
+                dropped = {f.index for f in eval_failures}
+                eval_indices = [i for i in range(len(pool)) if i not in dropped]
                 if self.explore_k > 0:
                     evals = [
-                        ev.model_copy(update={"source": "judge" if i < len(top) else "explore"})
-                        for i, ev in enumerate(evals)
+                        ev.model_copy(update={
+                            "source": "judge" if eval_indices[j] < len(top) else "explore"
+                        })
+                        for j, ev in enumerate(evals)
                     ]
                 rung_evals = None
-                winner_indices = list(range(len(pool)))
+                winner_indices = list(eval_indices)
             train_s = round(time.monotonic() - t0, 1)
+            if eval_failures:
+                round_failures.extend(f.record for f in eval_failures)
+                last_error = eval_failures[-1].error
             rounds_evals.append(evals)
-            history.extend(zip(pool, evals, strict=True))
+            history.extend(zip((pool[i] for i in eval_indices), evals, strict=True))
             evaluated.update(_structure_key(c) for c in pool)
 
+            eval_by_index = dict(zip(eval_indices, evals))
             final_specs = [pool[i] for i in winner_indices]
-            final_evals = [evals[i] for i in winner_indices]
+            final_evals = [eval_by_index[i] for i in winner_indices]
             if any(math.isfinite(ev.val_accuracy) and not ev.timed_out for ev in final_evals):
                 round_spec, round_eval = self._best(final_specs, final_evals)
                 round_winner_name = round_eval.name
@@ -631,7 +734,7 @@ class ArchitectureSearch:
                     else "none"
                 )
                 print(
-                    f"[search] round-{rnd} winner: none (all candidates timed out); "
+                    f"[search] round-{rnd} winner: none (no usable candidate); "
                     f"best so far: {best_summary}",
                     flush=True,
                 )
@@ -645,11 +748,16 @@ class ArchitectureSearch:
                 probe_times_s=probe_times,
                 rung_evals=rung_evals,
                 evals=evals,
+                failed=round_failures,
                 round_winner=round_winner_name,
                 generate_s=generate_s, judge_s=judge_s, train_s=train_s,
             ))
 
         if best_spec is None or best_eval is None:
+            if last_error is not None:
+                raise RuntimeError(
+                    "architecture search produced no evaluable candidate"
+                ) from last_error
             raise RuntimeError("architecture search produced no evaluable candidate")
 
         recheck_evals: list[CandidateEval] | None = None
@@ -746,7 +854,8 @@ class ArchitectureSearch:
         val_ref: DatasetRef,
         timings: dict[str, float],
         rnd: int,
-    ) -> tuple[list[CandidateEval], list[list[CandidateEval]], list[int]]:
+        failures: list[_Failed],
+    ) -> tuple[list[CandidateEval], list[list[CandidateEval]], list[int], list[int]]:
         """Evaluate ``pool`` via successive halving across epoch rungs."""
         rungs = self._resolve_halving_rungs()
         active_indices = list(range(len(pool)))
@@ -764,7 +873,11 @@ class ArchitectureSearch:
                 epochs=rung_epochs,
                 indices=active_indices,
                 record_epochs=True,
+                failures=failures,
             )
+            if len(stage_evals) != len(active_indices):
+                dropped = {f.index for f in failures}
+                active_indices = [i for i in active_indices if i not in dropped]
             if self.explore_k > 0:
                 stage_evals = [
                     ev.model_copy(
@@ -799,8 +912,9 @@ class ArchitectureSearch:
             )
             active_indices = [i for i in active_indices if i in promoted_set]
 
-        latest_evals = [latest_by_idx[i] for i in range(len(pool))]
-        return latest_evals, rung_evals, active_indices
+        eval_indices = sorted(latest_by_idx)
+        latest_evals = [latest_by_idx[i] for i in eval_indices]
+        return latest_evals, rung_evals, active_indices, eval_indices
 
     async def _evaluate(
         self, specs: list[ArchitectureSpec], train_ref: DatasetRef, val_ref: DatasetRef,
@@ -810,6 +924,7 @@ class ArchitectureSearch:
         indices: Sequence[int] | None = None,
         record_epochs: bool = False,
         time_cap_s: float | None = None,
+        failures: list[_Failed] | None = None,
     ) -> list[CandidateEval]:
         run_epochs = self.candidate_epochs if epochs is None else epochs
         cap_s = self.time_cap_s if time_cap_s is None else time_cap_s
@@ -819,18 +934,28 @@ class ArchitectureSearch:
         for idx, spec in zip(pool_indices, specs, strict=True):
             t0 = time.monotonic()
             deadline = t0 + cap_s if cap_s is not None else None
-            tr = self._train_with_cap(train_ref, spec, cfg, deadline)
-            train_elapsed = time.monotonic() - t0 if cap_s is not None else None
-            verify_sha256(tr.weights_path, tr.weights_sha256)
-            ir = self.infer_backend.infer(tr.weights_path, val_ref)
-            ar = compute_analysis(ir, val_ref.class_names)
-            dt = round(time.monotonic() - t0, 1)
-            train_acc = float(tr.metrics.get("train_accuracy", float("nan")))
-            val_acc = float(ar.accuracy)
-            if not math.isfinite(val_acc):
-                raise ValueError(
-                    f"candidate {spec.name!r} produced a non-finite validation accuracy"
-                )
+            try:
+                tr = self._train_with_cap(train_ref, spec, cfg, deadline)
+                train_elapsed = time.monotonic() - t0 if cap_s is not None else None
+                verify_sha256(tr.weights_path, tr.weights_sha256)
+                ir = self.infer_backend.infer(tr.weights_path, val_ref)
+                ar = compute_analysis(ir, val_ref.class_names)
+                dt = round(time.monotonic() - t0, 1)
+                train_acc = float(tr.metrics.get("train_accuracy", float("nan")))
+                val_acc = float(ar.accuracy)
+                if not math.isfinite(val_acc):
+                    raise ValueError(
+                        f"candidate {spec.name!r} produced a non-finite validation accuracy"
+                    )
+                params_m = _params_m(spec)
+            except ChecksumMismatchError:
+                raise
+            except Exception as err:
+                if failures is None:
+                    raise
+                failures.append(_failure(idx, spec.name, "evaluate", err))
+                _print_failure(tag, spec.name, err)
+                continue
             timed_out: Optional[bool] = None
             over_budget: Optional[bool] = None
             epochs_completed: Optional[int] = None
@@ -841,7 +966,7 @@ class ArchitectureSearch:
             elif record_epochs:
                 epochs_completed = tr.epochs_run
             evals.append(CandidateEval(
-                name=spec.name, params_m=_params_m(spec),
+                name=spec.name, params_m=params_m,
                 train_accuracy=train_acc, val_accuracy=val_acc,
                 gap=round(train_acc - val_acc, 4), macro_auc=ar.macro_auc,
                 train_seconds=dt,
