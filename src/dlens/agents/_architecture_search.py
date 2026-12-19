@@ -47,6 +47,7 @@ from dlens.prompts._arch_search import (
 from dlens.schemas._downstream import DatasetRef
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.tools._analysis import compute_analysis
+from dlens.tools._hashing import verify_sha256
 from dlens.tools._inference import InferBackend
 from dlens.tools._training import TrainBackend
 
@@ -820,6 +821,7 @@ class ArchitectureSearch:
             deadline = t0 + cap_s if cap_s is not None else None
             tr = self._train_with_cap(train_ref, spec, cfg, deadline)
             train_elapsed = time.monotonic() - t0 if cap_s is not None else None
+            verify_sha256(tr.weights_path, tr.weights_sha256)
             ir = self.infer_backend.infer(tr.weights_path, val_ref)
             ar = compute_analysis(ir, val_ref.class_names)
             dt = round(time.monotonic() - t0, 1)
