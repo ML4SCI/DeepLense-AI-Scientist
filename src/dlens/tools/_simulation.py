@@ -8,6 +8,7 @@ The work is delegated to the LLM-agnostic :func:`dlens.tools._sim_runner.execute
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -17,6 +18,14 @@ from dlens.schemas import DatasetManifest, DatasetPlan, SimConfig, SimOutput
 from dlens.tools._dataset_plan import execute_dataset_plan
 from dlens.tools._sim_backends import SimBackend
 from dlens.tools._sim_runner import execute_simulation
+
+# Set by DataSimulationAgent while it resumes an approved plan, to collect the
+# results the tools write during that resume. ``completed_tool_calls`` can't tell
+# whose result an entry is: it's shared by every session using the same deps and
+# keyed by tool-call ID alone, which another session's call can reuse.
+own_tool_results: ContextVar[dict[str, dict[str, Any]] | None] = ContextVar(
+    "own_tool_results", default=None
+)
 
 
 @dataclass
@@ -34,6 +43,15 @@ class SimDeps:
 
     # Successfully completed tool results, indexed by tool-call ID.
     completed_tool_calls: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+
+def _store_result(ctx: RunContext[SimDeps], result: dict[str, Any]) -> None:
+    if ctx.tool_call_id is None:
+        return
+    ctx.deps.completed_tool_calls[ctx.tool_call_id] = result
+    own = own_tool_results.get()
+    if own is not None:
+        own[ctx.tool_call_id] = result
 
 
 def register_simulation_tool(
@@ -81,8 +99,7 @@ def register_simulation_tool(
             "backend": output.backend,
         }
 
-        if ctx.tool_call_id is not None:
-            ctx.deps.completed_tool_calls[ctx.tool_call_id] = result
+        _store_result(ctx, result)
 
         return result
 
@@ -123,7 +140,6 @@ def register_simulation_tool(
             "seed": manifest.seed,
         }
 
-        if ctx.tool_call_id is not None:
-            ctx.deps.completed_tool_calls[ctx.tool_call_id] = result
+        _store_result(ctx, result)
 
         return result
