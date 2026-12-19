@@ -42,9 +42,11 @@ from pathlib import Path
 
 from dlens.config import _env
 
-BASE_STATE = "docs/paper_run.json"
+REPO_ROOT = Path(__file__).resolve().parent.parent
+BASE_STATE = REPO_ROOT / "docs" / "paper_run.json"
+AI_SCIENTIST_STATE = REPO_ROOT / "docs" / "ai_scientist_run.json"
 PUBLISHED_E1_ARTIFACT = (
-    Path(__file__).resolve().parent.parent / "docs" / "agent_reliability" / "e1_planner.json"
+    REPO_ROOT / "docs" / "agent_reliability" / "e1_planner.json"
 )
 
 
@@ -82,7 +84,7 @@ def build_states() -> dict[str, dict]:
     rec_conf = recorded["analysis_result"]["confusion_matrix"]
 
     healthy_src = json.load(open(BASE_STATE))["arms"]["resnet34_ref"]["trajectory"]["runs"][1]
-    ai0 = json.load(open("docs/ai_scientist_run.json"))["tuning"]["runs"][0]
+    ai0 = json.load(open(AI_SCIENTIST_STATE))["tuning"]["runs"][0]
 
     states = {
         "overfit": {
