@@ -20,9 +20,12 @@ import json
 import inspect
 import asyncio
 import functools
+import traceback
 from typing import Any, Callable, Optional
 from mcp.server.fastmcp import FastMCP
 from loguru import logger
+
+from dlens.tools._rest_client import redact_secrets
 
 
 def _safe_json_dumps(obj: Any, *, indent: int = 2) -> str:
@@ -99,12 +102,13 @@ def mcp_rest_tool(
         except Exception as e:
             if not wrap_exceptions:
                 raise
-            logger.exception(
-                "Tool {} failed calling {}",
+            logger.error(
+                "Tool {} failed calling {}\n{}",
                 name,
                 getattr(rest_fn, "__name__", str(rest_fn)),
+                redact_secrets(traceback.format_exc()),
             )
-            return {"error": f"{name} failed: {e}"}
+            return {"error": f"{name} failed: {redact_secrets(str(e))}"}
 
     _handler.__name__ = name
     _handler.__doc__ = tool_doc
