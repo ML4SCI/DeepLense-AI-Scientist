@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import os
 from hashlib import sha256
 from pathlib import Path
 
@@ -824,6 +825,147 @@ def test_recalculate_validates_complete_seed_list(tmp_path: Path):
     with pytest.raises(ValueError, match="Malformed CNN prediction filename"):
         ev.recalculate_metrics(out)
     assert (out / "metrics.json").read_bytes() == orig_bytes
+
+
+def _verified_dev_benchmark(bench: Path, n_groups: int) -> dict:
+    _make_synthetic_benchmark(bench, n_groups=n_groups)
+    with pytest.warns(RuntimeWarning, match="development"):
+        return ev.load_and_verify_benchmark(
+            bench, expected_groups=n_groups, allow_development=True
+        )
+
+
+def _block_symlinks(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    """Make ``Path.symlink_to`` fail like Windows without the symlink privilege."""
+    attempts: list[Path] = []
+
+    def refuse(self, target, target_is_directory=False):
+        attempts.append(self)
+        raise OSError(22, "A required privilege is not held by the client")
+
+    monkeypatch.setattr(Path, "symlink_to", refuse)
+    return attempts
+
+
+def test_stage_condition_dir_copies_when_symlinks_fail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Regression for #543: staging must not need symlink privileges."""
+    n_groups = 3
+    bench = tmp_path / "bench"
+    verified = _verified_dev_benchmark(bench, n_groups)
+    originals = {p.name: p.read_bytes() for p in bench.iterdir()}
+    attempts = _block_symlinks(monkeypatch)
+    stage_root = tmp_path / "stage"
+
+    for cond in ev.CONDITIONS:
+        rows = ev._condition_ordered_rows(verified["by_key"], n_groups, cond)
+        cond_dir, ref = ev._stage_condition_dir(stage_root, verified["root"], rows, cond)
+
+        expected_names = [f"{cls}_{g:03d}.npy" for cls in ev.CLASSES for g in range(n_groups)]
+        assert [f"{r['label']}_{int(r['group']):03d}.npy" for r in rows] == expected_names
+        assert sorted(p.name for p in cond_dir.iterdir()) == sorted(expected_names)
+        for row, name in zip(rows, expected_names):
+            staged = cond_dir / name
+            assert staged.is_file() and not staged.is_symlink()
+            assert staged.read_bytes() == originals[str(row["path"])]
+
+        assert ref.root == str(cond_dir)
+        assert ref.class_names == list(ev.CLASSES)
+        assert ref.num_samples == len(ev.CLASSES) * n_groups
+        assert ref.image_shape == ev.IMAGE_SHAPE
+
+        x, y = ev._load_images_from_dir(ref)
+        expected_x = np.stack([np.load(bench / str(r["path"])) for r in rows])
+        np.testing.assert_array_equal(x, expected_x)
+        assert y.tolist() == [ev.CLASSES.index(str(r["label"])) for r in rows]
+
+    assert len(attempts) == len(ev.CONDITIONS) * len(ev.CLASSES) * n_groups
+    assert {p.name: p.read_bytes() for p in bench.iterdir()} == originals
+
+
+def test_stage_condition_dir_symlink_and_copy_load_identically(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    probe_target = tmp_path / "probe_target"
+    probe_target.touch()
+    try:
+        (tmp_path / "probe").symlink_to(probe_target)
+    except OSError as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+
+    n_groups = 2
+    verified = _verified_dev_benchmark(tmp_path / "bench", n_groups)
+    rows = ev._condition_ordered_rows(verified["by_key"], n_groups, "ring_matched")
+    link_dir, link_ref = ev._stage_condition_dir(
+        tmp_path / "links", verified["root"], rows, "ring_matched"
+    )
+    _block_symlinks(monkeypatch)
+    copy_dir, copy_ref = ev._stage_condition_dir(
+        tmp_path / "copies", verified["root"], rows, "ring_matched"
+    )
+
+    names = [f"{cls}_{g:03d}.npy" for cls in ev.CLASSES for g in range(n_groups)]
+    assert sorted(p.name for p in link_dir.iterdir()) == sorted(names)
+    assert sorted(p.name for p in copy_dir.iterdir()) == sorted(names)
+    for row, name in zip(rows, names):
+        assert (link_dir / name).is_symlink()
+        assert (link_dir / name).resolve() == verified["root"] / str(row["path"])
+        assert (copy_dir / name).is_file() and not (copy_dir / name).is_symlink()
+    assert link_ref.model_dump(exclude={"root"}) == copy_ref.model_dump(exclude={"root"})
+    x_link, y_link = ev._load_images_from_dir(link_ref)
+    x_copy, y_copy = ev._load_images_from_dir(copy_ref)
+    np.testing.assert_array_equal(x_link, x_copy)
+    np.testing.assert_array_equal(y_link, y_copy)
+
+
+def test_stage_condition_dir_fallback_keeps_copy_and_order_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    n_groups = 2
+    verified = _verified_dev_benchmark(tmp_path / "bench", n_groups)
+    rows = ev._condition_ordered_rows(verified["by_key"], n_groups, "nominal")
+    _block_symlinks(monkeypatch)
+
+    with pytest.raises(RuntimeError, match="Staged filename order mismatch"):
+        ev._stage_condition_dir(
+            tmp_path / "reordered", verified["root"], rows[::-1], "nominal"
+        )
+
+    def failing_copy(src, dst, **kwargs):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(ev.shutil, "copy2", failing_copy)
+    with pytest.raises(OSError, match="No space left on device"):
+        ev._stage_condition_dir(tmp_path / "full_disk", verified["root"], rows, "nominal")
+
+
+@pytest.mark.parametrize("existing", ["hard_link", "symlink", "dangling_symlink"])
+def test_stage_condition_dir_fallback_never_writes_through_existing_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, existing: str
+):
+    n_groups = 2
+    verified = _verified_dev_benchmark(tmp_path / "bench", n_groups)
+    bench = verified["root"]
+    rows = ev._condition_ordered_rows(verified["by_key"], n_groups, "nominal")
+    staged = tmp_path / "stage" / "nominal" / "no_sub_000.npy"
+    staged.parent.mkdir(parents=True)
+    other_image = bench / str(rows[1]["path"])
+    try:
+        if existing == "hard_link":
+            os.link(other_image, staged)
+        elif existing == "symlink":
+            staged.symlink_to(other_image)
+        else:
+            staged.symlink_to(bench / "stray.npy")
+    except OSError as exc:
+        pytest.skip(f"cannot create {existing}: {exc}")
+    originals = {p.name: p.read_bytes() for p in bench.iterdir()}
+    _block_symlinks(monkeypatch)
+
+    with pytest.raises(OSError, match="privilege"):
+        ev._stage_condition_dir(tmp_path / "stage", bench, rows, "nominal")
+    assert {p.name: p.read_bytes() for p in bench.iterdir()} == originals
 
 
 def test_end_to_end_pilot_reproducibility_and_cli(tmp_path: Path):
