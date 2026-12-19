@@ -233,5 +233,45 @@ images.
 
 Benchmark numbers live in external evaluation artifacts, not in `docs/` or the
 published paper tables, and are not directly comparable to the held-out
-`87.06%` headline run in `docs/PAPER_RUN_RESULTS.md`. Expanded noise and PSF
-shift experiments remain deferred to a later phase.
+`87.06%` headline run in `docs/PAPER_RUN_RESULTS.md`.
+
+## Observational shift extension (Phase 3)
+
+Passing `--include-observational` to `scripts/gen_model1_distribution_shift.py`
+appends four observational conditions (`bkg_002` at `background_rms=0.02`,
+`bkg_003` at `0.03`, `psf_012` at Gaussian PSF FWHM `0.12` arcsec, and
+`psf_016` at `0.16` arcsec) to a fresh output directory while preserving the
+seven base conditions, source/substructure realizations, exposure, nominal
+noise-replay check, `manifest.json` `version=2`, and `ring_matched` targets:
+
+```sh
+python scripts/gen_model1_distribution_shift.py \
+    ~/model1-benchmark-11cond --groups 100 --include-observational
+uv run python scripts/eval_model1_distribution_shift.py \
+    ~/model1-shift-eval-11cond \
+    --train-dir ~/model1-nominal-train-1800 \
+    --benchmark-dir ~/model1-benchmark-11cond \
+    --checkpoints-dir ~/model1-shift-eval/checkpoints
+```
+
+- **Simulation ordering:** `psf_012` and `psf_016` re-render the noiseless
+  `image_model` at the target Gaussian PSF FWHM before calling the pinned
+  exposure-replay and Poisson/background noise tail; `bkg_002` and `bkg_003`
+  reuse the nominal `image_model` with coupled `observation` noise streams.
+- **Additive zero-retrain reuse:** `--checkpoints-dir` validates existing
+  `cnn_medium_s4` (via `torch.load(..., weights_only=True)`, strict
+  `state_dict` loading, architecture, `class_names`, dropout, finite weights,
+  and training-set normalization statistics) and `radial_baseline.npz` (`n_bins`,
+  strictly positive `std`, ridge hyperparameters, and training-set statistics)
+  read-only, cross-checking the source run's `manifest.json` (`train` hashes,
+  `training_config`, and `seeds`) when co-located before creating any output
+  directory. Standalone checkpoint files remain intended for trusted runs only
+  and do not embed `epochs` or training seeds inside `.pt` headers themselves.
+- **Strict metadata and prediction completeness:** 11-condition manifests must
+  record `background_rms` and `psf_fwhm` on every image row (preserving optional
+  omission on legacy 7-condition manifests), and metrics calculation enforces
+  exact prediction condition-set equality across all seeds and radial baseline.
+- **Saliency subset:** On 11-condition manifests, `saliency_sample_selection.json`
+  expands manifest-only selection across groups `000`, `050`, and `099` to 99
+  images (preserving the 9 nominal images). All observational results remain
+  external to `docs/`.
