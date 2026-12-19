@@ -1,15 +1,17 @@
-"""Seed-level summaries for multi-seed runs: mean, per-seed values, Student-t interval.
+"""Summaries of independent experiment observations with Student-t intervals.
 
-Standard library only. For each metric, the values from ``n`` independent seeds give
-the sample mean ``m`` and sample standard deviation ``s`` (``n - 1`` in the
-denominator). The two-sided 95% interval for the mean is
+Standard library only. For each metric, the values from ``n`` observations give the
+sample mean ``m`` and sample standard deviation ``s`` (``n - 1`` in the denominator).
+The two-sided 95% interval for the mean is
 
     m +/- t(0.975, n - 1) * s / sqrt(n)
 
-It assumes the seed values are independent draws from a roughly normal distribution,
-and it covers seed-to-seed variation only, not the finite test set. With fewer than
-:data:`MIN_N_FOR_INTERVAL` values no interval is given: the mean and the values are
-still reported, together with ``n``.
+The interval assumes the observations are independent draws from a roughly normal
+distribution. Its interpretation depends on the caller: Experiment A uses independent
+training seeds, while Experiment B uses pipeline runs, whose variation also includes
+fresh LLM sampling and may include repeated training seeds. These intervals do not
+cover finite test-set uncertainty. With fewer than :data:`MIN_N_FOR_INTERVAL`
+observations no interval is given; the mean, values and ``n`` are still reported.
 
 ``paired_bootstrap_ci`` in :mod:`dlens.tools._rank_validity` is not used here. It
 resamples candidates to put an interval on a rank correlation, and a bootstrap over
@@ -69,7 +71,7 @@ def t_critical_95(df: int) -> float:
 
 
 def seed_interval(values: Sequence[Any]) -> dict[str, Any]:
-    """Summarise one metric over seeds: mean, values, ``n`` and a 95% t interval.
+    """Summarise one metric over observations: mean, values, ``n`` and a 95% t interval.
 
     Returns a dict with ``n`` (finite values), ``n_missing``, ``values`` (input order,
     missing as ``None``), ``mean``, ``std`` (sample, ``n - 1``), ``t_critical``,
@@ -113,8 +115,9 @@ def summarize_seeds(
     """Apply :func:`seed_interval` to each metric of ``rows``, optionally per group.
 
     ``rows`` are flat run records (the ``experiment_a`` / ``experiment_b`` entries of
-    ``manifest.json``). Each metric entry also lists ``run_ids`` and ``seeds`` in the
-    same order as ``values``. A missing key counts as a missing value. With
+    ``manifest.json``). Each metric entry lists ``run_ids`` and ``seeds`` in the same
+    order as ``values``; each row is one observation, not necessarily one distinct
+    seed. A missing key counts as a missing value. With
     ``group_by`` the result maps each value of that key (in first-seen order) to its
     own per-metric summary.
     """

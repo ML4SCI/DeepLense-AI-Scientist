@@ -216,3 +216,84 @@ def test_script_seed_summary_with_skipped_experiments():
     out = _load_script().seed_summary({"experiment_a": [], "experiment_b": []})
     assert out["experiment_a"] == {}
     assert out["experiment_b"]["test_accuracy"]["n"] == 0
+
+
+def test_experiment_b_counts_pipeline_runs_and_distinct_seeds_without_changing_stats():
+    script = _load_script()
+    rows = [
+        {"run_id": f"expB_run{i}_seed{seed}", "seed": seed,
+         "test_accuracy": accuracy, "test_macro_auc": auc}
+        for i, (seed, accuracy, auc) in enumerate([
+            (1, 0.80, None), (2, 0.84, 0.90), (3, 0.82, 0.91), (1, 0.80, 0.92),
+        ])
+    ]
+    before = summarize_seeds(rows)
+    after = script.seed_summary({"experiment_a": [], "experiment_b": rows})["experiment_b"]
+    new_fields = {"unit", "n_runs", "n_distinct_seeds"}
+    for metric, old in before.items():
+        current = after[metric]
+        assert {k: v for k, v in current.items() if k not in new_fields} == old
+        assert current["unit"] == "pipeline_run"
+        assert current["n_runs"] == old["n"]
+    assert after["test_accuracy"]["n_runs"] == 4
+    assert after["test_accuracy"]["n_distinct_seeds"] == 3
+    assert after["test_accuracy"]["mean"] == pytest.approx(0.815)
+    assert after["test_macro_auc"]["n_runs"] == 3
+    assert after["test_macro_auc"]["n_distinct_seeds"] == 3
+
+
+def test_experiment_b_duplicate_pipeline_runs_are_individual_observations():
+    rows = [
+        {"run_id": f"expB_run{i}_seed{seed}", "seed": seed,
+         "test_accuracy": value}
+        for i, (seed, value) in enumerate([
+            (1, 0.80), (2, 0.82), (3, 0.84),
+            (1, 0.80), (2, 0.82), (3, 0.84),
+        ])
+    ]
+    result = _load_script().seed_summary(
+        {"experiment_a": [], "experiment_b": rows})["experiment_b"]["test_accuracy"]
+    old = summarize_seeds(rows)["test_accuracy"]
+    assert result["n_runs"] == result["n"] == 6
+    assert result["n_distinct_seeds"] == 3
+    assert {key: value for key, value in result.items()
+            if key not in {"unit", "n_runs", "n_distinct_seeds"}} == old
+
+
+def test_experiment_b_metadata_is_metric_specific_for_missing_values():
+    rows = [
+        {"run_id": f"run-{index}", "seed": seed,
+         "test_accuracy": accuracy, "test_macro_auc": auc}
+        for index, (seed, accuracy, auc) in enumerate([
+            (1, 0.80, None), (1, 0.81, 0.90), (1, 0.82, 0.91),
+            (2, None, 0.92), (3, NAN, 0.93),
+        ])
+    ]
+    result = _load_script().seed_summary(
+        {"experiment_a": [], "experiment_b": rows})["experiment_b"]
+    assert result["test_accuracy"]["n_runs"] == 3
+    assert result["test_accuracy"]["n_distinct_seeds"] == 1
+    assert result["test_macro_auc"]["n_runs"] == 4
+    assert result["test_macro_auc"]["n_distinct_seeds"] == 3
+
+
+def test_experiment_a_summary_remains_unchanged():
+    rows = [_row("cnn", 0, 0.80), _row("cnn", 1, 0.82), _row("cnn", 2, 0.84)]
+    actual = _load_script().seed_summary(
+        {"experiment_a": rows, "experiment_b": []})["experiment_a"]
+    assert actual == summarize_seeds(rows, group_by="architecture")
+
+
+@pytest.mark.parametrize(
+    "rows,expected_note",
+    [
+        ([{"seed": 7}, {"seed": 7}], True),
+        ([{"seed": 7}, {"seed": 8}], False),
+        ([], False),
+    ],
+    ids=["repeated", "distinct", "empty"],
+)
+def test_experiment_b_note_only_mentions_repeated_seeds(rows, expected_note, capsys):
+    _load_script()._note_repeated_experiment_b_seeds(rows)
+    output = capsys.readouterr().out
+    assert ("repeats training seeds" in output) is expected_note
