@@ -64,3 +64,65 @@ def test_round3_validation_accuracy(tmp_path, monkeypatch, first_accuracy):
     assert "NaN" not in raw
     assert [row["val_accuracy"] for row in report["results"]] == [0.0, 0.5]
     assert report["round3_winner"] == second
+
+
+@pytest.mark.parametrize(
+    "case, error",
+    [
+        ("unfinished", "round3_winner"),
+        ("wrong-stage", "round3"),
+        ("foreign", "resnet_s3_w128"),
+        ("complete", None),
+        ("incumbent", None),
+    ],
+)
+def test_tune_checks_round3_before_training(tmp_path, monkeypatch, case, error):
+    rows = [
+        {"name": name, "family": family, "val_accuracy": 0.8}
+        for name, family, *_ in script.ROUND3
+    ]
+    rows[1]["val_accuracy"] = 0.85 if case == "incumbent" else 0.95
+    report = {"stage": "round3", "round3_winner": rows[1]["name"], "results": rows}
+    if case == "unfinished":
+        report = {"stage": "round3", "results": rows[:1]}
+    elif case == "wrong-stage":
+        report = {"stage": "tune", "seed": 0}
+    elif case == "foreign":
+        # Even a losing candidate must belong to this search.
+        rows[0]["name"] = "resnet_s3_w128"
+
+    path = tmp_path / "search.json"
+    path.write_text(json.dumps(report), encoding="utf-8")
+    dataset = DatasetRef(
+        root=str(tmp_path), class_names=["no_sub", "cdm", "axion"],
+        image_shape=(150, 150), num_samples=6,
+    )
+
+    class TuningStarted(Exception):
+        pass
+
+    class StubLoop:
+        def __init__(self, **kwargs):
+            pass
+
+        async def run(self, *, architecture, **kwargs):
+            raise TuningStarted(architecture.name)
+
+    monkeypatch.setattr(script, "_ref", lambda root, classes: dataset)
+    monkeypatch.setattr("dlens.config.build_llm", lambda model_id: None)
+    monkeypatch.setattr("dlens.agents._experiment_loop.ExperimentLoop", StubLoop)
+    monkeypatch.setattr("sys.argv", [
+        "finish_broader_search.py", "--stage", "tune", "--data-root", str(tmp_path),
+        "--test-root", str(tmp_path / "test"), "--round3-json", str(path),
+        "--out", str(tmp_path / "tune.json"),
+    ])
+
+    if error:
+        with pytest.raises(SystemExit) as exc:
+            asyncio.run(script.main())
+        assert str(path) in str(exc.value)
+        assert error in str(exc.value)
+    else:
+        with pytest.raises(TuningStarted) as started:
+            asyncio.run(script.main())
+        assert str(started.value) == (script.INCUMBENT[0] if case == "incumbent" else rows[1]["name"])
