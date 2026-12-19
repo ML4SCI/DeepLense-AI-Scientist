@@ -108,6 +108,10 @@ async def main() -> int:
     args = p.parse_args()
     if args.stage == "tune" and not args.test_root:
         p.error("--test-root is required for --stage tune")
+    if args.seed < 0:
+        p.error("--seed must be >= 0")
+    if args.stage == "tune" and not os.path.isdir(os.path.expanduser(args.test_root)):
+        p.error(f"--test-root {args.test_root} is not an existing directory")
 
     from dlens.agents._architecture_search import _params_m
     from dlens.schemas._model_design import TrainingConfig
