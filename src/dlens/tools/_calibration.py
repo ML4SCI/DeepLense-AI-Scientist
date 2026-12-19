@@ -265,6 +265,15 @@ def validate_probabilities_payload(payload: Mapping[str, Any]) -> dict[str, Any]
                 f"sample_filenames length ({len(raw_filenames)}) does not match "
                 f"num_samples ({n_samples})."
             )
+        longer_prefixes = [
+            tuple(
+                os.path.normcase(f"{other}_")
+                for other in class_names
+                if os.path.normcase(other).startswith(os.path.normcase(f"{cls_name}_"))
+            )
+            for cls_name in class_names
+        ]
+        seen_names: dict[str, int] = {}
         parsed_names: list[str] = []
         for idx, name in enumerate(raw_filenames):
             if (
@@ -277,11 +286,26 @@ def validate_probabilities_payload(payload: Mapping[str, Any]) -> dict[str, Any]
                 raise ValueError(
                     f"sample_filenames[{idx}] must be a non-empty basename, got {name!r}."
                 )
-            expected_prefix = f"{class_names[int(labels[idx])]}_"
+            if name in seen_names:
+                raise ValueError(
+                    f"sample_filenames must be distinct: duplicate {name!r} "
+                    f"at indices {seen_names[name]} and {idx}."
+                )
+            seen_names[name] = idx
+            label_idx = int(labels[idx])
+            expected_prefix = f"{class_names[label_idx]}_"
             if not name.startswith(expected_prefix):
                 raise ValueError(
                     f"sample_filenames[{idx}]={name!r} does not match true_labels[{idx}]="
-                    f"{int(labels[idx])} (expected prefix {expected_prefix!r})."
+                    f"{label_idx} (expected prefix {expected_prefix!r})."
+                )
+            if longer_prefixes[label_idx] and os.path.normcase(name).startswith(
+                longer_prefixes[label_idx]
+            ):
+                raise ValueError(
+                    f"sample_filenames[{idx}]={name!r} matches a longer class prefix "
+                    f"and cannot belong to true_labels[{idx}]={label_idx} "
+                    f"({class_names[label_idx]!r})."
                 )
             parsed_names.append(name)
         sample_filenames = parsed_names
@@ -733,8 +757,8 @@ def bootstrap_calibration_intervals(
         raise ValueError(
             f"n_replicates must be a non-negative integer, got {n_replicates!r}."
         )
-    if not _is_int(seed):
-        raise ValueError(f"seed must be an integer, got {seed!r}.")
+    if not _is_int(seed) or int(seed) < 0:
+        raise ValueError(f"seed must be a non-negative integer, got {seed!r}.")
     if not _is_number(confidence_level) or not (0.0 < float(confidence_level) < 1.0):
         raise ValueError(
             f"confidence_level must lie strictly in (0, 1), got {confidence_level!r}."

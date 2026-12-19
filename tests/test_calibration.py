@@ -476,3 +476,63 @@ def test_validation_rejects_malformed_artifacts(mutator, err_match: str):
     mutator(payload)
     with pytest.raises(ValueError, match=err_match):
         validate_probabilities_payload(payload)
+
+
+def test_bootstrap_rejects_negative_seed_on_all_paths():
+    probs, labels = _make_synthetic_dataset(15, seed=19)
+    small_n = MIN_BOOTSTRAP_SAMPLES - 5
+
+    # n_replicates=0, small sample count, and normal path must all raise ValueError.
+    with pytest.raises(ValueError, match="non-negative integer"):
+        bootstrap_calibration_intervals(probs, labels, n_replicates=0, seed=-7)
+    with pytest.raises(ValueError, match="non-negative integer"):
+        bootstrap_calibration_intervals(
+            probs[:small_n], labels[:small_n], n_replicates=5, seed=-7
+        )
+    with pytest.raises(ValueError, match="non-negative integer"):
+        bootstrap_calibration_intervals(probs, labels, n_replicates=5, seed=-7)
+
+
+def test_validate_probabilities_payload_rejects_duplicate_sample_filenames():
+    probs = np.asarray([[0.8, 0.1, 0.1], [0.1, 0.8, 0.1], [0.1, 0.8, 0.1]], dtype=np.float64)
+    labels = np.asarray([0, 1, 1], dtype=np.int64)
+    payload = _artifact_payload(
+        probs,
+        labels,
+        schema_version=2,
+        class_names=["no_sub", "cdm", "cdm_extra"],
+        include_filenames=False,
+    )
+    payload["sample_filenames"] = ["no_sub_0.npy", "cdm_1.npy", "cdm_1.npy"]
+    with pytest.raises(ValueError, match=r"duplicate 'cdm_1\.npy'.*indices 1 and 2"):
+        validate_probabilities_payload(payload)
+
+
+def test_validate_probabilities_payload_longest_prefix_class_matching():
+    probs = np.asarray([[0.8, 0.1, 0.1], [0.1, 0.8, 0.1], [0.1, 0.1, 0.8]], dtype=np.float64)
+    labels = np.asarray([0, 1, 2], dtype=np.int64)
+    classes = ["no_sub", "cdm", "cdm_extra"]
+
+    # Valid distinct names: cdm_extra_2.npy is accepted for cdm_extra.
+    valid = _artifact_payload(
+        probs, labels, schema_version=2, class_names=classes, include_filenames=False
+    )
+    valid["sample_filenames"] = ["no_sub_0.npy", "cdm_1.npy", "cdm_extra_2.npy"]
+    parsed = validate_probabilities_payload(valid)
+    assert parsed["sample_filenames"] == ["no_sub_0.npy", "cdm_1.npy", "cdm_extra_2.npy"]
+
+    # Longer-class prefix collision: cdm_extra_1.npy is rejected for cdm (all names distinct).
+    colliding = _artifact_payload(
+        probs, labels, schema_version=2, class_names=classes, include_filenames=False
+    )
+    colliding["sample_filenames"] = ["no_sub_0.npy", "cdm_extra_1.npy", "cdm_extra_2.npy"]
+    with pytest.raises(ValueError, match="longer class prefix"):
+        validate_probabilities_payload(colliding)
+
+    # Reverse case stays rejected: cdm_2.npy does not match cdm_extra.
+    reverse = _artifact_payload(
+        probs, labels, schema_version=2, class_names=classes, include_filenames=False
+    )
+    reverse["sample_filenames"] = ["no_sub_0.npy", "cdm_1.npy", "cdm_2.npy"]
+    with pytest.raises(ValueError, match="does not match true_labels"):
+        validate_probabilities_payload(reverse)

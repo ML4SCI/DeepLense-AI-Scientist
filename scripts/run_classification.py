@@ -174,6 +174,14 @@ def _build_probabilities_payload(
             f"Cannot save probabilities: expected {num_samples} sample_filenames, "
             f"got {len(filenames)}."
         )
+    longer_prefixes = [
+        tuple(
+            os.path.normcase(f"{other}_")
+            for other in classes
+            if os.path.normcase(other).startswith(os.path.normcase(f"{cls_name}_"))
+        )
+        for cls_name in classes
+    ]
     validated_filenames: list[str] = []
     for idx, name in enumerate(filenames):
         if (
@@ -186,11 +194,20 @@ def _build_probabilities_payload(
             raise ValueError(
                 f"Cannot save probabilities: invalid sample filename {name!r} at index {idx}."
             )
-        expected_prefix = f"{classes[validated_labels[idx]]}_"
+        label_idx = validated_labels[idx]
+        expected_prefix = f"{classes[label_idx]}_"
         if not name.startswith(expected_prefix):
             raise ValueError(
                 f"Cannot save probabilities: sample_filenames[{idx}]={name!r} does not "
-                f"match true_labels[{idx}]={validated_labels[idx]} (expected prefix {expected_prefix!r})."
+                f"match true_labels[{idx}]={label_idx} (expected prefix {expected_prefix!r})."
+            )
+        if longer_prefixes[label_idx] and os.path.normcase(name).startswith(
+            longer_prefixes[label_idx]
+        ):
+            raise ValueError(
+                f"Cannot save probabilities: sample_filenames[{idx}]={name!r} matches a "
+                f"longer class prefix and cannot belong to true_labels[{idx}]={label_idx} "
+                f"({classes[label_idx]!r})."
             )
         validated_filenames.append(name)
 

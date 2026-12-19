@@ -511,6 +511,46 @@ def test_build_probabilities_payload_rejects_sample_filename_mismatch_or_path(tm
         )
 
 
+def test_build_probabilities_payload_rejects_longer_class_prefix(tmp_path: Path):
+    classes = ["no_sub", "cdm", "cdm_extra"]
+    bundle = _sample_objects(tmp_path, true_labels=[0, 1, 2, 2])
+    dataset = bundle["val_ref"].model_copy(update={"class_names": classes})
+
+    valid = run_classification._build_probabilities_payload(
+        infer_result=bundle["infer_result"],
+        train_result=bundle["train_result"],
+        architecture=bundle["arch"],
+        training_config=bundle["cfg"],
+        dataset=dataset,
+        classes=classes,
+        model_name="stub-gpt",
+        sample_filenames=["no_sub_00.npy", "cdm_01.npy", "cdm_extra_02.npy", "cdm_extra_03.npy"],
+    )
+    assert valid["sample_filenames"] == [
+        "no_sub_00.npy",
+        "cdm_01.npy",
+        "cdm_extra_02.npy",
+        "cdm_extra_03.npy",
+    ]
+
+    with pytest.raises(ValueError, match="longer class prefix"):
+        run_classification._build_probabilities_payload(
+            infer_result=bundle["infer_result"],
+            train_result=bundle["train_result"],
+            architecture=bundle["arch"],
+            training_config=bundle["cfg"],
+            dataset=dataset,
+            classes=classes,
+            model_name="stub-gpt",
+            sample_filenames=[
+                "no_sub_00.npy",
+                "cdm_extra_01.npy",
+                "cdm_extra_02.npy",
+                "cdm_extra_03.npy",
+            ],
+        )
+
+
 @pytest.mark.parametrize(
     ("bad_labels", "err_match"),
     [
