@@ -10,6 +10,7 @@ exactly what they did.
 from __future__ import annotations
 
 import json
+import os
 import types
 from pathlib import Path
 
@@ -234,3 +235,94 @@ def test_e4_validation_accuracy(tmp_path, monkeypatch, capsys, first_accuracy):
     assert {row["name"]: row["val_accuracy"] for row in report["results"]} == full
     assert report["comparison"]["full_winner"] == "resnet_small_s4"
     assert report["comparison"]["full_epoch_ranking"][-1] == "cnn_medium_s4"
+
+
+def _run_rejected(monkeypatch, tmp_path, extra_args, *, out_path=None):
+    """Run main() expecting argparse failure (exit 2) before reading --source."""
+    from scripts import run_search_validity as script
+
+    monkeypatch.chdir(REPO)
+    monkeypatch.setattr(script, "load_search", lambda path: pytest.fail("load_search called"))
+    monkeypatch.setattr(script, "_ref", lambda root, classes: pytest.fail("_ref called"))
+    target = str(out_path) if out_path is not None else str(tmp_path / "out.json")
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "run_search_validity.py",
+            "--mode",
+            "e3b",
+            "--source",
+            "docs/paper_run.json",
+            "--data-root",
+            str(tmp_path),
+            "--out",
+            target,
+            *extra_args,
+        ],
+    )
+    with pytest.raises(SystemExit) as exc:
+        script.main()
+    return exc.value.code
+
+
+@pytest.mark.parametrize("artifact_name", [
+    "e3b_paper_run.json",
+    "e4_paper_run.json",
+    "e4_expB_pilot.json",
+])
+@pytest.mark.parametrize("relative", [False, True], ids=["absolute", "relative"])
+def test_main_refuses_to_overwrite_published_artifacts(
+    tmp_path, monkeypatch, capsys, artifact_name, relative
+):
+    published = REPO / "docs" / "agent_reliability" / artifact_name
+    before = published.read_bytes()
+    target = os.path.relpath(published, REPO) if relative else str(published)
+
+    code = _run_rejected(monkeypatch, tmp_path, ["--epochs", "10"], out_path=target)
+
+    assert code == 2
+    assert "refusing to overwrite the published artifact" in capsys.readouterr().err
+    assert published.read_bytes() == before
+
+
+@pytest.mark.parametrize("artifact_name", [
+    "e3b_paper_run.json",
+    "e4_paper_run.json",
+    "e4_expB_pilot.json",
+])
+def test_main_refuses_symlink_to_published_artifact(
+    tmp_path, monkeypatch, capsys, artifact_name
+):
+    published = REPO / "docs" / "agent_reliability" / artifact_name
+    before = published.read_bytes()
+    alias = tmp_path / f"{published.stem}_alias.json"
+    try:
+        alias.symlink_to(published)
+    except OSError as exc:
+        pytest.skip(f"symlinks not permitted here: {exc}")
+
+    code = _run_rejected(monkeypatch, tmp_path, ["--epochs", "10"], out_path=alias)
+
+    assert code == 2
+    assert "refusing to overwrite the published artifact" in capsys.readouterr().err
+    assert published.read_bytes() == before
+
+
+@pytest.mark.parametrize("extra_args, expected_err", [
+    (["--epochs", "0"], "must be between 1 and 1000"),
+    (["--epochs", "-3"], "must be between 1 and 1000"),
+    (["--epochs", "1001"], "must be between 1 and 1000"),
+    (["--epochs", "10", "--seed", "-1"], "must be nonnegative"),
+    (["--epochs", "10", "--classes", ""], "--classes must contain unique, nonempty class names"),
+    (["--epochs", "10", "--classes", "no_sub,,cdm"], "--classes must contain unique, nonempty class names"),
+    (["--epochs", "10", "--classes", "no_sub,no_sub,cdm"], "--classes must contain unique, nonempty class names"),
+], ids=["epochs-0", "epochs-neg", "epochs-gt1000", "seed-neg", "classes-empty", "classes-blank", "classes-dup"])
+def test_main_rejects_invalid_cli_args_before_loading_source(
+    tmp_path, monkeypatch, capsys, extra_args, expected_err
+):
+    code = _run_rejected(monkeypatch, tmp_path, extra_args)
+
+    assert code == 2
+    assert expected_err in capsys.readouterr().err
+    assert not (tmp_path / "out.json").exists()
+
