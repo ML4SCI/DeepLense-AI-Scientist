@@ -113,6 +113,48 @@ def _run_campaign(monkeypatch, script, seed, artifact_root, *, include_b=False):
     return asyncio.run(script.main())
 
 
+@pytest.mark.parametrize(
+    "seeds,expected_distinct,expect_note",
+    [([7], 1, True), ([7, 8, 9], 3, False)],
+    ids=["repeated-pipeline-seed", "distinct-pipeline-seeds"],
+)
+def test_main_labels_experiment_b_pipeline_run_unit(
+    monkeypatch, tmp_path, capsys, seeds, expected_distinct, expect_note
+):
+    from scripts import run_multi_seed as script
+
+    _install_fake_backends(monkeypatch, script)
+
+    async def fake_experiment_b(args, classes, train_ref, val_ref, llm, llm_id, art_root):
+        return [
+            {"run_id": f"expB_run{index}_seed{seeds[index % len(seeds)]}",
+             "architecture": "cnn", "best_architecture": "cnn",
+             "architecture_changed": False, "winner_params_m": 1.0,
+             "seed": seeds[index % len(seeds)], "iterations": 1, "best_iteration": 0,
+             "val_accuracy": 0.8, "val_macro_auc": 0.9, "gap": 0.1,
+             "stop_reason": "complete", "search_seconds": 1.0, "tuning_seconds": 1.0,
+             "test": {"test_accuracy": 0.8, "test_macro_auc": 0.9}}
+            for index in range(3)
+        ]
+
+    monkeypatch.setattr(script, "experiment_b", fake_experiment_b)
+    artifacts = tmp_path / "experiment-b"
+    monkeypatch.setattr(sys, "argv", [
+        "run_multi_seed.py", "--data-root", str(tmp_path), "--test-root", str(tmp_path / "test"),
+        "--artifact-root", str(artifacts), "--seeds", ",".join(map(str, seeds)),
+        "--pipeline-runs", "3", "--skip-a",
+    ])
+    assert asyncio.run(script.main()) == 0
+
+    output = capsys.readouterr().out
+    assert ("repeats training seeds" in output) is expect_note
+    summary = json.loads((artifacts / "seed_summary.json").read_text())
+    metric = summary["experiment_b"]["test_accuracy"]
+    assert metric["unit"] == "pipeline_run"
+    assert metric["n_runs"] == 3
+    assert metric["n_distinct_seeds"] == expected_distinct
+
+
 @pytest.mark.parametrize("second_seed", [7, 8], ids=["same-seed", "different-seed"])
 def test_main_uses_fresh_guard_for_each_campaign(
     monkeypatch, tmp_path, second_seed

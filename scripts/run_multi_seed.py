@@ -447,25 +447,44 @@ async def experiment_b(args, classes, train_ref, val_ref, llm, llm_id, art_root)
 
 
 # --------------------------------------------------------------------------- #
-# Seed-level summary (added output; manifest.json and the rest are unchanged)
+# Run/seed summary (added output; manifest.json and the rest are unchanged)
 # --------------------------------------------------------------------------- #
 
 def seed_summary(manifest: dict) -> dict:
-    """Mean, per-seed values and a 95% Student-t interval for each headline metric.
+    """Summarise Experiment A seeds and Experiment B pipeline runs.
 
-    Written to ``seed_summary.json`` beside ``manifest.json``. Experiment A is grouped
-    by architecture (one value per seed); experiment B pools all pipeline runs, whose
-    variation includes the LLM's sampling. See ``dlens.tools._seed_intervals`` for the
-    fields. No interval is given with fewer than ``MIN_N_FOR_INTERVAL`` values.
+    Experiment A is grouped by architecture and has one observation per unique seed.
+    Experiment B pools pipeline runs, including repeated training seeds; its per-metric
+    ``unit`` and run/seed counts make that unit explicit. Existing statistics are
+    calculated from every finite pipeline-run result, since fresh LLM sampling is part
+    of Experiment B's measurement.
     """
+    experiment_b = summarize_seeds(manifest["experiment_b"])
+    for metric in experiment_b.values():
+        finite_runs = [(seed, value) for seed, value in
+                       zip(metric["seeds"], metric["values"], strict=True)
+                       if value is not None]
+        metric.update(
+            unit="pipeline_run",
+            n_runs=len(finite_runs),
+            n_distinct_seeds=len({seed for seed, _ in finite_runs if seed is not None}),
+        )
     return {
         "method": "student_t",
         "confidence": 0.95,
         "min_n_for_interval": MIN_N_FOR_INTERVAL,
         "metrics": list(SEED_METRICS),
         "experiment_a": summarize_seeds(manifest["experiment_a"], group_by="architecture"),
-        "experiment_b": summarize_seeds(manifest["experiment_b"]),
+        "experiment_b": experiment_b,
     }
+
+
+def _note_repeated_experiment_b_seeds(rows: list[dict]) -> None:
+    """Clarify when the Experiment B run-level summary reuses seed values."""
+    seeds = [row["seed"] for row in rows]
+    if len(set(seeds)) < len(seeds):
+        print("Note: Experiment B repeats training seeds; seed-summary intervals pool "
+              "pipeline runs and include LLM sampling variability.", flush=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -480,6 +499,7 @@ the code.
 
     manifest.json                  index of every run: seed, winner, headline metrics
     README.md                      this file
+    seed_summary.json              Experiment A seed intervals and Experiment B run intervals
     experiment_a/<run_id>/         fixed architecture x seed (is the gap robust?)
     experiment_b/<run_id>/         full pipeline run (what does the agent pick?)
 
@@ -498,6 +518,11 @@ Each `<run_id>/` directory is self-describing:
                                    ranking + reasoning, per-round training results,
                                    prune/refine outcome, winner
     _train_runs/, _search_runs/    raw backend output the checkpoints were copied from
+
+`seed_summary.json` uses one observation per seed for Experiment A, grouped by
+architecture. Experiment B reports one observation per pipeline run, with `unit`,
+`n_runs`, and `n_distinct_seeds` on every metric. Repeated seeds are still distinct
+pipeline runs because fresh LLM sampling is part of that experiment.
 
 ## Reading a trajectory
 
@@ -607,6 +632,8 @@ async def main() -> int:
         args, classes, train_ref, val_ref, llm, llm_id, art_root)
     rows_b = [] if args.skip_b else await experiment_b(
         args, classes, train_ref, val_ref, llm, llm_id, art_root)
+    if not args.skip_b:
+        _note_repeated_experiment_b_seeds(rows_b)
     total_s = time.monotonic() - t_start
 
     manifest = {
