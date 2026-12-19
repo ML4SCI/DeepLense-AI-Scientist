@@ -411,8 +411,16 @@ def test_synthetic_metrics_group_bootstrap_and_recalculation(tmp_path: Path):
     assert nom_m["per_seed"]["0"]["accuracy"] == pytest.approx(58 / 60)
     assert nom_m["per_seed"]["1"]["accuracy"] == pytest.approx(1.0)
     assert nom_m["per_seed"]["0"]["per_class_recall"]["cdm"] == pytest.approx(18 / 20)
-    # Seed 0 unrounded macro-F1: no_sub=1.0, cdm=36/38, axion=40/42
-    expected_f1_0 = (1.0 + (36.0 / 38.0) + (40.0 / 42.0)) / 3.0
+    # Seed 0 unrounded per-class F1 & macro-F1: no_sub=1.0, cdm=36/38, axion=40/42
+    expected_cdm_f1_0 = 36.0 / 38.0
+    expected_axion_f1_0 = 40.0 / 42.0
+    expected_f1_0 = (1.0 + expected_cdm_f1_0 + expected_axion_f1_0) / 3.0
+    assert nom_m["per_seed"]["0"]["per_class_f1"]["cdm"] == pytest.approx(
+        expected_cdm_f1_0, abs=1e-12
+    )
+    assert nom_m["per_seed"]["0"]["per_class_f1"]["axion"] == pytest.approx(
+        expected_axion_f1_0, abs=1e-12
+    )
     assert nom_m["per_seed"]["0"]["macro_f1"] == pytest.approx(expected_f1_0, abs=1e-12)
 
     # Saturation check on mass_095
@@ -585,6 +593,53 @@ def test_paired_delta_and_group_bootstrap_exact_numerical_values():
     )
 
 
+def test_unrounded_per_class_recall_and_f1_precision():
+    """Verify per_class_recall and per_class_f1 preserve exact rational precision (2/3)."""
+    n_groups = 6
+    cond_payload = {
+        "sample_ids": [
+            f"{g:03d}_{ev.CLASSES[k]}_nominal" for k in range(3) for g in range(n_groups)
+        ],
+        "groups": [g for _ in range(3) for g in range(n_groups)],
+        "labels": [ev.CLASSES[k] for k in range(3) for _ in range(n_groups)],
+        "conditions": ["nominal"] * (3 * n_groups),
+        "true_labels": [k for k in range(3) for _ in range(n_groups)],
+        # no_sub: 6/6; cdm: TP=4, FN=2, FP=2 -> recall=2/3, F1=2/3 (not 0.6667); axion: same.
+        "predictions": (
+            [0, 0, 0, 0, 0, 0] + [1, 1, 1, 1, 2, 2] + [2, 2, 2, 2, 1, 1]
+        ),
+    }
+    cnn_preds = {
+        0: {"seed": 0, "conditions": {c: cond_payload for c in ev.CONDITIONS}},
+    }
+    nom_m = ev.compute_metrics_from_predictions(
+        cnn_predictions=cnn_preds,
+        radial_predictions=None,
+        n_groups=n_groups,
+        n_boot=20,
+        bootstrap_seed=0,
+    )["cnn_medium_s4"]["nominal"]
+
+    assert nom_m["per_seed"]["0"]["per_class_recall"]["cdm"] != 0.6667
+    assert nom_m["per_seed"]["0"]["per_class_f1"]["cdm"] != 0.6667
+    assert nom_m["per_seed"]["0"]["per_class_recall"]["cdm"] == pytest.approx(
+        2.0 / 3.0, abs=1e-12
+    )
+    assert nom_m["per_seed"]["0"]["per_class_f1"]["cdm"] == pytest.approx(
+        2.0 / 3.0, abs=1e-12
+    )
+    assert nom_m["per_seed"]["0"]["per_class_recall"]["axion"] == pytest.approx(
+        2.0 / 3.0, abs=1e-12
+    )
+    assert nom_m["per_seed"]["0"]["per_class_f1"]["axion"] == pytest.approx(
+        2.0 / 3.0, abs=1e-12
+    )
+    assert nom_m["mean_per_class_recall"]["cdm"] == pytest.approx(2.0 / 3.0, abs=1e-12)
+    assert nom_m["per_seed"]["0"]["macro_f1"] == pytest.approx(
+        (1.0 + 2.0 / 3.0 + 2.0 / 3.0) / 3.0, abs=1e-12
+    )
+
+
 def _write_minimal_eval_run(
     out: Path, *, seeds: list[int], n_groups: int = 4, n_boot: int = 500, boot_seed: int = 37
 ) -> None:
@@ -616,16 +671,16 @@ def _write_minimal_eval_run(
 
 def test_recalculate_bootstrap_config_and_legacy_manifests(tmp_path: Path):
     out = tmp_path / "run_500"
-    _write_minimal_eval_run(out, seeds=[0, 1], n_boot=500, boot_seed=37)
+    _write_minimal_eval_run(out, seeds=[0, 1], n_boot=500, boot_seed=3)
     orig = ev.recalculate_metrics(out)
     orig_bytes = (out / "metrics.json").read_bytes()
     assert orig["bootstrap"] == {
         "n_boot": 500,
-        "seed": 37,
+        "seed": 3,
         "resampling_unit": "source_group",
     }
 
-    # Recalculating via CLI without flags preserves 500 replicates and seed 37.
+    # Recalculating via CLI without flags preserves 500 replicates and seed 3.
     (out / "metrics.json").unlink()
     assert ev.main(["--recalculate-only", str(out)]) == 0
     assert (out / "metrics.json").read_bytes() == orig_bytes
@@ -633,7 +688,7 @@ def test_recalculate_bootstrap_config_and_legacy_manifests(tmp_path: Path):
     # Matching explicit flags succeed.
     assert (
         ev.main(
-            ["--recalculate-only", "--n-boot", "500", "--bootstrap-seed", "37", str(out)]
+            ["--recalculate-only", "--n-boot", "500", "--bootstrap-seed", "3", str(out)]
         )
         == 0
     )
@@ -647,24 +702,78 @@ def test_recalculate_bootstrap_config_and_legacy_manifests(tmp_path: Path):
         ev.main(["--recalculate-only", "--bootstrap-seed", "0", str(out)])
     assert (out / "metrics.json").read_bytes() == orig_bytes
 
-    # Legacy manifest (no bootstrap section): omitted flags must fail without guessing.
-    manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
-    manifest.pop("bootstrap")
-    (out / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    # Partial or malformed manifest.json bootstrap configurations must be rejected explicitly
+    # even if explicit CLI overrides are provided, without modifying metrics.json.
+    manifest_orig = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    for bad_boot in (
+        {"n_boot": 500},
+        {"bootstrap_seed": 3},
+        None,
+        "invalid",
+        {"n_boot": True, "bootstrap_seed": 3},
+        {"n_boot": 0, "bootstrap_seed": 3},
+        {"n_boot": 500, "bootstrap_seed": -1},
+        {"n_boot": 500, "bootstrap_seed": 3, "resampling_unit": "image"},
+    ):
+        bad_manifest = dict(manifest_orig)
+        bad_manifest["bootstrap"] = bad_boot
+        (out / "manifest.json").write_text(json.dumps(bad_manifest), encoding="utf-8")
+        with pytest.raises(ValueError, match="(Partial|Malformed|Invalid) manifest bootstrap"):
+            ev.main(
+                ["--recalculate-only", "--n-boot", "500", "--bootstrap-seed", "3", str(out)]
+            )
+        assert (out / "metrics.json").read_bytes() == orig_bytes
+
+    # Genuine legacy manifest (no 'bootstrap' key) WITH existing metrics.json:
+    # recovers n_boot=500 and seed=3 from metrics.json and refuses mismatches.
+    legacy_manifest = dict(manifest_orig)
+    legacy_manifest.pop("bootstrap")
+    (out / "manifest.json").write_text(json.dumps(legacy_manifest), encoding="utf-8")
+    assert ev.main(["--recalculate-only", str(out)]) == 0
+    assert (out / "metrics.json").read_bytes() == orig_bytes
+    assert (
+        ev.main(
+            ["--recalculate-only", "--n-boot", "500", "--bootstrap-seed", "3", str(out)]
+        )
+        == 0
+    )
+    assert (out / "metrics.json").read_bytes() == orig_bytes
+
+    with pytest.raises(ValueError, match="Inconsistent --n-boot .* metrics\\.json"):
+        ev.main(
+            ["--recalculate-only", "--n-boot", "2000", "--bootstrap-seed", "0", str(out)]
+        )
+    assert (out / "metrics.json").read_bytes() == orig_bytes
+
+    with pytest.raises(ValueError, match="Inconsistent --bootstrap-seed .* metrics\\.json"):
+        ev.main(["--recalculate-only", "--bootstrap-seed", "0", str(out)])
+    assert (out / "metrics.json").read_bytes() == orig_bytes
+
+    # Malformed existing metrics.json bootstrap section must fail without overwriting.
+    bad_metrics = dict(orig)
+    bad_metrics["bootstrap"] = {"n_boot": 500}
+    (out / "metrics.json").write_text(json.dumps(bad_metrics), encoding="utf-8")
+    bad_bytes = (out / "metrics.json").read_bytes()
+    with pytest.raises(ValueError, match="Partial metrics\\.json bootstrap"):
+        ev.main(["--recalculate-only", str(out)])
+    assert (out / "metrics.json").read_bytes() == bad_bytes
+
+    # Genuine legacy manifest WITHOUT metrics.json: omitted flags must fail without guessing.
+    (out / "metrics.json").unlink()
     with pytest.raises(ValueError, match="legacy manifests require"):
         ev.main(["--recalculate-only", str(out)])
-    assert (out / "metrics.json").read_bytes() == orig_bytes
+    assert not (out / "metrics.json").exists()
 
     with pytest.raises(ValueError, match="legacy manifests require"):
         ev.main(["--recalculate-only", "--n-boot", "500", str(out)])
-    assert (out / "metrics.json").read_bytes() == orig_bytes
+    assert not (out / "metrics.json").exists()
 
     # Supplying both explicitly works on legacy manifests without mutating manifest.json.
     manifest_bytes_before = (out / "manifest.json").read_bytes()
     with pytest.warns(RuntimeWarning, match="cannot be independently verified"):
         assert (
             ev.main(
-                ["--recalculate-only", "--n-boot", "500", "--bootstrap-seed", "37", str(out)]
+                ["--recalculate-only", "--n-boot", "500", "--bootstrap-seed", "3", str(out)]
             )
             == 0
         )

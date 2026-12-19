@@ -112,6 +112,39 @@ for cls in ("no_sub", "cdm", "axion"):
 PY
 ```
 
+Verify the canonical SHA-256 digest of the 1,800-file staged set
+(ASCII filename-sorted `<sha256>  <filename>\n` lines encoded as UTF-8, portable
+across operating systems):
+
+```sh
+python - <<'PY'
+from hashlib import sha256
+from pathlib import Path
+
+train_dir = Path("~/model1-nominal-train-1800").expanduser()
+files = sorted(
+    (p for p in train_dir.glob("*.npy") if p.is_file()),
+    key=lambda p: p.name,
+)
+assert len(files) == 1800
+manifest_lines = [
+    f"{sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in files
+]
+digest = sha256("".join(manifest_lines).encode("utf-8")).hexdigest()
+print(digest)
+assert (
+    digest
+    == "88738158b813e36cb2699b7d1c0e1520a69aa75a4bde90146ec7319e96c80c35"
+)
+PY
+```
+
+Expected digest:
+`88738158b813e36cb2699b7d1c0e1520a69aa75a4bde90146ec7319e96c80c35`
+(verified across all 1,800 staged training files and their recorded
+`manifest.json` file hashes; full 10,800-image regeneration was not re-run in
+later recalculation audits).
+
 Notes on training-set provenance:
 
 - `gen_model1_dataset.py` uses one sequential `np.random.seed(seed)` stream per
@@ -163,15 +196,20 @@ are computed solely from `predictions/` and `manifest.json`, so deleting
 `metrics.json` and running `--recalculate-only` reproduces it identically.
 `manifest.json` records `seeds`, `bootstrap.n_boot`, and
 `bootstrap.bootstrap_seed`: `--recalculate-only` reads those recorded settings
-from `manifest.json`, rejects inconsistent CLI overrides and missing/extra/
-mismatched prediction files before modifying `metrics.json`, and refuses legacy
-manifests lacking recorded bootstrap parameters unless both `--n-boot` and
+from `manifest.json`, rejects partial or malformed bootstrap sections as well as
+inconsistent CLI overrides and missing/extra/mismatched prediction files before
+modifying `metrics.json`. For genuine legacy manifests lacking a `bootstrap`
+entry, `--recalculate-only` recovers the original bootstrap settings from the
+existing `metrics.json` when available (rejecting CLI mismatches), and refuses
+recalculation if neither file records them unless both `--n-boot` and
 `--bootstrap-seed` are supplied explicitly (emitting a `RuntimeWarning` that
 the original bootstrap settings cannot be independently verified).
 
 - **Per-seed and aggregate metrics:** Nominal accuracy, shifted accuracy, paired
   accuracy change in percentage points (`delta_pp`), unrounded macro-F1 (matching
-  the bootstrap estimator), per-class recall, confusion matrices, flip rate
+  the bootstrap estimator), unrounded `per_class_recall` and `per_class_f1`
+  (while nested `per_class` dictionaries retain existing 4-decimal
+  `AnalysisResult` formatting for compatibility), confusion matrices, flip rate
   relative to `nominal`, predicted class shares, and a saturation flag when any
   predicted class share reaches `>= 0.90`.
 - **Separated uncertainty:** Test-sample uncertainty resamples whole source

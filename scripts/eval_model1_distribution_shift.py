@@ -682,14 +682,34 @@ def _group_confusion_tensor(
     return cm_g
 
 
-def _macro_f1_from_cm_batch(cm_batch: np.ndarray) -> np.ndarray:
-    """Compute macro-F1 for a batch of confusion matrices ``(B, K, K)``."""
+def _per_class_f1_from_cm_batch(cm_batch: np.ndarray) -> np.ndarray:
+    """Compute unrounded per-class F1 for confusion matrices ``(..., K, K)``."""
     tp = np.diagonal(cm_batch, axis1=-2, axis2=-1).astype(np.float64)
     fp = cm_batch.sum(axis=-2).astype(np.float64) - tp
     fn = cm_batch.sum(axis=-1).astype(np.float64) - tp
     denom = 2.0 * tp + fp + fn
-    f1 = np.where(denom > 0.0, 2.0 * tp / np.where(denom > 0.0, denom, 1.0), 0.0)
-    return f1.mean(axis=-1)
+    return np.where(denom > 0.0, 2.0 * tp / np.where(denom > 0.0, denom, 1.0), 0.0)
+
+
+def _macro_f1_from_cm_batch(cm_batch: np.ndarray) -> np.ndarray:
+    """Compute macro-F1 for a batch of confusion matrices ``(B, K, K)``."""
+    return _per_class_f1_from_cm_batch(cm_batch).mean(axis=-1)
+
+
+def _per_class_recall_and_f1_from_cm(
+    cm_total: np.ndarray,
+) -> tuple[dict[str, float], dict[str, float]]:
+    """Compute unrounded per-class recall and F1 from integer confusion counts."""
+    tp = np.diagonal(cm_total).astype(np.float64)
+    row_totals = cm_total.sum(axis=1).astype(np.float64)
+    recall = np.where(
+        row_totals > 0.0, tp / np.where(row_totals > 0.0, row_totals, 1.0), 0.0
+    )
+    f1 = _per_class_f1_from_cm_batch(cm_total)
+    return (
+        {cls: float(recall[idx]) for idx, cls in enumerate(CLASSES)},
+        {cls: float(f1[idx]) for idx, cls in enumerate(CLASSES)},
+    )
 
 
 def _bootstrap_group_ci(
@@ -731,10 +751,6 @@ def _single_model_condition_metrics(
         backend="saved",
     )
     ar = compute_analysis(ir, list(CLASSES))
-    per_class_recall = {
-        cls: float(ar.per_class[cls]["recall"]) for cls in CLASSES
-    }
-    per_class_f1 = {cls: float(ar.per_class[cls]["f1"]) for cls in CLASSES}
 
     shares = {
         cls: float((preds == idx).mean()) for idx, cls in enumerate(CLASSES)
@@ -748,7 +764,9 @@ def _single_model_condition_metrics(
     delta_pp_by_group = 100.0 * (acc_mat - nom_mat).mean(axis=0)
 
     cm_by_group = _group_confusion_tensor(cond_payload, n_groups)
-    macro_f1 = float(_macro_f1_from_cm_batch(cm_by_group.sum(axis=0)[None, ...])[0])
+    cm_total = cm_by_group.sum(axis=0)
+    per_class_recall, per_class_f1 = _per_class_recall_and_f1_from_cm(cm_total)
+    macro_f1 = float(_macro_f1_from_cm_batch(cm_total[None, ...])[0])
     boot_cm = cm_by_group[boot_indices].sum(axis=1)
     boot_macro_f1 = _macro_f1_from_cm_batch(boot_cm)
     f1_lo, f1_hi = np.quantile(boot_macro_f1, [0.025, 0.975])
@@ -983,12 +1001,72 @@ def compute_metrics_from_predictions(
     }
 
 
+def _validate_bootstrap_record(
+    boot_cfg: Any,
+    *,
+    source: str,
+    seed_key: str,
+) -> tuple[int, int]:
+    """Validate recorded ``n_boot`` and seed settings from ``manifest.json`` or ``metrics.json``."""
+    if not isinstance(boot_cfg, dict):
+        raise ValueError(
+            f"Malformed {source} bootstrap configuration: expected object, got {type(boot_cfg).__name__}"
+        )
+    if "n_boot" not in boot_cfg or seed_key not in boot_cfg:
+        missing = [k for k in ("n_boot", seed_key) if k not in boot_cfg]
+        raise ValueError(
+            f"Partial {source} bootstrap configuration missing keys: {missing}"
+        )
+    rec_n_boot = boot_cfg["n_boot"]
+    rec_seed = boot_cfg[seed_key]
+    if (
+        not isinstance(rec_n_boot, int)
+        or isinstance(rec_n_boot, bool)
+        or rec_n_boot < 1
+    ):
+        raise ValueError(f"Invalid {source} bootstrap.n_boot: {rec_n_boot!r}")
+    if (
+        not isinstance(rec_seed, int)
+        or isinstance(rec_seed, bool)
+        or rec_seed < 0
+    ):
+        raise ValueError(f"Invalid {source} bootstrap.{seed_key}: {rec_seed!r}")
+    unit = boot_cfg.get("resampling_unit")
+    if unit is not None and unit != "source_group":
+        raise ValueError(
+            f"Invalid {source} bootstrap.resampling_unit: {unit!r}"
+        )
+    return rec_n_boot, rec_seed
+
+
+def _check_cli_bootstrap_consistency(
+    n_boot: int | None,
+    bootstrap_seed: int | None,
+    *,
+    rec_n_boot: int,
+    rec_seed: int,
+    source: str,
+    seed_key: str,
+) -> None:
+    if n_boot is not None and n_boot != rec_n_boot:
+        raise ValueError(
+            f"Inconsistent --n-boot ({n_boot}) vs {source} bootstrap.n_boot ({rec_n_boot})"
+        )
+    if bootstrap_seed is not None and bootstrap_seed != rec_seed:
+        raise ValueError(
+            f"Inconsistent --bootstrap-seed ({bootstrap_seed}) vs "
+            f"{source} bootstrap.{seed_key} ({rec_seed})"
+        )
+
+
 def _resolve_recalc_bootstrap(
     manifest: dict[str, Any],
     n_boot: int | None,
     bootstrap_seed: int | None,
+    *,
+    existing_metrics_path: Path | None = None,
 ) -> tuple[int, int]:
-    """Resolve and validate bootstrap parameters from ``manifest.json``."""
+    """Resolve and validate bootstrap parameters from ``manifest.json`` or legacy ``metrics.json``."""
     if n_boot is not None and (
         not isinstance(n_boot, int) or isinstance(n_boot, bool) or n_boot < 1
     ):
@@ -1002,38 +1080,53 @@ def _resolve_recalc_bootstrap(
             f"--bootstrap-seed must be a non-negative integer, got {bootstrap_seed!r}"
         )
 
-    boot_cfg = manifest.get("bootstrap")
-    if (
-        isinstance(boot_cfg, dict)
-        and "n_boot" in boot_cfg
-        and "bootstrap_seed" in boot_cfg
-    ):
-        rec_n_boot = boot_cfg["n_boot"]
-        rec_seed = boot_cfg["bootstrap_seed"]
-        if (
-            not isinstance(rec_n_boot, int)
-            or isinstance(rec_n_boot, bool)
-            or rec_n_boot < 1
-        ):
-            raise ValueError(f"Invalid manifest bootstrap.n_boot: {rec_n_boot!r}")
-        if (
-            not isinstance(rec_seed, int)
-            or isinstance(rec_seed, bool)
-            or rec_seed < 0
-        ):
-            raise ValueError(f"Invalid manifest bootstrap.bootstrap_seed: {rec_seed!r}")
-        if n_boot is not None and n_boot != rec_n_boot:
-            raise ValueError(
-                f"Inconsistent --n-boot ({n_boot}) vs manifest bootstrap.n_boot ({rec_n_boot})"
-            )
-        if bootstrap_seed is not None and bootstrap_seed != rec_seed:
-            raise ValueError(
-                f"Inconsistent --bootstrap-seed ({bootstrap_seed}) vs "
-                f"manifest bootstrap.bootstrap_seed ({rec_seed})"
-            )
+    if "bootstrap" in manifest:
+        rec_n_boot, rec_seed = _validate_bootstrap_record(
+            manifest["bootstrap"],
+            source="manifest",
+            seed_key="bootstrap_seed",
+        )
+        _check_cli_bootstrap_consistency(
+            n_boot,
+            bootstrap_seed,
+            rec_n_boot=rec_n_boot,
+            rec_seed=rec_seed,
+            source="manifest",
+            seed_key="bootstrap_seed",
+        )
         return rec_n_boot, rec_seed
 
-    # Legacy manifest without recorded bootstrap configuration: never guess defaults.
+    # Genuine legacy manifest without a 'bootstrap' key: recover from metrics.json if present.
+    if existing_metrics_path is not None and existing_metrics_path.is_file():
+        try:
+            existing_metrics = json.loads(
+                existing_metrics_path.read_text(encoding="utf-8")
+            )
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                f"Malformed existing metrics file: {existing_metrics_path}"
+            ) from exc
+        if not isinstance(existing_metrics, dict):
+            raise ValueError(
+                f"Malformed existing metrics file: expected JSON object in {existing_metrics_path}"
+            )
+        if "bootstrap" in existing_metrics:
+            rec_n_boot, rec_seed = _validate_bootstrap_record(
+                existing_metrics["bootstrap"],
+                source="metrics.json",
+                seed_key="seed",
+            )
+            _check_cli_bootstrap_consistency(
+                n_boot,
+                bootstrap_seed,
+                rec_n_boot=rec_n_boot,
+                rec_seed=rec_seed,
+                source="metrics.json",
+                seed_key="seed",
+            )
+            return rec_n_boot, rec_seed
+
+    # Legacy manifest with no recorded bootstrap configuration anywhere: never guess defaults.
     if n_boot is None or bootstrap_seed is None:
         raise ValueError(
             "Manifest is missing recorded bootstrap settings "
@@ -1119,7 +1212,10 @@ def recalculate_metrics(
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     n_groups = int(manifest["benchmark"]["n_groups"])
     resolved_n_boot, resolved_seed = _resolve_recalc_bootstrap(
-        manifest, n_boot, bootstrap_seed
+        manifest,
+        n_boot,
+        bootstrap_seed,
+        existing_metrics_path=out / "metrics.json",
     )
     cnn_predictions = _load_validated_cnn_predictions(pred_dir, manifest)
 
