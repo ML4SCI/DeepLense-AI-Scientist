@@ -469,6 +469,38 @@ class DockerSandbox:
         ), None
 
     def run(self, code: str, *, timeout: float = 120.0) -> ExecResult:
+        return self._run_container(
+            input_name="prog.py",
+            input_text=code,
+            container_cmd=("python", "/work/prog.py"),
+            timeout=timeout,
+        )
+
+    def run_script(
+        self,
+        script_path: str,
+        *,
+        input_json: str,
+        timeout: float = 120.0,
+    ) -> ExecResult:
+        """Run a fixed script inside the container with ``DLENS_INPUT`` JSON."""
+        return self._run_container(
+            input_name="config.json",
+            input_text=input_json,
+            container_cmd=("python", script_path),
+            extra_env=("DLENS_INPUT=/work/config.json",),
+            timeout=timeout,
+        )
+
+    def _run_container(
+        self,
+        *,
+        input_name: str,
+        input_text: str,
+        container_cmd: tuple[str, ...],
+        extra_env: tuple[str, ...] = (),
+        timeout: float = 120.0,
+    ) -> ExecResult:
         _validate_timeout(timeout)
         provenance, inspect_error = self._inspect_image()
         if provenance is None:
@@ -476,24 +508,28 @@ class DockerSandbox:
         container_timeout = max(1, math.ceil(timeout))
         with _job_dir("dlens_docker_sandbox_", _docker_job_root()) as workdir:
             # UTF-8 for the container's Python; see LocalSandbox.run.
-            prog = os.path.join(workdir, "prog.py")
-            with open(prog, "w", encoding="utf-8") as fh:
-                fh.write(code)
+            input_path = os.path.join(workdir, input_name)
+            with open(input_path, "w", encoding="utf-8") as fh:
+                fh.write(input_text)
             host_out = os.path.join(workdir, _OUTPUT_NAME)
             # A unique name lets the host timeout path address this container
             # after its CLI is killed. A name is used rather than a cidfile in
             # the bind-mounted job dir, which container code could overwrite
             # to aim a later `docker rm -f` at another container.
             container_name = f"dlens-sandbox-{uuid.uuid4().hex}"
-            _open_job_dir_to_container(workdir, prog, host_out)
+            _open_job_dir_to_container(workdir, input_path, host_out)
+            env_flags: list[str] = []
+            for item in extra_env:
+                env_flags.extend(("-e", item))
             cmd = [
                 "docker", "run", "--rm", "--name", container_name,
                 "--network=none", f"--memory={self.memory}", f"--cpus={self.cpus:g}",
                 f"--pids-limit={self.pids_limit}",
                 "-v", f"{workdir}:/work", "-w", "/work",
+                *env_flags,
                 "-e", "DLENS_OUTPUT=/work/" + _OUTPUT_NAME,
                 provenance.image_id, "timeout", "-k", str(_TIMEOUT_KILL_GRACE_SECONDS),
-                str(container_timeout), "python", "/work/prog.py",
+                str(container_timeout), *container_cmd,
             ]
             stdout_path = os.path.join(workdir, "stdout.txt")
             stderr_path = os.path.join(workdir, "stderr.txt")
