@@ -1,12 +1,14 @@
 """Offline validation checks for scripts/run_ai_scientist.py."""
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
 import pytest
+from pydantic_ai.models.test import TestModel
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/run_ai_scientist.py"
 SPEC = importlib.util.spec_from_file_location("run_ai_scientist", SCRIPT)
@@ -135,3 +137,155 @@ def test_invalid_numeric_arguments_exit_before_initialization(
     assert exc_info.value.code == 2
     assert f"{flag} must be >= 1" in capsys.readouterr().err
     assert not out_json.exists()
+
+
+# --------------------------------------------------------------------------- #
+# Planner provider (issue #494, milestone 2): Phase B only, defaults unchanged.
+# --------------------------------------------------------------------------- #
+
+
+class _Canned:
+    """Attribute bag standing in for a result object."""
+
+    def __init__(self, **fields):
+        self.__dict__.update(fields)
+
+
+def _built_model() -> TestModel:
+    """A real (offline) pydantic-ai model, so the agents accept it as-is."""
+    return TestModel()
+
+
+def _canned_search_result() -> _Canned:
+    return _Canned(
+        winner=_Canned(
+            name="resnet18",
+            family=_Canned(value="resnet"),
+            depths=[2, 2, 2, 2],
+            widths=[64, 128, 256, 512],
+        ),
+        winner_eval=_Canned(val_accuracy=0.91, params_m=11.2),
+        timings={"train": 1.0},
+        model_dump=lambda **_: {"winner": "resnet18"},
+    )
+
+
+def _patch_pipeline(monkeypatch, calls: dict) -> list[dict]:
+    """Stub the expensive pipeline pieces and record the model each phase got."""
+    built: list[dict] = []
+
+    def fake_build_llm(model_id=None, **kwargs):
+        model = _built_model()
+        built.append({"model_id": model_id, **kwargs, "model": model})
+        return model
+
+    class _Search:
+        def __init__(self, **kwargs):
+            calls["search"] = kwargs
+
+        async def search(self, **kwargs):
+            return _canned_search_result()
+
+    class _Loop:
+        def __init__(self, **kwargs):
+            calls["loop"] = kwargs
+
+        async def run(self, **kwargs):
+            return _Canned(runs=[], model_dump=lambda **_: {"runs": []})
+
+    monkeypatch.setattr(MODULE, "build_llm", fake_build_llm)
+    monkeypatch.setattr(MODULE, "ArchitectureSearch", _Search)
+    monkeypatch.setattr(MODULE, "ExperimentLoop", _Loop)
+    monkeypatch.setattr(
+        MODULE,
+        "best_run_by_val_accuracy",
+        lambda state: _Canned(
+            iteration=0,
+            train_result=_Canned(metrics={"train_accuracy": 0.95}),
+            infer_result=_Canned(accuracy=0.90),
+            analysis_result=_Canned(macro_auc=0.97),
+        ),
+    )
+    return built
+
+
+def test_planner_provider_switches_only_phase_b(tmp_path, monkeypatch):
+    data_root = tmp_path / "data"
+    _make_dataset_dir(data_root / "train")
+    _make_dataset_dir(data_root / "val")
+    calls: dict = {}
+    built = _patch_pipeline(monkeypatch, calls)
+
+    rc = _run_main_with_argv(
+        monkeypatch,
+        [
+            "--data-root", str(data_root),
+            "--train-dir", "train", "--val-dir", "val",
+            "--llm", "gpt-5.2",
+            "--planner-provider", "ollama",
+            "--planner-model", "qwen3:8b",
+        ],
+    )
+
+    assert rc == 0
+    # Phase A keeps the hosted model: built with the --llm id and no provider.
+    assert built[0]["model_id"] == "gpt-5.2"
+    assert "provider" not in built[0]
+    # Phase B gets the open-weight model.
+    assert built[1]["model_id"] == "qwen3:8b"
+    assert built[1]["provider"] == "ollama"
+
+    hosted, local = built[0]["model"], built[1]["model"]
+    assert calls["search"]["generator"].config.model is hosted
+    assert calls["search"]["judge"].config.model is hosted
+    assert calls["loop"]["strategy"].planner.config.model is local
+
+    payload = json.loads((data_root / "ai_scientist_run.json").read_text())
+    assert payload["llm"] == "gpt-5.2"
+    assert payload["planner"]["provider"] == "ollama"
+    assert payload["planner"]["model"] == local.model_name
+
+
+def test_default_run_builds_one_hosted_model_for_both_phases(tmp_path, monkeypatch):
+    data_root = tmp_path / "data"
+    _make_dataset_dir(data_root / "train")
+    _make_dataset_dir(data_root / "val")
+    calls: dict = {}
+    built = _patch_pipeline(monkeypatch, calls)
+
+    rc = _run_main_with_argv(
+        monkeypatch,
+        ["--data-root", str(data_root), "--train-dir", "train", "--val-dir", "val"],
+    )
+
+    assert rc == 0
+    assert len(built) == 1
+    assert "provider" not in built[0]
+    assert calls["search"]["generator"].config.model is built[0]["model"]
+    assert calls["loop"]["strategy"].planner.config.model is built[0]["model"]
+
+
+def test_planner_model_without_a_provider_is_a_usage_error(tmp_path, monkeypatch):
+    data_root = tmp_path / "data"
+    _make_dataset_dir(data_root / "train")
+
+    with pytest.raises(SystemExit) as exc_info:
+        _run_main_with_argv(
+            monkeypatch,
+            ["--data-root", str(data_root), "--planner-model", "qwen3:8b"],
+        )
+
+    assert exc_info.value.code != 0
+
+
+def test_unknown_planner_provider_is_rejected(tmp_path, monkeypatch):
+    data_root = tmp_path / "data"
+    _make_dataset_dir(data_root / "train")
+
+    with pytest.raises(SystemExit) as exc_info:
+        _run_main_with_argv(
+            monkeypatch,
+            ["--data-root", str(data_root), "--planner-provider", "openai"],
+        )
+
+    assert exc_info.value.code != 0
