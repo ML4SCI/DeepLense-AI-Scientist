@@ -298,16 +298,45 @@ def _no_planner(*args, **kwargs):
 
 
 @pytest.mark.parametrize(
-    ("argv", "bad_arg"),
+    ("argv", "bad_arg", "expected_in_err"),
     [
-        (["--trials", "0", "--states", "overfit"], "--trials"),
-        (["--trials", "-1", "--states", "overfit"], "--trials"),
-        (["--trials", "2", "--states", "overfit,overfitt"], "--states"),
+        (["--trials", "0", "--states", "overfit"], "--trials", []),
+        (["--trials", "-1", "--states", "overfit"], "--trials", []),
+        (
+            ["--trials", "2", "--states", "overfit,overfitt"],
+            "--states",
+            ["overfitt", "valid states: overfit, healthy, underfit, collapsed"],
+        ),
+        (
+            ["--trials", "2", "--states", "overfit,overfit"],
+            "--states",
+            ["repeated state(s) overfit"],
+        ),
+        (
+            ["--trials", "2", "--states", "overfit,healthy,overfit,healthy"],
+            "--states",
+            ["repeated state(s) overfit, healthy"],
+        ),
+        (["--trials", "2", "--states", ","], "--states", ["at least one state"]),
+        (["--trials", "2", "--states", ""], "--states", ["at least one state"]),
     ],
-    ids=["zero-trials", "negative-trials", "unknown-state"],
+    ids=[
+        "zero-trials",
+        "negative-trials",
+        "unknown-state",
+        "repeated-state",
+        "repeated-states-named-in-order",
+        "empty-states-list",
+        "blank-states",
+    ],
 )
 def test_main_rejects_invalid_trials_and_states_before_building_planner(
-    argv: list[str], bad_arg: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+    argv: list[str],
+    bad_arg: str,
+    expected_in_err: list[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys,
 ):
     out = tmp_path / "e1_v2.json"
     monkeypatch.setattr(models, "OpenAIModel", _no_planner)
@@ -319,9 +348,8 @@ def test_main_rejects_invalid_trials_and_states_before_building_planner(
     assert exc.value.code == 2
     err = capsys.readouterr().err
     assert f"argument {bad_arg}" in err
-    if bad_arg == "--states":
-        assert "overfitt" in err
-        assert "valid states: overfit, healthy, underfit, collapsed" in err
+    for fragment in expected_in_err:
+        assert fragment in err
     assert not out.exists()
 
 

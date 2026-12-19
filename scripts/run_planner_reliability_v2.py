@@ -329,6 +329,17 @@ async def main() -> int:
             f"argument --states: unknown state(s) {', '.join(unknown)}; "
             f"valid states: {', '.join(states)}"
         )
+    if not wanted:
+        p.error(
+            "argument --states: must name at least one state; "
+            f"valid states: {', '.join(states)}"
+        )
+    repeated = list(dict.fromkeys(s for s in wanted if wanted.count(s) > 1))
+    if repeated:
+        p.error(
+            f"argument --states: repeated state(s) {', '.join(repeated)}; "
+            "name each state once"
+        )
 
     out_path = _resolve_out_path(
         args.out,
