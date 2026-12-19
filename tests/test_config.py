@@ -4,12 +4,17 @@ from __future__ import annotations
 
 import pytest
 
+from pydantic_ai.models.openai import OpenAIResponsesModel
+
+from dlens.agents._models import LlamaCppModel, OllamaModel, VLLMModel
 from dlens.config import (
     DEFAULT_LLM,
     DEFAULT_MODEL,
     DEFAULT_PROVIDER,
+    OPEN_WEIGHT_PROVIDERS,
     ModelSettings,
     _llm_model_id,
+    build_llm,
     build_model_from_env,
 )
 
@@ -153,3 +158,114 @@ def test_blank_model_id_argument_falls_back(monkeypatch):
     _clear(monkeypatch)
     assert _llm_model_id("   ") == DEFAULT_LLM
     assert _llm_model_id("gpt-5.2") == "gpt-5.2"
+
+
+# --------------------------------------------------------------------------- #
+# Open-weight providers for the AI-Scientist planner (issue #494, milestone 2).
+# --------------------------------------------------------------------------- #
+
+
+def test_open_weight_providers_exclude_the_hosted_path():
+    assert "openai" not in OPEN_WEIGHT_PROVIDERS
+    assert set(OPEN_WEIGHT_PROVIDERS) == {
+        "ollama", "vllm", "llamacpp", "openai_compatible",
+    }
+
+
+def test_hosted_default_is_unchanged_when_no_provider_is_given(monkeypatch):
+    _clear(monkeypatch)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    model = build_llm()
+    # gpt-5.6* ids keep the Responses API; the open-weight path must not touch this.
+    assert isinstance(model, OpenAIResponsesModel)
+    assert model.model_name == DEFAULT_LLM
+
+
+def test_ollama_provider_selects_the_ollama_wrapper_without_a_server(monkeypatch):
+    _clear(monkeypatch)
+    model = build_llm(provider="ollama")
+    assert isinstance(model, OllamaModel)
+    assert model.model_name == DEFAULT_MODEL == "qwen3:8b"
+    assert str(model.client.base_url).rstrip("/").endswith(":11434/v1")
+
+
+def test_provider_model_and_port_are_forwarded(monkeypatch):
+    _clear(monkeypatch)
+    model = build_llm("qwen3:32b", provider="ollama", port="11500")
+    assert model.model_name == "qwen3:32b"
+    assert str(model.client.base_url).rstrip("/").endswith(":11500/v1")
+
+
+@pytest.mark.parametrize(
+    "provider, wrapper, port",
+    [("vllm", VLLMModel, "8000"), ("llamacpp", LlamaCppModel, "8080")],
+)
+def test_other_local_providers_use_their_wrapper_and_default_port(
+    monkeypatch, provider, wrapper, port
+):
+    _clear(monkeypatch)
+    model = build_llm(provider=provider)
+    assert isinstance(model, wrapper)
+    assert str(model.client.base_url).rstrip("/").endswith(f":{port}/v1")
+
+
+def test_dlens_llm_does_not_leak_into_the_open_weight_path(monkeypatch):
+    _clear(monkeypatch)
+    # DLENS_LLM names a hosted model; a local provider must ignore it.
+    monkeypatch.setenv("DLENS_LLM", "gpt-5.2")
+    assert build_llm(provider="ollama").model_name == DEFAULT_MODEL
+
+
+def test_openai_compatible_provider_needs_a_base_url(monkeypatch):
+    _clear(monkeypatch)
+    with pytest.raises(ValueError, match="DLENS_MODEL_BASE_URL"):
+        build_llm(provider="openai_compatible")
+    model = build_llm(
+        "qwen3:8b",
+        provider="openai_compatible",
+        base_url="https://gateway.example/v1",
+        api_key="shared-key",
+    )
+    assert str(model.client.base_url).rstrip("/") == "https://gateway.example/v1"
+    assert model.client.api_key == "shared-key"
+
+
+def test_open_weight_provider_uses_only_the_dlens_model_api_key(monkeypatch):
+    _clear(monkeypatch)
+    # The hosted key belongs to Phase A; a gateway gets its own key or the
+    # "local" placeholder, never OPENAI_API_KEY.
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-hosted")
+    monkeypatch.setenv("DLENS_MODEL_BASE_URL", "https://gateway.example/v1")
+    model = build_llm(provider="openai_compatible")
+    assert model.client.api_key == "local"
+
+    monkeypatch.setenv("DLENS_MODEL_API_KEY", "gateway-key")
+    assert build_llm(provider="openai_compatible").client.api_key == "gateway-key"
+
+
+def test_open_weight_provider_falls_back_to_the_dlens_model_env_vars(monkeypatch):
+    _clear(monkeypatch)
+    monkeypatch.setenv("DLENS_MODEL_PORT", "12000")
+    assert str(build_llm(provider="ollama").client.base_url).rstrip("/").endswith(
+        ":12000/v1"
+    )
+
+
+def test_hosted_provider_name_is_rejected_with_a_pointer_to_the_default(monkeypatch):
+    _clear(monkeypatch)
+    # `openai` would quietly differ from the default (chat completions vs the
+    # Responses API), so it is refused rather than accepted.
+    with pytest.raises(ValueError, match="hosted default"):
+        build_llm(provider="openai")
+
+
+def test_unknown_open_weight_provider_raises(monkeypatch):
+    _clear(monkeypatch)
+    with pytest.raises(ValueError, match="Unknown open-weight provider"):
+        build_llm(provider="nonsense")
+
+
+def test_blank_provider_keeps_the_hosted_default(monkeypatch):
+    _clear(monkeypatch)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    assert isinstance(build_llm(provider="   "), OpenAIResponsesModel)
