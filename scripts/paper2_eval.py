@@ -15,6 +15,8 @@ import argparse
 import ast
 import asyncio
 import json
+import math
+import os
 import re
 import time
 
@@ -96,6 +98,25 @@ async def main() -> int:
     p.add_argument("--out", required=True)
     args = p.parse_args()
 
+    if args.repeats < 1:
+        p.error(f"argument --repeats: must be at least 1 (got {args.repeats})")
+    if args.max_retries < 1:
+        p.error(f"argument --max-retries: must be at least 1 (got {args.max_retries})")
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        p.error(
+            f"argument --timeout: must be a finite positive number (got {args.timeout})"
+        )
+
+    arms = [arm.strip() for arm in args.arms.split(",")]
+    if (
+        not arms
+        or any(arm not in {"grounded", "ungrounded"} for arm in arms)
+        or len(set(arms)) != len(arms)
+    ):
+        p.error("--arms must contain unique values: grounded and/or ungrounded")
+
+    os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
+
     if args.prompts == "canonical":
         from dlens.data.sim_prompts import SYNTHETIC_PROMPTS
         prompts = [{"name": q["name"], "category": "canonical",
@@ -108,7 +129,7 @@ async def main() -> int:
     sandbox = get_sandbox("docker")
     results: dict = {"model": args.model, "max_retries": args.max_retries,
                      "repeats": args.repeats, "arms": {}}
-    for arm in [a.strip() for a in args.arms.split(",")]:
+    for arm in arms:
         grounded = arm == "grounded"
         agent = SimulationCodegenAgent(
             model=OpenAIModel(model_name=args.model), sandbox=sandbox,

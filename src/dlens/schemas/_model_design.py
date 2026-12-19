@@ -9,7 +9,7 @@ from one or more ``SimOutput`` batches produced by the Simulation Agent.
 from __future__ import annotations
 
 from enum import Enum
-from typing import Optional
+from typing import Annotated, Literal, Optional
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -75,9 +75,13 @@ class ArchitectureSpec(BaseModel):
 
     name: str = Field(description="Concrete architecture label, e.g. 'resnet18' or 'cnn_s3w64'.")
     family: ArchFamily = Field(description="Architecture family.")
-    input_shape: tuple[int, int] = Field(description="(H, W) the model expects.")
-    channels: int = Field(default=1, description="Input channels.")
-    num_classes: Optional[int] = Field(default=None, description="Output classes, if classification.")
+    input_shape: tuple[
+        Annotated[int, Field(ge=1, le=4096)], Annotated[int, Field(ge=1, le=4096)]
+    ] = Field(description="(H, W) the model expects.")
+    channels: int = Field(default=1, ge=1, le=64, description="Input channels.")
+    num_classes: Optional[int] = Field(
+        default=None, ge=1, le=1000, description="Output classes, if classification."
+    )
     depths: Optional[list[int]] = Field(
         default=None,
         description=(
@@ -123,13 +127,29 @@ class ArchitectureSpec(BaseModel):
 class TrainingConfig(BaseModel):
     """Training hyperparameters (the ``training_config`` slot)."""
 
-    loss: str = Field(description="Loss function, e.g. 'cross_entropy' or 'mse'.")
-    optimizer: str = Field(default="adamw", description="Optimizer.")
-    learning_rate: float = Field(default=3e-4, gt=0, description="Learning rate.")
-    batch_size: int = Field(default=64, ge=1, description="Batch size.")
-    epochs: int = Field(default=30, ge=1, description="Number of epochs.")
-    weight_decay: float = Field(default=1e-4, ge=0, description="Weight decay.")
-    lr_scheduler: str = Field(default="cosine", description="LR schedule.")
+    loss: Literal["cross_entropy", "mse"] = Field(
+        description="Loss function ('cross_entropy' or 'mse')."
+    )
+    optimizer: Literal["adamw", "adam", "sgd"] = Field(
+        default="adamw", description="Optimizer."
+    )
+    learning_rate: float = Field(
+        default=3e-4,
+        gt=0,
+        allow_inf_nan=False,
+        description="Learning rate.",
+    )
+    batch_size: int = Field(default=64, ge=1, le=4096, description="Batch size.")
+    epochs: int = Field(default=30, ge=1, le=1000, description="Number of epochs.")
+    weight_decay: float = Field(
+        default=1e-4,
+        ge=0,
+        allow_inf_nan=False,
+        description="Weight decay.",
+    )
+    lr_scheduler: Literal["cosine", "none"] = Field(
+        default="cosine", description="LR schedule."
+    )
     # Regularization knobs (available to the experiment planner):
     dropout: float = Field(default=0.0, ge=0, lt=1, description="Dropout before the classifier head.")
     augment: bool = Field(default=False, description="Random flip/90-degree-rotation augmentation.")
@@ -152,6 +172,9 @@ def characteristics_from_sim_outputs(
     """
     if not outputs:
         raise ValueError("Need at least one SimOutput to derive characteristics.")
+    shapes = sorted({o.image_shape for o in outputs})
+    if len(shapes) > 1:
+        raise ValueError(f"Inconsistent image_shape across SimOutput batches: {shapes}")
     classes = sorted({o.config.substructure_type.value for o in outputs})
     return DatasetCharacteristics(
         task=task,

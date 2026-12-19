@@ -74,8 +74,10 @@ class SRTrainer:
                 "composite_weight": COMPOSITE_WEIGHTS.get(self.loss_id)}
 
     def checkpoint_extra(self) -> dict:
-        return ({"discriminator": self.discriminator.cpu().state_dict()}
-                if self.discriminator is not None else {})
+        if self.discriminator is None:
+            return {}
+        return {"discriminator": {k: v.detach().cpu().clone()
+                                  for k, v in self.discriminator.state_dict().items()}}
 
     def training_state(self) -> dict:
         """Save optimizer state so a later stage truly continues training."""

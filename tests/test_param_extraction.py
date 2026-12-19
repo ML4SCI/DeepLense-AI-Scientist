@@ -142,6 +142,31 @@ def test_validator_snr_band():
     assert any("runaway" in m for m in res.messages)
 
 
+@pytest.mark.parametrize("block,field", [
+    ("kwargs_psf", "fwhm"),
+    ("kwargs_data", "deltaPix"),
+])
+def test_validator_snr_overflow_returns_failed_result(block, field):
+    bad = copy.deepcopy(GOOD_PARAMS)
+    bad[block][field] = 1e200
+    res = validate_parameters(LensParameterSet.model_validate(bad))
+    assert res.passed is False
+    assert res.checks["snr"] is False
+    assert res.snr_estimate is None
+    assert any("SNR estimation overflowed" in msg for msg in res.messages)
+
+
+def test_validator_rejects_nonfinite_snr_from_finite_inputs():
+    bad = copy.deepcopy(GOOD_PARAMS)
+    bad["kwargs_data"].update(exposure_time=1e200, background_rms=1e200)
+    res = validate_parameters(LensParameterSet.model_validate(bad))
+    assert res.checks["finite_values"] is True
+    assert res.passed is False
+    assert res.checks["snr"] is False
+    assert res.snr_estimate is None
+    assert any("non-finite result" in msg for msg in res.messages)
+
+
 def test_validator_snr_skipped_when_noiseless():
     # No exposure/noise -> SNR not computable -> check omitted, not failed.
     res = validate_parameters(
@@ -212,7 +237,7 @@ def test_validator_profiles_are_checked_against_their_own_component():
 
 
 def test_validator_combined_ellipticity_must_stay_below_one():
-    # Each component is within a 0.8 bound, but |e| = 1.13 has no axis ratio.
+    # |e| = 1.13 has no axis ratio, whatever the bound.
     wide = ValidationRanges(ellipticity_max=0.8)
     bad = copy.deepcopy(GOOD_PARAMS)
     bad["kwargs_lens"][0].update(e1=0.8, e2=0.8)
@@ -221,8 +246,94 @@ def test_validator_combined_ellipticity_must_stay_below_one():
     assert any("sqrt(e1^2 + e2^2) = 1.13" in m for m in res.messages)
 
     strong = copy.deepcopy(GOOD_PARAMS)
-    strong["kwargs_lens"][0].update(e1=0.6, e2=0.6)  # |e| = 0.85: extreme but valid
+    strong["kwargs_lens"][0].update(e1=0.55, e2=0.55)  # |e| = 0.78: extreme but within 0.8
     assert validate_parameters(LensParameterSet.model_validate(strong), wide).checks["ellipticity"] is True
+
+
+@pytest.mark.parametrize("component", ["kwargs_lens", "kwargs_source"])
+def test_validator_ellipticity_bound_ignores_rotation(component):
+    # The same shape (|e| = 0.6, axis ratio q = 0.25) at two position angles:
+    # along e1 alone, and rotated so that e1 = e2. Both exceed |e| <= 0.5.
+    mag = 0.6
+    for e1, e2 in ((mag, 0.0), (mag / math.sqrt(2), mag / math.sqrt(2))):
+        bad = copy.deepcopy(GOOD_PARAMS)
+        bad[component][0].update(e1=e1, e2=e2)
+        res = validate_parameters(LensParameterSet.model_validate(bad))
+        assert res.checks["ellipticity"] is False, (e1, e2)
+        assert any("sqrt(e1^2 + e2^2) = 0.6 > 0.5" in m for m in res.messages)
+
+
+def _with_shear(gamma1: float, gamma2: float) -> dict:
+    params = copy.deepcopy(GOOD_PARAMS)
+    params["lens_model_list"] = ["SIE", "SHEAR"]
+    params["kwargs_lens"].append({"gamma1": gamma1, "gamma2": gamma2})
+    return params
+
+
+@pytest.mark.parametrize("gamma1, gamma2", [(1.0, 0.0), (5.0, 0.0), (-3.0, 4.0), (0.8, 0.8)])
+def test_validator_rejects_shear_magnitude_at_or_above_one(gamma1, gamma2):
+    # det A = 1 - |gamma|^2 <= 0 everywhere once |gamma| >= 1; (0.8, 0.8) has
+    # components below 1 but |gamma| = 1.13.
+    res = validate_parameters(LensParameterSet.model_validate(_with_shear(gamma1, gamma2)))
+    assert res.passed is False
+    assert res.checks["shear"] is False
+    mag = math.hypot(gamma1, gamma2)
+    assert any(f"sqrt(gamma1^2 + gamma2^2) = {mag:.3g} >= 1" in m for m in res.messages)
+
+
+def test_validator_shear_bound_ignores_rotation():
+    # The same |gamma| = 0.99 along gamma1 alone and rotated so gamma1 = gamma2
+    # both pass, and |gamma| = 1.01 fails at both angles.
+    for mag, expected in ((0.99, True), (1.01, False)):
+        for g1, g2 in ((mag, 0.0), (mag / math.sqrt(2), mag / math.sqrt(2))):
+            res = validate_parameters(LensParameterSet.model_validate(_with_shear(g1, g2)))
+            assert res.checks["shear"] is expected, (g1, g2)
+
+
+def test_validator_accepts_ordinary_shear():
+    res = validate_parameters(LensParameterSet.model_validate(_with_shear(0.05, -0.02)))
+    assert res.passed, res.messages
+    assert res.checks["shear"] is True
+    assert res.checks["lens_mass_profile"] is True
+
+
+def test_validator_shear_check_only_runs_with_a_shear_profile():
+    res = validate_parameters(LensParameterSet.model_validate(copy.deepcopy(GOOD_PARAMS)))
+    assert "shear" not in res.checks
+
+
+def test_validator_rejects_a_lens_list_without_a_mass_profile():
+    shear_only = copy.deepcopy(GOOD_PARAMS)
+    shear_only["lens_model_list"] = ["SHEAR"]
+    shear_only["kwargs_lens"] = [{"gamma1": 0.1, "gamma2": 0.0}]
+    res = validate_parameters(LensParameterSet.model_validate(shear_only))
+    assert res.passed is False
+    assert res.checks["lens_mass_profile"] is False
+    assert any("has no mass profile" in m for m in res.messages)
+    # The Einstein-radius check is still skipped (nothing carries theta_E);
+    # the mass-profile check is what catches this set.
+    assert "einstein_radius" not in res.checks
+
+
+@pytest.mark.parametrize("profile, kwargs", [
+    ("SIE", {"theta_E": 1.0, "e1": 0.1, "e2": 0.0}),
+    ("SIS", {"theta_E": 1.0}),
+    ("EPL", {"theta_E": 1.0, "gamma": 2.0, "e1": 0.1, "e2": 0.0}),
+    ("NFW", {"Rs": 5.0, "alpha_Rs": 1.0}),
+])
+def test_validator_counts_each_mass_profile(profile, kwargs):
+    # NFW counts as a mass profile even though it has no theta_E.
+    params = copy.deepcopy(GOOD_PARAMS)
+    params["lens_model_list"] = [profile, "SHEAR"]
+    params["kwargs_lens"] = [kwargs, {"gamma1": 0.05, "gamma2": 0.0}]
+    res = validate_parameters(LensParameterSet.model_validate(params))
+    assert res.checks["lens_mass_profile"] is True
+
+
+def test_mass_profiles_cover_every_lens_profile_but_shear():
+    from dlens.tools._param_validator import COMPONENT_PROFILES, MASS_PROFILES
+
+    assert set(MASS_PROFILES) == set(COMPONENT_PROFILES["lens"]) - {"SHEAR"}
 
 
 def test_validator_snr_skipped_for_a_nonpositive_pixel_scale():
@@ -349,10 +460,71 @@ def test_two_stage_happy_path():
     assert res.ok
     assert res.param_validation.passed and res.extraction_attempts == 1
     assert res.codegen is not None and res.codegen.ok
+    assert res.codegen.validation.checks["matches_requested_size"] is True
     # The generated script verifiably used the validated parameters.
     assert res.code_param_comparison is not None and res.code_param_comparison.passed
     # The validated parameters are injected verbatim into the codegen spec seam.
     assert "theta_E" in params_to_codegen_notes(res.params)
+
+
+def _wrong_size_program() -> str:
+    # Declares the validated numPix, but saves only every second pixel.
+    good = render_offline_program(GOOD_PARAMS)
+    small = good.replace(
+        "np.save(os.environ['DLENS_OUTPUT'], image)",
+        "np.save(os.environ['DLENS_OUTPUT'], image[::2, ::2])",
+    )
+    assert small != good
+    return small
+
+
+def test_two_stage_rejects_image_of_the_wrong_size():
+    agent = TwoStageSimulationAgent(
+        extractor=ParamExtractionAgent(model=make_scripted_extraction_model()),
+        codegen=SimulationCodegenAgent(
+            model=make_scripted_codegen_model(code=_wrong_size_program()),
+            sandbox=LocalSandbox(),
+            max_retries=2,
+        ),
+    )
+    res = asyncio.run(agent.run(SimSpec(description="x")))
+    assert not res.ok
+    assert res.codegen is not None and not res.codegen.ok
+    assert res.codegen.attempts == 2
+    assert res.codegen.validation.image_shape == (32, 32)
+    assert res.codegen.validation.checks["matches_requested_size"] is False
+    assert "expected shape (64, 64), got (32, 32)" in res.codegen.validation.message
+    # The pass ends at the size check, before the AST comparison.
+    assert res.code_param_comparison is None
+    assert len(res.codegen_pass_log) == 1
+    assert res.codegen_pass_log[0].comparison is None
+    assert not res.codegen_pass_log[0].accepted
+
+
+def test_two_stage_retries_codegen_when_image_size_is_wrong():
+    from pydantic_ai import ModelResponse, ToolCallPart
+    from pydantic_ai.models.function import FunctionModel
+
+    responses = iter([_wrong_size_program(), render_offline_program(GOOD_PARAMS)])
+    prompts = []
+
+    def respond(messages, info):
+        prompts.append(str(messages[-1]))
+        return ModelResponse(parts=[ToolCallPart(
+            info.output_tools[0].name,
+            {"reasoning": "scripted", "code": next(responses)},
+        )])
+
+    agent = TwoStageSimulationAgent(
+        extractor=ParamExtractionAgent(model=make_scripted_extraction_model()),
+        codegen=SimulationCodegenAgent(model=FunctionModel(respond), sandbox=LocalSandbox()),
+    )
+    res = asyncio.run(agent.run(SimSpec(description="x")))
+    assert res.ok
+    assert res.codegen.attempts == 2
+    assert res.codegen.validation.image_shape == (64, 64)
+    assert "matches_requested_size" not in prompts[0]
+    assert "expected shape (64, 64), got (32, 32)" in prompts[1]
 
 
 def test_two_stage_retries_extraction_on_validation_failure():

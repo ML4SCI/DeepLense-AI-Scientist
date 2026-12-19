@@ -72,7 +72,8 @@ def show_outputs(out) -> None:
     run_dir = Path(out.output_dir)
     if run_dir.exists():
         print(f"  files ......... {sorted(p.name for p in run_dir.iterdir())}")
-        assert (run_dir / "metadata.json").exists(), "metadata.json missing"
+        if not (run_dir / "metadata.json").exists():
+            raise RuntimeError("metadata.json missing")
 
 
 async def main() -> int:
@@ -83,9 +84,12 @@ async def main() -> int:
     )
     args = parser.parse_args()
 
+    # Force the mock backend for a deterministic, dependency-free demo.
+    backend = get_backend("mock", seed=7)
+
     banner("Data Simulation Agent — end-to-end demo")
     print(f"  DeepLenseSim importable: {deeplense_available()} "
-          f"-> backend = '{get_backend('auto').name}'")
+          f"-> demo backend = '{backend.name}' (forced, so the run is deterministic)")
 
     if args.live:
         print("  Mode: LIVE — calling the configured local model.")
@@ -96,8 +100,7 @@ async def main() -> int:
             plan={"substructure_type": "cdm", "model_config_name": "Model_II", "num_images": 4}
         )
 
-    # Force the mock backend for a deterministic, dependency-free demo.
-    agent = DataSimulationAgent(model=model, backend=get_backend("mock", seed=7), output_root="outputs")
+    agent = DataSimulationAgent(model=model, backend=backend, output_root="outputs")
 
     banner("Ambiguous request -> clarification -> plan approval -> simulation")
     await drive(

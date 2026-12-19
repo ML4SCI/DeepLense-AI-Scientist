@@ -28,22 +28,27 @@ def _as_chw(
         raise ValueError(f"{path}: expected {channels} channels in CHW order, got {array.shape}")
     if not (np.issubdtype(array.dtype, np.floating) or np.issubdtype(array.dtype, np.integer)):
         raise ValueError(f"{path}: expected a real numeric array, got {array.dtype}")
-    if not np.isfinite(array).all():
-        raise ValueError(f"{path}: image contains NaN or infinity")
     # Make a writable copy: np.load with mmap_mode='r' returns read-only memory.
-    # Preserve the input values, including small LR excursions outside [0, 1].
-    return np.array(array, dtype=np.float32, copy=True)
+    # Check after conversion so finite source values that overflow are rejected.
+    with np.errstate(over="ignore"):
+        image = np.array(array, dtype=np.float32, copy=True)
+    if not np.isfinite(image).all():
+        raise ValueError(f"{path}: image contains NaN or infinity")
+    return image
 
 
 def random_pair_transform(
     lr: torch.Tensor, hr: torch.Tensor
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Apply identical flips and a 90-degree rotation to an aligned pair."""
+    """Apply identical flips and a rotation to an aligned pair."""
     if bool(torch.randint(0, 2, ()).item()):
         lr, hr = lr.flip(-1), hr.flip(-1)
     if bool(torch.randint(0, 2, ()).item()):
         lr, hr = lr.flip(-2), hr.flip(-2)
-    turns = int(torch.randint(0, 4, ()).item())
+    if lr.shape[-2] == lr.shape[-1]:
+        turns = int(torch.randint(0, 4, ()).item())
+    else:
+        turns = int(torch.randint(0, 2, ()).item()) * 2
     return lr.rot90(turns, (-2, -1)), hr.rot90(turns, (-2, -1))
 
 

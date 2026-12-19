@@ -7,6 +7,7 @@ calls, but it can be used directly too. Output layout per run:
     <output_root>/<run_id>/
         <substructure>_0000.npy ... _NNNN.npy
         metadata.json
+        seed.json              (only when a seed is set; see ``image_seed``)
         preview.png            (best-effort; skipped if matplotlib is unavailable)
 """
 
@@ -14,14 +15,16 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import uuid
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
 
 from dlens.schemas import SimConfig, SimOutput
-from dlens.tools._sim_backends import SimBackend, get_backend
+from dlens.tools._sim_backends import IMAGE_SEED_RULE, SimBackend, get_backend
 
 # 8-hex-char run ids are convenient to type but not collision-proof; a handful
 # of fresh draws is plenty (collisions are ~1-in-4e9 per draw).
@@ -34,6 +37,7 @@ def execute_simulation(
     backend: SimBackend | None = None,
     output_root: str | os.PathLike[str] = "simulations",
     make_preview: bool = True,
+    seed: int | None = None,
 ) -> SimOutput:
     """Run ``config`` through ``backend`` and persist images + metadata.
 
@@ -42,6 +46,12 @@ def execute_simulation(
         backend: Simulation backend; defaults to ``get_backend("auto")``.
         output_root: Base directory under which a per-run folder is created.
         make_preview: If True, write a ``preview.png`` grid (best-effort).
+        seed: Optional base seed (#422). When set, it is passed to
+            ``backend.generate``, image ``i`` is drawn from
+            ``image_seed(seed, i)``, and the seed is recorded in ``seed.json``.
+            When ``None``, the backend is called exactly as before and no
+            ``seed.json`` is written, so unseeded runs, and custom backends
+            that take no seed, are unchanged.
 
     Returns:
         A :class:`SimOutput` (also serialized to ``metadata.json``).
@@ -65,34 +75,52 @@ def execute_simulation(
             f"after {_RUN_ID_ATTEMPTS} attempts."
         )
 
-    images = backend.generate(config)
-    if not images:
-        raise RuntimeError("Backend returned no images.")
+    try:
+        if seed is None:
+            images = backend.generate(config)
+        else:
+            images = backend.generate(config, seed=seed)
+        if not images:
+            raise RuntimeError("Backend returned no images.")
 
-    filenames: list[str] = []
-    for i, img in enumerate(images):
-        fname = f"{config.substructure_type.value}_{i:04d}.npy"
-        np.save(output_dir / fname, img)
-        filenames.append(fname)
+        validate_images(images)
 
-    all_pixels = np.concatenate([np.asarray(img).ravel() for img in images])
-    shape = tuple(int(s) for s in np.asarray(images[0]).shape)
+        filenames: list[str] = []
+        for i, img in enumerate(images):
+            fname = f"{config.substructure_type.value}_{i:04d}.npy"
+            np.save(output_dir / fname, img)
+            filenames.append(fname)
 
-    output = SimOutput(
-        run_id=run_id,
-        config=config,
-        num_generated=len(images),
-        image_shape=(shape[0], shape[1]),
-        pixel_value_range=(float(all_pixels.min()), float(all_pixels.max())),
-        timestamp=datetime.now(timezone.utc).isoformat(),
-        output_dir=str(output_dir),
-        filenames=filenames,
-        backend=backend.name,
-    )
+        all_pixels = np.concatenate([np.asarray(img).ravel() for img in images])
+        shape = tuple(int(s) for s in np.asarray(images[0]).shape)
 
-    (output_dir / "metadata.json").write_text(
-        json.dumps(output.model_dump(mode="json"), indent=2, default=str)
-    )
+        output = SimOutput(
+            run_id=run_id,
+            config=config,
+            num_generated=len(images),
+            image_shape=(shape[0], shape[1]),
+            pixel_value_range=(float(all_pixels.min()), float(all_pixels.max())),
+            timestamp=datetime.now(timezone.utc).isoformat(),
+            output_dir=str(output_dir),
+            filenames=filenames,
+            backend=backend.name,
+        )
+
+        (output_dir / "metadata.json").write_text(
+            json.dumps(output.model_dump(mode="json"), indent=2, default=str)
+        )
+        if seed is not None:
+            # Kept out of metadata.json, so unseeded runs write the same files
+            # as before #422.
+            (output_dir / "seed.json").write_text(
+                json.dumps({"seed": seed, "image_seed": IMAGE_SEED_RULE}, indent=2)
+            )
+    except BaseException:
+        try:
+            shutil.rmtree(output_dir)
+        except BaseException:
+            pass
+        raise
 
     if make_preview:
         _write_preview(images, output, output_dir / "preview.png")
@@ -100,13 +128,65 @@ def execute_simulation(
     return output
 
 
-def _write_preview(images: list[np.ndarray], output: SimOutput, path: Path) -> None:
-    """Write a sqrt-scaled grid preview. Best-effort: never fails the run."""
-    try:
-        import matplotlib
+def validate_images(
+    images: Sequence[np.ndarray],
+    *,
+    expected_shape: tuple[int, int] | None = None,
+    expected_count: int | None = None,
+) -> tuple[int, int]:
+    """Verify generated images are non-empty, 2-D numeric, matching shape, and finite.
 
-        matplotlib.use("Agg")  # headless / no display
-        import matplotlib.pyplot as plt
+    Returns the validated ``(height, width)`` tuple.
+    """
+    if not images:
+        raise RuntimeError("Backend returned no images.")
+    if expected_count is not None and len(images) != expected_count:
+        raise ValueError(
+            f"Backend returned {len(images)} image(s); expected {expected_count}."
+        )
+
+    target_shape = expected_shape
+    for i, img in enumerate(images):
+        arr = np.asarray(img)
+        if arr.ndim != 2:
+            raise ValueError(
+                f"Backend returned image {i} with {arr.ndim} dimensions "
+                f"(shape {arr.shape}); expected a 2-D array."
+            )
+        if not np.issubdtype(arr.dtype, np.number) or np.issubdtype(arr.dtype, np.bool_):
+            raise ValueError(
+                f"Backend returned image {i} with non-numeric dtype {arr.dtype}."
+            )
+        shape_i = (int(arr.shape[0]), int(arr.shape[1]))
+        if target_shape is None:
+            target_shape = shape_i
+        elif shape_i != target_shape:
+            raise ValueError(
+                f"Backend returned image {i} with shape {shape_i}; "
+                f"expected {target_shape}."
+            )
+        if not np.isfinite(arr).all():
+            bad = int(arr.size - np.count_nonzero(np.isfinite(arr)))
+            raise ValueError(
+                f"Backend returned image {i} with {bad} non-finite "
+                f"(NaN or inf) pixel(s)."
+            )
+
+    assert target_shape is not None
+    return target_shape
+
+
+def _write_preview(images: list[np.ndarray], output: SimOutput, path: Path) -> None:
+    """Write a sqrt-scaled grid preview. Best-effort: never fails the run.
+
+    Builds a ``matplotlib.figure.Figure`` directly instead of using ``pyplot``.
+    Such a figure renders with its own Agg canvas, so the process-wide backend
+    (which a notebook or GUI session may rely on) is left untouched, and it is
+    never registered with pyplot's figure manager, so nothing is left open if
+    drawing or saving fails.
+    """
+    try:
+        from matplotlib.figure import Figure
     except Exception:
         return
 
@@ -114,8 +194,8 @@ def _write_preview(images: list[np.ndarray], output: SimOutput, path: Path) -> N
         n = min(len(images), 8)
         cols = min(n, 4)
         rows = (n + cols - 1) // cols
-        fig, axes = plt.subplots(rows, cols, figsize=(4 * cols, 4 * rows))
-        axes = np.atleast_2d(axes)
+        fig = Figure(figsize=(4 * cols, 4 * rows))
+        axes = fig.subplots(rows, cols, squeeze=False)
         for idx in range(rows * cols):
             r, c = divmod(idx, cols)
             ax = axes[r, c]
@@ -136,6 +216,5 @@ def _write_preview(images: list[np.ndarray], output: SimOutput, path: Path) -> N
         )
         fig.tight_layout()
         fig.savefig(path, dpi=120, bbox_inches="tight")
-        plt.close(fig)
     except Exception:
         return

@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+import json
+
 import pytest
 from pydantic import ValidationError
 
-from dlens.schemas import SimConfig, SimModelConfig, SimOutput, SubstructureType
+from dlens.schemas import (
+    CosmologyParams,
+    SimConfig,
+    SimModelConfig,
+    SimOutput,
+    SubstructureType,
+)
 
 
 def test_defaults_are_sensible():
@@ -32,6 +40,157 @@ def test_num_images_bounds():
         SimConfig(substructure_type=SubstructureType.CDM, num_images=0)
     with pytest.raises(ValidationError):
         SimConfig(substructure_type=SubstructureType.CDM, num_images=101)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("halo_mass", 0),
+        ("halo_mass", -1),
+        ("vortex_mass", 0),
+        ("vortex_mass", -1),
+        ("axion_mass", 0),
+        ("axion_mass", -1),
+        ("halo_mass", float("inf")),
+        ("halo_mass", float("-inf")),
+        ("halo_mass", float("nan")),
+        ("vortex_mass", float("inf")),
+        ("vortex_mass", float("-inf")),
+        ("vortex_mass", float("nan")),
+        ("axion_mass", float("inf")),
+        ("axion_mass", float("-inf")),
+        ("axion_mass", float("nan")),
+    ],
+)
+def test_mass_fields_must_be_positive_and_finite(field, value):
+    with pytest.raises(ValidationError):
+        SimConfig(substructure_type=SubstructureType.CDM, **{field: value})
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("H0", 0),
+        ("H0", -1),
+        ("Om0", 0),
+        ("Om0", -1),
+        ("Ob0", 0),
+        ("Ob0", -1),
+        ("H0", float("inf")),
+        ("H0", float("-inf")),
+        ("H0", float("nan")),
+        ("Om0", float("inf")),
+        ("Om0", float("-inf")),
+        ("Om0", float("nan")),
+        ("Ob0", float("inf")),
+        ("Ob0", float("-inf")),
+        ("Ob0", float("nan")),
+    ],
+)
+def test_cosmology_fields_must_be_positive_and_finite(field, value):
+    with pytest.raises(ValidationError):
+        SimConfig(
+            substructure_type=SubstructureType.CDM,
+            cosmology={"H0": 70.0, "Om0": 0.3, "Ob0": 0.05, field: value},
+        )
+
+
+def test_baryon_density_cannot_exceed_matter_density():
+    with pytest.raises(ValidationError, match="cannot exceed"):
+        SimConfig(
+            substructure_type=SubstructureType.CDM,
+            cosmology={"H0": 70.0, "Om0": 0.2, "Ob0": 0.3},
+        )
+    # Equal is allowed (edge case)
+    SimConfig(
+        substructure_type=SubstructureType.CDM,
+        cosmology={"H0": 70.0, "Om0": 0.3, "Ob0": 0.3},
+    )
+
+
+def test_cosmology_params_reject_baryon_density_above_matter_density():
+    # CosmologyParams is exported, so the constraint must hold without SimConfig.
+    with pytest.raises(ValidationError, match="cannot exceed"):
+        CosmologyParams(Om0=0.2, Ob0=0.3)
+    CosmologyParams(Om0=0.3, Ob0=0.3)
+
+
+def test_unknown_top_level_field_is_rejected():
+    # A typo must not silently fall back to the default (num_images=5).
+    with pytest.raises(ValidationError, match="num_image"):
+        SimConfig(substructure_type=SubstructureType.CDM, num_image=50)
+
+
+def test_unknown_nested_cosmology_field_is_rejected():
+    # ``h0`` is not ``H0``; it must not be ignored in favour of H0=70.
+    with pytest.raises(ValidationError, match="h0"):
+        SimConfig(substructure_type=SubstructureType.CDM, cosmology={"h0": 67.0})
+    with pytest.raises(ValidationError, match="h0"):
+        CosmologyParams(h0=67.0)
+
+
+def test_json_schema_forbids_additional_properties():
+    # The agent's tool schema is built from SimConfig, so the LLM sees this too.
+    schema = SimConfig.model_json_schema()
+    assert schema["additionalProperties"] is False
+    assert schema["$defs"]["CosmologyParams"]["additionalProperties"] is False
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("halo_mass", 0),
+        ("halo_mass", -1),
+        ("vortex_mass", 0),
+        ("vortex_mass", -1),
+        ("axion_mass", 0),
+        ("axion_mass", -1),
+        ("halo_mass", float("inf")),
+        ("halo_mass", float("-inf")),
+        ("halo_mass", float("nan")),
+        ("vortex_mass", float("inf")),
+        ("vortex_mass", float("-inf")),
+        ("vortex_mass", float("nan")),
+        ("axion_mass", float("inf")),
+        ("axion_mass", float("-inf")),
+        ("axion_mass", float("nan")),
+    ],
+)
+def test_json_validation_rejects_invalid_mass_values(field, value):
+    data = {"substructure_type": "cdm", field: value}
+
+    with pytest.raises(ValidationError):
+        SimConfig.model_validate_json(json.dumps(data))
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("H0", 0),
+        ("H0", -1),
+        ("Om0", 0),
+        ("Om0", -1),
+        ("Ob0", 0),
+        ("Ob0", -1),
+        ("H0", float("inf")),
+        ("H0", float("-inf")),
+        ("H0", float("nan")),
+        ("Om0", float("inf")),
+        ("Om0", float("-inf")),
+        ("Om0", float("nan")),
+        ("Ob0", float("inf")),
+        ("Ob0", float("-inf")),
+        ("Ob0", float("nan")),
+    ],
+)
+def test_json_validation_rejects_invalid_cosmology_values(field, value):
+    data = {
+        "substructure_type": "cdm",
+        "cosmology": {"H0": 70.0, "Om0": 0.3, "Ob0": 0.05, field: value},
+    }
+
+    with pytest.raises(ValidationError):
+        SimConfig.model_validate_json(json.dumps(data))
 
 
 def test_output_serialization_and_image_paths():

@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
+import builtins
+
+import pytest
 
 from dlens.tools import _slurm
 from dlens.tools._slurm import SlurmJobConfig, check_sbatch, render_sbatch, write_job
@@ -25,7 +29,8 @@ def test_render_contains_config_not_hardcoded_defaults():
         "#SBATCH --mem=16G", "#SBATCH --gres=gpu:1",
         "module load python/3.10", "module load cuda/12.1",
         "source ~/venvs/lens/bin/activate",
-        'export DLENS_OUTPUT="results/run1/image.npy"',
+        # output_dir is shlex-quoted in shell lines; a safe path needs no quotes.
+        "export DLENS_OUTPUT=results/run1/image.npy",
     ):
         assert expected in script, expected
     # No partition directive appears when unset (config-driven, not hardcoded).
@@ -62,3 +67,294 @@ def test_check_sbatch_structural_failures(tmp_path: Path, monkeypatch):
     assert not ok
     assert any("shebang" in p for p in problems)
     assert any("#SBATCH" in p for p in problems)
+
+
+def test_write_job_creates_log_dir_and_sets_chdir(tmp_path: Path):
+    work = tmp_path / "job"
+    _, script = write_job(str(work), "print('hi')\n", SlurmJobConfig(output_dir="logs/run1"))
+    assert (work / "logs" / "run1").is_dir()
+    text = Path(script).read_text()
+    assert f"#SBATCH --chdir={os.path.abspath(work)}" in text
+
+
+def test_check_sbatch_passes_timeout(tmp_path: Path, monkeypatch):
+    import subprocess
+
+    monkeypatch.setattr(_slurm.shutil, "which", lambda _: "/usr/bin/sbatch")
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        seen["cmd"] = cmd
+        seen["timeout"] = kwargs.get("timeout")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="ok")
+
+    monkeypatch.setattr(_slurm.subprocess, "run", fake_run)
+    ok, detail = check_sbatch(str(tmp_path / "job.sbatch"), timeout=12.5)
+    assert ok and detail == ["ok"]
+    assert seen["timeout"] == 12.5
+
+
+def test_write_job_uses_lf_and_utf8_for_script(tmp_path: Path):
+    _, script = write_job(str(tmp_path), "print('hi')\n", SlurmJobConfig(job_name="αβ"))
+    raw = Path(script).read_bytes()
+    assert b"\r\n" not in raw
+    assert "αβ".encode() in raw
+
+
+def test_write_job_uses_lf_and_utf8_for_program(tmp_path: Path):
+    prog, _ = write_job(str(tmp_path), "print('αβ')\nprint('ok')\n", SlurmJobConfig())
+    raw = Path(prog).read_bytes()
+    assert b"\r\n" not in raw
+    assert "αβ".encode() in raw
+
+
+
+def test_check_sbatch_handles_non_utf8(tmp_path: Path, monkeypatch):
+
+    def cp1252_open(file, mode="r", *args, encoding=None, **kwargs):
+        if "b" not in mode and encoding is None:
+            encoding = "cp1252"
+
+        return builtins.open(file, mode, *args, encoding=encoding, **kwargs)
+    
+    monkeypatch.setattr(_slurm, "open", cp1252_open, raising=False)
+    monkeypatch.setattr(_slurm.shutil, "which", lambda _: None)
+    _, script = write_job(str(tmp_path / "Łukasz" / "jobs"), "print('hello')\n", SlurmJobConfig())
+    assert check_sbatch(script) == (True, [])
+
+
+def test_default_config_still_renders():
+    script = render_sbatch(SlurmJobConfig())
+    for expected in (
+        "#SBATCH --job-name=dlens_sim",
+        "#SBATCH --time=01:00:00",
+        "#SBATCH --mem=4G",
+        "mkdir -p dlens_out",
+        "export DLENS_OUTPUT=dlens_out/image.npy",
+    ):
+        assert expected in script, expected
+
+
+def test_single_line_fields_reject_newline_cr_and_nul_naming_the_field():
+    # Every field rendered onto one script line must reject characters that
+    # would start a new line (extra #SBATCH directives or shell commands).
+    bad_values = ("bad\nvalue", "bad\rvalue", "bad\x00value")
+    field_kwargs = (
+        ("job_name", lambda bad: {"job_name": bad}),
+        ("partition", lambda bad: {"partition": bad}),
+        ("time", lambda bad: {"time": bad}),
+        ("mem", lambda bad: {"mem": bad}),
+        ("output_dir", lambda bad: {"output_dir": bad}),
+        ("modules", lambda bad: {"modules": [bad]}),
+        ("extra_directives", lambda bad: {"extra_directives": [bad]}),
+    )
+    for field, make_kwargs in field_kwargs:
+        for bad in bad_values:
+            with pytest.raises(ValueError, match=field):
+                SlurmJobConfig(**make_kwargs(bad))
+
+
+def test_newline_injection_attempt_produces_no_script():
+    with pytest.raises(ValueError, match="job_name"):
+        render_sbatch(
+            SlurmJobConfig(job_name="good\n#SBATCH --output=/tmp/evil.out\ntouch /tmp/pwned")
+        )
+    with pytest.raises(ValueError, match="modules"):
+        render_sbatch(SlurmJobConfig(modules=["python/3.10\ntouch /tmp/pwned"]))
+
+
+def test_render_revalidates_fields_changed_after_construction():
+    # Attribute assignment bypasses construction-time validation on a mutable
+    # model, so rendering must re-check before a value reaches a script line.
+    cfg = SlurmJobConfig()
+    cfg.job_name = "good\ntouch /tmp/pwned"
+    with pytest.raises(ValueError, match="job_name"):
+        render_sbatch(cfg)
+
+    cfg = SlurmJobConfig()
+    cfg.time = "not-a-time"
+    with pytest.raises(ValueError, match="time"):
+        render_sbatch(cfg)
+
+    cfg = SlurmJobConfig()
+    cfg.output_dir = "my dir"
+    with pytest.raises(ValueError, match="output_dir"):
+        render_sbatch(cfg)
+
+    cfg = SlurmJobConfig()
+    cfg.modules = ["python/3.10\ntouch /tmp/pwned"]
+    with pytest.raises(ValueError, match="modules"):
+        render_sbatch(cfg)
+
+
+def test_time_accepts_slurm_formats():
+    # Minutes, MM:SS, HH:MM:SS, D-HH, D-HH:MM and D-HH:MM:SS. Sub-hour
+    # components are two digits; the leading component may be any width.
+    for value in ("10", "10:30", "1:10:30", "01:00:00", "2-04", "2-04:00", "2-04:00:00"):
+        script = render_sbatch(SlurmJobConfig(time=value))
+        assert f"#SBATCH --time={value}" in script, value
+
+
+def test_time_rejects_non_slurm_formats():
+    for value in (
+        "abc",
+        "",
+        "1.5",
+        "-10",
+        "10:",
+        ":10",
+        "10:3",
+        "1:1:30",
+        "10:30:00:00",
+        "2-04:00:00:00",
+        " 10",
+        "10 ",
+        # Not one of the listed formats, so rejected even though Slurm
+        # itself would accept it as a keyword.
+        "UNLIMITED",
+    ):
+        with pytest.raises(ValueError, match="time"):
+            SlurmJobConfig(time=value)
+
+
+def test_mem_accepts_number_with_optional_kmgt_suffix():
+    # A plain integer (megabytes in Slurm) or an integer with a K/M/G/T
+    # suffix; the suffix is case-insensitive. Fractional values such as
+    # "1.5G" are not accepted.
+    for value in ("4", "4096", "512K", "4000M", "4G", "2T", "4g", "4096m"):
+        script = render_sbatch(SlurmJobConfig(mem=value))
+        assert f"#SBATCH --mem={value}" in script, value
+
+
+def test_mem_rejects_non_slurm_values():
+    for value in ("abc", "", "1.5G", "4.0G", "-4G", "4GB", "4X", "G", "4 G", " 4G", "4G "):
+        with pytest.raises(ValueError, match="mem"):
+            SlurmJobConfig(mem=value)
+
+
+def test_output_dir_rejects_whitespace_quotes_and_control_characters():
+    # output_dir also appears on #SBATCH --output/--error lines, which cannot
+    # carry whitespace or quotes, so those are rejected outright rather than
+    # quoted. Shell-only unsafe characters are handled by quoting instead.
+    for value in ("my dir", "out\tdir", 'out"dir', "out'dir", "out\x00dir", "out\x01dir", " out"):
+        with pytest.raises(ValueError, match="output_dir"):
+            SlurmJobConfig(output_dir=value)
+
+
+def test_output_dir_is_shell_quoted_in_shell_lines():
+    script = render_sbatch(SlurmJobConfig(output_dir="out;evil"))
+    assert "mkdir -p 'out;evil'" in script
+    assert "export DLENS_OUTPUT='out;evil/image.npy'" in script
+
+    script = render_sbatch(SlurmJobConfig(output_dir="a$b"))
+    assert "mkdir -p 'a$b'" in script
+    assert "export DLENS_OUTPUT='a$b/image.npy'" in script
+
+
+def test_output_dir_quoting_keeps_array_task_expansion():
+    # The ${SLURM_ARRAY_TASK_ID} expansion must stay outside any quoting,
+    # or the shell would never expand it.
+    script = render_sbatch(SlurmJobConfig(output_dir="out;evil", array_size=3))
+    assert "export DLENS_OUTPUT='out;evil'/image_${SLURM_ARRAY_TASK_ID}.npy" in script
+
+
+def test_env_setup_stays_raw_multiline_shell_by_design():
+    # env_setup is trusted shell inserted as-is and may span lines; unlike the
+    # single-line fields above it is not validated or quoted.
+    script = render_sbatch(SlurmJobConfig(env_setup="source ~/a/bin/activate\nsource ~/b/bin/activate"))
+    assert "source ~/a/bin/activate\nsource ~/b/bin/activate" in script
+
+
+def test_job_name_and_partition_reject_whitespace_quotes_and_controls():
+    bad_job_names = (
+        "sim --output=/tmp/steal.log --mail-user=a@b.c",
+        "sim\tjob",
+        'sim"job',
+        "sim'job",
+        "sim\x01job",
+    )
+    for bad in bad_job_names:
+        with pytest.raises(ValueError, match="job_name"):
+            SlurmJobConfig(job_name=bad)
+    for bad in ("gpu --exclusive", "gpu\tjobs", 'gpu"jobs', "gpu'jobs", "gpu\x01"):
+        with pytest.raises(ValueError, match="partition"):
+            SlurmJobConfig(partition=bad)
+
+
+def test_modules_reject_unsafe_or_invalid_names():
+    for bad in (
+        "python/3.10; touch /tmp/pwned",
+        "$(id)",
+        "python 3.10",
+        "",
+        "cuda/12.1'x",
+        'cuda/12.1"x',
+        "m\x01od",
+    ):
+        with pytest.raises(ValueError, match="modules"):
+            SlurmJobConfig(modules=[bad])
+
+
+def test_valid_module_names_render_exactly_as_before():
+    names = ["python/3.10", "cuda/12.1", "gcc/9.3.0-GCCcore", "custom_mod/1.0+local"]
+    script = render_sbatch(SlurmJobConfig(modules=names))
+    for name in names:
+        assert f"module load {name}\n" in script
+
+
+def test_render_revalidates_newly_checked_fields_changed_after_construction():
+    cfg = SlurmJobConfig()
+    cfg.job_name = "sim --output=/tmp/steal.log"
+    with pytest.raises(ValueError, match="job_name"):
+        render_sbatch(cfg)
+
+    cfg = SlurmJobConfig()
+    cfg.partition = "gpu --exclusive"
+    with pytest.raises(ValueError, match="partition"):
+        render_sbatch(cfg)
+
+    cfg = SlurmJobConfig()
+    cfg.modules = ["$(id)"]
+    with pytest.raises(ValueError, match="modules"):
+        render_sbatch(cfg)
+
+    for bad_cpus_per_task in (0, -2, 1.5, True, "4"):
+        cfg = SlurmJobConfig()
+        cfg.cpus_per_task = bad_cpus_per_task
+        with pytest.raises(ValueError, match="cpus_per_task"):
+            render_sbatch(cfg)
+
+    for bad_array_size in (0, -2, 2.5, True, "4"):
+        cfg = SlurmJobConfig()
+        cfg.array_size = bad_array_size
+        with pytest.raises(ValueError, match="array_size"):
+            render_sbatch(cfg)
+
+
+def test_render_rejects_unsafe_chdir():
+    for bad in ("/tmp/bad dir", "/tmp/bad'dir", '/tmp/bad"dir', "/tmp/bad\ndir"):
+        with pytest.raises(ValueError, match="chdir"):
+            render_sbatch(SlurmJobConfig(), chdir=bad)
+
+
+def test_write_job_rejects_unsafe_workdir_before_creating_anything(tmp_path: Path):
+    for name in ("bad dir", "bad'dir", 'bad"dir', "bad\ndir"):
+        work = tmp_path / name
+        with pytest.raises(ValueError, match="workdir"):
+            write_job(str(work), "print('hi')\n", SlurmJobConfig())
+        assert not work.exists()
+
+
+def test_write_job_rejects_invalid_config_before_creating_workdir(tmp_path: Path):
+    work = tmp_path / "job"
+    cfg = SlurmJobConfig()
+    cfg.cpus_per_task = 0
+    with pytest.raises(ValueError, match="cpus_per_task"):
+        write_job(str(work), "print('hi')\n", cfg)
+    assert not work.exists()
+
+    cfg = SlurmJobConfig()
+    cfg.output_dir = "bad dir"
+    with pytest.raises(ValueError, match="output_dir"):
+        write_job(str(work), "print('hi')\n", cfg)
+    assert not work.exists()

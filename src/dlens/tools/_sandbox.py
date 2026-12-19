@@ -16,14 +16,44 @@ Two backends:
 
 from __future__ import annotations
 
+import json
+import math
 import os
+import stat
 import subprocess
 import sys
 import tempfile
+import uuid
 from dataclasses import dataclass
 from typing import Optional, Protocol, runtime_checkable
 
 _OUTPUT_NAME = "output.npy"
+# Upper bound on sandbox output bytes read back onto the host. Legitimate
+# outputs are 2-D lensing images: the param validator allows numPix up to
+# 1024 (a 1024x1024 float64 array is 8 MiB), and the pinned eval grids top
+# out at 200x200. 64 MiB sits well above both while bounding host memory
+# for untrusted generated code.
+_MAX_OUTPUT_BYTES = 64 * 1024 * 1024
+# Per-stream budget for sandbox stdout/stderr read back onto the host. Streams
+# over the budget keep their head and tail (half each) around this marker, so
+# consumers of both ends keep working: retry feedback uses the first 2000
+# chars of stderr, and two scripts read its last line.
+_MAX_STREAM_BYTES = 1024 * 1024
+_TRUNCATED_OUTPUT_MARKER = "\n... [truncated: middle omitted] ...\n"
+# Per-file on-disk bound for each capture file, applied in the child via
+# RLIMIT_FSIZE (see _capture_file_size_limit_preexec). It equals the existing
+# output-file bound so legitimate output.npy writes up to that bound are not
+# newly broken, and it stays separate from the 1 MiB read-back stream budget
+# above: two capture files plus the output file are therefore bounded (three
+# times this limit) and confined to the job dir.
+_MAX_CAPTURE_FILE_BYTES = _MAX_OUTPUT_BYTES
+# GNU `timeout` returns 124 on timeout; 137 means SIGKILL (e.g. OOM). The `-k`
+# grace is how long a timed-out program gets between SIGTERM and SIGKILL, so a
+# program ignoring SIGTERM cannot hang the container past its timeout. The
+# host-side allowance (timeout + 30) covers the grace.
+_TIMEOUT_RETURN_CODES = (124,)
+_TIMEOUT_KILL_GRACE_SECONDS = 5
+_DOCKER_CLEANUP_TIMEOUT_SECONDS = 10
 
 
 def _docker_job_root() -> str:
@@ -42,6 +72,72 @@ def _docker_job_root() -> str:
     return root
 
 
+def _validate_timeout(timeout: float) -> None:
+    """Reject timeouts the subprocess and in-container `timeout` mishandle.
+
+    NaN would otherwise fail obscurely inside ``math.ceil``, infinity would
+    overflow there, and zero or negative values would silently become a floor
+    in the Docker path while misbehaving in subprocess timeouts.
+    """
+    if (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, (int, float))
+        or not math.isfinite(timeout)
+        or timeout <= 0
+    ):
+        raise ValueError(f"timeout must be a positive finite number of seconds, got {timeout!r}")
+
+
+def _capture_file_size_limit_preexec():
+    """Return a preexec hook capping any file the child writes, or None.
+
+    On POSIX the hook applies RLIMIT_FSIZE in the forked child before exec.
+    Exceeding it fails writes and delivers SIGXFSZ under the default signal
+    disposition, so the run surfaces as a failed/signal exit through the
+    existing returncode mapping; no signal handler is installed in the child.
+    Non-POSIX platforms, or a missing `resource` module or limit, get no hook
+    (preexec_fn=None). The limit global is read inside the hook so tests can
+    monkeypatch _MAX_CAPTURE_FILE_BYTES. The hook body is a single setrlimit
+    call, keeping post-fork work minimal.
+    """
+    if os.name != "posix":
+        return None
+    try:
+        import resource
+    except ImportError:
+        return None
+    if getattr(resource, "RLIMIT_FSIZE", None) is None:
+        return None
+
+    def _apply_capture_file_limit() -> None:
+        resource.setrlimit(
+            resource.RLIMIT_FSIZE,
+            (_MAX_CAPTURE_FILE_BYTES, _MAX_CAPTURE_FILE_BYTES),
+        )
+
+    return _apply_capture_file_limit
+
+
+def _remove_docker_container(name: str) -> None:
+    """Best-effort ``docker rm -f`` for a timed-out container; failures ignored.
+
+    Cleanup runs on a fresh docker CLI invocation, so it still works after the
+    host timeout killed the original CLI. Its own output goes to DEVNULL under
+    a short timeout, and any failure is swallowed so cleanup can never mask
+    the timeout result that triggered it.
+    """
+    try:
+        subprocess.run(
+            ["docker", "rm", "-f", name],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=_DOCKER_CLEANUP_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 def _job_dir(prefix: str, root: Optional[str] = None) -> tempfile.TemporaryDirectory:
     """A per-run dir, deleted on exit. Cleanup errors are ignored so that a file the
     script left behind (e.g. one owned by the container's user) never fails a run."""
@@ -49,11 +145,149 @@ def _job_dir(prefix: str, root: Optional[str] = None) -> tempfile.TemporaryDirec
 
 
 def _read_output(path: str) -> Optional[bytes]:
-    """The .npy bytes the script wrote, read before its job dir is deleted."""
-    if not os.path.exists(path):
+    """Read regular output bytes without following symlinks or reading special files."""
+    try:
+        lstat_info = os.lstat(path)
+    except OSError:
         return None
-    with open(path, "rb") as fh:
-        return fh.read()
+    if not stat.S_ISREG(lstat_info.st_mode):
+        return None
+
+    # Combine O_NOFOLLOW (prevent symlink race after lstat) and O_NONBLOCK (never hang on a FIFO).
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+
+    try:
+        fstat_info = os.fstat(fd)
+        if not stat.S_ISREG(fstat_info.st_mode):
+            return None
+        if fstat_info.st_size > _MAX_OUTPUT_BYTES:
+            return None
+        fh = os.fdopen(fd, "rb")
+        fd = -1
+    except OSError:
+        return None
+    finally:
+        if fd != -1:
+            os.close(fd)
+
+    with fh:
+        # Bounded read as well as the size pre-check: a file that grows after
+        # the fstat check still loads at most cap+1 bytes into host memory.
+        data = fh.read(_MAX_OUTPUT_BYTES + 1)
+        return data if len(data) <= _MAX_OUTPUT_BYTES else None
+
+
+def _read_capped_stream(path: str) -> str:
+    """Read a captured stdout/stderr file, keeping head and tail when oversized.
+
+    Returns "" for a missing, non-regular, or unreadable capture. The file is
+    seeked rather than read whole, so host memory stays bounded by the cap
+    (read here, at call time, so tests can monkeypatch it) no matter how much
+    the run wrote. Small captures decode exactly as pipe capture did.
+    """
+    try:
+        lstat_info = os.lstat(path)
+    except OSError:
+        return ""
+    if not stat.S_ISREG(lstat_info.st_mode):
+        return ""
+
+    # Same hardening as _read_output: O_NOFOLLOW closes the lstat/open race and
+    # O_NONBLOCK means a FIFO swapped in for the capture can never hang the host.
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return ""
+
+    try:
+        fstat_info = os.fstat(fd)
+        if not stat.S_ISREG(fstat_info.st_mode):
+            return ""
+        size = fstat_info.st_size
+        fh = os.fdopen(fd, "rb")
+        fd = -1
+    except OSError:
+        return ""
+    finally:
+        if fd != -1:
+            os.close(fd)
+
+    cap = _MAX_STREAM_BYTES
+    with fh:
+        try:
+            if size <= cap:
+                data = fh.read(cap + 1)
+                if len(data) <= cap:
+                    return data.decode("utf-8", errors="replace")
+                # The file grew past the cap after fstat; size it for the tail.
+                fh.seek(0, os.SEEK_END)
+                size = fh.tell()
+            half = cap // 2
+            fh.seek(0)
+            head = fh.read(half)
+            fh.seek(max(size - half, 0))
+            tail = fh.read(half)
+        except OSError:
+            return ""
+    return head.decode("utf-8", errors="replace") + _TRUNCATED_OUTPUT_MARKER + tail.decode(
+        "utf-8", errors="replace"
+    )
+
+
+def _output_over_limit(path: str) -> bool:
+    """True when a regular output file exceeds the cap (for the error message)."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(st.st_mode) and st.st_size > _MAX_OUTPUT_BYTES
+
+
+def _open_job_dir_to_container(workdir: str, prog: str, out: str) -> None:
+    """Let the image's non-root ``sandbox`` user run ``prog`` and fill in ``out``.
+
+    ``tempfile`` creates the job dir as 0700, owned by the host user, and the
+    container runs as uid 10001. On native Linux that user could not even read
+    prog.py (#420). The dir stays private: others may pass through it but not list
+    it or create files in it. prog.py becomes readable and the output file is made
+    here, writable, so the program only writes into it. Nothing else can be written
+    to /work, which matches the codegen contract (no writes besides DLENS_OUTPUT),
+    and the host user can always delete everything afterwards.
+    """
+    os.chmod(workdir, 0o711)
+    os.chmod(prog, 0o644)
+    fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+    os.close(fd)
+    os.chmod(out, 0o666)  # the umask strips the group and other write bits
+
+
+@dataclass
+class SandboxProvenance:
+    """Identity and build metadata for the Docker image used by a run."""
+
+    image_id: str
+    lenstronomy_version: Optional[str] = None
+    numpy_version: Optional[str] = None
+    scipy_version: Optional[str] = None
+    astropy_version: Optional[str] = None
+    pyhalo_commit: Optional[str] = None
+    deeplensesim_commit: Optional[str] = None
+    colossus_version: Optional[str] = None
 
 
 @dataclass
@@ -67,6 +301,7 @@ class ExecResult:
     stderr: str = ""
     output: Optional[bytes] = None  # the produced .npy file's bytes, if any
     error: Optional[str] = None
+    provenance: Optional[SandboxProvenance] = None
 
 
 @runtime_checkable
@@ -83,27 +318,64 @@ class LocalSandbox:
     name = "local"
 
     def run(self, code: str, *, timeout: float = 120.0) -> ExecResult:
+        _validate_timeout(timeout)
         with _job_dir("dlens_local_sandbox_") as workdir:
             prog = os.path.join(workdir, "prog.py")
             out = os.path.join(workdir, _OUTPUT_NAME)
-            with open(prog, "w") as fh:
+            # UTF-8, not the locale default: Python reads source files as UTF-8
+            # (PEP 3120), and the locale default on Windows is a code page such as
+            # cp1252, which can't encode e.g. "θ" and mis-encodes e.g. "—".
+            with open(prog, "w", encoding="utf-8") as fh:
                 fh.write(code)
-            env = {**os.environ, "DLENS_OUTPUT": out}
-            try:
-                proc = subprocess.run(
-                    [sys.executable, prog],
-                    capture_output=True, text=True, timeout=timeout, env=env, cwd=workdir,
-                )
-            except subprocess.TimeoutExpired:
-                return ExecResult(ok=False, error=f"timed out after {timeout}s")
+            # Pass only the environment variables needed to launch Python
+            # and preserve basic platform functionality. Never expose host
+            # credentials or unrelated environment variables to generated code.
+            allowed_env = (
+                "PATH",
+                "HOME",
+                "USERPROFILE",
+                "TMPDIR",
+                "TEMP",
+                "TMP",
+                "LANG",
+                "LC_ALL",
+                "SYSTEMROOT",
+            )
+            env = {key: os.environ[key] for key in allowed_env if key in os.environ}
+            env["DLENS_OUTPUT"] = out
+            stdout_path = os.path.join(workdir, "stdout.txt")
+            stderr_path = os.path.join(workdir, "stderr.txt")
+            # Redirect to files in the job dir instead of capturing pipes: a run
+            # writing unbounded output then grows a disk file rather than host
+            # memory, now also capped on disk by RLIMIT_FSIZE (preexec below)
+            # and by the timeout kill. _read_capped_stream below keeps only the
+            # head and tail when reading it back.
+            with open(stdout_path, "wb") as stdout_fh, open(stderr_path, "wb") as stderr_fh:
+                try:
+                    proc = subprocess.run(
+                        [sys.executable, prog],
+                        stdout=stdout_fh, stderr=stderr_fh, timeout=timeout, env=env, cwd=workdir,
+                        preexec_fn=_capture_file_size_limit_preexec(),
+                    )
+                except subprocess.TimeoutExpired:
+                    return ExecResult(ok=False, error=f"timed out after {timeout}s")
+            stdout = _read_capped_stream(stdout_path)
+            stderr = _read_capped_stream(stderr_path)
             output = _read_output(out)
+            over_limit = _output_over_limit(out)
         # `ok` means the process exited successfully; whether it produced output is
         # reported separately via `output` (validation checks both).
         ok = proc.returncode == 0
+        if ok and output is None and over_limit:
+            error = f"sandbox output exceeds {_MAX_OUTPUT_BYTES}-byte limit"
+        elif ok:
+            error = None
+        else:
+            error = f"process exited with code {proc.returncode}"
         return ExecResult(
-            ok=ok, returncode=proc.returncode, stdout=proc.stdout, stderr=proc.stderr,
+            ok=ok, returncode=proc.returncode, stdout=stdout, stderr=stderr,
             output=output,
-            error=None if ok else f"process exited with code {proc.returncode}",
+            error=error,
         )
 
 
@@ -112,43 +384,187 @@ class DockerSandbox:
 
     name = "docker"
 
-    def __init__(self, image: str = "dlens-lenstronomy:latest") -> None:
-        self.image = image
+    def __init__(
+        self,
+        image: Optional[str] = None,
+        *,
+        memory: Optional[str] = None,
+        cpus: Optional[float] = None,
+        pids_limit: Optional[int] = None,
+    ) -> None:
+        """Configure the container, preferring explicit values over environment variables."""
+        self.image = (
+            image if image is not None else os.getenv("DLENS_SANDBOX_IMAGE") or "dlens-lenstronomy:latest"
+        )
+        self.memory = memory if memory is not None else os.getenv("DLENS_SANDBOX_MEMORY") or "2g"
+        cpu_value = cpus if cpus is not None else os.getenv("DLENS_SANDBOX_CPUS") or "1"
+        self.cpus = float(cpu_value)
+        pid_value = pids_limit if pids_limit is not None else os.getenv("DLENS_SANDBOX_PIDS_LIMIT") or "256"
+        self.pids_limit = int(pid_value)
+        if not math.isfinite(self.cpus) or self.cpus <= 0:
+            raise ValueError("cpus must be greater than zero")
+        if self.pids_limit <= 0:
+            raise ValueError("pids_limit must be greater than zero")
+        if not self.image.strip():
+            raise ValueError("image must not be empty")
+        if not self.memory.strip():
+            raise ValueError("memory must not be empty")
+
+    def _inspect_image(
+        self, *, pull_retry: bool = True
+    ) -> tuple[Optional[SandboxProvenance], Optional[str]]:
+        """Resolve the requested tag once and run by immutable image ID."""
+        try:
+            proc = subprocess.run(
+                ["docker", "image", "inspect", self.image],
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+            )
+        except FileNotFoundError:
+            return None, "docker not found on PATH"
+        except subprocess.TimeoutExpired:
+            return None, "timed out inspecting Docker image"
+        if proc.returncode:
+            detail = proc.stderr.strip()
+            # `docker run` pulls a missing remote image implicitly. Preserve that
+            # behavior while resolving a stable ID for provenance and execution.
+            if "No such image" in detail:
+                if not pull_retry:
+                    return None, detail or f"docker image inspect exited with code {proc.returncode}"
+                try:
+                    pull = subprocess.run(
+                        ["docker", "pull", self.image],
+                        capture_output=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        timeout=300,
+                    )
+                except FileNotFoundError:
+                    return None, "docker not found on PATH"
+                except subprocess.TimeoutExpired:
+                    return None, "timed out pulling Docker image"
+                if pull.returncode:
+                    pull_detail = pull.stderr.strip()
+                    return None, pull_detail or f"docker pull exited with code {pull.returncode}"
+                return self._inspect_image(pull_retry=False)
+            return None, detail or f"docker image inspect exited with code {proc.returncode}"
+        try:
+            image_info = json.loads(proc.stdout)[0]
+            image_id = image_info["Id"]
+            config = image_info.get("Config") or {}
+            labels = config.get("Labels") or {}
+        except (IndexError, KeyError, TypeError, ValueError, json.JSONDecodeError):
+            return None, "docker image inspect returned invalid metadata"
+        return SandboxProvenance(
+            image_id=image_id,
+            lenstronomy_version=labels.get("org.dlens.lenstronomy.version"),
+            numpy_version=labels.get("org.dlens.numpy.version"),
+            scipy_version=labels.get("org.dlens.scipy.version"),
+            astropy_version=labels.get("org.dlens.astropy.version"),
+            pyhalo_commit=labels.get("org.dlens.pyhalo.commit"),
+            deeplensesim_commit=labels.get("org.dlens.deeplensesim.commit"),
+            colossus_version=labels.get("org.dlens.colossus.version"),
+        ), None
 
     def run(self, code: str, *, timeout: float = 120.0) -> ExecResult:
+        _validate_timeout(timeout)
+        provenance, inspect_error = self._inspect_image()
+        if provenance is None:
+            return ExecResult(ok=False, error=inspect_error)
+        container_timeout = max(1, math.ceil(timeout))
         with _job_dir("dlens_docker_sandbox_", _docker_job_root()) as workdir:
-            with open(os.path.join(workdir, "prog.py"), "w") as fh:
+            # UTF-8 for the container's Python; see LocalSandbox.run.
+            prog = os.path.join(workdir, "prog.py")
+            with open(prog, "w", encoding="utf-8") as fh:
                 fh.write(code)
             host_out = os.path.join(workdir, _OUTPUT_NAME)
+            # A unique name lets the host timeout path address this container
+            # after its CLI is killed. A name is used rather than a cidfile in
+            # the bind-mounted job dir, which container code could overwrite
+            # to aim a later `docker rm -f` at another container.
+            container_name = f"dlens-sandbox-{uuid.uuid4().hex}"
+            _open_job_dir_to_container(workdir, prog, host_out)
             cmd = [
-                "docker", "run", "--rm",
-                "--network=none", "--memory=2g", "--cpus=1", "--pids-limit=256",
+                "docker", "run", "--rm", "--name", container_name,
+                "--network=none", f"--memory={self.memory}", f"--cpus={self.cpus:g}",
+                f"--pids-limit={self.pids_limit}",
                 "-v", f"{workdir}:/work", "-w", "/work",
                 "-e", "DLENS_OUTPUT=/work/" + _OUTPUT_NAME,
-                self.image, "timeout", str(int(timeout)), "python", "/work/prog.py",
+                provenance.image_id, "timeout", "-k", str(_TIMEOUT_KILL_GRACE_SECONDS),
+                str(container_timeout), "python", "/work/prog.py",
             ]
-            try:
-                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout + 30)
-            except FileNotFoundError:
-                return ExecResult(ok=False, error="docker not found on PATH")
-            except subprocess.TimeoutExpired:
-                return ExecResult(ok=False, error=f"timed out after {timeout}s")
-            output = _read_output(host_out)
+            stdout_path = os.path.join(workdir, "stdout.txt")
+            stderr_path = os.path.join(workdir, "stderr.txt")
+            # As in LocalSandbox: the host docker client's stdout/stderr go to
+            # capture files in the bind-mounted job dir, not host pipes, so an
+            # oversized stream grows disk instead of host memory, and only head
+            # plus tail are read back. The same RLIMIT_FSIZE hook bounds the
+            # Docker CLI's writes to those host files; if the CLI dies by
+            # SIGXFSZ the signal cleanup below removes the daemon container.
+            with open(stdout_path, "wb") as stdout_fh, open(stderr_path, "wb") as stderr_fh:
+                try:
+                    proc = subprocess.run(
+                        cmd, stdout=stdout_fh, stderr=stderr_fh, timeout=timeout + 30,
+                        preexec_fn=_capture_file_size_limit_preexec(),
+                    )
+                except FileNotFoundError:
+                    return ExecResult(ok=False, error="docker not found on PATH", provenance=provenance)
+                except subprocess.TimeoutExpired:
+                    # The host timeout killed the docker CLI, not the daemon
+                    # container, which would otherwise run on as an orphan.
+                    _remove_docker_container(container_name)
+                    return ExecResult(ok=False, error=f"timed out after {timeout}s", provenance=provenance)
+            stdout = _read_capped_stream(stdout_path)
+            stderr = _read_capped_stream(stderr_path)
+            # The output file exists from the start, so an empty one means no output.
+            output = _read_output(host_out) or None
+            over_limit = _output_over_limit(host_out)
+        # Timed-out or killed containers should already be gone via `--rm`;
+        # remove by name anyway in case one lingered. A negative returncode
+        # means the host Docker CLI itself died by signal (for example
+        # SIGXFSZ from the capture-file limit), in which case the daemon-side
+        # container may still be running. This cannot change the returncode
+        # mapping below: cleanup failures are ignored inside.
+        if proc.returncode in _TIMEOUT_RETURN_CODES or proc.returncode == 137 or proc.returncode < 0:
+            _remove_docker_container(container_name)
         # `ok` means the container process exited successfully; output existence is
         # reported separately via `output` (validation checks both).
         ok = proc.returncode == 0
+        if ok and output is None and over_limit:
+            error = f"sandbox output exceeds {_MAX_OUTPUT_BYTES}-byte limit"
+        elif ok:
+            error = None
+        elif proc.returncode in _TIMEOUT_RETURN_CODES:
+            error = f"timed out after {container_timeout}s"
+        elif proc.returncode == 137:
+            error = (
+                "killed (exit code 137, possibly out of memory; "
+                f"the container is limited to {self.memory})"
+            )
+        else:
+            error = f"docker run exited with code {proc.returncode}"
         return ExecResult(
-            ok=ok, returncode=proc.returncode, stdout=proc.stdout, stderr=proc.stderr,
+            ok=ok, returncode=proc.returncode, stdout=stdout, stderr=stderr,
             output=output,
-            error=None if ok else f"docker run exited with code {proc.returncode}",
+            error=error,
+            provenance=provenance,
         )
 
 
-def get_sandbox(name: str = "docker", *, image: str = "dlens-lenstronomy:latest") -> Sandbox:
+def get_sandbox(
+    name: str = "docker",
+    *,
+    image: Optional[str] = None,
+    memory: Optional[str] = None,
+    cpus: Optional[float] = None,
+    pids_limit: Optional[int] = None,
+) -> Sandbox:
     """Return a sandbox backend. Default 'docker' (the real one); 'local' for tests."""
     name = (name or "docker").lower()
     if name == "local":
         return LocalSandbox()
     if name == "docker":
-        return DockerSandbox(image=image)
+        return DockerSandbox(image=image, memory=memory, cpus=cpus, pids_limit=pids_limit)
     raise ValueError(f"Unknown sandbox: {name!r} (expected docker | local)")

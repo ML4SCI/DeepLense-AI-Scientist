@@ -19,7 +19,8 @@ from __future__ import annotations
 import json
 import inspect
 import asyncio
-from typing import Any, Callable, Optional, Dict
+import functools
+from typing import Any, Callable, Optional
 from mcp.server.fastmcp import FastMCP
 from loguru import logger
 
@@ -27,6 +28,39 @@ from loguru import logger
 def _safe_json_dumps(obj: Any, *, indent: int = 2) -> str:
     """JSON dump with a couple of safe defaults for tool outputs."""
     return json.dumps(obj, indent=indent, ensure_ascii=False, default=str)
+
+
+def _globals_of(rest_fn: Callable) -> dict:
+    """The namespace a callable's own annotations were written against."""
+    target = rest_fn
+    while isinstance(target, functools.partial):
+        target = target.func
+    target = inspect.unwrap(target)
+
+    return getattr(target, "__globals__", {})
+
+
+def _signature_per_parameter(rest_fn: Callable) -> inspect.Signature:
+    """The signature with each annotation resolved on its own, Any where it will not.
+
+    Resolving the whole mapping at once loses every annotation when one name is
+    unresolvable, so each parameter is evaluated separately and only the ones that
+    fail become Any.
+    """
+    sig = inspect.signature(rest_fn)
+    namespace = _globals_of(rest_fn)
+    parameters = []
+
+    for parameter in sig.parameters.values():
+        annotation = parameter.annotation
+        if isinstance(annotation, str):
+            try:
+                annotation = eval(annotation, namespace)  # noqa: S307
+            except Exception:
+                annotation = Any
+        parameters.append(parameter.replace(annotation=annotation))
+
+    return sig.replace(parameters=parameters)
 
 
 def mcp_rest_tool(
@@ -45,10 +79,14 @@ def mcp_rest_tool(
     # Async and error handling.
     async def _handler(*args: Any, **kwargs: Any) -> Any:
         try:
-            if inspect.iscoroutinefunction(rest_fn):
+            if inspect.iscoroutinefunction(rest_fn) or inspect.iscoroutinefunction(
+                getattr(rest_fn, "__call__", None)
+            ):
                 result = await rest_fn(*args, **kwargs)
             else:
                 result = await asyncio.to_thread(rest_fn, *args, **kwargs)
+            if inspect.isawaitable(result):
+                result = await result
 
             if result is None:
                 return {"error": none_error}
@@ -73,19 +111,10 @@ def mcp_rest_tool(
 
     # Signature copying to make the generic wrapper look like the original function to the Pydantic AI model.
     try:
-        sig = inspect.signature(rest_fn)
-        # Resolve string annotations to actual types so Pydantic can build its model
-        type_hints = inspect.get_annotations(rest_fn, eval_str=True)
-        new_params = []
-        for p in sig.parameters.values():
-            if p.name in type_hints:
-                new_params.append(p.replace(annotation=type_hints[p.name]))
-            else:
-                new_params.append(p)
-        sig = sig.replace(parameters=new_params, return_annotation=Any)
-        _handler.__signature__ = sig
+        sig = inspect.signature(rest_fn, eval_str=True)
     except Exception as e:
-        logger.exception(f"Error resolving signature for tool {name}: {e}")
-        pass
+        logger.warning(f"Resolving annotations one at a time for tool {name}: {e}")
+        sig = _signature_per_parameter(rest_fn)
+    _handler.__signature__ = sig.replace(return_annotation=Any)
 
     return mcp.tool(name)(_handler)

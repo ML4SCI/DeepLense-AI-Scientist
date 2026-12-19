@@ -1,0 +1,19 @@
+=== E4 — the recorded shortlist, retrained to full budget ===
+  source docs/paper_run.json
+  train 12 from train_small | val 12 from val | epochs 1 | seed 0
+    judge#2  resnet_small_s4
+    judge#3  cnn_small_deep_s4
+    judge#1  resnet_wide_shallow_s3
+    judge#4  cnn_medium_s4
+    resnet_small_s4          judge#2  val=0.7400 gap=-0.0900 auc=0.8125 (0.0s)
+    cnn_small_deep_s4        judge#3  val=0.6000 gap=+0.0700 auc=0.8125 (0.0s)
+    resnet_wide_shallow_s3   judge#1  val=0.4100 gap=+0.3100 auc=0.8125 (0.0s)
+    cnn_medium_s4            judge#4  val=0.6200 gap=+0.0100 auc=0.8125 (0.0s)
+
+=== comparison ===
+  short-budget ranking: ['cnn_medium_s4', 'resnet_small_s4', 'cnn_small_deep_s4', 'resnet_wide_shallow_s3']
+  full-budget  ranking: ['resnet_small_s4', 'cnn_medium_s4', 'cnn_small_deep_s4', 'resnet_wide_shallow_s3']
+  Kendall tau = +0.6667
+  short winner == full winner? False
+
+artifacts -> <tmp>/e4.json

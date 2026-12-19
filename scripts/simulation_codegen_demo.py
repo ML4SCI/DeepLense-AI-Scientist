@@ -3,7 +3,7 @@
 Offline (default): scripted model + LocalSandbox (trusted trivial code) — no LLM, no Docker.
     uv run python scripts/simulation_codegen_demo.py
 
-Live: OpenAI gpt-4o-mini + Docker sandbox (build the image first; needs OPENAI_API_KEY):
+Live: OpenAI gpt-5.2 by default + Docker sandbox (build the image first; needs OPENAI_API_KEY):
     docker build -t dlens-lenstronomy:latest sandbox/
     OPENAI_API_KEY=... uv run python scripts/simulation_codegen_demo.py --live
 """
@@ -14,7 +14,7 @@ import argparse
 import asyncio
 
 from dlens.agents._scripted_codegen import make_scripted_codegen_model
-from dlens.agents._simulation_codegen import SimulationCodegenAgent
+from dlens.agents._simulation_codegen import DEFAULT_CODEGEN_MODEL, SimulationCodegenAgent
 from dlens.data import SYNTHETIC_PROMPTS
 from dlens.schemas._codegen import SimSpec
 from dlens.tools._sandbox import LocalSandbox, get_sandbox
@@ -74,7 +74,7 @@ async def run_two_stage(args) -> int:
     cmp_ = res.code_param_comparison
     print("--- code vs validated parameters (AST) ---")
     if cmp_ is None:
-        print("  (not reached — codegen never produced a passing script)")
+        print("  (not reached — no final script passed L1)")
     else:
         print(f"  passed: {cmp_.passed} | matched: {len(cmp_.matched)} "
               f"diverged: {len(cmp_.diverged)} missing: {len(cmp_.missing)} "
@@ -114,7 +114,7 @@ async def main() -> int:
         from dlens.agents._models import OpenAIModel
 
         model = OpenAIModel(model_name=args.model) if args.model else None
-        print(f"Mode: LIVE — OpenAI {args.model or 'gpt-4o-mini'} + Docker sandbox (dlens-lenstronomy:latest)")
+        print(f"Mode: LIVE — OpenAI {args.model or DEFAULT_CODEGEN_MODEL} + Docker sandbox (dlens-lenstronomy:latest)")
         agent = SimulationCodegenAgent(model=model, sandbox=get_sandbox("docker"))
     else:
         print("Mode: OFFLINE — scripted model + LocalSandbox (no LLM, no Docker)")

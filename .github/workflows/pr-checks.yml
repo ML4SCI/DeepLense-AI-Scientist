@@ -1,0 +1,171 @@
+name: pr-checks
+
+# Runs the same ruff scope and pytest suite as the CI workflows on every pull
+# request, with a read-only token and no secrets, and saves the results as the
+# `pr-checks-results` artifact. The pr-report workflow turns that artifact into
+# one comment on the pull request.
+#
+# The ruff scope is read from the `uv run ruff check` steps in
+# .github/workflows/ci*.yml at run time, so it always matches CI.
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-checks-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: Lint + offline tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install dependencies
+        id: sync
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/pr-checks-results"
+          uv sync 2>&1 | tee "$RUNNER_TEMP/pr-checks-results/sync.log"
+
+      - name: Lint (ruff, same files as CI)
+        id: ruff
+        if: steps.sync.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          results="$RUNNER_TEMP/pr-checks-results"
+          uv run python - > "$results/ruff-scope.txt" <<'PY'
+          import glob
+          import shlex
+
+          import yaml
+
+          scope = []
+          for path in sorted(glob.glob(".github/workflows/ci*.yml")):
+              with open(path, encoding="utf-8") as f:
+                  workflow = yaml.safe_load(f) or {}
+              for job in (workflow.get("jobs") or {}).values():
+                  for step in job.get("steps") or []:
+                      words = shlex.split(step.get("run") or "")
+                      if words[:4] == ["uv", "run", "ruff", "check"]:
+                          scope += [w for w in words[4:] if w not in scope]
+          if not scope:
+              raise SystemExit("No 'uv run ruff check' step found in .github/workflows/ci*.yml")
+          # Drop paths inside another listed directory; ruff would report them twice.
+          print("\n".join(p for p in scope if not any(p.startswith(q.rstrip("/") + "/") for q in scope)))
+          PY
+          scope=()
+          while IFS= read -r path; do scope+=("$path"); done < "$results/ruff-scope.txt"
+          echo "Linting ${#scope[@]} paths from the CI workflows."
+          uv run ruff check --output-format=concise "${scope[@]}" 2>&1 | tee "$results/ruff.txt"
+
+      - name: Tests (pytest, fully offline)
+        id: pytest
+        if: steps.sync.outcome == 'success'
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          results="$RUNNER_TEMP/pr-checks-results"
+          uv run pytest -rfE --junitxml="$results/junit.xml" 2>&1 | tee "$results/pytest.log"
+
+      - name: Summarise results
+        if: always()
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          SYNC_OUTCOME: ${{ steps.sync.outcome }}
+          RUFF_OUTCOME: ${{ steps.ruff.outcome }}
+          PYTEST_OUTCOME: ${{ steps.pytest.outcome }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/pr-checks-results"
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import xml.etree.ElementTree as ET
+
+          results = os.path.join(os.environ["RUNNER_TEMP"], "pr-checks-results")
+
+
+          def lines(name, keep=200):
+              try:
+                  with open(os.path.join(results, name), encoding="utf-8", errors="replace") as f:
+                      return [line.rstrip() for line in f.read().splitlines() if line.strip()][-keep:]
+              except FileNotFoundError:
+                  return []
+
+
+          # Count <testcase> elements: the suite's own "tests" attribute can
+          # disagree with pytest's summary.
+          counts = {}
+          try:
+              cases = list(ET.parse(os.path.join(results, "junit.xml")).getroot().iter("testcase"))
+              counts = {"tests": len(cases)}
+              for key, tag in (("failures", "failure"), ("errors", "error"), ("skipped", "skipped")):
+                  counts[key] = sum(1 for case in cases if case.find(tag) is not None)
+          except (FileNotFoundError, ET.ParseError):
+              pass
+
+          failed = []
+          for line in lines("pytest.log", keep=5000):
+              match = re.match(r"(FAILED|ERROR) (\S+)", line)
+              if match and match.group(2) not in failed:
+                  failed.append(match.group(2))
+
+          ruff = lines("ruff.txt", keep=5000)
+          violations = [line for line in ruff if re.match(r"\S+:\d+:\d+: ", line)]
+
+          summary = {
+              "schema": 1,
+              "pr_number": int(os.environ["PR_NUMBER"]),
+              "head_sha": os.environ["HEAD_SHA"],
+              "steps": {
+                  "sync": os.environ["SYNC_OUTCOME"] or "skipped",
+                  "ruff": os.environ["RUFF_OUTCOME"] or "skipped",
+                  "pytest": os.environ["PYTEST_OUTCOME"] or "skipped",
+              },
+              "sync_tail": lines("sync.log", keep=15),
+              "ruff": {"violations": violations[:50], "violations_total": len(violations), "tail": ruff[-5:]},
+              "pytest": {"counts": counts, "failed": failed[:50], "failed_total": len(failed), "tail": lines("pytest.log", keep=15)},
+          }
+          with open(os.path.join(results, "summary.json"), "w", encoding="utf-8") as f:
+              json.dump(summary, f, indent=2)
+          print(json.dumps(summary["steps"]))
+          PY
+
+      - name: Save results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pr-checks-results
+          path: ${{ runner.temp }}/pr-checks-results/
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Fail if a check failed
+        if: always()
+        env:
+          SYNC_OUTCOME: ${{ steps.sync.outcome }}
+          RUFF_OUTCOME: ${{ steps.ruff.outcome }}
+          PYTEST_OUTCOME: ${{ steps.pytest.outcome }}
+        run: |
+          echo "uv sync: $SYNC_OUTCOME, ruff: $RUFF_OUTCOME, pytest: $PYTEST_OUTCOME"
+          if [ "$SYNC_OUTCOME" != success ] || [ "$RUFF_OUTCOME" != success ] || [ "$PYTEST_OUTCOME" != success ]; then
+            echo "::error::At least one check failed. Open the step logs above, or the pr-checks comment on the pull request."
+            exit 1
+          fi

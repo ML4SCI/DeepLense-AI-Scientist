@@ -65,9 +65,14 @@ axion   [  2, 109, 489]
 
 ```bash
 # 1. generate data (Docker image from sandbox/, era-pinned lenstronomy/pyHalo stack)
-docker run --rm -v $DATA:/work -w /work dlens-lenstronomy:latest python scripts/gen_model1_dataset.py no_sub 3000 raw   # + cdm, axion
+# The image doesn't contain the repo's scripts, so feed the script on stdin (-i is required).
+docker run --rm -i -v "$DATA":/work -w /work dlens-lenstronomy:latest python - no_sub 3000 raw < scripts/gen_model1_dataset.py   # + cdm, axion
 # 2. split
 uv run python scripts/prepare_deeplense_dataset.py --src $DATA/raw --out $DATA/model1 --classes no_sub,cdm,axion
 # 3. run (agents on gpt-5.2; training local torch)
 OPENAI_API_KEY=... uv run python scripts/run_classification.py --data-root $DATA/model1 --model gpt-5.2
 ```
+
+Add `--dry-run` to the split command to preview the per-class counts and check
+whether the output path exists before creating directories or linking files.
+Both modes warn when a class has zero training or validation images.

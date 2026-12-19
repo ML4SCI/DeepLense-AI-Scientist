@@ -47,9 +47,29 @@ class SimModelConfig(str, Enum):
 class CosmologyParams(BaseModel):
     """Cosmological parameters for the simulation."""
 
-    H0: float = Field(default=70.0, description="Hubble constant in km/s/Mpc")
-    Om0: float = Field(default=0.3, description="Matter density parameter")
-    Ob0: float = Field(default=0.05, description="Baryon density parameter")
+    # Reject unknown keys so a typo like ``h0`` fails instead of being dropped.
+    model_config = ConfigDict(extra="forbid")
+
+    H0: float = Field(
+        default=70.0, gt=0, allow_inf_nan=False, description="Hubble constant in km/s/Mpc"
+    )
+    Om0: float = Field(
+        default=0.3, gt=0, allow_inf_nan=False, description="Matter density parameter"
+    )
+    Ob0: float = Field(
+        default=0.05, gt=0, allow_inf_nan=False, description="Baryon density parameter"
+    )
+
+    @model_validator(mode="after")
+    def _check_baryon_density(self) -> "CosmologyParams":
+        # Baryons are part of the total matter budget, so a standalone
+        # CosmologyParams must obey the same ordering as one nested in SimConfig.
+        if self.Ob0 > self.Om0:
+            raise ValueError(
+                f"Baryon density ({self.Ob0}) cannot exceed "
+                f"matter density ({self.Om0})"
+            )
+        return self
 
 
 class SimConfig(BaseModel):
@@ -61,8 +81,9 @@ class SimConfig(BaseModel):
     """
 
     # ``model_config_name`` starts with ``model_`` — opt out of Pydantic's
-    # protected namespace so the field name is kept.
-    model_config = ConfigDict(protected_namespaces=())
+    # protected namespace so the field name is kept. ``extra="forbid"`` makes a
+    # misspelled field (e.g. ``num_image``) an error instead of a silent default.
+    model_config = ConfigDict(protected_namespaces=(), extra="forbid")
 
     substructure_type: SubstructureType = Field(
         description="Type of dark matter substructure to simulate",
@@ -74,7 +95,12 @@ class SimConfig(BaseModel):
     num_images: int = Field(
         default=5, ge=1, le=100, description="Number of images to generate (1-100)"
     )
-    halo_mass: float = Field(default=1e12, description="Main halo mass in solar masses")
+    halo_mass: float = Field(
+        default=1e12,
+        gt=0,
+        allow_inf_nan=False,
+        description="Main halo mass in solar masses",
+    )
     z_halo: float = Field(
         default=0.5, gt=0, lt=5, description="Redshift of the dark matter halo (lens)"
     )
@@ -83,10 +109,15 @@ class SimConfig(BaseModel):
     )
     axion_mass: Optional[float] = Field(
         default=None,
+        gt=0,
+        allow_inf_nan=False,
         description="Axion mass in eV (required for vortex substructure, typically 1e-24 to 1e-22)",
     )
     vortex_mass: float = Field(
-        default=3e10, description="Vortex mass in solar masses (for vortex substructure)"
+        default=3e10,
+        gt=0,
+        allow_inf_nan=False,
+        description="Vortex mass in solar masses (for vortex substructure)",
     )
     cosmology: CosmologyParams = Field(
         default_factory=CosmologyParams, description="Cosmological parameters"

@@ -1,0 +1,58 @@
+name: Bug report
+description: Something doesn't work as documented, crashes, or gives a wrong result.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. Please search the open issues and pull requests first; someone may already be on it.
+        [CONTRIBUTING.md](https://github.com/ML4SCI/DeepLense-AI-Scientist/blob/main/CONTRIBUTING.md) explains how issues get picked up.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What went wrong?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The smallest command or script that shows the problem, run from the repository root.
+      placeholder: |
+        uv sync
+        uv run python -c "..."
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What should have happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output or traceback
+      description: Paste the full error. It is formatted as code automatically.
+      render: shell
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      value: |
+        - Commit (`git rev-parse --short HEAD`):
+        - OS:
+        - Python (`uv run python --version`):
+        - uv (`uv --version`):
+        - LLM provider and model, if relevant:
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched the open issues and pull requests and didn't find this.
+          required: true
+        - label: I removed API keys, tokens and other secrets from everything above.
+          required: true

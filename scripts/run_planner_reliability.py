@@ -22,7 +22,10 @@ for the write-up, not ground truth — the rationale text is kept so the
 classification can be re-read by hand.
 
     DLENS_LLM=gpt-5.2 .venv/bin/python scripts/run_planner_reliability.py \\
-        --out docs/agent_reliability/e1_planner.json --trials 20
+        --out /tmp/e1_planner.json --trials 20
+
+Refuses to write over the published ``docs/agent_reliability/e1_planner.json``:
+trials are written as they finish, so a failed run would replace it at once.
 """
 
 from __future__ import annotations
@@ -35,8 +38,14 @@ import math
 import os
 import time
 from collections import Counter
+from pathlib import Path
+
+from dlens.config import _env
 
 BASE_STATE = "docs/paper_run.json"
+PUBLISHED_E1_ARTIFACT = (
+    Path(__file__).resolve().parent.parent / "docs" / "agent_reliability" / "e1_planner.json"
+)
 
 
 def _base_run_state() -> dict:
@@ -176,9 +185,14 @@ async def main() -> int:
     p = argparse.ArgumentParser()
     p.add_argument("--out", required=True)
     p.add_argument("--trials", type=int, default=20)
-    p.add_argument("--model", default=os.environ.get("DLENS_LLM", "gpt-5.2"))
+    p.add_argument("--model", default=_env("DLENS_LLM") or "gpt-5.2")
     p.add_argument("--states", default="overfit,healthy,underfit,collapsed")
     args = p.parse_args()
+    if Path(args.out).expanduser().resolve() == PUBLISHED_E1_ARTIFACT.resolve():
+        p.error(
+            f"argument --out: refusing to overwrite the published E1 artifact "
+            f"{PUBLISHED_E1_ARTIFACT}; pass a separate output path"
+        )
 
     from dlens.agents._experiment_planner import ExperimentPlanner
     from dlens.agents._models import OpenAIModel

@@ -34,6 +34,13 @@ class CentroidInferBackend:
 
     def infer(self, weights_path: str, dataset: DatasetRef) -> InferResult:
         data = np.load(weights_path)
+        if "class_names" in data.files:
+            ckpt_classes = data["class_names"].tolist()
+            if ckpt_classes != list(dataset.class_names):
+                raise ValueError(
+                    f"Dataset class_names {list(dataset.class_names)} do not match "
+                    f"checkpoint class_names {ckpt_classes}"
+                )
         centroids, mu, sd = data["centroids"], data["mean"], data["std"]
         x, y = load_dataset(dataset)
         xn = (x - mu) / sd
@@ -63,11 +70,16 @@ class MockInferBackend:
 
     def infer(self, weights_path: str, dataset: DatasetRef) -> InferResult:
         k = dataset.num_classes
-        n = dataset.num_samples or (k * 4)
+        n = dataset.num_samples if dataset.num_samples is not None else (k * 4)
+        if n < 1:
+            raise ValueError(
+                f"Dataset num_samples must be a positive integer, got {n}"
+            )
         true = [i % k for i in range(n)]
         # mostly-correct deterministic predictions (every 4th sample wrong)
         preds = [(t if i % 4 else (t + 1) % k) for i, t in enumerate(true)]
         probs = [[(0.7 if c == p else 0.3 / max(k - 1, 1)) for c in range(k)] for p in preds]
+        accuracy = float(sum(int(p == t) for p, t in zip(preds, true)) / n)
         return InferResult(
             run_id="mockinfer",
             num_samples=n,
@@ -75,7 +87,7 @@ class MockInferBackend:
             predictions=preds,
             probabilities=probs,
             true_labels=true,
-            accuracy=float(sum(int(p == t) for p, t in zip(preds, true)) / n),
+            accuracy=accuracy,
             backend=self.name,
         )
 
@@ -97,20 +109,28 @@ def get_infer_backend(name: str = "auto") -> InferBackend:
 class InferDeps:
     backend: InferBackend
     last_result: InferResult | None = None
+    weights_path: str | None = None
+    dataset: DatasetRef | None = None
 
 
 def register_infer_tool(agent: Agent) -> None:
     """Register the ``run_inference`` tool onto ``agent``."""
 
     @agent.tool
-    def run_inference(ctx: RunContext[InferDeps], weights_path: str, dataset: DatasetRef) -> dict:
-        """Score ``dataset`` with the trained model at ``weights_path``.
+    def run_inference(
+        ctx: RunContext[InferDeps],
+        weights_path: str | None = None,
+        dataset: DatasetRef | None = None,
+    ) -> dict:
+        """Score caller-pinned inputs; optional legacy arguments are ignored.
 
         Returns a compact summary (run id, sample/class counts, accuracy). The full
         prediction arrays are kept on deps (``InferDeps.last_result``) — they are too
         large to round-trip through the model context.
         """
-        result = ctx.deps.backend.infer(weights_path, dataset)
+        if ctx.deps.weights_path is None or ctx.deps.dataset is None:
+            raise RuntimeError("Inference inputs are not configured for this run.")
+        result = ctx.deps.backend.infer(ctx.deps.weights_path, ctx.deps.dataset)
         ctx.deps.last_result = result
         return {
             "run_id": result.run_id,

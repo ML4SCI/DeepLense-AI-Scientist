@@ -1,0 +1,235 @@
+name: maintainer-dashboard
+
+# Once a week, rewrites one pinned issue that lists every open pull request
+# with its CI status, linked issue, days open, and whether it is waiting on a
+# maintainer or on the author (with the reason). The first run creates the
+# issue and tries to pin it; if the token isn't allowed to pin, pin it by hand.
+#
+# Scheduled workflows only run once they are on the default branch. After
+# merging, run it once by hand to create the issue.
+
+on:
+  schedule:
+    - cron: "0 7 * * 1" # Mondays, 07:00 UTC
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: maintainer-dashboard
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read # find CI runs waiting for approval
+      checks: read # CI results
+      contents: read # commits of each pull request
+      issues: write # create and edit the dashboard issue
+      pull-requests: read # list open pull requests
+      statuses: read # CI results from commit statuses
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const MARKER = '<!-- maintainer-dashboard -->';
+            const TITLE = 'Maintainer dashboard: open pull requests';
+            const BOT = 'github-actions[bot]';
+            const WAITING_LABEL = 'waiting on author';
+            const MAINTAINERS = ['OWNER', 'MEMBER', 'COLLABORATOR'];
+            const DAY = 24 * 60 * 60 * 1000;
+            const now = Date.now();
+            const { owner, repo } = context.repo;
+            const server = context.serverUrl || 'https://github.com';
+
+            const query = `query($owner: String!, $repo: String!, $cursor: String) {
+              repository(owner: $owner, name: $repo) {
+                pullRequests(states: OPEN, first: 50, after: $cursor, orderBy: {field: CREATED_AT, direction: ASC}) {
+                  pageInfo { hasNextPage endCursor }
+                  nodes {
+                    number title url createdAt isDraft mergeable reviewDecision headRefOid
+                    author { __typename login }
+                    labels(first: 20) { nodes { name } }
+                    closingIssuesReferences(first: 5) { nodes { number } }
+                    commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+                    timelineItems(last: 50, itemTypes: [ISSUE_COMMENT, PULL_REQUEST_REVIEW, PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT, LABELED_EVENT]) {
+                      nodes {
+                        __typename
+                        ... on IssueComment { createdAt authorAssociation author { __typename login } }
+                        ... on PullRequestReview { submittedAt createdAt authorAssociation author { __typename login } }
+                        ... on PullRequestCommit { commit { committedDate } }
+                        ... on HeadRefForcePushedEvent { createdAt actor { login } }
+                        ... on LabeledEvent { createdAt label { name } }
+                      }
+                    }
+                  }
+                }
+              }
+            }`;
+            const fetchAll = async () => {
+              const prs = [];
+              let cursor = null;
+              do {
+                const page = (await github.graphql(query, { owner, repo, cursor })).repository.pullRequests;
+                prs.push(...page.nodes);
+                cursor = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
+              } while (cursor);
+              return prs;
+            };
+            let prs = await fetchAll();
+            // GitHub computes merge conflicts lazily; ask again once if some are still unknown.
+            if (prs.some((pr) => pr.mergeable === 'UNKNOWN')) {
+              await new Promise((resolve) => setTimeout(resolve, 15000));
+              prs = await fetchAll();
+            }
+
+            const ago = (ms) => Math.max(0, Math.floor((now - ms) / DAY));
+            const since = (ms) => ({ 0: 'today', 1: '1 day ago' })[ago(ms)] || `${ago(ms)} days ago`;
+            const cell = (text) => String(text)
+              .replace(/[\r\n]+/g, ' ')
+              .replace(/\|/g, '\\|')
+              .replace(/</g, '&lt;')
+              .replace(/>/g, '&gt;')
+              .replace(/@/g, '@⁠')
+              .replace(/#(?=\d)/g, '#⁠')
+              .slice(0, 80);
+
+            const rows = [];
+            for (const pr of prs) {
+              const author = pr.author ? pr.author.login : 'ghost';
+              const human = (actor) => actor && actor.__typename !== 'Bot';
+              let authorAt = Date.parse(pr.createdAt);
+              let maintainerAt = null;
+              let labelledAt = null;
+              for (const item of pr.timelineItems.nodes) {
+                const at = Date.parse(item.submittedAt || item.createdAt || (item.commit && item.commit.committedDate) || '');
+                if (Number.isNaN(at)) continue;
+                if (item.__typename === 'LabeledEvent') {
+                  if (item.label && item.label.name === WAITING_LABEL) labelledAt = Math.max(labelledAt || 0, at);
+                } else if (item.__typename === 'PullRequestCommit') {
+                  authorAt = Math.max(authorAt, at);
+                } else if (item.__typename === 'HeadRefForcePushedEvent') {
+                  if (item.actor && item.actor.login === author) authorAt = Math.max(authorAt, at);
+                } else if (human(item.author)) {
+                  if (item.author.login === author) authorAt = Math.max(authorAt, at);
+                  else if (MAINTAINERS.includes(item.authorAssociation)) maintainerAt = Math.max(maintainerAt || 0, at);
+                }
+              }
+
+              // CI: runs waiting for approval have no check results yet, so look at the runs too.
+              const rollup = pr.commits.nodes.length > 0 && pr.commits.nodes[0].commit.statusCheckRollup;
+              const { data: runs } = await github.rest.actions.listWorkflowRunsForRepo({
+                owner, repo, head_sha: pr.headRefOid, per_page: 50,
+              });
+              let ci;
+              if (runs.workflow_runs.some((r) => r.conclusion === 'action_required')) ci = 'approval';
+              else if (rollup && rollup.state === 'SUCCESS') ci = 'passing';
+              else if (rollup && ['FAILURE', 'ERROR'].includes(rollup.state)) ci = 'failing';
+              else if (rollup) ci = 'running';
+              else if (runs.workflow_runs.length > 0) ci = 'expired';
+              else ci = 'none';
+
+              const labels = pr.labels.nodes.map((l) => l.name);
+              let waiting;
+              let why;
+              if (labels.includes(WAITING_LABEL) && !(labelledAt && authorAt > labelledAt)) {
+                [waiting, why] = ['author', `labelled "${WAITING_LABEL}"`];
+              } else if (labels.includes(WAITING_LABEL)) {
+                [waiting, why] = ['maintainer', `author replied after the "${WAITING_LABEL}" label; remove it?`];
+              } else if (pr.isDraft) {
+                [waiting, why] = ['author', 'draft'];
+              } else if (pr.mergeable === 'CONFLICTING') {
+                [waiting, why] = ['author', 'merge conflict'];
+              } else if (ci === 'approval') {
+                [waiting, why] = ['maintainer', 'CI needs approval'];
+              } else if (ci === 'expired') {
+                [waiting, why] = ['maintainer', 'CI never ran (approval expired); update the branch or re-run'];
+              } else if (ci === 'failing') {
+                [waiting, why] = ['author', 'CI failing'];
+              } else if (maintainerAt !== null && maintainerAt > authorAt) {
+                [waiting, why] = ['author', `maintainer replied ${since(maintainerAt)}${pr.reviewDecision === 'CHANGES_REQUESTED' ? ' (changes requested)' : ''}`];
+              } else if (pr.reviewDecision === 'APPROVED') {
+                [waiting, why] = ['maintainer', 'approved; ready to merge?'];
+              } else if (maintainerAt === null) {
+                [waiting, why] = ['maintainer', 'no maintainer reply yet'];
+              } else {
+                [waiting, why] = ['maintainer', `author replied ${since(authorAt)}`];
+              }
+
+              rows.push({ pr, author, ci, waiting, why, days: ago(Date.parse(pr.createdAt)) });
+            }
+
+            const ciText = {
+              passing: '✅ passing',
+              failing: '❌ failing',
+              running: '⏳ running',
+              approval: '⏸️ needs approval',
+              expired: '⚠️ never ran',
+              none: '—',
+            };
+            const table = (group) => {
+              const list = rows.filter((r) => r.waiting === group).sort((a, b) => b.days - a.days);
+              if (list.length === 0) return ['_None._'];
+              return [
+                '| Pull request | Author | Days open | CI | Linked issue | Why |',
+                '|---|---|---:|---|---|---|',
+                ...list.map((r) => {
+                  const issues = r.pr.closingIssuesReferences.nodes.map((i) => `#${i.number}`).join(', ') || 'none';
+                  return `| [#${r.pr.number}](${r.pr.url}) ${cell(r.pr.title)} | [${cell(r.author)}](${server}/${r.author}) | ${r.days} | ${ciText[r.ci]} | ${issues} | ${cell(r.why)} |`;
+                }),
+              ];
+            };
+            const forMaintainers = rows.filter((r) => r.waiting === 'maintainer').length;
+            const runUrl = `${server}/${owner}/${repo}/actions/runs/${context.runId}`;
+            const body = [
+              MARKER,
+              `Open pull requests, updated every Monday by the [maintainer-dashboard](${server}/${owner}/${repo}/blob/${context.payload.repository.default_branch}/.github/workflows/maintainer-dashboard.yml) workflow. Edits to this issue are overwritten on the next run.`,
+              '',
+              `**Updated:** ${new Date(now).toISOString().slice(0, 16).replace('T', ' ')} UTC ([run](${runUrl})) · **Open:** ${rows.length} · **Waiting on maintainers:** ${forMaintainers} · **Waiting on authors:** ${rows.length - forMaintainers}`,
+              '',
+              `### Waiting on maintainers (${forMaintainers})`,
+              '',
+              ...table('maintainer'),
+              '',
+              `### Waiting on authors (${rows.length - forMaintainers})`,
+              '',
+              ...table('author'),
+              '',
+              '<details><summary>How "waiting on" is decided</summary>',
+              '',
+              'The first rule that matches wins:',
+              '',
+              `1. Labelled \`${WAITING_LABEL}\`: the author, unless they replied or pushed after the label was added.`,
+              '2. Draft: the author.',
+              '3. Merge conflict: the author.',
+              '4. CI needs approval, or its approval expired before it ran: a maintainer. CI failing: the author.',
+              '5. A maintainer commented or reviewed after the author last commented or pushed: the author.',
+              '6. Otherwise: a maintainer.',
+              '',
+              'Maintainers are owners, organisation members and collaborators. Bot comments are ignored.',
+              '</details>',
+            ].join('\n');
+
+            // Find the dashboard issue this workflow created, or create it.
+            const open = await github.paginate(github.rest.issues.listForRepo, {
+              owner, repo, state: 'open', creator: BOT, per_page: 100,
+            });
+            const existing = open.find((i) => !i.pull_request && (i.body || '').includes(MARKER));
+            if (existing) {
+              if (existing.body !== body) {
+                await github.rest.issues.update({ owner, repo, issue_number: existing.number, body });
+              }
+              core.info(`Updated #${existing.number}.`);
+            } else {
+              const { data: created } = await github.rest.issues.create({ owner, repo, title: TITLE, body });
+              core.info(`Created #${created.number}.`);
+              try {
+                await github.graphql('mutation($id: ID!) { pinIssue(input: {issueId: $id}) { issue { number } } }', { id: created.node_id });
+                core.info(`Pinned #${created.number}.`);
+              } catch (error) {
+                core.warning(`Could not pin #${created.number} (${error.message}). Pin it by hand from the issue's sidebar.`);
+              }
+            }
+            await core.summary.addRaw(body.replace(MARKER, '')).write();

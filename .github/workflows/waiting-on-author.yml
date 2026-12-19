@@ -1,0 +1,141 @@
+name: waiting-on-author
+
+# Follows up on issues and pull requests labelled "waiting on author", as
+# described in CONTRIBUTING.md:
+#   - 14 days after the label was added with no reply or push from the author,
+#     it posts one reminder;
+#   - 30 days after the label was added (and at least 16 days after the
+#     reminder) with still nothing from the author, it closes the item.
+# A reply or push from the author after the label was added stops the clock
+# until a maintainer adds the label again. Nothing without the label is ever
+# touched.
+#
+# Scheduled workflows only run once they are on the default branch. Run it by
+# hand with "dry run" ticked to see what it would do.
+
+on:
+  schedule:
+    - cron: "23 6 * * *" # daily, 06:23 UTC
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Only log what would happen; don't comment or close anything
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: waiting-on-author
+  cancel-in-progress: false
+
+jobs:
+  follow-up:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      issues: write # read timelines, comment on and close issues
+      pull-requests: write # comment on and close pull requests
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          DRY_RUN: ${{ inputs.dry-run }}
+        with:
+          script: |
+            const LABEL = 'waiting on author';
+            const REMIND_AFTER_DAYS = 14;
+            const CLOSE_AFTER_DAYS = 30;
+            const MARKER = '<!-- waiting-on-author-reminder -->';
+            const BOT = 'github-actions[bot]';
+            const DAY = 24 * 60 * 60 * 1000;
+            const dryRun = process.env.DRY_RUN === 'true';
+            const now = Date.now();
+            const { owner, repo } = context.repo;
+            const contributing = `https://github.com/${owner}/${repo}/blob/${context.payload.repository.default_branch}/CONTRIBUTING.md`;
+            const day = (ms) => new Date(ms).toISOString().slice(0, 10);
+            const latest = (a, b) => (a === null || b > a ? b : a);
+            const log = [];
+
+            const items = await github.paginate(github.rest.issues.listForRepo, {
+              owner, repo, state: 'open', labels: LABEL, per_page: 100,
+            });
+            for (const item of items) {
+              // Defensive: only ever act on items that carry the label right now.
+              if (!item.labels.some((l) => (typeof l === 'string' ? l : l.name) === LABEL)) continue;
+              const kind = item.pull_request ? 'pull request' : 'issue';
+              const author = item.user.login;
+
+              const timeline = await github.paginate(github.rest.issues.listEventsForTimeline, {
+                owner, repo, issue_number: item.number, per_page: 100,
+              });
+              let labelledAt = null;
+              for (const ev of timeline) {
+                if (ev.event === 'labeled' && ev.label && ev.label.name === LABEL) {
+                  labelledAt = latest(labelledAt, Date.parse(ev.created_at));
+                }
+              }
+              if (labelledAt === null) continue;
+
+              let authorActiveAt = null;
+              let remindedAt = null;
+              for (const ev of timeline) {
+                const who = (ev.user && ev.user.login) || (ev.actor && ev.actor.login);
+                const at = Date.parse(ev.created_at || ev.submitted_at || (ev.committer && ev.committer.date) || '');
+                if (Number.isNaN(at) || at <= labelledAt) continue;
+                if (ev.event === 'commented' && who === BOT && (ev.body || '').includes(MARKER)) {
+                  remindedAt = latest(remindedAt, at);
+                } else if (['commented', 'reviewed', 'head_ref_force_pushed'].includes(ev.event) && who === author) {
+                  authorActiveAt = latest(authorActiveAt, at);
+                } else if (ev.event === 'committed') {
+                  authorActiveAt = latest(authorActiveAt, at);
+                }
+              }
+
+              const days = Math.floor((now - labelledAt) / DAY);
+              let action = 'none';
+              if (authorActiveAt !== null) {
+                action = 'skip: the author replied or pushed after the label was added';
+              } else if (remindedAt === null && days >= REMIND_AFTER_DAYS) {
+                action = 'remind';
+              } else if (remindedAt !== null && days >= CLOSE_AFTER_DAYS
+                         && now - remindedAt >= (CLOSE_AFTER_DAYS - REMIND_AFTER_DAYS) * DAY) {
+                action = 'close';
+              }
+              log.push(`#${item.number} (${kind}, labelled ${day(labelledAt)}, ${days} days): ${action}`);
+              if (dryRun || (action !== 'remind' && action !== 'close')) continue;
+
+              if (action === 'remind') {
+                const closeOn = day(Math.max(labelledAt + CLOSE_AFTER_DAYS * DAY, now + (CLOSE_AFTER_DAYS - REMIND_AFTER_DAYS) * DAY));
+                await github.rest.issues.createComment({
+                  owner, repo, issue_number: item.number,
+                  body: [
+                    MARKER,
+                    `@${author}, this ${kind} has been waiting on you for ${days} days.`,
+                    '',
+                    `If you're still working on it, a reply or a push is all it takes to keep it open. Otherwise it will be closed on or after ${closeOn}; it can be reopened later.`,
+                    '',
+                    `See [CONTRIBUTING.md](${contributing}#ci-and-review).`,
+                  ].join('\n'),
+                });
+              } else {
+                await github.rest.issues.createComment({
+                  owner, repo, issue_number: item.number,
+                  body: [
+                    `Closing this ${kind} because it has been waiting on @${author} for ${days} days with no reply, as described in [CONTRIBUTING.md](${contributing}#ci-and-review).`,
+                    '',
+                    'Thanks for the work so far. If you pick it up again, comment here and a maintainer can reopen it.',
+                  ].join('\n'),
+                });
+                await github.rest.issues.update({
+                  owner, repo, issue_number: item.number, state: 'closed',
+                  ...(item.pull_request ? {} : { state_reason: 'not_planned' }),
+                });
+              }
+            }
+
+            core.info(`${dryRun ? 'Dry run. ' : ''}${items.length} open item(s) labelled "${LABEL}".`);
+            for (const line of log) core.info(line);
+            await core.summary
+              .addHeading(`waiting-on-author${dryRun ? ' (dry run)' : ''}`, 3)
+              .addList(log.length > 0 ? log : [`No open items are labelled "${LABEL}".`])
+              .write();

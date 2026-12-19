@@ -103,11 +103,10 @@ class MixerBlock(nn.Module):
         return x + self.channel_mlp(self.channel_norm(x))
 
 
-
-
 class TokenFeatures(nn.Module):
     def __init__(self, spec: SRArchitecture):
         super().__init__()
+        self.spec = spec
         self.patch = spec.patch
         self.embed = nn.Conv2d(1, spec.width, spec.patch, stride=spec.patch)
         tokens = ((spec.image_size + spec.patch - 1) // spec.patch) ** 2
@@ -129,9 +128,24 @@ class TokenFeatures(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         height, width = x.shape[-2:]
+        if self.spec.family in ("vit", "mlpmixer", "hybrid") and height != width:
+            raise ValueError(
+                f"{self.spec.family} requires square inputs (height == width), "
+                f"got ({height}, {width})"
+            )
+        # The position and token-mixing weights are sized for image_size's padded
+        # patch grid, so compare grids: sizes that pad to the same grid still work.
+        p = self.patch
+        expected = -(-self.spec.image_size // p)
+        received = -(-height // p)
+        if received != expected:
+            raise ValueError(
+                f"{self.spec.family} was built for image_size={self.spec.image_size} "
+                f"({expected}x{expected} patch grid with patch={p}), "
+                f"got a {height}x{width} input ({received}x{received} grid)"
+            )
         if self.stem is not None:
             x = x + self.stem(x)
-        p = self.patch
         x = F.pad(x, (0, (-width) % p, 0, (-height) % p))
         grid = self.embed(x)
         batch, channels, gh, gw = grid.shape

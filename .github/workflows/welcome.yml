@@ -1,0 +1,92 @@
+name: welcome
+
+# Welcomes someone on their first issue and on their first pull request here,
+# and points them to CONTRIBUTING.md. Maintainers and bots are skipped.
+#
+# pull_request_target lets the token comment on pull requests from forks. This
+# workflow only calls the GitHub API; it never checks out or runs code from the
+# pull request. Like every pull_request_target workflow, it only runs once it is
+# on the default branch.
+
+on:
+  issues:
+    types: [opened]
+  pull_request_target:
+    types: [opened]
+
+permissions: {}
+
+jobs:
+  first-issue:
+    if: github.event_name == 'issues'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write # list the author's issues and comment
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const item = context.payload.issue;
+            const { owner, repo } = context.repo;
+            const contributing = `https://github.com/${owner}/${repo}/blob/${context.payload.repository.default_branch}/CONTRIBUTING.md`;
+            if (!item.user || item.user.type === 'Bot') return;
+            if (['OWNER', 'MEMBER', 'COLLABORATOR'].includes(item.author_association)) return;
+
+            const opened = await github.paginate(github.rest.issues.listForRepo, {
+              owner, repo, creator: item.user.login, state: 'all', per_page: 100,
+            });
+            if (opened.some((i) => !i.pull_request && i.number !== item.number)) {
+              core.info(`${item.user.login} has opened issues here before; no welcome needed.`);
+              return;
+            }
+
+            await github.rest.issues.createComment({
+              owner, repo, issue_number: item.number,
+              body: [
+                `Thanks for opening your first issue here, @${item.user.login}! A maintainer will take a look.`,
+                '',
+                'If you would like to work on it yourself, say so in a comment and wait to be assigned before you start (one assigned issue per person at a time).',
+                '',
+                `[CONTRIBUTING.md](${contributing}) covers how to pick up work, set up the project and run the checks.`,
+              ].join('\n'),
+            });
+
+  first-pull-request:
+    if: github.event_name == 'pull_request_target'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: read # list the author's earlier issues and pull requests
+      pull-requests: write # comment on the pull request
+    steps:
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const item = context.payload.pull_request;
+            const { owner, repo } = context.repo;
+            const contributing = `https://github.com/${owner}/${repo}/blob/${context.payload.repository.default_branch}/CONTRIBUTING.md`;
+            if (!item.user || item.user.type === 'Bot') return;
+            if (['OWNER', 'MEMBER', 'COLLABORATOR'].includes(item.author_association)) return;
+
+            const opened = await github.paginate(github.rest.issues.listForRepo, {
+              owner, repo, creator: item.user.login, state: 'all', per_page: 100,
+            });
+            if (opened.some((i) => i.pull_request && i.number !== item.number)) {
+              core.info(`${item.user.login} has opened pull requests here before; no welcome needed.`);
+              return;
+            }
+
+            await github.rest.issues.createComment({
+              owner, repo, issue_number: item.number,
+              body: [
+                `Thanks for your first pull request here, @${item.user.login}! A few things help it get reviewed:`,
+                '',
+                '- CI for first-time contributors needs a maintainer to approve it, so the checks may take a few days to start.',
+                '- Once they run, a **pr-checks** comment on this pull request shows the lint and test results and updates after every push.',
+                '- Put `Fixes #N` in the description so the issue closes when this is merged.',
+                '- Bug fixes need a regression test that fails without the fix.',
+                '',
+                `[CONTRIBUTING.md](${contributing}) has the full checklist.`,
+              ].join('\n'),
+            });

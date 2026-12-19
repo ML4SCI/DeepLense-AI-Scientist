@@ -44,6 +44,16 @@ def params_to_codegen_notes(params: LensParameterSet) -> str:
     )
 
 
+_MAX_NOTE_MESSAGE_CHARS = 300
+
+
+def _limit_note_message(message: str) -> str:
+    if len(message) <= _MAX_NOTE_MESSAGE_CHARS:
+        return message
+    overflow = len(message) - _MAX_NOTE_MESSAGE_CHARS
+    return f"{message[:_MAX_NOTE_MESSAGE_CHARS]}... [truncated {overflow} characters]"
+
+
 class TwoStageSimulationAgent:
     """Extract -> validate (deterministic, bounded retries) -> generate code."""
 
@@ -56,6 +66,10 @@ class TwoStageSimulationAgent:
         max_extraction_retries: int = 3,
         max_codegen_passes: int = 2,
     ) -> None:
+        if isinstance(max_codegen_passes, bool) or max_codegen_passes < 1:
+            raise ValueError(
+                f"max_codegen_passes must be at least 1, got {max_codegen_passes}"
+            )
         self.extractor = extractor or ParamExtractionAgent()
         self.codegen = codegen or SimulationCodegenAgent()
         self.ranges = ranges
@@ -91,6 +105,9 @@ class TwoStageSimulationAgent:
         # AST diff proves it used the validated parameters. Divergence triggers
         # a fresh pass carrying the exact per-field feedback (bounded).
         base_notes = params_to_codegen_notes(params)
+        # The AST diff only reads numPix from the script; the sandbox check must
+        # confirm that the saved image actually has that size.
+        num_pix = params.kwargs_data.numPix
         notes = base_notes
         codegen_result = None
         comparison = None
@@ -99,7 +116,9 @@ class TwoStageSimulationAgent:
         pass_log: list[CodegenPassRecord] = []
         for cpass in range(1, self.max_codegen_passes + 1):
             codegen_spec = SimSpec(description=spec.description, notes=notes)
-            codegen_result = await self.codegen.generate_and_validate(codegen_spec)
+            codegen_result = await self.codegen.generate_and_validate(
+                codegen_spec, expected_shape=(num_pix, num_pix)
+            )
             record = CodegenPassRecord(
                 pass_index=cpass,
                 code=codegen_result.code,
@@ -110,6 +129,8 @@ class TwoStageSimulationAgent:
                 codegen_attempts=codegen_result.attempts,
             )
             if not codegen_result.ok:
+                # The final script did not reach L3; keep prior comparisons only in the pass log.
+                comparison = None
                 pass_log.append(record)
                 break
             comparison = compare_code_to_params(codegen_result.code, params)
@@ -122,7 +143,7 @@ class TwoStageSimulationAgent:
                 base_notes
                 + "\n\nThe previous script did not verifiably use the validated "
                 "parameters:\n- "
-                + "\n- ".join(comparison.messages)
+                + "\n- ".join(_limit_note_message(m) for m in comparison.messages)
                 + "\nRewrite the script using the validated values as literals."
             )
         return TwoStageResult(

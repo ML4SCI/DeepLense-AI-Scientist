@@ -16,28 +16,20 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import glob
 import json
 import os
 import time
 
-import numpy as np
-
 from dlens.agents._architecture_search import ArchitectureGenerator, ArchitectureJudge, ArchitectureSearch
 from dlens.agents._experiment_loop import ExperimentLoop, best_run_by_val_accuracy
 from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStrategy
-from dlens.config import DEFAULT_LLM, build_llm
-from dlens.schemas._downstream import DatasetRef
+from dlens.config import DEFAULT_LLM, _llm_model_id, build_llm
 from dlens.schemas._model_design import TrainingConfig
 from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
+from dlens.tools._training import build_dataset_ref as _ref
+from dlens.tools._training import require_distinct_dirs
 
 RULE = "=" * 78
-
-
-def _ref(root: str, classes: list[str]) -> DatasetRef:
-    n = sum(len(glob.glob(os.path.join(root, f"{c}_*.npy"))) for c in classes)
-    sample = np.load(sorted(glob.glob(os.path.join(root, f"{classes[0]}_*.npy")))[0])
-    return DatasetRef(root=root, class_names=classes, image_shape=tuple(sample.shape), num_samples=n)
 
 
 async def main() -> int:
@@ -56,12 +48,23 @@ async def main() -> int:
     p.add_argument("--tune-iterations", type=int, default=4)
     p.add_argument("--out-json", default=None)
     args = p.parse_args()
+    classes = [c.strip() for c in args.classes.split(",")]
+    if not all(classes) or len(set(classes)) != len(classes):
+        p.error("--classes must contain unique, nonempty class names")
+    if args.top_k < 1:
+        p.error("--top-k must be >= 1")
 
-    classes = args.classes.split(",")
-    train_ref = _ref(os.path.join(args.data_root, args.train_dir), classes)
-    val_ref = _ref(os.path.join(args.data_root, args.val_dir), classes)
+    out = args.out_json or os.path.join(args.data_root, "ai_scientist_run.json")
+    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+
+    train_path = os.path.join(args.data_root, args.train_dir)
+    val_path = os.path.join(args.data_root, args.val_dir)
+    require_distinct_dirs(p, "--train-dir", train_path, "--val-dir", val_path)
+
+    train_ref = _ref(train_path, classes)
+    val_ref = _ref(val_path, classes)
     llm = build_llm(args.llm)
-    llm_id = args.llm or os.getenv("DLENS_LLM") or DEFAULT_LLM
+    llm_id = _llm_model_id(args.llm)
 
     task = (
         f"Task: {len(classes)}-class image classification of simulated strong "
@@ -127,8 +130,12 @@ async def main() -> int:
     # the outcome of the tuning loop. The whole trajectory is printed too, so the
     # last iteration stays visible either way.
     best = best_run_by_val_accuracy(state)
+    if best is None:
+        raise RuntimeError(
+            "No run produced a usable validation accuracy; "
+            "cannot select a best run."
+        )
     best_train = best.train_result.metrics.get("train_accuracy", float("nan"))
-    best_val = best.infer_result.accuracy or float("nan")
     print(f"\n{RULE}\n  SUMMARY\n{RULE}")
     print(f"  winner architecture : {result.winner.name} "
           f"(family={result.winner.family.value}, depths={result.winner.depths}, "
@@ -136,11 +143,14 @@ async def main() -> int:
     print("  tuning trajectory   :")
     for r in state.runs:
         t = r.train_result.metrics.get("train_accuracy", float("nan"))
-        v = r.infer_result.accuracy if r.infer_result.accuracy is not None else float("nan")
+        v = r.infer_result.accuracy
+        if v is None:
+            raise ValueError(f"Missing validation accuracy for iteration {r.iteration}.")
         auc_r = r.analysis_result.macro_auc
         auc_s = f"{auc_r:.4f}" if auc_r is not None else "n/a"
         print(f"      it{r.iteration}: train={t:.4f} val={v:.4f} gap={t - v:+.4f} "
               f"auc={auc_s}{'   <- best' if r is best else ''}")
+    best_val = best.infer_result.accuracy
     best_auc = best.analysis_result.macro_auc
     print(f"  best (tuned)        : it{best.iteration} train={best_train:.4f} "
           f"val={best_val:.4f} gap={best_train - best_val:.4f} "

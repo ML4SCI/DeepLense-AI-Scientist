@@ -15,14 +15,119 @@ structural check). Actual submission is a human's decision on the cluster.
 from __future__ import annotations
 
 import os
+import re
+import shlex
 import shutil
 import subprocess
 from typing import Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 _PROGRAM_NAME = "prog.py"
 _SCRIPT_NAME = "job.sbatch"
+
+# Slurm time limits: minutes, MM:SS, HH:MM:SS, D-HH, D-HH:MM or D-HH:MM:SS.
+# Sub-hour components are exactly two digits; the leading component is one or
+# more digits and the hours after a day prefix are one or two, as in "1:10:30".
+_TIME_RE = re.compile(r"(?:\d+(?::\d{2}(?::\d{2})?)?|\d+-\d{1,2}(?::\d{2}(?::\d{2})?)?)")
+# Slurm memory: an integer count with an optional K/M/G/T suffix (any case).
+# Fractional values such as "1.5G" are not accepted.
+_MEM_RE = re.compile(r"\d+[KMGTkmgt]?")
+# Slurm module names: letters, digits, dot, underscore, hyphen, slash, plus.
+_MODULE_RE = re.compile(r"[A-Za-z0-9._\-/+]+")
+
+
+def _validate_single_line(field_name: str, value: str) -> str:
+    """Reject characters that would put a value on more than one script line.
+
+    A newline, carriage return or NUL in a field rendered onto one line would
+    let the value add its own #SBATCH directives or shell commands to the
+    generated script.
+    """
+    if any(char in value for char in ("\n", "\r", "\x00")):
+        raise ValueError(
+            f"{field_name} must be a single line without newline, "
+            "carriage return, or NUL characters"
+        )
+    return value
+
+
+def _validate_no_whitespace_quotes_or_control(
+    field_name: str, value: str
+) -> str:
+    """Reject characters that make a value unsafe on a raw #SBATCH line.
+
+    Values rendered unquoted into directives such as --job-name=...,
+    --partition=... or --output=... cannot contain whitespace, quotes or
+    control characters. Characters that are only unsafe in shell lines, such
+    as ";" or "$", are handled separately (for example by shlex.quote).
+    """
+    _validate_single_line(field_name, value)
+    if any(
+        char.isspace() or char in "'\"" or ord(char) < 32 or ord(char) == 127
+        for char in value
+    ):
+        raise ValueError(
+            f"{field_name} must not contain whitespace, quotes, or control "
+            f"characters, got {value!r}"
+        )
+    return value
+
+
+def _validate_time(value: str) -> str:
+    _validate_single_line("time", value)
+    if not _TIME_RE.fullmatch(value):
+        raise ValueError(
+            "time must be a Slurm time limit in minutes, MM:SS, HH:MM:SS, "
+            f"D-HH, D-HH:MM or D-HH:MM:SS format, got {value!r}"
+        )
+    return value
+
+
+def _validate_mem(value: str) -> str:
+    _validate_single_line("mem", value)
+    if not _MEM_RE.fullmatch(value):
+        raise ValueError(
+            f"mem must be a number with an optional K/M/G/T suffix, got {value!r}"
+        )
+    return value
+
+
+def _validate_output_dir(value: str) -> str:
+    return _validate_no_whitespace_quotes_or_control("output_dir", value)
+
+
+def _validate_partition(value: Optional[str]) -> Optional[str]:
+    return (
+        None
+        if value is None
+        else _validate_no_whitespace_quotes_or_control("partition", value)
+    )
+
+
+def _validate_job_name(value: str) -> str:
+    return _validate_no_whitespace_quotes_or_control("job_name", value)
+
+
+def _validate_module(value: str) -> str:
+    _validate_single_line("modules", value)
+    if not _MODULE_RE.fullmatch(value):
+        raise ValueError(
+            "modules entries must be valid module names containing only "
+            f"letters, digits, '.', '_', '-', '/', or '+', got {value!r}"
+        )
+    return value
+
+
+def _validate_positive_int(field_name: str, value: object) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"{field_name} must be an integer >= 1, got {value!r}")
+
+
+def _validate_workdir(value: str) -> str:
+    return _validate_no_whitespace_quotes_or_control(
+        "workdir (used for #SBATCH --chdir)", value
+    )
 
 
 class SlurmJobConfig(BaseModel):
@@ -33,9 +138,17 @@ class SlurmJobConfig(BaseModel):
     partition: Optional[str] = Field(
         default=None, description="Partition/queue; omitted from the script when None."
     )
-    time: str = Field(default="01:00:00", description="Wall time (HH:MM:SS).")
+    time: str = Field(
+        default="01:00:00",
+        description="Wall time in a Slurm format: minutes, MM:SS, HH:MM:SS, "
+        "D-HH, D-HH:MM or D-HH:MM:SS.",
+    )
     cpus_per_task: int = Field(default=1, ge=1, description="CPUs per task.")
-    mem: str = Field(default="4G", description="Memory per node, Slurm syntax (e.g. 4G).")
+    mem: str = Field(
+        default="4G",
+        description="Memory per node: a number with an optional K/M/G/T "
+        "suffix, Slurm syntax (e.g. 4G).",
+    )
     array_size: Optional[int] = Field(
         default=None, ge=1,
         description="N > 1 emits --array=0-(N-1) for multi-image runs; each task "
@@ -49,16 +162,91 @@ class SlurmJobConfig(BaseModel):
         description="Environment activation line(s), e.g. 'source ~/venvs/lens/bin/activate'.",
     )
     output_dir: str = Field(
-        default="dlens_out", description="Directory for images and Slurm logs."
+        default="dlens_out",
+        description="Directory for images and Slurm logs. Must not contain "
+        "whitespace, quotes or control characters.",
     )
     extra_directives: list[str] = Field(
         default_factory=list,
         description="Raw additional #SBATCH directives (e.g. '--gres=gpu:1').",
     )
 
+    # Every field above is rendered onto a single script line, so a newline
+    # or carriage return in it would inject whole new directives or shell
+    # commands. Reject those characters (and NUL) at construction, naming
+    # the field. env_setup is deliberately exempt: it is trusted raw shell
+    # inserted as-is and may span lines.
+    @field_validator("job_name")
+    @classmethod
+    def _validate_job_name_field(cls, value: str) -> str:
+        return _validate_job_name(value)
 
-def render_sbatch(config: SlurmJobConfig, *, program: str = _PROGRAM_NAME) -> str:
+    @field_validator("partition")
+    @classmethod
+    def _validate_partition_field(cls, value: Optional[str]) -> Optional[str]:
+        return _validate_partition(value)
+
+    @field_validator("time")
+    @classmethod
+    def _validate_time_field(cls, value: str) -> str:
+        return _validate_time(value)
+
+    @field_validator("mem")
+    @classmethod
+    def _validate_mem_field(cls, value: str) -> str:
+        return _validate_mem(value)
+
+    @field_validator("output_dir")
+    @classmethod
+    def _validate_output_dir_field(cls, value: str) -> str:
+        return _validate_output_dir(value)
+
+    @field_validator("modules")
+    @classmethod
+    def _validate_modules(cls, value: list[str]) -> list[str]:
+        for module in value:
+            _validate_module(module)
+        return value
+
+    @field_validator("extra_directives")
+    @classmethod
+    def _validate_extra_directives(cls, value: list[str]) -> list[str]:
+        for directive in value:
+            _validate_single_line("extra_directives", directive)
+        return value
+
+
+def _validate_config(config: SlurmJobConfig) -> None:
+    """Re-run the field checks before rendering.
+
+    Attribute assignment on a model bypasses field validators by default, so
+    a config mutated after construction must be checked again at the point
+    its values reach script lines.
+    """
+    _validate_job_name(config.job_name)
+    _validate_partition(config.partition)
+    _validate_time(config.time)
+    _validate_mem(config.mem)
+    _validate_output_dir(config.output_dir)
+    for module in config.modules:
+        _validate_module(module)
+    for directive in config.extra_directives:
+        _validate_single_line("extra_directives", directive)
+    _validate_positive_int("cpus_per_task", config.cpus_per_task)
+    if config.array_size is not None:
+        _validate_positive_int("array_size", config.array_size)
+
+
+def render_sbatch(
+    config: SlurmJobConfig,
+    *,
+    program: str = _PROGRAM_NAME,
+    chdir: Optional[str] = None,
+) -> str:
     """Render the sbatch script text for a generated program file."""
+    _validate_config(config)
+    if chdir is not None:
+        _validate_workdir(chdir)
     is_array = config.array_size is not None and config.array_size > 1
     log_stem = f"{config.output_dir}/%x_%A_%a" if is_array else f"{config.output_dir}/%x_%j"
 
@@ -71,6 +259,8 @@ def render_sbatch(config: SlurmJobConfig, *, program: str = _PROGRAM_NAME) -> st
         f"#SBATCH --output={log_stem}.out",
         f"#SBATCH --error={log_stem}.err",
     ]
+    if chdir:
+        lines.append(f"#SBATCH --chdir={chdir}")
     if config.partition:
         lines.append(f"#SBATCH --partition={config.partition}")
     if is_array:
@@ -83,13 +273,17 @@ def render_sbatch(config: SlurmJobConfig, *, program: str = _PROGRAM_NAME) -> st
     if config.env_setup:
         lines.append(config.env_setup)
     lines.append("")
-    lines.append(f'mkdir -p "{config.output_dir}"')
+    # output_dir reaches shell lines, so quote it for the shell. A plain safe
+    # path is left unchanged by shlex.quote; unsafe characters (which the
+    # SBATCH-carried field check already limited) become single-quoted.
+    lines.append(f"mkdir -p {shlex.quote(config.output_dir)}")
     if is_array:
+        # Keep ${SLURM_ARRAY_TASK_ID} outside the quoting so it still expands.
         lines.append(
-            f'export DLENS_OUTPUT="{config.output_dir}/image_${{SLURM_ARRAY_TASK_ID}}.npy"'
+            f"export DLENS_OUTPUT={shlex.quote(config.output_dir)}/image_${{SLURM_ARRAY_TASK_ID}}.npy"
         )
     else:
-        lines.append(f'export DLENS_OUTPUT="{config.output_dir}/image.npy"')
+        lines.append(f"export DLENS_OUTPUT={shlex.quote(config.output_dir + '/image.npy')}")
     lines.append(f"python {program}")
     return "\n".join(lines) + "\n"
 
@@ -100,17 +294,28 @@ def write_job(workdir: str, code: str, config: SlurmJobConfig) -> tuple[str, str
     Generate-and-show only: returns (program_path, script_path); nothing is
     submitted.
     """
-    os.makedirs(workdir, exist_ok=True)
-    program_path = os.path.join(workdir, _PROGRAM_NAME)
-    script_path = os.path.join(workdir, _SCRIPT_NAME)
-    with open(program_path, "w") as fh:
+    abs_workdir = os.path.abspath(workdir)
+    _validate_workdir(abs_workdir)
+    log_dir = (
+        config.output_dir
+        if os.path.isabs(config.output_dir)
+        else os.path.join(abs_workdir, config.output_dir)
+    )
+    # Render before creating any directories or files, so a rejected folder
+    # or config leaves nothing behind.
+    script_text = render_sbatch(config, chdir=abs_workdir)
+    os.makedirs(abs_workdir, exist_ok=True)
+    os.makedirs(log_dir, exist_ok=True)
+    program_path = os.path.join(abs_workdir, _PROGRAM_NAME)
+    script_path = os.path.join(abs_workdir, _SCRIPT_NAME)
+    with open(program_path, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(code)
-    with open(script_path, "w") as fh:
-        fh.write(render_sbatch(config))
+    with open(script_path, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(script_text)
     return program_path, script_path
 
 
-def check_sbatch(script_path: str) -> tuple[bool, list[str]]:
+def check_sbatch(script_path: str, *, timeout: float = 30.0) -> tuple[bool, list[str]]:
     """Dry-run validation of an sbatch script — never submits.
 
     Uses ``sbatch --test-only`` when sbatch is on PATH (validates against the
@@ -118,15 +323,21 @@ def check_sbatch(script_path: str) -> tuple[bool, list[str]]:
     check of the script text.
     """
     if shutil.which("sbatch"):
-        proc = subprocess.run(
-            ["sbatch", "--test-only", script_path], capture_output=True, text=True
-        )
+        try:
+            proc = subprocess.run(
+                ["sbatch", "--test-only", script_path],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired:
+            return False, [f"sbatch --test-only timed out after {timeout}s"]
         # --test-only reports the would-be schedule on stderr and exits 0.
         detail = (proc.stderr or proc.stdout).strip()
         return proc.returncode == 0, [detail] if detail else []
 
     problems: list[str] = []
-    with open(script_path) as fh:
+    with open(script_path, "r", encoding="utf-8") as fh:
         text = fh.read()
     lines = text.splitlines()
     if not lines or not lines[0].startswith("#!"):

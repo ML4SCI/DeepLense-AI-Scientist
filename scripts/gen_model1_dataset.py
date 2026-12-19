@@ -5,9 +5,11 @@ Mirrors DeepLenseSim/Model_I/sim_{no_sub,cdm,axion}.py exactly:
   cdm   : ...          make_single_halo(1e12); make_old_cdm(); make_source_light(); simple_sim()
   axion : ...          make_single_halo(1e12); make_vortex(3e10); make_source_light(); simple_sim()
 
-Usage (in container): python gen_model1.py <class> <count> <outdir>
+Usage (in container): python gen_model1_dataset.py <class> <count> <outdir> [seed]
 """
 
+import glob
+import os
 import sys
 import time
 
@@ -35,7 +37,13 @@ def main() -> None:
     if len(sys.argv) > 4:
         np.random.seed(int(sys.argv[4]))
     setup = CLASS_SETUP[cls]
-    t0 = time.time()
+    os.makedirs(outdir, exist_ok=True)
+    # The workflow in docs/CLASSIFICATION_RESULTS.md writes all classes into the same
+    # raw/ folder, so check for existing files belonging to this specific class ({cls}_*.npy).
+    existing_files = sorted(glob.glob(os.path.join(glob.escape(outdir), f"{glob.escape(cls)}_*.npy")))
+    if existing_files:
+        raise SystemExit(f"Output folder {outdir} already contains files for class {cls!r} (e.g. {os.path.basename(existing_files[0])}). Remove them or choose a new folder.")
+    t0 = time.perf_counter()
     done = 0
     attempts = 0
     while done < count and attempts < count * 3:
@@ -47,16 +55,24 @@ def main() -> None:
             lens.make_source_light()
             lens.simple_sim()
             img = np.asarray(lens.image_real, dtype=np.float32)
-            if img.ndim != 2 or not np.isfinite(img).all():
-                continue
-            np.save(f"{outdir}/{cls}_{done:05d}.npy", img)
-            done += 1
-            if done % 50 == 0 or done == count:
-                rate = done / (time.time() - t0)
-                print(f"[{cls}] {done}/{count}  ({rate:.2f} img/s)", flush=True)
         except Exception as exc:  # rare bad realizations: skip, keep going
             print(f"[{cls}] skip ({type(exc).__name__}: {exc})", flush=True)
-    print(f"[{cls}] DONE {done}/{count} in {time.time()-t0:.0f}s ({attempts} attempts)", flush=True)
+            continue
+        if img.ndim != 2 or not np.isfinite(img).all():
+            continue
+        # Outside the try: a failed save is a real error, not a bad draw.
+        np.save(f"{outdir}/{cls}_{done:05d}.npy", img)
+        done += 1
+        if done % 50 == 0 or done == count:
+            elapsed = time.perf_counter() - t0
+            progress = f"[{cls}] {done}/{count}"
+            if elapsed > 0:
+                progress += f"  ({done / elapsed:.2f} img/s)"
+            print(progress, flush=True)
+    elapsed = time.perf_counter() - t0
+    print(f"[{cls}] DONE {done}/{count} in {elapsed:.0f}s ({attempts} attempts)", flush=True)
+    if done < count:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

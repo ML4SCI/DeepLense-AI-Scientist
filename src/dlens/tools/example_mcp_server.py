@@ -5,7 +5,7 @@
 from dlens.tools._mcp_wrapper import mcp_rest_tool
 from dlens.tools.example_rest_tools import get_nasa_apod, search_nasa_images
 from mcp.server.fastmcp import FastMCP
-from pydantic_ai.toolsets.fastmcp import FastMCPToolset
+from pydantic_ai.mcp import MCPToolset
 
 mcp = FastMCP("Example MCP Server")
 
@@ -63,4 +63,4 @@ def get_todays_date() -> str:
     return date.today().isoformat()
 
 
-EXAMPLE_TOOLSET = FastMCPToolset(mcp)
+EXAMPLE_TOOLSET = MCPToolset(mcp)

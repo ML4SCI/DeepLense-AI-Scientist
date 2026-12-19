@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Iterable, Iterator, Sequence
 
 import numpy as np
@@ -21,8 +22,8 @@ def matches_metric_policy(policy: object) -> bool:
 def _check_images(prediction: torch.Tensor, target: torch.Tensor, data_range: float) -> None:
     if prediction.shape != target.shape or prediction.ndim != 4:
         raise ValueError("prediction and target must have the same NCHW shape")
-    if data_range <= 0:
-        raise ValueError("data_range must be positive")
+    if not np.isfinite(data_range) or data_range <= 0:
+        raise ValueError("data_range must be finite and positive")
     if not torch.isfinite(prediction).all() or not torch.isfinite(target).all():
         raise ValueError("prediction and target must contain only finite values")
 
@@ -33,7 +34,9 @@ def psnr_per_image(
     """Return PSNR in dB for every NCHW image; perfect matches return +inf."""
     _check_images(prediction, target, data_range)
     mse = _mse_per_image(prediction, target)
-    return 10.0 * torch.log10((data_range * data_range) / mse)
+    # Split the log so a very large (or very small) data_range is never squared,
+    # which would overflow to inf (or underflow to 0) before the log is taken.
+    return 20.0 * math.log10(data_range) - 10.0 * torch.log10(mse)
 
 
 def _mse_per_image(prediction: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
@@ -55,8 +58,19 @@ def ssim_per_image(
     spatial positions and channels.
     """
     _check_images(prediction, target, data_range)
-    if window_size < 3 or window_size % 2 == 0 or sigma <= 0:
-        raise ValueError("window_size must be odd and >=3, and sigma must be positive")
+    # Promote inputs before constructing the Gaussian window.
+    if prediction.is_floating_point() and target.is_floating_point():
+        dtype = torch.promote_types(prediction.dtype, target.dtype)
+    else:
+        dtype = torch.float64
+
+    prediction = prediction.to(dtype=dtype)
+    target = target.to(dtype=dtype)
+
+    if not np.isfinite(sigma) or sigma <= 0:
+        raise ValueError("sigma must be finite and positive")
+    if window_size < 3 or window_size % 2 == 0:
+        raise ValueError("window_size must be odd and >=3")
     if min(prediction.shape[-2:]) < window_size:
         raise ValueError("images must be at least as large as the SSIM window")
 
@@ -67,6 +81,8 @@ def ssim_per_image(
     axis = axis - window_size // 2
     gaussian = torch.exp(-(axis.square()) / (2 * sigma * sigma))
     gaussian = gaussian / gaussian.sum()
+    if not torch.isfinite(gaussian).all():
+        raise ValueError("Gaussian window must contain only finite values; check sigma and image dtype")
     fields = torch.cat(
         (prediction, target, prediction.square(), target.square(), prediction * target),
         dim=1,
@@ -96,6 +112,8 @@ def score_images(prediction: torch.Tensor, target: torch.Tensor, ids: Sequence[s
                  *, include_mse: bool = False) -> list[dict]:
     """Score unclipped pixels and cap reported PSNR for finite aggregation."""
     psnr = psnr_per_image(prediction, target, data_range=METRIC_POLICY["data_range"])
+    if len(ids) != psnr.shape[0]:
+        raise ValueError(f"Received {len(ids)} sample IDs for {psnr.shape[0]} images")
     values = {
         "psnr_db": psnr.clamp(max=METRIC_POLICY["psnr_cap_db"]),
         "ssim": ssim_per_image(prediction, target, data_range=METRIC_POLICY["data_range"],
