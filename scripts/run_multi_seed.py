@@ -562,6 +562,8 @@ async def main() -> int:
         if val < 1:
             p.error(f"{flag} must be >= 1")
     args.seeds = [int(s) for s in args.seeds.split(",") if s.strip() != ""]
+    if not args.seeds:
+        p.error("--seeds must contain at least one seed")
     if any(s < 0 for s in args.seeds):
         p.error("--seeds must contain only non-negative integers")
     if len(set(args.seeds)) != len(args.seeds):
