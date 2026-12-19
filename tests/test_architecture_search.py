@@ -974,6 +974,7 @@ def test_search_default_matches_baseline_arch_search_result(monkeypatch):
         assert dumped == expected_dump
         assert "explored" not in dumped["round_records"][0]
         assert "probe_times_s" not in dumped["round_records"][0]
+        assert "rung_evals" not in dumped["round_records"][0]
         assert all(
             "source" not in ev
             and "timed_out" not in ev
@@ -987,6 +988,7 @@ def test_search_default_matches_baseline_arch_search_result(monkeypatch):
         assert "epochs_completed" not in dumped["winner_eval"]
     assert "explored" not in result.round_records[0].model_dump()
     assert "probe_times_s" not in result.round_records[0].model_dump()
+    assert "rung_evals" not in result.round_records[0].model_dump()
     assert ArchSearchResult.model_validate(result.model_dump(mode="json")) == result
 
 
@@ -1647,3 +1649,316 @@ def test_search_probe_handles_duplicate_candidate_names(monkeypatch):
     assert "probe_call_s=1.000s" in seen_judge_prompts[0]
     assert "[1] name=small_cnn" in seen_judge_prompts[0]
     assert "probe_call_s=10.000s" in seen_judge_prompts[0]
+
+
+# ---------------------------------------------------------------------------
+# Milestone 3: Successive halving (strategy="halving")
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"strategy": "unknown"}, "strategy"),
+        ({"halving_eta": 1}, "halving_eta"),
+        ({"halving_eta": True}, "halving_eta"),
+        ({"halving_rungs": []}, "halving_rungs"),
+        ({"halving_rungs": "1,2"}, "halving_rungs"),
+        ({"halving_rungs": [0, 2]}, "halving_rungs"),
+        ({"halving_rungs": [True, 2]}, "halving_rungs"),
+        ({"halving_rungs": [4, 2]}, "strictly increasing"),
+        ({"halving_rungs": [2, 2]}, "strictly increasing"),
+    ],
+)
+def test_search_rejects_invalid_halving_options(kwargs, match):
+    backend = _TimedMockTrainBackend({}, [0.0])
+    infer = _NamedValInferBackend({})
+    with pytest.raises(ValueError, match=match):
+        ArchitectureSearch(
+            generator=ArchitectureGenerator(model=make_scripted_generator([])),
+            judge=ArchitectureJudge(model=make_scripted_judge([])),
+            train_backend=backend,
+            infer_backend=infer,
+            **kwargs,
+        )
+
+
+def test_search_resolve_halving_rungs():
+    backend = _TimedMockTrainBackend({}, [0.0])
+    infer = _NamedValInferBackend({})
+
+    def make(**kw):
+        return ArchitectureSearch(
+            generator=ArchitectureGenerator(model=make_scripted_generator([])),
+            judge=ArchitectureJudge(model=make_scripted_judge([])),
+            train_backend=backend,
+            infer_backend=infer,
+            strategy="halving",
+            **kw,
+        )
+
+    assert make(candidate_epochs=1)._resolve_halving_rungs() == (1,)
+    assert make(candidate_epochs=4, halving_eta=2)._resolve_halving_rungs() == (1, 2, 4)
+    assert make(candidate_epochs=9, halving_eta=3)._resolve_halving_rungs() == (1, 3, 9)
+    assert make(candidate_epochs=4, halving_rungs=[2, 6])._resolve_halving_rungs() == (2, 6)
+
+
+class _EpochCurveBackend:
+    name = "epoch-curve"
+
+    def __init__(
+        self,
+        clock_ref: list[float] | None = None,
+        durations: dict[tuple[str, int], tuple[float, bool]] | None = None,
+    ) -> None:
+        self._clock = clock_ref
+        self._durations = durations or {}
+        self.calls: list[tuple[str, int, float | None]] = []
+
+    def train(self, dataset, architecture, config, *, deadline=None):
+        duration, cap_hit = self._durations.get((architecture.name, config.epochs), (0.5, False))
+        self.calls.append((architecture.name, config.epochs, deadline))
+        if self._clock is not None:
+            self._clock[0] += duration
+        metrics = {"train_accuracy": 0.7}
+        epochs_run = max(1, config.epochs - 1) if cap_hit else config.epochs
+        if cap_hit:
+            metrics["timed_out"] = 1.0
+        return TrainResult(
+            run_id=f"{architecture.name}_{config.epochs}",
+            weights_path=f"/tmp/{architecture.name}/{config.epochs}.pt",
+            backend=self.name,
+            num_classes=dataset.num_classes,
+            metrics=metrics,
+            epochs_run=epochs_run,
+        )
+
+
+class _EpochScoreInferBackend:
+    name = "epoch-infer"
+
+    def __init__(self, curve_scores: dict[tuple[str, int], float]) -> None:
+        self._scores = curve_scores
+
+    def infer(self, weights_path, dataset):
+        p = Path(weights_path)
+        name = p.parent.name
+        epochs = int(p.stem)
+        acc = self._scores[(name, epochs)]
+        n = 20
+        true_labels = [0] * 10 + [1] * 10
+        correct = round(acc * n)
+        preds = [true_labels[i] if i < correct else 1 - true_labels[i] for i in range(n)]
+        return InferResult(
+            run_id=f"infer_{name}_{epochs}",
+            num_samples=n,
+            num_classes=2,
+            predictions=preds,
+            true_labels=true_labels,
+            accuracy=correct / n,
+            backend=self.name,
+        )
+
+
+def test_search_halving_promotes_slow_converger_and_records_rungs(monkeypatch):
+    """Slow-starting candidate trails at 1 epoch, survives top-2 cut, and wins at 4 epochs."""
+    seen_gen_prompts: list[str] = []
+
+    class RecordingGen(ArchitectureGenerator):
+        async def arun(self, prompt, *a, **kw):  # type: ignore[override]
+            seen_gen_prompts.append(prompt)
+            return await super().arun(prompt, *a, **kw)
+
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+
+    batch1 = [
+        _cand("fast_plateau", "cnn", [1, 1], [8, 16]),
+        _cand("slow_star", "vit", [1, 1], [16, 16]),
+        _cand("mid_drop", "cnn", [1, 2], [8, 16]),
+        _cand("low_drop", "cnn", [2, 1], [8, 16]),
+    ]
+    batch2 = [_cand("r2_only", "cnn", [2, 2], [8, 16])]
+    scores = {
+        ("fast_plateau", 1): 0.80,
+        ("fast_plateau", 2): 0.80,
+        ("slow_star", 1): 0.70,
+        ("slow_star", 2): 0.85,
+        ("slow_star", 4): 0.95,
+        ("mid_drop", 1): 0.50,
+        ("low_drop", 1): 0.40,
+        ("r2_only", 1): 0.60,
+        ("r2_only", 2): 0.60,
+        ("r2_only", 4): 0.60,
+    }
+    backend = _EpochCurveBackend()
+    search = ArchitectureSearch(
+        generator=RecordingGen(model=make_scripted_generator([batch1, batch2])),
+        judge=ArchitectureJudge(model=make_scripted_judge([0, 1, 2, 3])),
+        train_backend=backend,
+        infer_backend=_EpochScoreInferBackend(scores),
+        num_candidates=4,
+        top_k=4,
+        rounds=2,
+        candidate_epochs=4,
+        strategy="halving",
+        halving_eta=2,
+    )
+    dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(16, 16), num_samples=20)
+    res = asyncio.run(search.search(task_description="halving", train_ref=dataset, val_ref=dataset))
+
+    r1 = res.round_records[0]
+    assert [(name, ep) for name, ep, _ in backend.calls[:7]] == [
+        ("fast_plateau", 1),
+        ("slow_star", 1),
+        ("mid_drop", 1),
+        ("low_drop", 1),
+        ("fast_plateau", 2),
+        ("slow_star", 2),
+        ("slow_star", 4),
+    ]
+    assert r1.rung_evals is not None and [len(r) for r in r1.rung_evals] == [4, 2, 1]
+    assert [ev.val_accuracy for ev in r1.evals] == [0.80, 0.95, 0.50, 0.40]
+    assert [ev.epochs_completed for ev in r1.evals] == [2, 4, 1, 1]
+    assert r1.round_winner == "slow_star"
+    assert res.winner.name == "slow_star"
+    assert res.winner_eval.epochs_completed == 4
+    assert "[epochs=1/4]" in seen_gen_prompts[1]
+    assert "[epochs=4/4]" in seen_gen_prompts[1]
+
+
+def test_search_halving_finalist_beats_eliminated_rung1_spike(monkeypatch):
+    """Only candidates reaching the final rung compete for round_winner."""
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+
+    batch = [_cand("winner_at_r1", "cnn", [1, 1], [8, 16]), _cand("eliminated", "cnn", [1, 2], [8, 16])]
+    scores = {
+        ("winner_at_r1", 1): 0.80,
+        ("winner_at_r1", 4): 0.60,
+        ("eliminated", 1): 0.70,
+    }
+    search = ArchitectureSearch(
+        generator=ArchitectureGenerator(model=make_scripted_generator([batch])),
+        judge=ArchitectureJudge(model=make_scripted_judge([0, 1])),
+        train_backend=_EpochCurveBackend(),
+        infer_backend=_EpochScoreInferBackend(scores),
+        num_candidates=2,
+        top_k=2,
+        rounds=1,
+        strategy="halving",
+        halving_rungs=[1, 4],
+        halving_eta=2,
+    )
+    dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(16, 16), num_samples=20)
+    res = asyncio.run(search.search(task_description="finalist rule", train_ref=dataset, val_ref=dataset))
+
+    assert res.round_records[0].round_winner == "winner_at_r1"
+    assert res.winner.name == "winner_at_r1"
+    assert res.winner_eval.val_accuracy == 0.60
+
+
+def test_search_halving_uses_ceil_for_eta3_and_pairs_with_explore(monkeypatch):
+    """halving_eta=3 promotes ceil(4/3)=2 survivors; explored candidate can win via halving."""
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+
+    batch = [
+        _cand("j0", "cnn", [1, 1], [8, 16]),
+        _cand("j1", "cnn", [1, 2], [8, 16]),
+        _cand("j2", "cnn", [2, 1], [8, 16]),
+        _cand("exp_gem", "vit", [1, 1], [16, 16]),
+    ]
+    scores = {
+        ("j0", 1): 0.80,
+        ("j0", 4): 0.80,
+        ("j1", 1): 0.50,
+        ("j2", 1): 0.40,
+        ("exp_gem", 1): 0.70,
+        ("exp_gem", 4): 0.95,
+    }
+    backend = _EpochCurveBackend()
+    search = ArchitectureSearch(
+        generator=ArchitectureGenerator(model=make_scripted_generator([batch])),
+        judge=ArchitectureJudge(model=make_scripted_judge([0, 1, 2, 3])),
+        train_backend=backend,
+        infer_backend=_EpochScoreInferBackend(scores),
+        num_candidates=4,
+        top_k=3,
+        rounds=1,
+        explore_k=1,
+        explore_seed=42,
+        strategy="halving",
+        halving_rungs=[1, 4],
+        halving_eta=3,
+    )
+    dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(16, 16), num_samples=20)
+    res = asyncio.run(search.search(task_description="eta3 explore", train_ref=dataset, val_ref=dataset))
+
+    r1 = res.round_records[0]
+    assert len(backend.calls) == 6  # 4 at rung1 + ceil(4/3)=2 at rung2
+    assert r1.shortlist == ["j0", "j1", "j2"]
+    assert r1.explored == ["exp_gem"]
+    assert [ev.source for ev in r1.evals] == ["judge", "judge", "judge", "explore"]
+    assert r1.rung_evals is not None and [ev.source for ev in r1.rung_evals[1]] == ["judge", "explore"]
+    assert res.winner.name == "exp_gem"
+    assert res.winner_eval.source == "explore"
+
+
+def test_search_halving_respects_time_cap_and_preserves_incumbent(monkeypatch):
+    """Timed-out candidate cannot advance or win; all-timed-out intermediate rung stops cleanly."""
+    from types import SimpleNamespace
+
+    clock = [0.0]
+    monkeypatch.setattr("dlens.agents._architecture_search.time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+
+    batch1 = [_cand("r1_fast", "cnn", [1, 1], [8, 16])]
+    batch2_three = [
+        _cand("r2_cut", "equivariant", [1, 1], [8, 16]),
+        _cand("r2_slow_ok", "cnn", [1, 2], [8, 16]),
+        _cand("r2_dropped", "cnn", [2, 1], [8, 16]),
+    ]
+    batch3 = [_cand("r3_all_cut", "vit", [1, 1], [16, 16])]
+    durations = {
+        ("r1_fast", 1): (1.0, False),
+        ("r1_fast", 4): (1.0, False),
+        ("r2_cut", 1): (1.0, False),
+        ("r2_cut", 4): (1.0, True),       # cut short at rung 2 -> must not win
+        ("r2_slow_ok", 1): (1.0, False),
+        ("r2_slow_ok", 4): (8.0, False),  # over budget (>5s) but completed -> wins R2!
+        ("r2_dropped", 1): (1.0, False),
+        ("r3_all_cut", 1): (1.0, True),   # timed out at rung 1 -> never runs rung 2!
+    }
+    scores = {
+        ("r1_fast", 1): 0.60,
+        ("r1_fast", 4): 0.60,
+        ("r2_cut", 1): 0.90,
+        ("r2_cut", 4): 0.95,
+        ("r2_slow_ok", 1): 0.70,
+        ("r2_slow_ok", 4): 0.80,
+        ("r2_dropped", 1): 0.40,
+        ("r3_all_cut", 1): 1.00,
+    }
+    backend = _EpochCurveBackend(clock_ref=clock, durations=durations)
+    search = ArchitectureSearch(
+        generator=ArchitectureGenerator(model=make_scripted_generator([batch1, batch2_three, batch3])),
+        judge=ArchitectureJudge(model=make_scripted_judge([0, 1, 2])),
+        train_backend=backend,
+        infer_backend=_EpochScoreInferBackend(scores),
+        num_candidates=3,
+        top_k=3,
+        rounds=3,
+        time_cap_s=5.0,
+        strategy="halving",
+        halving_rungs=[1, 4],
+        halving_eta=2,
+    )
+    dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(16, 16), num_samples=20)
+    res = asyncio.run(search.search(task_description="halving time_cap", train_ref=dataset, val_ref=dataset))
+
+    r1, r2, r3 = res.round_records
+    assert r1.round_winner == "r1_fast"
+    assert r2.round_winner == "r2_slow_ok"
+    assert r2.evals[0].timed_out is True and r2.evals[1].over_budget is True
+    assert r3.round_winner == ""  # all timed out at rung 1 -> R2 incumbent kept
+    assert r3.rung_evals is not None and len(r3.rung_evals) == 1  # stopped before rung 2
+    assert res.winner.name == "r2_slow_ok"
+    assert not any(name == "r3_all_cut" and ep == 4 for name, ep, _ in backend.calls)
