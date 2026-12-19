@@ -60,6 +60,7 @@ with the individual version fields left empty.
 - lenstronomy's pinned, dependency-heavy stack is exactly why we isolate it in a
   container rather than the host; the version pins in the Dockerfile are a starting
   point and may need tuning.
+- The on-disk capture file size cap uses `RLIMIT_FSIZE` and applies on macOS and Linux only.
 - Reference approach: https://medium.com/@kacperwlodarczyk/ai-agents-in-a-sandbox-docker-execution-ci-cd-integration-with-pydantic-deep-acc6e5647148
 
 ## Seed check (#422)
