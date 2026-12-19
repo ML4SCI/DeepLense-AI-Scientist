@@ -72,13 +72,6 @@ def _build_model_isolated(
     torch, architecture: ArchitectureSpec, dropout: float, device, init_seed: int
 ):
     """Build and move the model using an isolated initialization RNG stream."""
-    if device.type == "cpu":
-        # Seed only the CPU default generator so CPU initialization neither
-        # initializes CUDA nor overwrites CUDA's lazy seed queue or MPS RNG.
-        with torch.random.fork_rng(devices=[]):
-            torch.default_generator.manual_seed(init_seed)
-            return _build_resnet(architecture, dropout=dropout).to(device)
-
     with ExitStack() as stack:
         stack.enter_context(torch.random.fork_rng(devices=_fork_rng_devices(torch, device)))
         if device.type == "mps":
@@ -341,7 +334,10 @@ class TorchTrainBackend:
 
         When enabled, ``train()`` isolates initialization, DataLoader shuffling,
         and augmentation, and reseeds the process-global RNG for dropout after
-        model construction (leaving the caller's global RNG modified).
+        model construction (leaving the caller's global RNG modified). Dropout
+        draws one number per mask element, so a width change before a dropout
+        layer still shifts subsequent masks after the first batch (depth
+        changes do not).
         """
         return self._rng_isolation
 

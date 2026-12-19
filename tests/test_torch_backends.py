@@ -1183,41 +1183,95 @@ def test_isolated_init_restores_global_rng(device_str: str):
     from dlens.tools._torch_backends import _build_model_isolated
 
     device = torch.device(device_str)
+    cuda_initialized = torch.cuda.is_available() and (
+        device_str == "cuda" or torch.cuda.is_initialized()
+    )
     if device_str == "cuda":
         torch.zeros(1, device=device)
+    if cuda_initialized:
         torch.cuda.manual_seed_all(888)
     torch.manual_seed(555)
     cpu_before = torch.get_rng_state().clone()
-    cuda_before = torch.cuda.get_rng_state(0).clone() if device_str == "cuda" else None
+    cuda_before = torch.cuda.get_rng_state(0).clone() if cuda_initialized else None
 
     model = _build_model_isolated(torch, _cnn(widths=(16, 32)), dropout=0.2, device=device, init_seed=42)
     assert next(model.parameters()).device.type == device_str
     assert torch.equal(torch.get_rng_state(), cpu_before)
+    if cuda_initialized:
+        assert torch.equal(torch.cuda.get_rng_state(0), cuda_before)
     if device_str == "cuda":
+        torch.manual_seed(555)
+        torch.cuda.manual_seed_all(888)
+        cpu_before = torch.get_rng_state().clone()
+        cuda_before = torch.cuda.get_rng_state(0).clone()
+        cpu_model = _build_model_isolated(torch, _cnn(), dropout=0.2, device=torch.device("cpu"), init_seed=42)
+        assert next(cpu_model.parameters()).device.type == "cpu"
+        assert torch.equal(torch.get_rng_state(), cpu_before)
         assert torch.equal(torch.cuda.get_rng_state(0), cuda_before)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA not available")
-def test_cpu_isolated_init_does_not_overwrite_uninitialized_cuda_seed_queue():
+def test_cpu_isolated_train_keeps_cuda_uninitialized_and_seeds_dropout_lazily(tmp_path: Path):
     import subprocess
     import sys
 
-    code = """
+    _tiny_dataset(tmp_path, n_per=4)
+    code = f"""
 import torch
-from dlens.schemas._model_design import ArchFamily, ArchitectureSpec
-from dlens.tools._torch_backends import _build_model_isolated
+from dlens.schemas._downstream import DatasetRef
+from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
+from dlens.tools._torch_backends import TorchTrainBackend, _derive_stream_seed
+
+ds = DatasetRef(root={str(tmp_path)!r}, class_names=["a", "b"], image_shape=(16, 16), num_samples=8)
 arch = ArchitectureSpec(
     name="cnn_cpu", family=ArchFamily.CNN, input_shape=(16, 16),
     channels=1, num_classes=2, depths=[1, 1], widths=[8, 16],
 )
+cfg = TrainingConfig(loss="cross_entropy", epochs=1, batch_size=4)
 torch.manual_seed(777)
-_build_model_isolated(torch, arch, dropout=0.2, device=torch.device("cpu"), init_seed=42)
+TorchTrainBackend(output_root={str(tmp_path / "m")!r}, device="cpu", seed=5, rng_isolation=True).train(ds, arch, cfg)
 assert not torch.cuda.is_initialized()
 torch.zeros(1, device="cuda")
-assert int(torch.cuda.initial_seed()) == 777
+assert int(torch.cuda.initial_seed()) == _derive_stream_seed(5, "dropout")
 """
     proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr
+
+
+def test_isolated_mps_rng_guards_save_restore_and_seed(monkeypatch):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from dlens.tools._torch_backends import _build_model_isolated, _fork_mps_rng, _seed_dropout_rng
+
+    events: list[tuple[str, object]] = []
+    saved_state = object()
+    fake_mps = SimpleNamespace(
+        get_rng_state=lambda: (events.append(("get", None)), saved_state)[1],
+        set_rng_state=lambda state: events.append(("set", state)),
+        manual_seed=lambda seed: events.append(("mps_seed", seed)),
+    )
+    fake_torch = SimpleNamespace(
+        backends=SimpleNamespace(mps=SimpleNamespace(is_available=lambda: True)),
+        mps=fake_mps,
+        random=SimpleNamespace(fork_rng=lambda devices=None: nullcontext()),
+        manual_seed=lambda seed: events.append(("manual_seed", seed)),
+    )
+
+    with _fork_mps_rng(fake_torch):
+        events.append(("inside", None))
+    assert events == [("get", None), ("inside", None), ("set", saved_state)]
+
+    events.clear()
+    fake_model = SimpleNamespace(to=lambda dev: ("moved", dev))
+    monkeypatch.setattr("dlens.tools._torch_backends._build_resnet", lambda arch, dropout=0.0: fake_model)
+    moved = _build_model_isolated(fake_torch, _cnn(), 0.2, torch.device("mps"), init_seed=42)
+    assert moved == ("moved", torch.device("mps"))
+    assert events == [("get", None), ("manual_seed", 42), ("set", saved_state)]
+
+    events.clear()
+    _seed_dropout_rng(fake_torch, torch.device("mps"), 99)
+    assert events == [("manual_seed", 99), ("mps_seed", 99)]
 
 
 @pytest.mark.parametrize("device_str", _DEVICE_PARAMS)
