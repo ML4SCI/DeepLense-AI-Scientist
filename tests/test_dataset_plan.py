@@ -350,7 +350,7 @@ def test_execute_dataset_plan_uses_custom_backend_and_respects_max_chunk_size(tm
         ([np.ones((64, 64)), np.ones((150, 150))], "expected \\(64, 64\\)"),
         ([np.ones((64, 64, 3)), np.ones((64, 64, 3))], "3 dimensions"),
         ([np.ones((64, 64))], "expected 2"),
-        ([np.full((64, 64), True), np.full((64, 64), False)], "non-numeric"),
+        ([np.full((64, 64), True), np.full((64, 64), False)], "unsupported dtype bool"),
     ],
 )
 def test_dataset_plan_and_runner_share_image_validation(tmp_path: Path, bad_images, match):

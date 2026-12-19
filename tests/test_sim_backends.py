@@ -166,6 +166,11 @@ def _images_with_nan_pixel():
             "image 1 .*empty shape \\(3, 0\\)",
             id="empty-cols",
         ),
+        pytest.param(
+            [np.empty((0, 4), dtype=np.float32)] * 2,
+            "image 0 .*empty shape \\(0, 4\\)",
+            id="all-empty",
+        ),
     ],
 )
 def test_runner_rejects_invalid_images_and_removes_run_directory(
