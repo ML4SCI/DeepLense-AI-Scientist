@@ -13,6 +13,10 @@ from lenstronomy.ImSim.image_model import ImageModel
 from lenstronomy.LensModel.lens_model import LensModel
 from lenstronomy.LightModel.light_model import LightModel
 
+RECORDED_SHA256 = "f8cdd17c901e45c38e88e9f3d7de56d9c5bab9ee35a6f66817452315e9d49dc0"
+RECORDED_SUM = 161.80520726185625
+SUM_RTOL = 1e-6
+
 num_pix = 64
 pixel_size = 0.08
 data = ImageData(
@@ -45,13 +49,30 @@ image = model.image(
     ],
 )
 image = np.ascontiguousarray(image)
-print(
-    json.dumps(
-        {
-            "shape": image.shape,
-            "dtype": str(image.dtype),
-            "sha256": hashlib.sha256(image.view(np.uint8)).hexdigest(),
-            "sum": float(image.sum()),
-        }
-    )
+if image.shape != (num_pix, num_pix):
+    raise SystemExit(f"unexpected render shape: {image.shape}")
+if not np.isfinite(image).all():
+    raise SystemExit("render contains non-finite values")
+if not np.any(image):
+    raise SystemExit("render is empty")
+
+image_sum = float(image.sum())
+matches_recorded_sum = bool(
+    np.isclose(image_sum, RECORDED_SUM, rtol=SUM_RTOL, atol=0.0)
 )
+if not matches_recorded_sum:
+    raise SystemExit(
+        f"unexpected render sum: {image_sum!r} "
+        f"(expected {RECORDED_SUM!r} within rtol={SUM_RTOL})"
+    )
+
+sha256 = hashlib.sha256(image.view(np.uint8)).hexdigest()
+result = {
+    "shape": image.shape,
+    "dtype": str(image.dtype),
+    "sha256": sha256,
+    "sum": image_sum,
+    "matches_recorded_sum": matches_recorded_sum,
+    "matches_recorded_sha256": sha256 == RECORDED_SHA256,
+}
+print(json.dumps(result))
