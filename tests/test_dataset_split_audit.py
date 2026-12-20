@@ -396,6 +396,7 @@ def test_symlink_directory_loop_does_not_recurse_forever(tmp_path):
         "validation": 1,
     }
 
+
 def test_unreadable_subdirectory_raises_error(tmp_path):
     train = tmp_path / "train"
     val = tmp_path / "val"
@@ -422,6 +423,7 @@ def test_unreadable_subdirectory_raises_error(tmp_path):
             )
     finally:
         os.chmod(unreadable, original_mode)
+
 
 def test_uppercase_npy_extension_is_ignored(tmp_path):
     train = tmp_path / "train"
