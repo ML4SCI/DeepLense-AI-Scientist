@@ -69,6 +69,61 @@ def test_describe_is_key_safe(monkeypatch):
     assert "api_key=set" in desc
 
 
+@pytest.mark.parametrize(
+    ("raw_url", "expected_url", "leaked_parts"),
+    [
+        (
+            "https://alice:s3cret-pass@llm.example.org/v1",
+            "https://llm.example.org/v1",
+            ("alice", "s3cret-pass"),
+        ),
+        (
+            "https://alice:s3cret-pass@llm.example.org:8443/v1",
+            "https://llm.example.org:8443/v1",
+            ("alice", "s3cret-pass"),
+        ),
+        (
+            "https://tok@host.example/v1",
+            "https://host.example/v1",
+            ("tok@",),
+        ),
+        (
+            "http://u:p@[::1]:8000/v1",
+            "http://[::1]:8000/v1",
+            ("u:p@",),
+        ),
+        (
+            "https://gateway.example.org/v1?api_key=sk-in-the-query",
+            "https://gateway.example.org/v1",
+            ("sk-in-the-query", "?api_key="),
+        ),
+        (
+            "https://gateway.example.org/v1#access_token=secret-frag",
+            "https://gateway.example.org/v1",
+            ("secret-frag", "access_token="),
+        ),
+        (
+            "http://u:secret@[::1/v1",
+            "<invalid-url>",
+            ("secret", "[::1/v1"),
+        ),
+    ],
+)
+def test_describe_redacts_base_url_secrets(monkeypatch, raw_url, expected_url, leaked_parts):
+    _clear(monkeypatch)
+    monkeypatch.setenv("DLENS_MODEL_PROVIDER", "openai_compatible")
+    monkeypatch.setenv("DLENS_MODEL_API_KEY", "sk-not-a-real-key")
+    monkeypatch.setenv("DLENS_MODEL_BASE_URL", raw_url)
+
+    settings = ModelSettings.from_env()
+    assert settings.base_url == raw_url
+
+    desc = settings.describe()
+    assert f"base_url={expected_url}" in desc
+    for secret in leaked_parts:
+        assert secret not in desc
+
+
 def test_openai_provider_defaults_to_gpt_4o_mini(monkeypatch):
     _clear(monkeypatch)
     monkeypatch.setenv("DLENS_MODEL_PROVIDER", "openai")
