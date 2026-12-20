@@ -33,13 +33,17 @@ logger = logging.getLogger(__name__)
 # Configuration for the REST client.
 @dataclass(frozen=True)
 class RestClientConfig:
-    """Configuration for REST client behavior."""
+    """Configuration for REST client behavior.
+
+    GET requests are retried by default. POST requests are not retried by
+    default; include "POST" in retry_methods to enable POST retries explicitly.
+    """
 
     timeout_s: int = 10
     retries_total: int = 3
     retries_backoff_factor: float = 0.5
     retry_statuses: tuple[int, ...] = (500, 502, 503, 504)
-    retry_methods: tuple[str, ...] = ("GET", "POST")
+    retry_methods: tuple[str, ...] = ("GET",)
     user_agent: str = "mcp-rest-client/1.0"
 
 

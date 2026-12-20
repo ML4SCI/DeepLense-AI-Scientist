@@ -29,7 +29,9 @@ def _mock_ok_response(json_data: dict | None = None) -> MagicMock:
 class TestGetApiKey:
     def test_returns_env_value_when_set(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("DLENS_TEST_API_KEY", "secret-123")
-        assert get_api_key("DLENS_TEST_API_KEY", fallback_key="fallback") == "secret-123"
+        assert (
+            get_api_key("DLENS_TEST_API_KEY", fallback_key="fallback") == "secret-123"
+        )
 
     def test_uses_fallback_when_missing_or_empty(
         self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
@@ -53,6 +55,24 @@ class TestRestClientConfigAndSession:
         cfg = RestClientConfig()
         with pytest.raises(FrozenInstanceError):
             cfg.timeout_s = 30  # type: ignore[misc]
+
+    def test_post_is_not_retried_by_default(self) -> None:
+        client = RestClient(RestClientConfig())
+        adapter = client.session.get_adapter("https://example.com")
+
+        assert adapter.max_retries.is_retry("POST", 503) is False
+
+    def test_get_is_retried_by_default(self) -> None:
+        client = RestClient(RestClientConfig())
+        adapter = client.session.get_adapter("https://example.com")
+
+        assert adapter.max_retries.is_retry("GET", 503) is True
+
+    def test_post_retry_can_be_enabled_explicitly(self) -> None:
+        client = RestClient(RestClientConfig(retry_methods=("GET", "POST")))
+        adapter = client.session.get_adapter("https://example.com")
+
+        assert adapter.max_retries.is_retry("POST", 503) is True
 
     def test_session_applies_user_agent_and_retry_policy(self) -> None:
         cfg = RestClientConfig(
@@ -157,7 +177,9 @@ class TestConvenienceWrappers:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         mock_post_json = MagicMock(return_value={"id": 42})
-        monkeypatch.setattr(rest_client_mod._default_client, "post_json", mock_post_json)
+        monkeypatch.setattr(
+            rest_client_mod._default_client, "post_json", mock_post_json
+        )
 
         out = make_api_post_request(
             "https://api.example.com/v1",
