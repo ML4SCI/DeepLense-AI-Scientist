@@ -60,6 +60,15 @@ async def main() -> int:
         action="store_true",
         help="Enable opt-in diagnostic_summary context in ExperimentPlanner.",
     )
+    p.add_argument(
+        "--shadow-planner",
+        action="store_true",
+        help=(
+            "Record an unapplied LLM recommendation at a pre-planner "
+            "guard stop. Makes at most one extra planner invocation "
+            "per run and may incur additional API costs."
+        ),
+    )
     args = p.parse_args()
     random_search = args.strategy == "random"
     tree_search = args.strategy == "tree"
@@ -140,6 +149,7 @@ async def main() -> int:
         train_ref=train_ref, val_ref=val_ref,
         architecture=arch, training_config=cfg,
         max_iterations=args.max_iterations,
+        shadow_planner=args.shadow_planner,
     )
     wall = time.monotonic() - t0
 
