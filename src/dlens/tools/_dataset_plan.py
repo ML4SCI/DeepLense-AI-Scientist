@@ -133,7 +133,8 @@ def estimate_dataset_plan_resources(
             else "< 1s (mock backend estimate)"
         )
     else:
-        per_img = (0.1, 0.5) if dim == 150 else (1.0, 3.0)
+        # Measured in sandbox container on 1 CPU (~0.35-0.50 s/img across Model_I/II/III).
+        per_img = (0.1, 0.6)
         lo_s = total_images * per_img[0]
         hi_s = total_images * per_img[1]
         time_label = (

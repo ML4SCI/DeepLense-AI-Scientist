@@ -481,6 +481,9 @@ def format_dataset_plan(
             zh = plan.z_halo if spec.z_halo is None else spec.z_halo
             zs = plan.z_source if spec.z_source is None else spec.z_source
             extras.append(f"z=({zh}->{zs})")
+        if spec.cosmology is not None:
+            c = spec.cosmology
+            extras.append(f"cosmology=(H0={c.H0}, Om0={c.Om0}, Ob0={c.Ob0})")
         extra_str = f" [{'; '.join(extras)}]" if extras else ""
         lines.append(
             f"    - {spec.substructure_type.value} -> {disk_name}: "

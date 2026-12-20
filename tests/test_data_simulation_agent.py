@@ -1689,3 +1689,33 @@ def test_estimate_dataset_plan_resources_scales_with_model_and_backend():
     assert "MB" in est_mock.estimated_disk_human
     assert est_mock.estimated_time_seconds[1] < est_real.estimated_time_seconds[0]
     assert "deeplense backend approx." in est_real.estimated_time_human
+
+    plan_ii = DatasetPlan.model_validate(
+        _dataset_plan_payload(
+            no_sub=10, cdm=10, vortex=10, model_config_name="Model_II"
+        )
+    )
+    est_ii = estimate_dataset_plan_resources(plan_ii, backend_name="deeplense")
+    assert est_ii.estimated_time_seconds == pytest.approx((3.0, 18.0))
+
+
+def test_format_dataset_plan_shows_per_class_cosmology_override():
+    plan = DatasetPlan.model_validate(
+        {
+            "classes": [
+                {"substructure_type": "no_sub", "num_images": 2},
+                {
+                    "substructure_type": "cdm",
+                    "num_images": 2,
+                    "cosmology": {"H0": 61.5, "Om0": 0.27, "Ob0": 0.045},
+                },
+            ],
+            "model_config_name": "Model_I",
+        }
+    )
+    box = format_dataset_plan(plan, backend_name="mock")
+    assert "Defaults:       halo_mass=1.00e+12 M_sun, z_halo=0.5, z_source=1.0, H0=70.0, Om0=0.3, Ob0=0.05" in box
+    assert (
+        "- cdm -> cdm: 2 images (1 chunk (1 x 2)) "
+        "[cosmology=(H0=61.5, Om0=0.27, Ob0=0.045)]"
+    ) in box
