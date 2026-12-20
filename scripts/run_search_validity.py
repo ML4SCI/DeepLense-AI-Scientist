@@ -27,7 +27,7 @@ pass. Nothing is mocked.
     .venv/bin/python scripts/run_search_validity.py --mode e3b \\
         --source docs/paper_run.json --data-root ~/GSoC/deeplense_data/model1 \\
         --train-dir train_small --val-dir val --epochs 10 \\
-        --out docs/agent_reliability/e3b_paper_run.json
+        --out /tmp/e3b_paper_run.json
 """
 
 from __future__ import annotations
@@ -37,6 +37,14 @@ import json
 import math
 import os
 import time
+from pathlib import Path
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+PUBLISHED_ARTIFACTS = (
+    _REPO_ROOT / "docs" / "agent_reliability" / "e3b_paper_run.json",
+    _REPO_ROOT / "docs" / "agent_reliability" / "e4_paper_run.json",
+    _REPO_ROOT / "docs" / "agent_reliability" / "e4_expB_pilot.json",
+)
 
 
 def _ref(root: str, classes: list[str]):
@@ -50,7 +58,8 @@ def _rank_label(rank: int | None) -> str:
 
 
 def load_search(path: str) -> dict:
-    d = json.load(open(os.path.expanduser(path)))
+    with open(os.path.expanduser(path), encoding="utf-8") as fh:
+        d = json.load(fh)
     return d["search"] if "search" in d else d
 
 
@@ -66,6 +75,21 @@ def main() -> int:
     p.add_argument("--classes", default="no_sub,cdm,axion")
     p.add_argument("--out", required=True)
     args = p.parse_args()
+
+    out_resolved = Path(args.out).expanduser().resolve()
+    for published in PUBLISHED_ARTIFACTS:
+        if out_resolved == published.resolve():
+            p.error(
+                f"argument --out: refusing to overwrite the published artifact "
+                f"{published}; pass a separate output path"
+            )
+    if not 1 <= args.epochs <= 1000:
+        p.error(f"argument --epochs: must be between 1 and 1000 (got {args.epochs})")
+    if args.seed < 0:
+        p.error(f"argument --seed: must be nonnegative (got {args.seed})")
+    classes = [c.strip() for c in args.classes.split(",")]
+    if not all(classes) or len(set(classes)) != len(classes):
+        p.error("--classes must contain unique, nonempty class names")
 
     from dlens.agents._architecture_search import _params_m
     from dlens.schemas._model_design import ArchitectureSpec, TrainingConfig
@@ -95,7 +119,6 @@ def main() -> int:
         label = "the recorded shortlist, retrained to full budget"
 
     root = os.path.expanduser(args.data_root)
-    classes = [c.strip() for c in args.classes.split(",") if c.strip()]
     train_path = os.path.join(root, args.train_dir)
     val_path = os.path.join(root, args.val_dir)
     require_distinct_dirs(p, "--train-dir", train_path, "--val-dir", val_path)
