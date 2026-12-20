@@ -328,6 +328,7 @@ def run(
                 "training_config": cfg.model_dump(mode="json"), "checkpoint_sha256": ckpt_sha,
                 "train_dir_digest": digest, "train_seconds": round(train_s, 3),
                 "infer_seconds": round(infer_s, 3), "epochs_run": res.epochs_run,
+                "train_metrics": dict(res.metrics),
             }
             payload = probabilities_payload(
                 split="validation", class_names=list(CLASSES), filenames=val_names,
@@ -335,8 +336,9 @@ def run(
                 predictions=list(ir.predictions), metadata=meta,
             )
             _write_json(sdir / "val_probabilities.json", payload)
+            # relative to --out-dir, so the report holds no local path and can be committed as is
             report = build_calibration_report(
-                payload, source_path=sdir / "val_probabilities.json", fit_temperature=True,
+                payload, source_path=f"{sdir.name}/val_probabilities.json", fit_temperature=True,
                 bootstrap_replicates=bootstrap_replicates, seed=0,
             )
             _write_json(sdir / "val_calibration.json", report)

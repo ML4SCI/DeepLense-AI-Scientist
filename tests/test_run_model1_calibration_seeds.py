@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from dlens.tools._calibration import load_probabilities_artifact
+from scripts import eval_model1_distribution_shift as shift
 from scripts import run_calibration
 from scripts import run_model1_calibration_seeds as m5
 
@@ -154,6 +155,41 @@ def test_pooled_metrics_score_every_image_once_with_the_other_halfs_temperature(
     )
 
 
+def test_each_fold_temperature_is_fitted_on_its_own_half_only():
+    probs, labels = _probs()
+    ia, ib = m5.halves(labels, 1)
+    probs = probs.copy()
+    probs[ib] = m5._scale(probs[ib], 0.5)  # half B is much more over-confident
+    t_a = m5.fit_temperature_scaling(probs[ia], labels[ia], split="val")["temperature"]
+    t_b = m5.fit_temperature_scaling(probs[ib], labels[ib], split="val")["temperature"]
+    assert t_a != pytest.approx(t_b, rel=0.05)
+    out = m5.split_half_temperature(probs, labels, seed=1)
+    assert out["folds"][0]["temperature"] == pytest.approx(t_a)  # fitted on A, scores B
+    assert out["folds"][1]["temperature"] == pytest.approx(t_b)  # fitted on B, scores A
+
+
+def test_seed_row_maps_every_field_from_its_own_source():
+    report = {"summary": {"accuracy": 0.11, "ece": 0.12, "brier_score": 0.13, "nll": 0.14}}
+    split_half = {
+        "mean": {
+            "temperature": 1.5,
+            "before_ece": 0.21, "after_ece": 0.22,
+            "before_nll": 0.23, "after_nll": 0.24,
+            "before_brier": 0.25, "after_brier": 0.26,
+        },
+        "pooled": {"before": {"ece": 0.31}, "after": {"ece": 0.32}},
+    }
+    assert m5.seed_row(7, report, split_half) == {
+        "seed": 7,
+        "accuracy": 0.11, "ece": 0.12, "brier": 0.13, "nll": 0.14,
+        "heldout_ece_before": 0.21, "heldout_ece_after": 0.22,
+        "heldout_nll_before": 0.23, "heldout_nll_after": 0.24,
+        "heldout_brier_before": 0.25, "heldout_brier_after": 0.26,
+        "pooled_ece_before": 0.31, "pooled_ece_after": 0.32,
+        "temperature": 1.5,
+    }
+
+
 def test_split_half_temperature_reports_unavailable_when_too_small():
     probs, labels = _probs(n_per_class=6)  # 9 per half < MIN_TEMPERATURE_FIT_SAMPLES
     out = m5.split_half_temperature(probs, labels, seed=0)
@@ -232,10 +268,17 @@ def test_run_end_to_end_on_tiny_data(tmp_path, monkeypatch):
         # validation never contains a training image
         assert not set(names) & {p.name for p in train.glob("*.npy")}
         assert (sdir / "model.pt").is_file()
-        assert (sdir / "val_calibration.json").is_file()
+        cal = json.loads((sdir / "val_calibration.json").read_text())
+        # the report names its source relative to --out-dir, never as a local path
+        assert cal["provenance"]["source_probabilities_json"] == f"seed{seed}/val_probabilities.json"
         assert (sdir / "split_half_temperature.json").is_file()
     saved = json.loads((out / "summary.json").read_text())
     assert saved["seeds"] == [0, 1] and saved["epochs"] == 1
+    for meta in saved["seed_metadata"]:
+        # the #360 training config and architecture, unchanged (augment on, no early stop)
+        assert meta["training_config"] == shift.default_training_config(epochs=1).model_dump(mode="json")
+        assert meta["architecture"] == shift.default_cnn_architecture().model_dump(mode="json")
+        assert {"train_accuracy", "final_loss"} <= set(meta["train_metrics"])
     assert saved["seed_metadata"][0]["training_config"]["early_stop_patience"] == 0
     assert saved["seed_metadata"][0]["training_config"]["epochs"] == 1
     # an existing output directory is never reused
