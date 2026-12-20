@@ -1,7 +1,7 @@
 """Run the code check corpus, and compare two runs to catch new false passes.
 
     python scripts/code_check_corpus.py run [--src SRC] [--out FILE]
-    python scripts/code_check_corpus.py compare BASE.json HEAD.json
+    python scripts/code_check_corpus.py compare BASE.json HEAD.json [--base-corpus FILE]
 
 The corpus (tests/code_check_corpus/cases.json) holds programs that must not
 pass ``compare_code_to_params`` ("expect": "fail": they change a parameter at
@@ -14,7 +14,11 @@ verdict per case: "pass", "not_pass" or "crash".
 
 ``compare`` fails (exit 1) when a case that must not pass, and that BASE does
 not pass, passes in HEAD: a new false pass. It also reports fixed false passes,
-new false failures and new crashes, which don't fail the comparison.
+new false failures and new crashes, which don't fail the comparison. With
+``--base-corpus`` (the base branch's cases.json) it also fails when a base case
+was removed or changed, or the shared program, params or anchor changed, so
+that a change can't hide a new false pass by editing the corpus. Existing
+cases can only be added to.
 """
 
 from __future__ import annotations
@@ -22,6 +26,7 @@ from __future__ import annotations
 import argparse
 import importlib
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -124,6 +129,19 @@ def compare(corpus: dict[str, Any], base: dict[str, str], head: dict[str, str]) 
     return changes
 
 
+def corpus_edits(base_corpus: dict[str, Any], corpus: dict[str, Any]) -> dict[str, list[str]]:
+    """What CORPUS removed or changed from BASE_CORPUS. Added cases are fine."""
+    cases = {case["id"]: case for case in corpus["cases"]}
+    edits: dict[str, list[str]] = {"shared": [], "removed": [], "changed": []}
+    edits["shared"] = [key for key in ("program", "params", "anchor") if base_corpus.get(key) != corpus.get(key)]
+    for case in base_corpus["cases"]:
+        if case["id"] not in cases:
+            edits["removed"].append(case["id"])
+        elif cases[case["id"]] != case:
+            edits["changed"].append(case["id"])
+    return edits
+
+
 def _describe(corpus: dict[str, Any], ids: list[str], limit: int = 50) -> list[str]:
     by_id = {case["id"]: case for case in corpus["cases"]}
     out = []
@@ -158,6 +176,7 @@ def main(argv: list[str] | None = None) -> int:
     cmp_p = sub.add_parser("compare", help="fail on a new false pass between two runs")
     cmp_p.add_argument("base")
     cmp_p.add_argument("head")
+    cmp_p.add_argument("--base-corpus", help="the base branch's cases.json; fail if a base case was removed or changed")
     args = parser.parse_args(argv)
     corpus = load_corpus(Path(args.corpus))
 
@@ -173,6 +192,16 @@ def main(argv: list[str] | None = None) -> int:
                 json.dump({"verdicts": verdicts, "summary": groups}, f, indent=1, sort_keys=True)
         return 0
 
+    edited = False
+    if args.base_corpus and not Path(args.base_corpus).exists():
+        print(f"No corpus at {args.base_corpus} (the base branch has none yet), so no check for edited cases.")
+    elif args.base_corpus:
+        edits = corpus_edits(load_corpus(Path(args.base_corpus)), corpus)
+        if edits["shared"]:
+            print(f"Changed from the base corpus: {', '.join(edits['shared'])}")
+        print(f"Base cases removed: {len(edits['removed'])}" + (f" ({', '.join(edits['removed'][:50])})" if edits["removed"] else ""))
+        print(f"Base cases changed: {len(edits['changed'])}" + (f" ({', '.join(edits['changed'][:50])})" if edits["changed"] else ""))
+        edited = any(edits.values())
     changes = compare(corpus, _load_verdicts(args.base), _load_verdicts(args.head))
     titles = {
         "new_false_pass": "New false passes (the base catches these; this change lets them pass)",
@@ -186,8 +215,19 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{title}: {len(changes[key])}")
         if changes[key] and key != "fixed_false_pass":
             print("\n".join(_describe(corpus, changes[key])))
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        for key in ("new_false_failure", "new_crash"):
+            if changes[key]:
+                print(f"::warning::{titles[key]}: {len(changes[key])} ({', '.join(changes[key][:20])})")
+    failed = False
+    if edited:
+        print("\nFAILED: existing corpus cases were removed or changed. Cases can only be added; "
+              "a maintainer reviews any change to an existing case by hand.")
+        failed = True
     if changes["new_false_pass"]:
         print("\nFAILED: this change makes the code check pass programs that the base branch catches.")
+        failed = True
+    if failed:
         return 1
     print("\nOK: no new false passes.")
     return 0

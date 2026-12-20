@@ -31,16 +31,26 @@ uv run python scripts/code_check_corpus.py compare base.json head.json
 `run` prints the number of false passes, false failures and crashes. `compare`
 exits with 1 when a case that must not pass, and that the base run does not
 pass, passes in the head run: a new false pass. Fixed false passes, new false
-failures and new crashes are listed too but don't fail it.
+failures and new crashes are listed too but don't fail it. With
+`--base-corpus` (the base branch's `cases.json`), `compare` also fails when a
+base case was removed or changed, or when `program`, `params` or `anchor`
+changed.
 
 The `CI (code check corpus)` workflow runs both commands on every pull request
-that touches the code check, with the base branch as the base run.
+that touches the code check, with the base branch as the base run and the base
+branch's corpus as `--base-corpus`. New crashes and new false failures show up
+as warnings on the pull request.
 
 The corpus is not a pass rate: most `fail` cases were written to break the
 check, and about a third of them still pass today. Those are known gaps, so the
 gate only blocks new ones.
 
 ## Adding cases
+
+Existing cases can only be added to: removing or changing one (including its
+`expect` label) fails the check, so a change can't hide a regression by editing
+the corpus. If an existing case really is mislabelled, a maintainer reviews
+that change by hand.
 
 Append to `cases` with the next free `id` (`c0845`, ...), a short `label`, the
 `kind` and `expect` fields, and the code. A pull request that closes a false
