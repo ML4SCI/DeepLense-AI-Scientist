@@ -12378,6 +12378,159 @@
     "    pass",
     "image = render()"
    ]
+  },
+  {
+   "id": "c0845",
+   "label": "583 generator advanced with next() after kwargs_lens is rebound",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def render():",
+    "    yield image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "frames = render()",
+    "kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "image = next(frames)"
+   ]
+  },
+  {
+   "id": "c0846",
+   "label": "583 generator consumed by a for loop after kwargs_lens is rebound",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def render():",
+    "    yield image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "frames = render()",
+    "kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "for image in frames:",
+    "    pass"
+   ]
+  },
+  {
+   "id": "c0847",
+   "label": "583 yield from generator advanced after kwargs_lens is rebound",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def inner():",
+    "    yield image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "def render():",
+    "    yield from inner()",
+    "frames = render()",
+    "kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "image = next(frames)"
+   ]
+  },
+  {
+   "id": "c0848",
+   "label": "583 unreachable yield after return still makes a generator",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def render():",
+    "    return image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "    yield",
+    "frames = render()",
+    "kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "image = next(frames, None)"
+   ]
+  },
+  {
+   "id": "c0849",
+   "label": "583 yield in a nested def's default makes the outer function a generator",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def render():",
+    "    def keep(x=(yield)):",
+    "        pass",
+    "    return image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "frames = render()",
+    "kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "image = next(frames, None)"
+   ]
+  },
+  {
+   "id": "c0850",
+   "label": "583 async def coroutine run after kwargs_lens is rebound",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "import asyncio",
+    "async def render():",
+    "    return image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "job = render()",
+    "kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "image = asyncio.run(job)"
+   ]
+  },
+  {
+   "id": "c0851",
+   "label": "583 global write in a generator that is never advanced",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "VALID = kwargs_lens",
+    "kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def fix():",
+    "    global kwargs_lens",
+    "    kwargs_lens = VALID",
+    "    yield",
+    "fix()",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ]
+  },
+  {
+   "id": "c0852",
+   "label": "583 helper with a nested generator def still runs at the call",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def render():",
+    "    def frames():",
+    "        yield 1",
+    "    return image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = render()"
+   ]
+  },
+  {
+   "id": "c0853",
+   "label": "583 helper with a yield lambda still runs at the call",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def render():",
+    "    f = lambda: (yield)",
+    "    return image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = render()"
+   ]
   }
  ]
 }
