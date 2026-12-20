@@ -38,13 +38,20 @@ class DatasetCharacteristics(BaseModel):
     """What the model-design agent needs to know about the data."""
 
     task: TaskType = Field(default=TaskType.CLASSIFICATION, description="Learning task.")
-    image_shape: tuple[int, int] = Field(description="(H, W) of each image.")
-    channels: int = Field(default=1, ge=1, description="Number of image channels.")
+    # Bounds mirror ``ArchitectureSpec`` (the fields these values are copied into by
+    # ``recommend_baseline``), so out-of-range input fails here, naming the field the
+    # caller actually set, rather than later on an ``ArchitectureSpec`` field.
+    image_shape: tuple[
+        Annotated[int, Field(ge=1, le=4096)], Annotated[int, Field(ge=1, le=4096)]
+    ] = Field(description="(H, W) of each image.")
+    channels: int = Field(default=1, ge=1, le=64, description="Number of image channels.")
     num_classes: Optional[int] = Field(
-        default=None, description="Number of classes (classification)."
+        default=None, ge=1, le=1000, description="Number of classes (classification)."
     )
+    # ge=0 (not 1): characteristics_from_sim_outputs sums SimOutput.num_generated,
+    # which has no lower bound.
     num_samples: Optional[int] = Field(
-        default=None, description="Total number of samples available."
+        default=None, ge=0, description="Total number of samples available."
     )
     notes: str = Field(default="", description="Free-form notes (e.g. class names, SNR).")
 
