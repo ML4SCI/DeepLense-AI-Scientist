@@ -1,5 +1,5 @@
 from dlens.agents._base import DLensBaseAgent, BaseAgentConfig, OutputSchema
-from dlens.agents._models import OllamaModel, OpenAIModel
+from dlens.agents._models import OllamaModel, OpenAIModel  # noqa: F401 (for the commented-out option below)
 from pydantic import Field
 import asyncio
 

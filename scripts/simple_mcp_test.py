@@ -1,5 +1,5 @@
 from dlens.agents._base import DLensBaseAgent, BaseAgentConfig, OutputSchema
-from dlens.agents._models import LlamaCppModel, OpenAIModel
+from dlens.agents._models import OpenAIModel
 from pydantic import Field
 import asyncio
 from dlens.tools.example_mcp_server import EXAMPLE_TOOLSET
