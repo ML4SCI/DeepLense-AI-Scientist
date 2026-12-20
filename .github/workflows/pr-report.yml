@@ -191,7 +191,7 @@ jobs:
                 lines.push('- Nothing to fix. A maintainer will review the pull request.');
                 lines.push('- Make sure the description links the issue with `Fixes #N`.');
               } else {
-                lines.push('- Run the same checks locally: `uv sync`, then `uv run pytest` and `uv run ruff check <your files>`.');
+                lines.push('- Run the same checks locally: `uv sync`, then `uv run pytest` and `uv run ruff check .`.');
                 lines.push('- Push a fix to this branch; the checks run again and this comment updates.');
                 lines.push('- If a failure looks unrelated to your change, say so in a comment and a maintainer will take a look.');
               }
