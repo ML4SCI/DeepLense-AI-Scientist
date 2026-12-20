@@ -62,6 +62,8 @@ def build_dataset_ref(root: str, class_names: Sequence[str]) -> DatasetRef:
     sample = load_npy(first_file)
     if sample.dtype == object:  # official axion files store [image, axion_mass]
         sample = np.asarray(sample[0])
+    if 0 in sample.shape:
+        raise ValueError(f"{first_file}: image has zero size (shape {sample.shape})")
     total = sum(len(files) for _, files in per_class)
     return DatasetRef(
         root=root,

@@ -31,6 +31,7 @@ from dlens.tools._torch_backends import _load_images
 from dlens.tools._training import (
     CentroidTrainBackend,
     MockTrainBackend,
+    build_dataset_ref,
     get_train_backend,
     load_dataset,
 )
@@ -141,6 +142,54 @@ def test_load_dataset_does_not_read_a_sibling_matching_the_root_as_a_pattern(tmp
     x, _ = load_dataset(DatasetRef(root=str(wanted), class_names=["a"], image_shape=(4, 4)))
     assert x.shape[0] == 1
     assert np.all(x == 1.0)
+
+
+@pytest.mark.parametrize("image_shape", [(0, 0), (0, 5), (-3, 5)])
+def test_dataset_ref_rejects_image_shape_with_non_positive_side(image_shape):
+    with pytest.raises(ValidationError) as raised:
+        DatasetRef(root="data", class_names=["no_sub", "cdm"], image_shape=image_shape)
+    assert raised.value.errors()[0]["loc"] == ("image_shape",)
+
+
+@pytest.mark.parametrize("image_shape", [(1, 1), (150, 150)])
+def test_dataset_ref_accepts_positive_image_shape(image_shape):
+    ref = DatasetRef(root="data", class_names=["no_sub", "cdm"], image_shape=image_shape)
+    assert ref.image_shape == image_shape
+
+
+def test_build_dataset_ref_rejects_empty_image_files_naming_the_first_file(tmp_path: Path):
+    for class_name in ("no_sub", "cdm"):
+        for i in range(3):
+            np.save(tmp_path / f"{class_name}_{i}.npy", np.zeros((0, 0)))
+
+    first_file = tmp_path / "no_sub_0.npy"
+    with pytest.raises(ValueError) as raised:
+        build_dataset_ref(str(tmp_path), ["no_sub", "cdm"])
+
+    assert str(first_file) in str(raised.value)
+    assert "image has zero size" in str(raised.value)
+
+
+def test_build_dataset_ref_returns_expected_ref_for_normal_images(tmp_path: Path):
+    for class_name in ("no_sub", "cdm"):
+        for i in range(2):
+            np.save(tmp_path / f"{class_name}_{i}.npy", np.zeros((8, 8)))
+
+    ref = build_dataset_ref(str(tmp_path), ["no_sub", "cdm"])
+
+    assert ref == DatasetRef(
+        root=str(tmp_path),
+        class_names=["no_sub", "cdm"],
+        image_shape=(8, 8),
+        num_samples=4,
+    )
+
+
+def test_dataset_ref_json_schema_has_no_image_shape_minimum():
+    shape_schema = DatasetRef.model_json_schema()["properties"]["image_shape"]
+    assert shape_schema["prefixItems"] == [{"type": "integer"}, {"type": "integer"}]
+    assert all("minimum" not in item for item in shape_schema["prefixItems"])
+    assert "minimum" not in shape_schema.get("items", {})
 
 
 @pytest.mark.parametrize("sample_count", [{}, {"num_samples": 10}], ids=["unknown-count", "known-count"])
