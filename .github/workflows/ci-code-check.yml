@@ -5,9 +5,10 @@ name: CI (code check corpus)
 # and fails if a case the base branch catches now passes: a new false pass.
 # The code check, the corpus and the corpus runner are also checked out from
 # the base branch. The base branch's runner does both runs and the comparison,
-# so a pull request can't change how it is judged; a change to the runner takes
-# effect here once it merges (its unit tests run in pr-checks). The runs use
-# the pull request's cases, and the comparison fails if the pull request
+# so editing the runner can't change how a pull request is judged (its own code
+# still runs here, so reviewing the diff still matters); a change to the runner
+# takes effect here once it merges (its unit tests run in pr-checks). The runs
+# use the pull request's cases, and the comparison fails if the pull request
 # removed or changed a base case (cases can only be added), so a regression
 # can't be hidden by editing the corpus.
 #
