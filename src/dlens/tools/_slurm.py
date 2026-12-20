@@ -130,6 +130,18 @@ def _validate_workdir(value: str) -> str:
     )
 
 
+def _validate_program(value: str) -> str:
+    _validate_single_line("program", value)
+    if not value.strip():
+        raise ValueError("program must not be empty or whitespace-only")
+    if value.startswith("-"):
+        raise ValueError(
+            "program must not start with '-' (would be parsed as a Python option), "
+            f"got {value!r}"
+        )
+    return value
+
+
 class SlurmJobConfig(BaseModel):
     """Cluster-specific knobs. Defaults are deliberately generic — configure
     per site rather than editing the template."""
@@ -245,6 +257,7 @@ def render_sbatch(
 ) -> str:
     """Render the sbatch script text for a generated program file."""
     _validate_config(config)
+    _validate_program(program)
     if chdir is not None:
         _validate_workdir(chdir)
     is_array = config.array_size is not None and config.array_size > 1
@@ -284,7 +297,7 @@ def render_sbatch(
         )
     else:
         lines.append(f"export DLENS_OUTPUT={shlex.quote(config.output_dir + '/image.npy')}")
-    lines.append(f"python {program}")
+    lines.append(f"python {shlex.quote(program)}")
     return "\n".join(lines) + "\n"
 
 
