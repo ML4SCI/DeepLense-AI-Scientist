@@ -17,7 +17,7 @@ listed at the end. No existing file in `docs/` is changed.
 | | |
 |---|---|
 | Model | `cnn_medium_s4`, 2,538,787 parameters |
-| Training config | the fixed #360 config from `eval_model1_distribution_shift.default_training_config()`: AdamW, lr 3e-4, weight decay 1e-4, batch 32, 25 epochs, cosine schedule, augmentation on, no early stopping |
+| Training config | the #360 training config from `eval_model1_distribution_shift.default_training_config()`: AdamW, lr 3e-4, weight decay 1e-4, batch 32, 25 epochs, cosine schedule, augmentation on, no early stopping |
 | Seeds | 0, 1, 2, 3, 4 |
 | Training set | 1,800 images (600 per class), staged with the recipe in [`docs/model1_distribution_shift.md`](../model1_distribution_shift.md); canonical digest `88738158b813e36cb2699b7d1c0e1520a69aa75a4bde90146ec7319e96c80c35`, equal to the documented one |
 | Validation set | the 1,200 images per class outside the 2,400-per-class train slice (3,600 images, the same for every seed) |
@@ -46,6 +46,7 @@ uv run python scripts/run_saliency.py --checkpoint <m5-run>/seed<N>/model.pt \
 | `seed<N>/val_calibration.json` | the `run_calibration.py` report: 10-bin ECE, Brier, NLL, reliability bins, 1,000-replicate bootstrap intervals, and the in-sample temperature fit |
 | `seed<N>/split_half_temperature.json` | temperature fitted on one class-stratified half and scored on the other, both directions, with the per-fold results, their mean, and the pooled result |
 | `seed<N>/saliency.json` | the `run_saliency.py` output for the 63 images |
+| `train_log.txt` | the run's console output, unchanged (SHA-256 `c3a3bdc5cee0b7d97a11a7110e046266aa59b5bc63149e2a565b315a735cf998`): training loss and accuracy for every epoch of every seed, then each seed's train and inference seconds and accuracy |
 
 Two edits were made to the files as the run wrote them, and nothing else changed:
 
@@ -80,6 +81,10 @@ The temperature is the mean of the two split-half fits.
 | NLL | 0.5747 | 0.1223 | [0.4228, 0.7266] |
 | Temperature (split-half) | 1.159 | 0.310 | [0.774, 1.544] |
 
+The Student-t interval describes seed-to-seed variation only. It does not include the
+sampling error of the fixed 3,600-image validation set, which the per-seed bootstrap
+brackets above cover.
+
 The seeds disagree a lot, so the five values matter more than the mean.
 
 ## Temperature scaling, fitted on one half and scored on the other
@@ -109,9 +114,11 @@ hide this, so it is not a recommended value.
 ## Why the seeds differ
 
 The training loss stays near ln 3 (1.0986) for several epochs before the model starts
-to learn: 7, 4, 19, 7 and 5 epochs above 1.0 for seeds 0–4 (from the training log).
-Seed 2 only starts learning around epoch 19. The seeds also fail on different classes.
-Recall per class:
+to learn: 7, 4, 19, 7 and 5 epochs with loss above 1.0 for seeds 0–4 (counted from
+the per-epoch losses in `train_log.txt`). Seed 2 only starts learning around epoch 19.
+The seeds also fail on different classes. Recall per class, computed from each seed's
+`val_probabilities.json` (outside the repository; hashes at the end) as the share of a
+class's 1,200 validation images that are predicted as that class:
 
 | Seed | no_sub | cdm | axion |
 |---|---|---|---|
@@ -236,7 +243,14 @@ Original output files before the two edits above:
 
 Original `summary.json`: `18b06572261e50f778de1c95c66e7ccd2ff215eb53ec9084e40356f0d7c287ea`.
 
-Data lists: the SHA-256 list of all 10,800 raw images has hash
-`b731fe6ea5ec9f00720f71c9024225aa8c2a91a659998e2522692c273a6c157e`, and the list of
-the 2,101 benchmark files (2,100 images and the manifest) has hash
-`d12c9b6089f5c16b96e6ccc1ec7e8aaa460ba4346c83d3c86f15d0624a0001b8`.
+Data lists. Both use the line format of the canonical training digest: one
+`<sha256>  <path>\n` line per file (64 lowercase hex digits, two spaces, the path, LF),
+sorted by path in byte order (`LC_ALL=C sort`). The hash given is the SHA-256 of the
+whole list.
+
+- Raw images: all 10,800 `.npy` files, with the path relative to the raw root,
+  `<class>/<file>` (for example `axion/axion_00000.npy`), so the class folder is part
+  of the name: `b731fe6ea5ec9f00720f71c9024225aa8c2a91a659998e2522692c273a6c157e`.
+- Benchmark: all 2,101 files in the benchmark folder (2,100 `.npy` images and
+  `manifest.json`), with bare file names (for example `000_axion_mass_095.npy`):
+  `d12c9b6089f5c16b96e6ccc1ec7e8aaa460ba4346c83d3c86f15d0624a0001b8`.
