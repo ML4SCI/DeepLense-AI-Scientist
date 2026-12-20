@@ -23,10 +23,16 @@ from dlens.agents._data_simulation import (
     DataSimulationAgent,
     SimClarification,
     SimReport,
+    extract_dataset_plan,
     extract_plan,
+    format_approval_plan,
+    format_dataset_plan,
+    format_plan,
 )
 from dlens.agents._scripted import make_scripted_sim_model
-from dlens.schemas import SimModelConfig, SubstructureType
+from dlens.prompts._simulation import DATASET_PLAN_PROMPT_ADDENDUM, SIM_SYSTEM_PROMPT
+from dlens.schemas import DatasetPlan, SimModelConfig, SubstructureType
+from dlens.tools._dataset_plan import estimate_dataset_plan_resources, load_manifest
 from dlens.tools._sim_backends import MockBackend
 from dlens.tools._simulation import SimDeps
 
@@ -1435,3 +1441,281 @@ def test_clear_session_refused_during_arun(tmp_path: Path):
         assert agent._session_store.get_history(session_id) == []
 
     asyncio.run(run())
+
+
+# --- Opt-in DatasetPlan tool and approval checkpoint (#423, milestone 3) ---- #
+
+
+def _dataset_plan_payload(
+    *,
+    no_sub: int = 105,
+    cdm: int = 5,
+    vortex: int = 5,
+    model_config_name: str = "Model_II",
+    seed: int | None = 11,
+) -> dict:
+    return {
+        "classes": [
+            {"substructure_type": "no_sub", "num_images": no_sub},
+            {"substructure_type": "cdm", "num_images": cdm},
+            {"substructure_type": "vortex", "num_images": vortex},
+        ],
+        "model_config_name": model_config_name,
+        "axion_mass": 1e-23,
+        "z_source": 1.5,
+        "max_chunk_size": 100,
+        "seed": seed,
+    }
+
+
+def _dataset_returns(messages) -> list:
+    return [
+        p
+        for m in messages
+        for p in m.parts
+        if getattr(p, "part_kind", "") == "tool-return"
+        and getattr(p, "tool_name", "") == "run_dataset_plan"
+    ]
+
+
+def _make_dataset_plan_model(plan_payload: dict | None = None) -> FunctionModel:
+    payload = plan_payload or _dataset_plan_payload()
+
+    def respond(messages, info):
+        if _dataset_returns(messages):
+            return _report(info)
+        return ModelResponse(parts=[ToolCallPart("run_dataset_plan", {"plan": payload})])
+
+    return FunctionModel(respond)
+
+
+def test_dataset_plan_tool_and_prompt_are_opt_in_only(tmp_path: Path):
+    default_agent = _agent(tmp_path)
+    assert list(default_agent._agent._function_toolset.tools.keys()) == ["run_simulation"]
+    assert default_agent.config.custom_system_prompt == SIM_SYSTEM_PROMPT
+
+    opted_in = _agent(tmp_path, enable_dataset_plan=True)
+    assert sorted(opted_in._agent._function_toolset.tools.keys()) == [
+        "run_dataset_plan",
+        "run_simulation",
+    ]
+    assert DATASET_PLAN_PROMPT_ADDENDUM in (opted_in.config.custom_system_prompt or "")
+
+
+def test_dataset_plan_approval_checkpoint_estimates_and_executes_chunks(tmp_path: Path):
+    async def run():
+        agent = _agent(
+            tmp_path,
+            model=_make_dataset_plan_model(),
+            enable_dataset_plan=True,
+        )
+        turn = await agent.arun("Build a seeded Model_II dataset with 105 no_sub, 5 cdm, 5 vortex.")
+        assert isinstance(turn.output, DeferredToolRequests)
+        assert agent.last_dataset_manifest is None
+        assert list(tmp_path.iterdir()) == []  # nothing runs before approval
+
+        # Regular extract_plan stays SimConfig-only; extract_dataset_plan recovers DatasetPlan.
+        assert extract_plan(turn.output) is None
+        plan = extract_dataset_plan(turn.output)
+        assert isinstance(plan, DatasetPlan)
+
+        box = agent.format_pending_plan()
+        assert box is not None
+        assert box == format_approval_plan(
+            turn.output, backend_name="mock", output_root=str(tmp_path)
+        )
+        assert box == format_dataset_plan(
+            plan, backend_name="mock", output_root=str(tmp_path)
+        )
+        assert "PROPOSED DATASET PLAN" in box
+        assert "no_sub -> no_sub: 105 images (2 chunks (1 x 100 + 1 x 5))" in box
+        assert "cdm -> cdm: 5 images (1 chunk (1 x 5))" in box
+        assert "vortex -> axion: 5 images (1 chunk (1 x 5))" in box
+        assert "Total images:   115 (4 chunks)" in box
+        assert "Estimated disk:" in box
+        assert "Estimated time:" in box
+        assert "mock backend" in box
+
+        # format_plan() also accepts DatasetPlan directly.
+        assert "PROPOSED DATASET PLAN" in format_plan(plan)
+
+        final = await agent.approve()
+        assert isinstance(final.output, SimReport)
+        assert agent.last_output is None
+        manifest = agent.last_dataset_manifest
+        assert manifest is not None
+        assert manifest.total_generated == 115
+        assert manifest.per_class_generated == {"no_sub": 105, "cdm": 5, "axion": 5}
+        assert manifest.seed == 11
+        assert len(manifest.chunks) == 4
+        assert (Path(manifest.output_dir) / "manifest.json").is_file()
+        assert (Path(manifest.output_dir) / "no_sub_00104.npy").is_file()
+        assert (Path(manifest.output_dir) / "axion_00004.npy").is_file()
+        assert load_manifest(manifest.output_dir) == manifest
+
+        agent.reset()
+        assert agent.last_dataset_manifest is None
+
+    asyncio.run(run())
+
+
+def test_dataset_plan_reject_writes_nothing(tmp_path: Path):
+    async def run():
+        agent = _agent(
+            tmp_path,
+            model=_make_dataset_plan_model(),
+            enable_dataset_plan=True,
+        )
+        turn = await agent.arun("Generate a 3-class dataset.")
+        assert isinstance(turn.output, DeferredToolRequests)
+
+        final = await agent.reject("Dataset is larger than needed.")
+        assert isinstance(final.output, SimReport)
+        assert agent.last_dataset_manifest is None
+        assert list(tmp_path.iterdir()) == []
+
+    asyncio.run(run())
+
+
+def test_dataset_plan_approve_runs_only_shown_call_when_multiple_proposed(tmp_path: Path):
+    first_payload = _dataset_plan_payload(no_sub=3, cdm=2, vortex=2, seed=1)
+    second_payload = _dataset_plan_payload(no_sub=4, cdm=4, vortex=4, seed=2)
+    seen: list = []
+
+    def two_dataset_plans(messages, info):
+        if not _dataset_returns(messages):
+            return ModelResponse(
+                parts=[
+                    ToolCallPart("run_dataset_plan", {"plan": first_payload}),
+                    ToolCallPart("run_dataset_plan", {"plan": second_payload}),
+                ]
+            )
+        return _report(info)
+
+    async def run():
+        agent = _agent(
+            tmp_path,
+            model=_recording(two_dataset_plans, seen),
+            enable_dataset_plan=True,
+        )
+        turn = await agent.arun("Generate dataset.")
+        assert isinstance(turn.output, DeferredToolRequests)
+        assert len(turn.output.approvals) == 2
+        assert extract_dataset_plan(turn.output).seed == 1
+
+        final = await agent.approve()
+        assert isinstance(final.output, SimReport)
+        assert len(_sim_dirs(tmp_path)) == 1
+        assert agent.last_dataset_manifest is not None
+        assert agent.last_dataset_manifest.seed == 1
+        assert agent.last_dataset_manifest.total_generated == 7
+
+        returns = _dataset_returns(seen[-1])
+        denied = [r for r in returns if isinstance(r.content, str)]
+        assert len(returns) == 2 and len(denied) == 1
+        assert "single run_dataset_plan call" in denied[0].content
+
+    asyncio.run(run())
+
+
+def test_dataset_plan_retry_reuses_completed_tool_call(tmp_path: Path):
+    failure_state = {"raised": False}
+
+    def fail_after_plan_once(messages, info):
+        returns = _dataset_returns(messages)
+        if not returns:
+            return ModelResponse(
+                parts=[ToolCallPart("run_dataset_plan", {"plan": _dataset_plan_payload(no_sub=2, cdm=2, vortex=2)})]
+            )
+        if not failure_state["raised"]:
+            failure_state["raised"] = True
+            raise RuntimeError("Transient LLM failure after dataset plan completed")
+        return _report(info)
+
+    async def run():
+        agent = _agent(
+            tmp_path,
+            model=FunctionModel(fail_after_plan_once),
+            enable_dataset_plan=True,
+        )
+        await agent.arun("Generate small 3-class dataset.")
+
+        with pytest.raises(RuntimeError, match="Transient LLM failure"):
+            await agent.approve()
+        assert len(_sim_dirs(tmp_path)) == 1
+
+        final = await agent.approve()
+        assert isinstance(final.output, SimReport)
+        assert len(_sim_dirs(tmp_path)) == 1
+        assert agent.last_dataset_manifest is not None
+        assert agent.last_dataset_manifest.total_generated == 6
+
+    asyncio.run(run())
+
+
+def test_opted_in_agent_keeps_single_run_simulation_working(tmp_path: Path):
+    async def run():
+        agent = _agent(tmp_path, enable_dataset_plan=True)
+        r1 = await agent.arun("Generate images.")
+        assert isinstance(r1.output, SimClarification)
+        r2 = await agent.arun("CDM, Euclid, 4 images.")
+        assert isinstance(r2.output, DeferredToolRequests)
+        assert extract_plan(r2.output) is not None
+        assert extract_dataset_plan(r2.output) is None
+        box = agent.format_pending_plan()
+        assert box is not None and "PROPOSED SIMULATION PLAN" in box
+
+        final = await agent.approve()
+        assert isinstance(final.output, SimReport)
+        assert agent.last_output is not None and agent.last_output.num_generated == 4
+        assert agent.last_dataset_manifest is None
+
+    asyncio.run(run())
+
+
+def test_estimate_dataset_plan_resources_scales_with_model_and_backend():
+    plan_i = DatasetPlan.model_validate(
+        _dataset_plan_payload(
+            no_sub=600, cdm=600, vortex=600, model_config_name="Model_I"
+        )
+    )
+    est_mock = estimate_dataset_plan_resources(plan_i, backend_name="mock")
+    est_real = estimate_dataset_plan_resources(plan_i, backend_name="deeplense")
+
+    assert est_mock.total_images == 1800
+    assert est_mock.total_chunks == 18
+    assert est_mock.image_shape == (150, 150)
+    assert est_mock.estimated_disk_bytes == est_real.estimated_disk_bytes
+    assert "MB" in est_mock.estimated_disk_human
+    assert est_mock.estimated_time_seconds[1] < est_real.estimated_time_seconds[0]
+    assert "deeplense backend approx." in est_real.estimated_time_human
+
+    plan_ii = DatasetPlan.model_validate(
+        _dataset_plan_payload(
+            no_sub=10, cdm=10, vortex=10, model_config_name="Model_II"
+        )
+    )
+    est_ii = estimate_dataset_plan_resources(plan_ii, backend_name="deeplense")
+    assert est_ii.estimated_time_seconds == pytest.approx((3.0, 18.0))
+
+
+def test_format_dataset_plan_shows_per_class_cosmology_override():
+    plan = DatasetPlan.model_validate(
+        {
+            "classes": [
+                {"substructure_type": "no_sub", "num_images": 2},
+                {
+                    "substructure_type": "cdm",
+                    "num_images": 2,
+                    "cosmology": {"H0": 61.5, "Om0": 0.27, "Ob0": 0.045},
+                },
+            ],
+            "model_config_name": "Model_I",
+        }
+    )
+    box = format_dataset_plan(plan, backend_name="mock")
+    assert "Defaults:       halo_mass=1.00e+12 M_sun, z_halo=0.5, z_source=1.0, H0=70.0, Om0=0.3, Ob0=0.05" in box
+    assert (
+        "- cdm -> cdm: 2 images (1 chunk (1 x 2)) "
+        "[cosmology=(H0=61.5, Om0=0.27, Ob0=0.045)]"
+    ) in box
