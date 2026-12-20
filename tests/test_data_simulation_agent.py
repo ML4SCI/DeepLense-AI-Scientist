@@ -31,7 +31,7 @@ from dlens.agents._data_simulation import (
 )
 from dlens.agents._scripted import make_scripted_sim_model
 from dlens.prompts._simulation import DATASET_PLAN_PROMPT_ADDENDUM, SIM_SYSTEM_PROMPT
-from dlens.schemas import DatasetPlan, SimModelConfig, SubstructureType
+from dlens.schemas import DatasetPlan, SimConfig, SimModelConfig, SubstructureType
 from dlens.tools._dataset_plan import estimate_dataset_plan_resources, load_manifest
 from dlens.tools._sim_backends import MockBackend
 from dlens.tools._simulation import SimDeps
@@ -1719,3 +1719,43 @@ def test_format_dataset_plan_shows_per_class_cosmology_override():
         "- cdm -> cdm: 2 images (1 chunk (1 x 2)) "
         "[cosmology=(H0=61.5, Om0=0.27, Ob0=0.045)]"
     ) in box
+
+
+# The single-run plan box names the backend that will run it (#655).
+
+
+class _NamedBackend(MockBackend):
+    """A mock backend reporting another name, to check the box shows it as-is."""
+
+    name = "custom-backend"
+
+
+def _pending_box(tmp_path: Path, **arun_kwargs) -> str:
+    async def run():
+        agent = _agent(tmp_path)
+        await agent.arun("Generate some lensing images for me.")
+        await agent.arun("CDM substructure, Euclid model, 4 images.", **arun_kwargs)
+        return agent.format_pending_plan()
+
+    return asyncio.run(run())
+
+
+def test_single_run_plan_says_when_backend_is_mock(tmp_path: Path):
+    box = _pending_box(tmp_path)
+    assert "PROPOSED SIMULATION PLAN" in box
+    assert "  Backend:       mock (synthetic test images, not DeepLenseSim)\n" in box
+
+
+def test_single_run_plan_shows_backend_of_the_pending_plan(tmp_path: Path):
+    # The agent's own backend is the mock; this plan was proposed with other deps.
+    deps = SimDeps(backend=_NamedBackend(), output_root=str(tmp_path), make_preview=False)
+    box = _pending_box(tmp_path, deps=deps)
+    assert "  Backend:       custom-backend\n" in box
+    assert "mock" not in box
+
+
+def test_format_plan_without_backend_is_unchanged():
+    cfg = SimConfig(substructure_type=SubstructureType.CDM)
+    box = format_plan(cfg)
+    assert "Backend" not in box
+    assert box.splitlines()[-2].startswith("  Cosmology:")
