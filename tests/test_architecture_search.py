@@ -528,7 +528,31 @@ def test_search_rejects_non_positive_search_params(param, bad_value):
         )
     assert generator.mock_calls == []
     assert judge.mock_calls == []
-    
+
+
+@pytest.mark.parametrize("bad_rounds", [0, -1, -3, False, True])
+def test_search_rejects_invalid_rounds(bad_rounds):
+    with pytest.raises(ValueError, match=f"^rounds must be >= 1, got {bad_rounds!r}$"):
+        ArchitectureSearch(
+            generator=object(),
+            judge=object(),
+            train_backend=_MetricTrainBackend(),
+            infer_backend=_MetricInferBackend([]),
+            rounds=bad_rounds,
+        )
+
+
+@pytest.mark.parametrize("valid_rounds", [1, 2, 5])
+def test_search_accepts_positive_rounds(valid_rounds):
+    search = ArchitectureSearch(
+        generator=object(),
+        judge=object(),
+        train_backend=_MetricTrainBackend(),
+        infer_backend=_MetricInferBackend([]),
+        rounds=valid_rounds,
+    )
+    assert search.rounds == valid_rounds
+
 
 def test_search_top_k_larger_than_candidates_shortlists_all(monkeypatch):
     batch = [_cand("a"), _cand("b", family="cnn")]

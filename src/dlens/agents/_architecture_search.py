@@ -275,6 +275,7 @@ class ArchitectureSearch:
             ("top_k", top_k),
             ("num_candidates", num_candidates),
             ("candidate_epochs", candidate_epochs),
+            ("rounds", rounds),
         ):
             if isinstance(value, bool) or value < 1:
                 raise ValueError(f"{name} must be >= 1, got {value!r}")
@@ -324,7 +325,7 @@ class ArchitectureSearch:
         self.num_candidates = num_candidates
         self.top_k = top_k
         self.refine_variants = refine_variants  # unused; see __init__ signature
-        self.rounds = max(1, rounds)
+        self.rounds = rounds
         self.candidate_epochs = candidate_epochs
         self.explore_k = explore_k
         self.explore_seed = explore_seed
