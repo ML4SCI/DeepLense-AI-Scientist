@@ -1,6 +1,7 @@
 from pathlib import Path
 import numpy as np
 import pytest
+import os
 
 from dlens.tools._dataset_split_audit import audit_dataset_splits
 
@@ -382,6 +383,53 @@ def test_symlink_directory_loop_does_not_recurse_forever(tmp_path):
         loop.symlink_to(train, target_is_directory=True)
     except OSError:
         pytest.skip("Directory symlinks are not supported")
+
+    report = audit_dataset_splits(
+        {
+            "train": train,
+            "validation": val,
+        }
+    )
+
+    assert report["scanned_files"] == {
+        "train": 1,
+        "validation": 1,
+    }
+
+def test_unreadable_subdirectory_raises_error(tmp_path):
+    train = tmp_path / "train"
+    val = tmp_path / "val"
+    unreadable = train / "no_lenses"
+
+    write_file(train / "a.npy", b"train")
+    write_file(unreadable / "b.npy", b"hidden")
+    write_file(val / "c.npy", b"validation")
+
+    original_mode = unreadable.stat().st_mode & 0o777
+
+    try:
+        os.chmod(unreadable, 0)
+
+        if os.access(unreadable, os.R_OK):
+            pytest.skip("Current user can still read permission-restricted directory")
+
+        with pytest.raises(OSError):
+            audit_dataset_splits(
+                {
+                    "train": train,
+                    "validation": val,
+                }
+            )
+    finally:
+        os.chmod(unreadable, original_mode)
+
+def test_uppercase_npy_extension_is_ignored(tmp_path):
+    train = tmp_path / "train"
+    val = tmp_path / "val"
+
+    write_file(train / "a.npy", b"train")
+    write_file(train / "A.NPY", b"ignored")
+    write_file(val / "b.npy", b"validation")
 
     report = audit_dataset_splits(
         {

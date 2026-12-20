@@ -7,6 +7,8 @@ import os
 from collections import defaultdict
 from pathlib import Path
 
+def _raise_walk_error(error: OSError) -> None:
+    raise error
 
 def _sha256_file(path: Path) -> str:
     """Calculate SHA-256 using chunked reads."""
@@ -24,10 +26,11 @@ def _iter_npy_files(directory: Path):
     visited_directories = set()
 
     for root, dirnames, filenames in os.walk(
-        directory,
-        topdown=True,
-        followlinks=True,
-    ):
+    directory,
+    topdown=True,
+    followlinks=True,
+    onerror=_raise_walk_error,
+):
         current_directory = Path(root).resolve()
 
         if current_directory in visited_directories:
