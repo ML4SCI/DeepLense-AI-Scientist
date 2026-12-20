@@ -55,26 +55,67 @@ def _provenance_dict(result: ExecResult) -> dict[str, object] | None:
     return asdict(prov) if prov else None
 
 
-def validate_output(
-    result: ExecResult, expected_shape: tuple[int, int] | None = None
-) -> ValidationResult:
-    """Validate a sandbox run: did it produce a finite, non-trivial 2-D image?
+def _check_requested_size(
+    arr: np.ndarray,
+    expected_shape: tuple[int, int] | None,
+    *,
+    allow_stack: bool,
+    expected_count: int | None,
+) -> tuple[bool, str]:
+    """Compare ``arr.shape`` against optional count and ``(H, W)`` constraints."""
+    if not allow_stack:
+        target = tuple(expected_shape)
+        return tuple(arr.shape) == target, f"expected shape {target}"
 
-    When ``expected_shape`` is given (i.e. the request specified an image size),
-    the produced image must match it exactly.
+    if expected_shape is not None and expected_count is not None:
+        target = (expected_count, *expected_shape)
+        return arr.ndim == 3 and arr.shape == target, f"expected shape {target}"
+    if expected_shape is not None:
+        hw = tuple(expected_shape)
+        return arr.ndim == 3 and arr.shape[1:] == hw, f"expected shape (N, {hw[0]}, {hw[1]})"
+    return arr.ndim == 3 and arr.shape[0] == expected_count, f"expected shape ({expected_count}, H, W)"
+
+
+def validate_output(
+    result: ExecResult,
+    expected_shape: tuple[int, int] | None = None,
+    *,
+    allow_stack: bool = False,
+    expected_count: int | None = None,
+) -> ValidationResult:
+    """Validate a sandbox run: did it produce a finite, non-trivial image (or stack)?
+
+    By default (``allow_stack=False``), requires a 2-D array and checks
+    ``checks["is_2d"]``. When ``allow_stack=True``, requires a 3-D
+    ``(N, H, W)`` stack (``N >= 1``), checks ``checks["is_3d_stack"]``, and
+    verifies every slice in the stack is non-trivial.
+
+    When ``expected_shape`` is given, the produced image (or each slice in a
+    stack) must match ``(H, W)`` exactly. When ``expected_count`` is given
+    (only valid with ``allow_stack=True``), ``N`` must match it exactly.
 
     Carries ``result.provenance`` (sandbox image ID + baked-in version labels)
     into the returned ``ValidationResult`` so eval scripts can persist it.
     """
+    if expected_count is not None:
+        if not allow_stack:
+            raise ValueError("expected_count requires allow_stack=True")
+        if isinstance(expected_count, bool) or not isinstance(expected_count, int) or expected_count < 1:
+            raise ValueError(
+                f"expected_count must be a positive integer, got {expected_count!r}"
+            )
+
     provenance = _provenance_dict(result)
+    shape_check_key = "is_3d_stack" if allow_stack else "is_2d"
+    check_size = expected_shape is not None or expected_count is not None
     checks = {
         "ran": result.ok,
         "produced_output": result.output is not None,
-        "is_2d": False,
+        shape_check_key: False,
         "finite": False,
         "non_trivial": False,
     }
-    if expected_shape is not None:
+    if check_size:
         checks["matches_requested_size"] = False
     if result.output is None:
         if result.ok:
@@ -103,7 +144,11 @@ def validate_output(
             provenance=provenance,
         )
 
-    checks["is_2d"] = arr.ndim == 2
+    checks[shape_check_key] = (
+        arr.ndim == 3 and all(dim >= 1 for dim in arr.shape)
+        if allow_stack
+        else arr.ndim == 2
+    )
     image_shape = tuple(int(x) for x in arr.shape)
     # Check dtype kind before value checks: np.isfinite accepts bool/timedelta/complex,
     # and float() casts complex scalars with a warning instead of raising TypeError.
@@ -117,16 +162,23 @@ def validate_output(
         )
 
     checks["finite"] = bool(np.all(np.isfinite(arr)))
-    checks["non_trivial"] = bool(arr.size > 0 and np.max(arr) > np.min(arr))
-    if expected_shape is not None:
-        checks["matches_requested_size"] = tuple(arr.shape) == tuple(expected_shape)
+    if allow_stack and arr.ndim == 3 and arr.size > 0:
+        flat = arr.reshape(arr.shape[0], -1)
+        checks["non_trivial"] = bool(np.all(flat.max(axis=1) > flat.min(axis=1)))
+    else:
+        checks["non_trivial"] = bool(arr.size > 0 and np.max(arr) > np.min(arr))
+    size_feedback = ""
+    if check_size:
+        size_ok, size_feedback = _check_requested_size(
+            arr, expected_shape, allow_stack=allow_stack, expected_count=expected_count
+        )
+        checks["matches_requested_size"] = size_ok
     passed = result.ok and all(checks.values())
     failed = [k for k, v in checks.items() if not v]
     if "matches_requested_size" in failed:
         # The message is the retry feedback, so say which size was wanted.
         failed[failed.index("matches_requested_size")] = (
-            f"matches_requested_size (expected shape {tuple(expected_shape)}, "
-            f"got {image_shape})"
+            f"matches_requested_size ({size_feedback}, got {image_shape})"
         )
     return ValidationResult(
         passed=passed,

@@ -308,11 +308,32 @@ class ExecResult:
     provenance: Optional[SandboxProvenance] = None
 
 
+def _seed_env_vars(
+    seed: int | None, index: int | None
+) -> tuple[str, ...]:
+    """Validate optional seed/index and return ``KEY=VALUE`` pairs only when set."""
+    entries: list[str] = []
+    for name, value in (("DLENS_SEED", seed), ("DLENS_INDEX", index)):
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError(f"{name} must be a non-negative integer, got {value!r}")
+        entries.append(f"{name}={value}")
+    return tuple(entries)
+
+
 @runtime_checkable
 class Sandbox(Protocol):
     name: str
 
-    def run(self, code: str, *, timeout: float = 120.0) -> ExecResult:
+    def run(
+        self,
+        code: str,
+        *,
+        timeout: float = 120.0,
+        seed: int | None = None,
+        index: int | None = None,
+    ) -> ExecResult:
         ...
 
 
@@ -321,8 +342,16 @@ class LocalSandbox:
 
     name = "local"
 
-    def run(self, code: str, *, timeout: float = 120.0) -> ExecResult:
+    def run(
+        self,
+        code: str,
+        *,
+        timeout: float = 120.0,
+        seed: int | None = None,
+        index: int | None = None,
+    ) -> ExecResult:
         _validate_timeout(timeout)
+        seed_env = _seed_env_vars(seed, index)
         with _job_dir("dlens_local_sandbox_") as workdir:
             prog = os.path.join(workdir, "prog.py")
             out = os.path.join(workdir, _OUTPUT_NAME)
@@ -346,6 +375,9 @@ class LocalSandbox:
                 "SYSTEMROOT",
             )
             env = {key: os.environ[key] for key in allowed_env if key in os.environ}
+            for item in seed_env:
+                key, value = item.split("=", 1)
+                env[key] = value
             env["DLENS_OUTPUT"] = out
             stdout_path = os.path.join(workdir, "stdout.txt")
             stderr_path = os.path.join(workdir, "stderr.txt")
@@ -473,11 +505,20 @@ class DockerSandbox:
             colossus_version=labels.get("org.dlens.colossus.version"),
         ), None
 
-    def run(self, code: str, *, timeout: float = 120.0) -> ExecResult:
+    def run(
+        self,
+        code: str,
+        *,
+        timeout: float = 120.0,
+        seed: int | None = None,
+        index: int | None = None,
+    ) -> ExecResult:
+        extra_env = _seed_env_vars(seed, index)
         return self._run_container(
             input_name="prog.py",
             input_text=code,
             container_cmd=("python", "/work/prog.py"),
+            extra_env=extra_env,
             timeout=timeout,
         )
 
