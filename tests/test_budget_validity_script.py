@@ -50,3 +50,100 @@ def test_length_mismatch_raises_value_error():
 def test_constant_input_is_nan():
     module = _load_script()
     assert math.isnan(module.kendall_tau_b([0.5, 0.5, 0.5], [0.1, 0.2, 0.3]))
+
+
+def test_refuses_each_published_e4_artifact(monkeypatch, capsys):
+    module = _load_script()
+    def _fail(*args, **kwargs):
+        raise AssertionError("reached the dataset scan or a backend")
+    monkeypatch.setattr(module, "_ref", _fail)
+    monkeypatch.setattr("dlens.tools._torch_backends.TorchTrainBackend", _fail)
+    for artifact in module.PUBLISHED_E4_ARTIFACTS:
+        before = artifact.read_bytes() if artifact.exists() else None
+        monkeypatch.setattr(
+            "sys.argv",
+            [
+                "run_budget_validity.py",
+                "--data-root",
+                "dummy_root",
+                "--train-dir",
+                "train",
+                "--val-dir",
+                "val",
+                "--out",
+                str(artifact),
+            ],
+        )
+        with pytest.raises(SystemExit) as exc:
+            module.main()
+        assert exc.value.code == 2
+        if before is not None:
+            assert artifact.read_bytes() == before
+        err = capsys.readouterr().err
+        assert "refusing to overwrite" in err
+
+
+def test_refuses_symlink_to_published_e4_artifact(tmp_path, monkeypatch):
+    module = _load_script()
+    def _fail(*args, **kwargs):
+        raise AssertionError("reached the dataset scan or a backend")
+    monkeypatch.setattr(module, "_ref", _fail)
+    monkeypatch.setattr("dlens.tools._torch_backends.TorchTrainBackend", _fail)
+    target = module.PUBLISHED_E4_ARTIFACTS[0]
+    link = tmp_path / "sneaky_link.json"
+    try:
+        link.symlink_to(target)
+    except OSError as exc:
+        pytest.skip(f"symlinks not supported in this environment: {exc}")
+
+    before = target.read_bytes() if target.exists() else None
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "run_budget_validity.py",
+            "--data-root",
+            "dummy_root",
+            "--train-dir",
+            "train",
+            "--val-dir",
+            "val",
+            "--out",
+            str(link),
+        ],
+    )
+    with pytest.raises(SystemExit) as exc:
+        module.main()
+    assert exc.value.code == 2
+    if before is not None:
+        assert target.read_bytes() == before
+
+
+def test_allows_separate_out_past_guard(tmp_path, monkeypatch):
+    module = _load_script()
+    safe_out = tmp_path / "safe_out.json"
+    reached = {"called": False}
+
+    def _fail_fast(*args, **kwargs):
+        reached["called"] = True
+        raise RuntimeError("past_guard")
+
+    import dlens.tools._training as training_mod
+
+    monkeypatch.setattr(training_mod, "require_distinct_dirs", _fail_fast)
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "run_budget_validity.py",
+            "--data-root",
+            str(tmp_path),
+            "--train-dir",
+            "train",
+            "--val-dir",
+            "val",
+            "--out",
+            str(safe_out),
+        ],
+    )
+    with pytest.raises(RuntimeError, match="past_guard"):
+        module.main()
+    assert reached["called"] is True
