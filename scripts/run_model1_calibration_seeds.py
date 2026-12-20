@@ -81,6 +81,7 @@ SUMMARY_METRICS = (
     "heldout_ece_before", "heldout_ece_after",
     "heldout_nll_before", "heldout_nll_after",
     "heldout_brier_before", "heldout_brier_after",
+    "pooled_ece_before", "pooled_ece_after",
     "temperature",
 )
 
@@ -222,6 +223,16 @@ def split_half_temperature(probs: np.ndarray, labels: np.ndarray, seed: int) -> 
                       "after": after, "n_fit": int(len(fit)), "n_score": int(len(test))})
     ok = [f for f in folds if f["available"]]
 
+    # ECE is biased upward on fewer samples, so also score every image once, with the
+    # temperature fitted on the other half, and compute the metrics on all of them.
+    pooled: dict[str, Any] | None = None
+    if len(ok) == len(folds):
+        crossfit = np.empty_like(probs, dtype=np.float64)
+        for f, test in zip(folds, (ib, ia)):
+            crossfit[test] = _scale(probs[test], f["temperature"])
+        pooled = {"n": int(len(labels)), "before": _metrics(probs, labels),
+                  "after": _metrics(crossfit, labels)}
+
     def mean(group: str, key: str) -> float | None:
         return float(np.mean([f[group][key] for f in ok])) if ok else None
 
@@ -229,6 +240,7 @@ def split_half_temperature(probs: np.ndarray, labels: np.ndarray, seed: int) -> 
         "method": "scalar_temperature_scaling",
         "halving_seed": int(seed),
         "folds": folds,
+        "pooled": pooled,
         "mean": {
             "temperature": float(np.mean([f["temperature"] for f in ok])) if ok else None,
             **{f"{g}_{k}": mean(g, k) for g in ("before", "after") for k in ("ece", "brier", "nll")},
@@ -240,6 +252,7 @@ def split_half_temperature(probs: np.ndarray, labels: np.ndarray, seed: int) -> 
 def seed_row(seed: int, report: dict[str, Any], split_half: dict[str, Any]) -> dict[str, Any]:
     s = report["summary"]
     m = split_half["mean"]
+    pooled = split_half.get("pooled") or {}
     return {
         "seed": seed,
         "accuracy": s["accuracy"],
@@ -249,6 +262,8 @@ def seed_row(seed: int, report: dict[str, Any], split_half: dict[str, Any]) -> d
         "heldout_ece_before": m.get("before_ece"), "heldout_ece_after": m.get("after_ece"),
         "heldout_nll_before": m.get("before_nll"), "heldout_nll_after": m.get("after_nll"),
         "heldout_brier_before": m.get("before_brier"), "heldout_brier_after": m.get("after_brier"),
+        "pooled_ece_before": (pooled.get("before") or {}).get("ece"),
+        "pooled_ece_after": (pooled.get("after") or {}).get("ece"),
         "temperature": m.get("temperature"),
     }
 

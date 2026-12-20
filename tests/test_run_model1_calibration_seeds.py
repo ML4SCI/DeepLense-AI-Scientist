@@ -137,11 +137,29 @@ def test_split_half_temperature_scores_held_out_and_improves_nll():
     )
 
 
+def test_pooled_metrics_score_every_image_once_with_the_other_halfs_temperature():
+    probs, labels = _probs()
+    out = m5.split_half_temperature(probs, labels, seed=1)
+    ia, ib = m5.halves(labels, 1)
+    cross = np.empty_like(probs)
+    cross[ib] = m5._scale(probs[ib], out["folds"][0]["temperature"])
+    cross[ia] = m5._scale(probs[ia], out["folds"][1]["temperature"])
+    pooled = out["pooled"]
+    assert pooled["n"] == len(labels)
+    assert pooled["before"]["ece"] == pytest.approx(m5.compute_ece(probs, labels))
+    assert pooled["after"]["ece"] == pytest.approx(m5.compute_ece(cross, labels))
+    # per-fold values are kept next to the pooled ones
+    assert out["mean"]["after_ece"] == pytest.approx(
+        np.mean([f["after"]["ece"] for f in out["folds"]])
+    )
+
+
 def test_split_half_temperature_reports_unavailable_when_too_small():
     probs, labels = _probs(n_per_class=6)  # 9 per half < MIN_TEMPERATURE_FIT_SAMPLES
     out = m5.split_half_temperature(probs, labels, seed=0)
     assert all(not f["available"] and f["after"] is None for f in out["folds"])
     assert out["mean"]["temperature"] is None and out["mean"]["after_nll"] is None
+    assert out["pooled"] is None
 
 
 def test_scale_with_unit_temperature_is_identity():
