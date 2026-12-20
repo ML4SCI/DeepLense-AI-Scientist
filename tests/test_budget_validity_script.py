@@ -51,9 +51,13 @@ def test_constant_input_is_nan():
     module = _load_script()
     assert math.isnan(module.kendall_tau_b([0.5, 0.5, 0.5], [0.1, 0.2, 0.3]))
 
+
 def test_refuses_each_published_e4_artifact(monkeypatch, capsys):
     module = _load_script()
-    monkeypatch.setattr(module, "TorchTrainBackend", None, raising=False)
+    def _fail(*args, **kwargs):
+        raise AssertionError("reached the dataset scan or a backend")
+    monkeypatch.setattr(module, "_ref", _fail)
+    monkeypatch.setattr("dlens.tools._torch_backends.TorchTrainBackend", _fail)
     for artifact in module.PUBLISHED_E4_ARTIFACTS:
         before = artifact.read_bytes() if artifact.exists() else None
         monkeypatch.setattr(
@@ -81,6 +85,10 @@ def test_refuses_each_published_e4_artifact(monkeypatch, capsys):
 
 def test_refuses_symlink_to_published_e4_artifact(tmp_path, monkeypatch):
     module = _load_script()
+    def _fail(*args, **kwargs):
+        raise AssertionError("reached the dataset scan or a backend")
+    monkeypatch.setattr(module, "_ref", _fail)
+    monkeypatch.setattr("dlens.tools._torch_backends.TorchTrainBackend", _fail)
     target = module.PUBLISHED_E4_ARTIFACTS[0]
     link = tmp_path / "sneaky_link.json"
     try:

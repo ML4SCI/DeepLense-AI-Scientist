@@ -25,12 +25,11 @@ import argparse
 import json
 import os
 import time
-
-from pathlib import Path as _Path
+from pathlib import Path
 
 from dlens.tools._rank_validity import kendall_tau_b
 
-_REPO_ROOT = _Path(__file__).resolve().parent.parent
+_REPO_ROOT = Path(__file__).resolve().parent.parent
 PUBLISHED_E4_ARTIFACTS = (
     _REPO_ROOT / "docs" / "broader_search" / "e4_budget_validity.json",
     _REPO_ROOT / "docs" / "broader_search" / "e4_shortlist_50ep.json",
@@ -80,7 +79,7 @@ def main() -> int:
     p.add_argument("--set", choices=["shortlist", "rejected"], default="shortlist")
     p.add_argument("--out", required=True)
     args = p.parse_args()
-    out_resolved = _Path(args.out).expanduser().resolve()
+    out_resolved = Path(args.out).expanduser().resolve()
     for protected in PUBLISHED_E4_ARTIFACTS:
         if out_resolved == protected.resolve():
             p.error(
