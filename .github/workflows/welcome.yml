@@ -47,4 +47,3 @@ jobs:
                 `[CONTRIBUTING.md](${contributing}) covers how to pick up work, set up the project and run the checks.`,
               ].join('\n'),
             });
-

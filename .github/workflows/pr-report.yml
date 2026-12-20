@@ -164,10 +164,16 @@ jobs:
             // 4. Per pull request: welcome someone on their first pull request here.
             async function isFirstPullRequest(pr) {
               if (['OWNER', 'MEMBER', 'COLLABORATOR'].includes(pr.author_association)) return false;
-              const opened = await github.paginate(github.rest.issues.listForRepo, {
-                owner, repo, creator: pr.user.login, state: 'all', per_page: 100,
-              });
-              return !opened.some((i) => i.pull_request && i.number !== pr.number);
+              try {
+                const opened = await github.paginate(github.rest.issues.listForRepo, {
+                  owner, repo, creator: pr.user.login, state: 'all', per_page: 100,
+                });
+                return !opened.some((i) => i.pull_request && i.number !== pr.number);
+              } catch (error) {
+                // The welcome line is optional: a failed lookup must never stop the comment.
+                core.warning(`Could not check whether #${pr.number} is a first pull request: ${error.message}`);
+                return false;
+              }
             }
 
             // 5. Create the comment, or update the one this workflow posted before.
