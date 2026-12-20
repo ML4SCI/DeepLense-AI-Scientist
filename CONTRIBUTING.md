@@ -46,10 +46,10 @@ Run what CI runs (CI uses Python 3.12):
 ```bash
 uv sync                          # install everything
 uv run pytest                    # full offline test suite
-uv run ruff check <your files>   # lint the files you changed
+uv run ruff check .              # lint the whole repository
 ```
 
-CI lints a fixed list of modules (see `.github/workflows/`), and those must pass. A whole-repo `ruff check` also reports a few warnings in older scripts; you don't need to fix those in an unrelated pull request.
+CI lints the whole repository, and the lint must pass.
 
 ## Pull requests
 
