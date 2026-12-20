@@ -258,15 +258,17 @@ uv run python scripts/eval_model1_distribution_shift.py \
   `image_model` at the target Gaussian PSF FWHM before calling the pinned
   exposure-replay and Poisson/background noise tail; `bkg_002` and `bkg_003`
   reuse the nominal `image_model` with coupled `observation` noise streams.
-- **Additive zero-retrain reuse:** `--checkpoints-dir` validates existing
-  `cnn_medium_s4` (via `torch.load(..., weights_only=True)`, strict
-  `state_dict` loading, architecture, `class_names`, dropout, finite weights,
-  and training-set normalization statistics) and `radial_baseline.npz` (`n_bins`,
-  strictly positive `std`, ridge hyperparameters, and training-set statistics)
-  read-only, cross-checking the source run's `manifest.json` (`train` hashes,
-  `training_config`, and `seeds`) when co-located before creating any output
-  directory. Standalone checkpoint files remain intended for trusted runs only
-  and do not embed `epochs` or training seeds inside `.pt` headers themselves.
+- **Additive zero-retrain reuse:** `--checkpoints-dir` requires a co-located
+  parent `manifest.json` (`artifact_type="distribution_shift_evaluation"`) and
+  strictly verifies `train.images`, `training_config`, `seeds`, and exact
+  SHA-256 digests for `radial_baseline.npz` and every requested
+  `cnn_medium_s4_seed{N}.pt` before creating any output directory, in addition
+  to read-only validation of `cnn_medium_s4` (`torch.load(..., weights_only=True)`,
+  strict `state_dict` loading, `architecture`, `class_names`, `dropout`, finite
+  weights, and training-set normalization statistics) and `radial_baseline.npz`
+  (`n_bins`, strictly positive `std`, ridge hyperparameters, and training-set
+  statistics). Missing manifests, missing/duplicate checkpoint entries, or hash
+  mismatches fail preflight before creating output directories.
 - **Strict metadata and prediction completeness:** 11-condition manifests must
   record `background_rms` and `psf_fwhm` on every image row (preserving optional
   omission on legacy 7-condition manifests), and metrics calculation enforces

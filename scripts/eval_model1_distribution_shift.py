@@ -1556,35 +1556,135 @@ def _validate_reused_parent_manifest(
     train_records: list[dict[str, Any]],
     cfg: TrainingConfig,
     seeds: list[int],
+    radial_path: Path,
+    cnn_paths: dict[int, Path],
 ) -> dict[str, Any]:
-    """Verify reused checkpoints against parent eval ``manifest.json`` when co-located."""
+    """Strictly verify reused checkpoints against their co-located parent eval ``manifest.json``."""
     parent_manifest_path = reused_ckpt_root.parent / "manifest.json"
     if not parent_manifest_path.is_file():
-        return {"source_manifest_verified": False}
-    parent_manifest = json.loads(parent_manifest_path.read_text(encoding="utf-8"))
+        raise FileNotFoundError(
+            f"Reused checkpoints require co-located parent manifest: {parent_manifest_path}"
+        )
+    try:
+        parent_manifest = json.loads(parent_manifest_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            f"Malformed JSON in reused parent manifest {parent_manifest_path}: {exc}"
+        ) from exc
+    if not isinstance(parent_manifest, dict):
+        raise ValueError(f"Expected JSON object in parent manifest: {parent_manifest_path}")
     if parent_manifest.get("artifact_type") != "distribution_shift_evaluation":
-        return {"source_manifest_verified": False}
+        raise ValueError(
+            f"Unexpected artifact_type {parent_manifest.get('artifact_type')!r} in {parent_manifest_path}"
+        )
 
-    parent_train = parent_manifest.get("train", {}).get("images")
-    if isinstance(parent_train, list):
-        parent_pairs = [(r["filename"], r["sha256"]) for r in parent_train]
-        cur_pairs = [(r["filename"], r["sha256"]) for r in train_records]
-        if parent_pairs != cur_pairs:
-            raise ValueError(
-                f"Reused checkpoints parent manifest training set differs from {parent_manifest_path}"
-            )
+    train_block = parent_manifest.get("train")
+    parent_train = train_block.get("images") if isinstance(train_block, dict) else None
+    if not isinstance(parent_train, list) or not parent_train:
+        raise ValueError(
+            f"Parent manifest missing non-empty train.images list: {parent_manifest_path}"
+        )
+    try:
+        parent_pairs = [(str(r["filename"]), str(r["sha256"])) for r in parent_train]
+    except (KeyError, TypeError) as exc:
+        raise ValueError(
+            f"Malformed train.images entries in parent manifest {parent_manifest_path}"
+        ) from exc
+    cur_pairs = [(r["filename"], r["sha256"]) for r in train_records]
+    if parent_pairs != cur_pairs:
+        raise ValueError(
+            f"Reused checkpoints parent manifest training set differs from {parent_manifest_path}"
+        )
+
     parent_cfg = parent_manifest.get("training_config")
-    if isinstance(parent_cfg, dict) and parent_cfg != cfg.model_dump(mode="json"):
+    if not isinstance(parent_cfg, dict):
+        raise ValueError(
+            f"Parent manifest missing 'training_config' dictionary: {parent_manifest_path}"
+        )
+    if parent_cfg != cfg.model_dump(mode="json"):
         raise ValueError(
             f"Reused checkpoints parent training_config mismatch vs --epochs={cfg.epochs}: {parent_manifest_path}"
         )
+
     parent_seeds = parent_manifest.get("seeds")
-    if isinstance(parent_seeds, list):
-        missing_seeds = [s for s in seeds if s not in parent_seeds]
-        if missing_seeds:
+    if (
+        not isinstance(parent_seeds, list)
+        or not parent_seeds
+        or any(isinstance(s, bool) or not isinstance(s, int) for s in parent_seeds)
+    ):
+        raise ValueError(
+            f"Parent manifest missing valid integer 'seeds' list: {parent_manifest_path}"
+        )
+    missing_seeds = [s for s in seeds if s not in parent_seeds]
+    if missing_seeds:
+        raise ValueError(
+            f"Requested seeds {missing_seeds} absent from parent manifest seeds {parent_seeds}"
+        )
+
+    parent_ckpts = parent_manifest.get("checkpoints")
+    if not isinstance(parent_ckpts, list) or not parent_ckpts:
+        raise ValueError(
+            f"Parent manifest missing non-empty 'checkpoints' list: {parent_manifest_path}"
+        )
+    for rec in parent_ckpts:
+        if (
+            not isinstance(rec, dict)
+            or not isinstance(rec.get("model"), str)
+            or not rec.get("model")
+            or not isinstance(rec.get("file"), str)
+            or not rec.get("file")
+            or not isinstance(rec.get("sha256"), str)
+            or not rec.get("sha256")
+        ):
             raise ValueError(
-                f"Requested seeds {missing_seeds} absent from parent manifest seeds {parent_seeds}"
+                f"Malformed checkpoint entry in parent manifest {parent_manifest_path}: {rec!r}"
             )
+
+    expected_rad_file = f"checkpoints/{radial_path.name}"
+    rad_matches = [
+        rec for rec in parent_ckpts
+        if rec["model"] == "radial_brightness_baseline"
+    ]
+    if len(rad_matches) != 1:
+        raise ValueError(
+            f"Expected unique radial_brightness_baseline checkpoint entry in {parent_manifest_path}, found {len(rad_matches)}"
+        )
+    if rad_matches[0]["file"] != expected_rad_file:
+        raise ValueError(
+            f"Radial checkpoint file mismatch in {parent_manifest_path}: {rad_matches[0]['file']!r} != {expected_rad_file!r}"
+        )
+    actual_rad_sha = _sha256_file(radial_path)
+    if actual_rad_sha != rad_matches[0]["sha256"]:
+        raise ValueError(
+            f"Reused radial checkpoint SHA-256 mismatch vs {parent_manifest_path}: "
+            f"{actual_rad_sha} != {rad_matches[0]['sha256']}"
+        )
+
+    for seed in seeds:
+        src_pt = cnn_paths[seed]
+        expected_cnn_file = f"checkpoints/{src_pt.name}"
+        cnn_matches = [
+            rec for rec in parent_ckpts
+            if rec["model"] == "cnn_medium_s4"
+            and not isinstance(rec.get("seed"), bool)
+            and rec.get("seed") == seed
+        ]
+        if len(cnn_matches) != 1:
+            raise ValueError(
+                f"Expected unique cnn_medium_s4 entry for seed {seed} in {parent_manifest_path}, found {len(cnn_matches)}"
+            )
+        if cnn_matches[0]["file"] != expected_cnn_file:
+            raise ValueError(
+                f"CNN seed {seed} file mismatch in {parent_manifest_path}: "
+                f"{cnn_matches[0]['file']!r} != {expected_cnn_file!r}"
+            )
+        actual_cnn_sha = _sha256_file(src_pt)
+        if actual_cnn_sha != cnn_matches[0]["sha256"]:
+            raise ValueError(
+                f"Reused CNN seed {seed} checkpoint SHA-256 mismatch vs {parent_manifest_path}: "
+                f"{actual_cnn_sha} != {cnn_matches[0]['sha256']}"
+            )
+
     return {
         "source_manifest_verified": True,
         "source_manifest_sha256": _sha256_file(parent_manifest_path),
@@ -1647,11 +1747,23 @@ def run_evaluation(
             raise FileNotFoundError(
                 f"Reused checkpoints directory not found: {reused_ckpt_root}"
             )
+        src_rad_path = (reused_ckpt_root / "radial_baseline.npz").resolve()
+        if not src_rad_path.is_file():
+            raise FileNotFoundError(f"Missing reused radial checkpoint: {src_rad_path}")
+        src_cnn_paths = {
+            seed: (reused_ckpt_root / f"cnn_medium_s4_seed{seed}.pt").resolve()
+            for seed in seeds
+        }
+        for seed, src_pt in src_cnn_paths.items():
+            if not src_pt.is_file():
+                raise FileNotFoundError(f"Missing reused CNN checkpoint for seed {seed}: {src_pt}")
         reused_parent_prov = _validate_reused_parent_manifest(
             reused_ckpt_root,
             train_records=train_info["records"],
             cfg=cfg,
             seeds=seeds,
+            radial_path=src_rad_path,
+            cnn_paths=src_cnn_paths,
         )
         train_x_preloaded, train_y_preloaded = _load_images_from_dir(train_info["dataset_ref"])
         exp_rad_mean, exp_rad_std, _ = _expected_radial_stats(train_x_preloaded)
@@ -1662,7 +1774,7 @@ def run_evaluation(
             expected_std=exp_rad_std,
         )
         for seed in seeds:
-            src_pt = (reused_ckpt_root / f"cnn_medium_s4_seed{seed}.pt").resolve()
+            src_pt = src_cnn_paths[seed]
             _validate_reused_cnn_checkpoint(
                 src_pt,
                 arch=arch,

@@ -1181,15 +1181,259 @@ def test_checkpoint_reuse_read_only_and_validation(tmp_path: Path):
     assert ev.main(["--recalculate-only", str(out11)]) == 0
     assert (out11 / "metrics.json").read_text(encoding="utf-8") == before11
 
+    # Helper to copy a valid parent run (manifest.json + checkpoints/) and optionally
+    # resync a mutated checkpoint's recorded hash so downstream checks run directly.
+    def _clone_parent_run(dst: Path) -> Path:
+        dst.mkdir()
+        (dst / "manifest.json").write_text(
+            (out7 / "manifest.json").read_text(encoding="utf-8"), encoding="utf-8"
+        )
+        dst_ckpts = dst / "checkpoints"
+        dst_ckpts.mkdir()
+        for p in ckpt_dir.iterdir():
+            (dst_ckpts / p.name).write_bytes(p.read_bytes())
+        return dst
+
+    def _sync_ckpt_sha(run_dir: Path, filename: str) -> None:
+        m = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+        digest = sha256((run_dir / "checkpoints" / filename).read_bytes()).hexdigest()
+        for rec in m["checkpoints"]:
+            if rec["file"] == f"checkpoints/{filename}":
+                rec["sha256"] = digest
+        (run_dir / "manifest.json").write_text(json.dumps(m, indent=2), encoding="utf-8")
+
+    # Parent manifest provenance guards (must all fail before out_dir creation).
+    missing_man = _clone_parent_run(tmp_path / "missing_manifest_run")
+    (missing_man / "manifest.json").unlink()
+    with pytest.raises(FileNotFoundError, match="parent manifest"):
+        ev.run_evaluation(
+            train_dir=train_dir,
+            benchmark_dir=bench11,
+            out_dir=tmp_path / "rejected_missing_man",
+            seeds=[0, 1],
+            epochs=1,
+            expected_groups=3,
+            expected_train_per_class=4,
+            device="cpu",
+            saliency_groups=(0, 1, 2),
+            allow_development=True,
+            checkpoints_dir=missing_man / "checkpoints",
+        )
+    assert not (tmp_path / "rejected_missing_man").exists()
+
+    swapped_run = _clone_parent_run(tmp_path / "swapped_seeds_run")
+    s0_path = swapped_run / "checkpoints" / "cnn_medium_s4_seed0.pt"
+    s1_path = swapped_run / "checkpoints" / "cnn_medium_s4_seed1.pt"
+    s0_bytes, s1_bytes = s0_path.read_bytes(), s1_path.read_bytes()
+    s0_path.write_bytes(s1_bytes)
+    s1_path.write_bytes(s0_bytes)
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        ev.run_evaluation(
+            train_dir=train_dir,
+            benchmark_dir=bench11,
+            out_dir=tmp_path / "rejected_swapped_seeds",
+            seeds=[0, 1],
+            epochs=1,
+            expected_groups=3,
+            expected_train_per_class=4,
+            device="cpu",
+            saliency_groups=(0, 1, 2),
+            allow_development=True,
+            checkpoints_dir=swapped_run / "checkpoints",
+        )
+    assert not (tmp_path / "rejected_swapped_seeds").exists()
+
+    missing_entry_run = _clone_parent_run(tmp_path / "missing_entry_run")
+    pm = json.loads((missing_entry_run / "manifest.json").read_text(encoding="utf-8"))
+    pm["checkpoints"] = [c for c in pm["checkpoints"] if c.get("seed") != 1]
+    (missing_entry_run / "manifest.json").write_text(json.dumps(pm), encoding="utf-8")
+    with pytest.raises(ValueError, match="unique cnn_medium_s4 entry"):
+        ev.run_evaluation(
+            train_dir=train_dir,
+            benchmark_dir=bench11,
+            out_dir=tmp_path / "rejected_missing_entry",
+            seeds=[0, 1],
+            epochs=1,
+            expected_groups=3,
+            expected_train_per_class=4,
+            device="cpu",
+            saliency_groups=(0, 1, 2),
+            allow_development=True,
+            checkpoints_dir=missing_entry_run / "checkpoints",
+        )
+    assert not (tmp_path / "rejected_missing_entry").exists()
+
+    dup_entry_run = _clone_parent_run(tmp_path / "dup_entry_run")
+    pm = json.loads((dup_entry_run / "manifest.json").read_text(encoding="utf-8"))
+    seed0_entry = next(c for c in pm["checkpoints"] if c.get("seed") == 0)
+    pm["checkpoints"].append(dict(seed0_entry))
+    (dup_entry_run / "manifest.json").write_text(json.dumps(pm), encoding="utf-8")
+    with pytest.raises(ValueError, match="unique cnn_medium_s4 entry"):
+        ev.run_evaluation(
+            train_dir=train_dir,
+            benchmark_dir=bench11,
+            out_dir=tmp_path / "rejected_dup_entry",
+            seeds=[0, 1],
+            epochs=1,
+            expected_groups=3,
+            expected_train_per_class=4,
+            device="cpu",
+            saliency_groups=(0, 1, 2),
+            allow_development=True,
+            checkpoints_dir=dup_entry_run / "checkpoints",
+        )
+    assert not (tmp_path / "rejected_dup_entry").exists()
+
+    mutated_rad_run = _clone_parent_run(tmp_path / "mutated_rad_weights_run")
+    with np.load(mutated_rad_run / "checkpoints" / "radial_baseline.npz", allow_pickle=False) as rd:
+        rad_mut = {k: rd[k] for k in rd.files}
+    rad_mut["weights"] = rad_mut["weights"] + 5.0
+    np.savez(mutated_rad_run / "checkpoints" / "radial_baseline.npz", **rad_mut)
+    with pytest.raises(ValueError, match="radial checkpoint SHA-256 mismatch"):
+        ev.run_evaluation(
+            train_dir=train_dir,
+            benchmark_dir=bench11,
+            out_dir=tmp_path / "rejected_mutated_rad_hash",
+            seeds=[0, 1],
+            epochs=1,
+            expected_groups=3,
+            expected_train_per_class=4,
+            device="cpu",
+            saliency_groups=(0, 1, 2),
+            allow_development=True,
+            checkpoints_dir=mutated_rad_run / "checkpoints",
+        )
+    assert not (tmp_path / "rejected_mutated_rad_hash").exists()
+
+    missing_cfg_run = _clone_parent_run(tmp_path / "missing_cfg_run")
+    pm = json.loads((missing_cfg_run / "manifest.json").read_text(encoding="utf-8"))
+    pm.pop("training_config")
+    (missing_cfg_run / "manifest.json").write_text(json.dumps(pm), encoding="utf-8")
+    with pytest.raises(ValueError, match="training_config"):
+        ev.run_evaluation(
+            train_dir=train_dir,
+            benchmark_dir=bench11,
+            out_dir=tmp_path / "rejected_missing_cfg",
+            seeds=[0, 1],
+            epochs=1,
+            expected_groups=3,
+            expected_train_per_class=4,
+            device="cpu",
+            saliency_groups=(0, 1, 2),
+            allow_development=True,
+            checkpoints_dir=missing_cfg_run / "checkpoints",
+        )
+    assert not (tmp_path / "rejected_missing_cfg").exists()
+
+    with pytest.raises(ValueError, match="training_config mismatch"):
+        ev.run_evaluation(
+            train_dir=train_dir,
+            benchmark_dir=bench11,
+            out_dir=tmp_path / "rejected_mismatched_epochs",
+            seeds=[0, 1],
+            epochs=2,
+            expected_groups=3,
+            expected_train_per_class=4,
+            device="cpu",
+            saliency_groups=(0, 1, 2),
+            allow_development=True,
+            checkpoints_dir=ckpt_dir,
+        )
+    assert not (tmp_path / "rejected_mismatched_epochs").exists()
+
+    missing_seeds_run = _clone_parent_run(tmp_path / "missing_seeds_run")
+    pm = json.loads((missing_seeds_run / "manifest.json").read_text(encoding="utf-8"))
+    pm.pop("seeds")
+    (missing_seeds_run / "manifest.json").write_text(json.dumps(pm), encoding="utf-8")
+    with pytest.raises(ValueError, match="seeds"):
+        ev.run_evaluation(
+            train_dir=train_dir,
+            benchmark_dir=bench11,
+            out_dir=tmp_path / "rejected_missing_seeds",
+            seeds=[0, 1],
+            epochs=1,
+            expected_groups=3,
+            expected_train_per_class=4,
+            device="cpu",
+            saliency_groups=(0, 1, 2),
+            allow_development=True,
+            checkpoints_dir=missing_seeds_run / "checkpoints",
+        )
+    assert not (tmp_path / "rejected_missing_seeds").exists()
+
+    bad_seeds_run = _clone_parent_run(tmp_path / "bad_seeds_run")
+    pm = json.loads((bad_seeds_run / "manifest.json").read_text(encoding="utf-8"))
+    pm["seeds"] = [0]
+    (bad_seeds_run / "manifest.json").write_text(json.dumps(pm), encoding="utf-8")
+    with pytest.raises(ValueError, match="absent from parent manifest seeds"):
+        ev.run_evaluation(
+            train_dir=train_dir,
+            benchmark_dir=bench11,
+            out_dir=tmp_path / "rejected_wrong_seeds",
+            seeds=[0, 1],
+            epochs=1,
+            expected_groups=3,
+            expected_train_per_class=4,
+            device="cpu",
+            saliency_groups=(0, 1, 2),
+            allow_development=True,
+            checkpoints_dir=bad_seeds_run / "checkpoints",
+        )
+    assert not (tmp_path / "rejected_wrong_seeds").exists()
+
+    # Sync manifest hashes when mutating payload internals so architecture/dropout/class/stat checks
+    # are tested directly rather than masked by the upstream SHA-256 check.
+    bad_arch_run = _clone_parent_run(tmp_path / "bad_arch_run")
+    pt_arch = bad_arch_run / "checkpoints" / "cnn_medium_s4_seed0.pt"
+    loaded_arch = torch.load(pt_arch, map_location="cpu", weights_only=True)
+    loaded_arch["architecture"]["widths"] = [16, 32, 64, 128]
+    torch.save(loaded_arch, pt_arch)
+    _sync_ckpt_sha(bad_arch_run, "cnn_medium_s4_seed0.pt")
+    with pytest.raises(ValueError, match="architecture mismatch"):
+        ev.run_evaluation(
+            train_dir=train_dir,
+            benchmark_dir=bench11,
+            out_dir=tmp_path / "rejected_bad_arch",
+            seeds=[0, 1],
+            epochs=1,
+            expected_groups=3,
+            expected_train_per_class=4,
+            device="cpu",
+            saliency_groups=(0, 1, 2),
+            allow_development=True,
+            checkpoints_dir=bad_arch_run / "checkpoints",
+        )
+    assert not (tmp_path / "rejected_bad_arch").exists()
+
+    bad_dropout_run = _clone_parent_run(tmp_path / "bad_dropout_run")
+    pt_drop = bad_dropout_run / "checkpoints" / "cnn_medium_s4_seed0.pt"
+    loaded_drop = torch.load(pt_drop, map_location="cpu", weights_only=True)
+    loaded_drop["dropout"] = 0.5
+    torch.save(loaded_drop, pt_drop)
+    _sync_ckpt_sha(bad_dropout_run, "cnn_medium_s4_seed0.pt")
+    with pytest.raises(ValueError, match="dropout"):
+        ev.run_evaluation(
+            train_dir=train_dir,
+            benchmark_dir=bench11,
+            out_dir=tmp_path / "rejected_bad_dropout",
+            seeds=[0, 1],
+            epochs=1,
+            expected_groups=3,
+            expected_train_per_class=4,
+            device="cpu",
+            saliency_groups=(0, 1, 2),
+            allow_development=True,
+            checkpoints_dir=bad_dropout_run / "checkpoints",
+        )
+    assert not (tmp_path / "rejected_bad_dropout").exists()
+
     # Tampered checkpoint metadata must be rejected before creating output directories.
-    bad_ckpt = tmp_path / "bad_ckpts"
-    bad_ckpt.mkdir()
-    for p in ckpt_dir.iterdir():
-        (bad_ckpt / p.name).write_bytes(p.read_bytes())
-    pt0 = bad_ckpt / "cnn_medium_s4_seed0.pt"
+    bad_ckpt = _clone_parent_run(tmp_path / "bad_ckpts_run")
+    pt0 = bad_ckpt / "checkpoints" / "cnn_medium_s4_seed0.pt"
     loaded = torch.load(pt0, map_location="cpu", weights_only=False)
     loaded["class_names"] = ["axion", "cdm", "no_sub"]
     torch.save(loaded, pt0)
+    _sync_ckpt_sha(bad_ckpt, "cnn_medium_s4_seed0.pt")
     with pytest.raises(ValueError, match="class_names"):
         ev.run_evaluation(
             train_dir=train_dir,
@@ -1202,21 +1446,19 @@ def test_checkpoint_reuse_read_only_and_validation(tmp_path: Path):
             device="cpu",
             saliency_groups=(0, 1, 2),
             allow_development=True,
-            checkpoints_dir=bad_ckpt,
+            checkpoints_dir=bad_ckpt / "checkpoints",
         )
     assert not (tmp_path / "rejected_eval").exists()
 
     # C3: Reject radial checkpoint with zero std or wrong bin count before creating output dirs.
-    bad_rad_zero = tmp_path / "bad_rad_zero"
-    bad_rad_zero.mkdir()
-    for p in ckpt_dir.iterdir():
-        (bad_rad_zero / p.name).write_bytes(p.read_bytes())
-    with np.load(bad_rad_zero / "radial_baseline.npz", allow_pickle=False) as rd:
+    bad_rad_zero = _clone_parent_run(tmp_path / "bad_rad_zero_run")
+    with np.load(bad_rad_zero / "checkpoints" / "radial_baseline.npz", allow_pickle=False) as rd:
         rad_arrays = {k: rd[k] for k in rd.files}
     bad_std = rad_arrays["std"].copy()
     bad_std[0] = 0.0
     rad_arrays["std"] = bad_std
-    np.savez(bad_rad_zero / "radial_baseline.npz", **rad_arrays)
+    np.savez(bad_rad_zero / "checkpoints" / "radial_baseline.npz", **rad_arrays)
+    _sync_ckpt_sha(bad_rad_zero, "radial_baseline.npz")
     with pytest.raises(ValueError, match="strictly positive"):
         ev.run_evaluation(
             train_dir=train_dir,
@@ -1229,16 +1471,13 @@ def test_checkpoint_reuse_read_only_and_validation(tmp_path: Path):
             device="cpu",
             saliency_groups=(0, 1, 2),
             allow_development=True,
-            checkpoints_dir=bad_rad_zero,
+            checkpoints_dir=bad_rad_zero / "checkpoints",
         )
     assert not (tmp_path / "rejected_rad_zero").exists()
 
-    bad_rad_bins = tmp_path / "bad_rad_bins"
-    bad_rad_bins.mkdir()
-    for p in ckpt_dir.iterdir():
-        (bad_rad_bins / p.name).write_bytes(p.read_bytes())
+    bad_rad_bins = _clone_parent_run(tmp_path / "bad_rad_bins_run")
     np.savez(
-        bad_rad_bins / "radial_baseline.npz",
+        bad_rad_bins / "checkpoints" / "radial_baseline.npz",
         weights=np.zeros((6, 3)),
         mean=np.zeros(5),
         std=np.ones(5),
@@ -1246,6 +1485,7 @@ def test_checkpoint_reuse_read_only_and_validation(tmp_path: Path):
         bin_width=rad_arrays["bin_width"],
         class_names=rad_arrays["class_names"],
     )
+    _sync_ckpt_sha(bad_rad_bins, "radial_baseline.npz")
     with pytest.raises(ValueError, match="n_bins=36"):
         ev.run_evaluation(
             train_dir=train_dir,
@@ -1258,18 +1498,16 @@ def test_checkpoint_reuse_read_only_and_validation(tmp_path: Path):
             device="cpu",
             saliency_groups=(0, 1, 2),
             allow_development=True,
-            checkpoints_dir=bad_rad_bins,
+            checkpoints_dir=bad_rad_bins / "checkpoints",
         )
     assert not (tmp_path / "rejected_rad_bins").exists()
 
     # P2: Reject corrupted CNN state_dict or mismatched training split at preflight.
-    bad_sd = tmp_path / "bad_sd"
-    bad_sd.mkdir()
-    for p in ckpt_dir.iterdir():
-        (bad_sd / p.name).write_bytes(p.read_bytes())
-    sd_ckpt = torch.load(bad_sd / "cnn_medium_s4_seed0.pt", map_location="cpu", weights_only=True)
+    bad_sd = _clone_parent_run(tmp_path / "bad_sd_run")
+    sd_ckpt = torch.load(bad_sd / "checkpoints" / "cnn_medium_s4_seed0.pt", map_location="cpu", weights_only=True)
     sd_ckpt["state_dict"] = {"corrupted": torch.zeros(1)}
-    torch.save(sd_ckpt, bad_sd / "cnn_medium_s4_seed0.pt")
+    torch.save(sd_ckpt, bad_sd / "checkpoints" / "cnn_medium_s4_seed0.pt")
+    _sync_ckpt_sha(bad_sd, "cnn_medium_s4_seed0.pt")
     with pytest.raises(RuntimeError, match="Missing key|Unexpected key"):
         ev.run_evaluation(
             train_dir=train_dir,
@@ -1282,13 +1520,13 @@ def test_checkpoint_reuse_read_only_and_validation(tmp_path: Path):
             device="cpu",
             saliency_groups=(0, 1, 2),
             allow_development=True,
-            checkpoints_dir=bad_sd,
+            checkpoints_dir=bad_sd / "checkpoints",
         )
     assert not (tmp_path / "rejected_bad_sd").exists()
 
     other_train = tmp_path / "other_train"
     _make_synthetic_train(other_train, per_class=4, rng_seed=9999)
-    with pytest.raises(ValueError, match="training set differs|does not match training directory"):
+    with pytest.raises(ValueError, match="training set differs"):
         ev.run_evaluation(
             train_dir=other_train,
             benchmark_dir=bench11,
@@ -1304,43 +1542,18 @@ def test_checkpoint_reuse_read_only_and_validation(tmp_path: Path):
         )
     assert not (tmp_path / "rejected_wrong_train").exists()
 
-    # Standalone checkpoints dir without parent manifest still validates norm stats vs train_dir.
-    standalone_ckpts = tmp_path / "standalone_ckpts"
-    standalone_ckpts.mkdir()
-    for p in ckpt_dir.iterdir():
-        (standalone_ckpts / p.name).write_bytes(p.read_bytes())
-    with pytest.raises(ValueError, match="does not match training directory"):
-        ev.run_evaluation(
-            train_dir=other_train,
-            benchmark_dir=bench11,
-            out_dir=tmp_path / "rejected_standalone_wrong_train",
-            seeds=[0, 1],
-            epochs=1,
-            expected_groups=3,
-            expected_train_per_class=4,
-            device="cpu",
-            saliency_groups=(0, 1, 2),
-            allow_development=True,
-            checkpoints_dir=standalone_ckpts,
-        )
-    assert not (tmp_path / "rejected_standalone_wrong_train").exists()
-
-    # Isolate CNN norm-stat validation when radial stats match train_dir.
-    import torch
-
-    bad_cnn_ckpt_dir = tmp_path / "bad_cnn_mean_ckpts"
-    bad_cnn_ckpt_dir.mkdir()
-    for p in standalone_ckpts.iterdir():
-        (bad_cnn_ckpt_dir / p.name).write_bytes(p.read_bytes())
-    cnn0_path = bad_cnn_ckpt_dir / "cnn_medium_s4_seed0.pt"
+    # Isolate CNN norm-stat validation when parent manifest + radial stats match train_dir.
+    bad_cnn_run = _clone_parent_run(tmp_path / "bad_cnn_mean_run")
+    cnn0_path = bad_cnn_run / "checkpoints" / "cnn_medium_s4_seed0.pt"
     cnn0_payload = torch.load(cnn0_path, map_location="cpu", weights_only=True)
     cnn0_payload["mean"] = 9999.0
     torch.save(cnn0_payload, cnn0_path)
+    _sync_ckpt_sha(bad_cnn_run, "cnn_medium_s4_seed0.pt")
     with pytest.raises(ValueError, match="does not match training directory"):
         ev.run_evaluation(
             train_dir=train_dir,
             benchmark_dir=bench11,
-            out_dir=tmp_path / "rejected_standalone_cnn_mean",
+            out_dir=tmp_path / "rejected_cnn_mean",
             seeds=[0, 1],
             epochs=1,
             expected_groups=3,
@@ -1348,9 +1561,9 @@ def test_checkpoint_reuse_read_only_and_validation(tmp_path: Path):
             device="cpu",
             saliency_groups=(0, 1, 2),
             allow_development=True,
-            checkpoints_dir=bad_cnn_ckpt_dir,
+            checkpoints_dir=bad_cnn_run / "checkpoints",
         )
-    assert not (tmp_path / "rejected_standalone_cnn_mean").exists()
+    assert not (tmp_path / "rejected_cnn_mean").exists()
 
     # P1: Reject extra/mismatched condition keys in predictions without modifying metrics.json.
     p0_path = out11 / "predictions" / "cnn_seed0.json"

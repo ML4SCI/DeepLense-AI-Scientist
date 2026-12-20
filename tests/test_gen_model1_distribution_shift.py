@@ -291,6 +291,33 @@ def test_observational_coupling_psf_order_and_finite_domain(tmp_path, monkeypatc
     assert ext_rows["000_no_sub_psf_016.npy"]["psf_fwhm"] == 0.16
     assert ext_rows["000_no_sub_psf_016.npy"]["background_rms"] == g.NOMINAL_BACKGROUND_RMS
 
+    # Independent pixel-level checks for bkg_002, bkg_003, psf_012, and psf_016 (no_sub + cdm).
+    def _independent_expected_pixels(cls_idx: int, *, fwhm: float, sigma_bkd: float) -> np.ndarray:
+        base = (0.05 + 0.5 * np.exp(-((yy - 74.5) ** 2 + (xx - 74.5) ** 2) / 18.0)) * (
+            1.0 + 0.1 * cls_idx
+        )
+        model = _convolve_2d_zero_pad(base, sigma_px=fwhm / (0.05 * 2.3548200450309493))
+        streams0 = m_ext["streams"][0]
+        np.random.seed(streams0["observation"])
+        exp_draw = 10 ** np.random.uniform(3, 3.5)
+        assert exp_draw == streams0["exposure"]
+        z_pois = np.random.randn(*model.shape)
+        z_bkg = np.random.randn(*model.shape)
+        expected = exp_draw * (
+            model + z_pois * np.sqrt(np.abs(model) / exp_draw) + z_bkg * sigma_bkd
+        )
+        return np.random.poisson(expected.clip(min=0)).astype(np.float32)
+
+    for cls_idx, cls_name in enumerate(g.CLASSES):
+        for cond, bkg_rms in (("bkg_002", 0.02), ("bkg_003", 0.03)):
+            actual = np.load(ext_dir / f"000_{cls_name}_{cond}.npy")
+            expected = _independent_expected_pixels(cls_idx, fwhm=g.NOMINAL_PSF_FWHM, sigma_bkd=bkg_rms)
+            np.testing.assert_array_equal(actual, expected)
+        for cond, fwhm in (("psf_012", 0.12), ("psf_016", 0.16)):
+            actual = np.load(ext_dir / f"000_{cls_name}_{cond}.npy")
+            expected = _independent_expected_pixels(cls_idx, fwhm=fwhm, sigma_bkd=g.NOMINAL_BACKGROUND_RMS)
+            np.testing.assert_array_equal(actual, expected)
+
     # PSF rendering happens BEFORE noise addition (render_fake called for nominal + 0.12 + 0.16),
     # and post-noise blurring differs from pre-noise PSF convolution.
     psf_calls = [f for kind, f in call_log if kind == "render" and f in (0.12, 0.16)]
@@ -327,6 +354,22 @@ def test_observational_coupling_psf_order_and_finite_domain(tmp_path, monkeypatc
     conv_edge = _convolve_2d_zero_pad(edge, sigma_px=0.16 / (0.05 * 2.3548))
     assert conv_center.sum() / centered.sum() == pytest.approx(1.0, abs=1e-6)
     assert conv_edge.sum() / edge.sum() < 0.90
+
+    # Negative check: PSF lens source mismatch must raise "Unpaired realization".
+    monkeypatch.setattr(g, "seeds", orig_seeds)
+    orig_make_source = ObsLens.make_source_light
+    source_calls = {"n": 0}
+
+    def mismatched_psf_source(self):
+        orig_make_source(self)
+        source_calls["n"] += 1
+        # First 6 calls belong to the legacy conditions for 000_no_sub; 7th enters psf_012.
+        if source_calls["n"] == 7:
+            self.kwargs_source = [dict(x=999.0)]
+
+    monkeypatch.setattr(ObsLens, "make_source_light", mismatched_psf_source)
+    with pytest.raises(ValueError, match="Unpaired realization"):
+        g.generate(tmp_path / "ext_psf_unpaired", 1, True, include_observational=True)
 
 
 def test_additive_preservation_and_nominal_replay_invariant(tmp_path, monkeypatch):
