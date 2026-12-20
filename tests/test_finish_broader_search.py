@@ -70,7 +70,7 @@ def test_round3_validation_accuracy(tmp_path, monkeypatch, first_accuracy):
     "case, error",
     [
         ("unfinished", "round3_winner"),
-        ("wrong-stage", "round3"),
+        ("wrong-stage", "expected round3 output"),
         ("foreign", "resnet_s3_w128"),
         ("complete", None),
         ("incumbent", None),
@@ -91,6 +91,7 @@ def test_tune_checks_round3_before_training(tmp_path, monkeypatch, case, error):
         # Even a losing candidate must belong to this search.
         rows[0]["name"] = "resnet_s3_w128"
 
+    (tmp_path / "test").mkdir()
     path = tmp_path / "search.json"
     path.write_text(json.dumps(report), encoding="utf-8")
     dataset = DatasetRef(
