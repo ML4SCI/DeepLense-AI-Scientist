@@ -10,7 +10,8 @@ name: pr-checks
 
 on:
   pull_request:
-    types: [opened, edited, reopened, synchronize]
+    # Description edits should not rerun the full suite or cancel an active run.
+    types: [opened, reopened, synchronize]
 
 permissions:
   contents: read
