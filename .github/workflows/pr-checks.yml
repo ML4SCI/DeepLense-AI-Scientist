@@ -49,7 +49,8 @@ jobs:
         run: |
           set -o pipefail
           results="$RUNNER_TEMP/pr-checks-results"
-          uv run python - > "$results/ruff-scope.txt" <<'PY'
+          # A scope error goes to ruff.txt too, so the pull request comment shows it.
+          if ! uv run python - > "$results/ruff-scope.txt" 2> "$results/ruff.txt" <<'PY'
           import glob
           import posixpath
           import shlex
@@ -64,7 +65,14 @@ jobs:
                   for step in job.get("steps") or []:
                       words = shlex.split(step.get("run") or "")
                       if words[:4] == ["uv", "run", "ruff", "check"]:
-                          for word in words[4:]:
+                          # With no paths, ruff lints the current directory.
+                          for word in words[4:] or ["."]:
+                              if word.startswith("-"):
+                                  raise SystemExit(
+                                      f"{path}: pr-checks passes only paths to ruff, but this step"
+                                      f" uses the flag {word!r}. Put ruff settings in"
+                                      " pyproject.toml, or teach pr-checks.yml to pass flags."
+                                  )
                               word = posixpath.normpath(word)
                               if word not in scope:
                                   scope.append(word)
@@ -77,6 +85,10 @@ jobs:
 
           print("\n".join(p for p in scope if not any(inside(p, q) for q in scope)))
           PY
+          then
+            cat "$results/ruff.txt" >&2
+            exit 1
+          fi
           scope=()
           while IFS= read -r path; do scope+=("$path"); done < "$results/ruff-scope.txt"
           echo "Linting ${#scope[@]} paths from the CI workflows."
