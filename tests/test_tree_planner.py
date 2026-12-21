@@ -299,6 +299,18 @@ def test_finalize_scores_the_last_trained_node_when_the_loop_stops_first():
     assert strategy.trace()[pending]["val_accuracy"] == 0.65
 
 
+def test_finalize_records_baseline_when_no_decision_was_needed():
+    strategy = TreeSearchPlannerStrategy(seed=4)
+    state = ExperimentState(hypothesis="baseline", runs=[run(0, base_config(), 0.65)])
+    strategy.finalize(state)
+    assert strategy.trace() == [{
+        "id": 0, "parent": None, "depth": 0, "change": {}, "val_accuracy": 0.65,
+        "parent_val_accuracy": None, "evaluated": True,
+    }]
+    strategy.finalize(state)
+    assert len(strategy.trace()) == 1
+
+
 def test_finalize_leaves_the_node_unevaluated_if_the_proposed_config_was_never_trained():
     strategy = TreeSearchPlannerStrategy(seed=4)
     walk = Walk(strategy, [0.5])

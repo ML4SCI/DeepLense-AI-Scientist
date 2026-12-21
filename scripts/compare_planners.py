@@ -3,6 +3,10 @@ r"""Compare planners on paired training seeds with the same training-run budget.
 Offline smoke test (scripted ReAct and synthetic metrics, no API or dataset):
     uv run python scripts/compare_planners.py --mock --out-dir results/smoke
 
+Opt in to the tree-search baseline from #629:
+    uv run python scripts/compare_planners.py --mock --include-tree \
+        --out-dir results/tree_smoke
+
 Measured run (Torch and hosted ReAct, requires OPENAI_API_KEY):
     uv run python scripts/compare_planners.py --data-root data/model1 \
         --train-dir train_small --val-dir val --test-root data/test \
@@ -37,6 +41,7 @@ from dlens.agents._experiment_loop import (
 from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStrategy
 from dlens.agents._random_planner import RandomSearchPlannerStrategy
 from dlens.agents._scripted_planner import make_scripted_planner_model
+from dlens.agents._tree_planner import TreeSearchPlannerStrategy
 from dlens.config import _llm_model_id, build_llm
 from dlens.schemas._downstream import DatasetRef, TrainResult
 from dlens.schemas._experiment import ExperimentState, PlannerAction, PlannerDecision
@@ -102,7 +107,15 @@ class TimedTraining:
         return result
 
 
-def _strategies(seed: int, mock: bool, model: str | None) -> dict[str, PlannerStrategy]:
+def _strategies(
+    seed: int,
+    mock: bool,
+    model: str | None,
+    *,
+    include_tree: bool = False,
+    tree_branching: int = 3,
+    tree_max_depth: int = 3,
+) -> dict[str, PlannerStrategy]:
     if mock:
         llm = make_scripted_planner_model(
             [
@@ -116,10 +129,15 @@ def _strategies(seed: int, mock: bool, model: str | None) -> dict[str, PlannerSt
         )
     else:
         llm = build_llm(model)
-    return {
+    strategies: dict[str, PlannerStrategy] = {
         "react": ReActPlannerStrategy(ExperimentPlanner(model=llm)),
         "random": RandomSearchPlannerStrategy(seed=seed),
     }
+    if include_tree:
+        strategies["tree"] = TreeSearchPlannerStrategy(
+            seed=seed, branching=tree_branching, max_depth=tree_max_depth
+        )
+    return strategies
 
 
 async def _run_arm(
@@ -181,7 +199,7 @@ async def _run_arm(
             }
         )
     provenance = best.train_result.provenance
-    return {
+    row = {
         "arm": arm,
         "seed": seed,
         "provenance": provenance.model_dump(mode="json") if provenance else None,
@@ -198,6 +216,14 @@ async def _run_arm(
         "test_accuracy": score.accuracy,
         "trajectory": trajectory,
     }
+    if isinstance(strategy, TreeSearchPlannerStrategy):
+        strategy.finalize(state)
+        row.update(
+            tree_branching=strategy.branching,
+            tree_max_depth=strategy.max_depth,
+            tree=strategy.trace(),
+        )
+    return row
 
 
 def _summary(by_seed: list[dict]) -> dict:
@@ -290,6 +316,9 @@ async def main(argv: list[str] | None = None) -> int:
         "--max-runs", type=int, default=4, help="Per arm and seed, including baseline"
     )
     parser.add_argument("--epochs", type=int, default=12, help="Baseline epochs")
+    parser.add_argument("--include-tree", action="store_true", help="Compare tree search too")
+    parser.add_argument("--tree-branching", type=int, help="Tree children per node (default 3)")
+    parser.add_argument("--tree-max-depth", type=int, help="Maximum tree depth (default 3)")
     parser.add_argument(
         "--out-dir", required=True, type=Path, help="New directory for this comparison"
     )
@@ -302,6 +331,16 @@ async def main(argv: list[str] | None = None) -> int:
         parser.error("--seeds requires distinct unsigned 64-bit integers")
     if args.max_runs < 1 or not 1 <= args.epochs <= 1000:
         parser.error("--max-runs must be positive and --epochs must be between 1 and 1000")
+    if not args.include_tree and (
+        args.tree_branching is not None or args.tree_max_depth is not None
+    ):
+        parser.error("--tree-branching and --tree-max-depth require --include-tree")
+    for name, value in (
+        ("--tree-branching", args.tree_branching),
+        ("--tree-max-depth", args.tree_max_depth),
+    ):
+        if value is not None and value < 1:
+            parser.error(f"{name} must be at least 1")
     args.out_dir = args.out_dir.expanduser()
     if args.out_dir.exists():
         parser.error("--out-dir must be a new directory")
@@ -309,7 +348,14 @@ async def main(argv: list[str] | None = None) -> int:
     model = "scripted" if args.mock else _llm_model_id(args.model)
     result_paths = []
     for seed in seeds:
-        strategies = _strategies(seed, args.mock, model)
+        strategies = _strategies(
+            seed,
+            args.mock,
+            model,
+            include_tree=args.include_tree,
+            tree_branching=args.tree_branching or 3,
+            tree_max_depth=args.tree_max_depth or 3,
+        )
         if not result_paths:
             # Reserve a fresh directory only after planner credentials are checked.
             args.out_dir.mkdir(parents=True)
