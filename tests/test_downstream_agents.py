@@ -282,6 +282,19 @@ def test_loader_reports_mismatched_image_shape(tmp_path: Path, loader, shapes):
     assert f"a_{len(shapes) - 1}.npy: expected shape (2, 3), got {shapes[-1]}" in str(exc.value)
 
 
+def test_load_images_names_a_truncated_file(tmp_path: Path):
+    np.save(tmp_path / "a_0.npy", np.zeros((4, 4), dtype=np.float32))
+    truncated = tmp_path / "a_1.npy"
+    np.save(truncated, np.zeros((4, 4), dtype=np.float32))
+    truncated.write_bytes(truncated.read_bytes()[:-10])
+    ref = DatasetRef(root=str(tmp_path), class_names=["a"], image_shape=(4, 4), num_samples=2)
+
+    with pytest.raises(ValueError) as exc:
+        _load_images(ref)
+
+    assert str(truncated) in str(exc.value)
+
+
 def test_real_backends_chain(tmp_path: Path):
     ds = _make_dataset(tmp_path)
     tr = CentroidTrainBackend(output_root=str(tmp_path / "models")).train(ds, _arch(), _cfg())
