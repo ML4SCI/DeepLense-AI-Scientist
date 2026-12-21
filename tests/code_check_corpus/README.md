@@ -30,16 +30,20 @@ uv run python scripts/code_check_corpus.py compare base.json head.json
 
 `run` prints the number of false passes, false failures and crashes. `compare`
 exits with 1 when a case that must not pass, and that the base run does not
-pass, passes in the head run: a new false pass. Fixed false passes, new false
-failures and new crashes are listed too but don't fail it. With
-`--base-corpus` (the base branch's `cases.json`), `compare` also fails when a
-base case was removed or changed, or when `program`, `params` or `anchor`
-changed.
+pass, passes in the head run: a new false pass. It also exits with 1 when a
+case is missing from either run. Fixed false passes, new false failures and new
+crashes are listed too but don't fail it. With `--base-corpus` (the base
+branch's `cases.json`), `compare` also fails when a base case was removed or
+changed, when `program`, `params` or `anchor` changed, or when that file
+doesn't exist.
 
 The `CI (code check corpus)` workflow runs both commands on every pull request
 that touches the code check, with the base branch as the base run and the base
-branch's corpus as `--base-corpus`. New crashes and new false failures show up
-as warnings on the pull request.
+branch's corpus as `--base-corpus`. It uses the base branch's copy of
+`scripts/code_check_corpus.py` for every step, on the pull request's cases, so
+a change to the runner only takes effect in this check after it merges (its
+tests in `tests/test_code_check_corpus.py` run on the pull request as usual).
+New crashes and new false failures show up as warnings on the pull request.
 
 The corpus is not a pass rate: most `fail` cases were written to break the
 check, and about a third of them still pass today. Those are known gaps, so the

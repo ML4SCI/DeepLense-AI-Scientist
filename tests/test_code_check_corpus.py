@@ -3,6 +3,7 @@
 import copy
 import json
 import re
+import sys
 
 import pytest
 
@@ -158,10 +159,44 @@ def test_compare_command_fails_when_a_base_case_is_edited(tmp_path, capsys):
     assert compare("removed", "head_run", *base_corpus_arg) == 1
     out = capsys.readouterr().out
     assert "Base cases changed: 1 (c0001)" in out and "Base cases removed: 1 (c0001)" in out
-    # Adding a case is fine, and so is a base branch with no corpus yet.
+    # Adding a case is fine.
     assert compare("added", "same_run", *base_corpus_arg) == 0
-    assert compare("added", "same_run", "--base-corpus", str(tmp_path / "none.json")) == 0
-    assert "the base branch has none yet" in capsys.readouterr().out
+    # A missing base corpus is an error, not a skipped check.
+    capsys.readouterr()
+    assert compare("added", "same_run", "--base-corpus", str(tmp_path / "none.json")) == 1
+    assert "FAILED: no base corpus at" in capsys.readouterr().out
+
+
+def test_compare_command_fails_when_a_case_is_missing_from_a_run(tmp_path, capsys):
+    corpus = {"cases": [
+        {"id": "c0001", "label": "a", "kind": "insert", "code": ["x = 1"], "expect": "fail"},
+        {"id": "c0002", "label": "b", "kind": "insert", "code": ["y = 1"], "expect": "fail"},
+    ]}
+    corpus_file, full, partial = (tmp_path / name for name in ("cases.json", "full.json", "partial.json"))
+    corpus_file.write_text(json.dumps(corpus))
+    full.write_text(json.dumps({"verdicts": {"c0001": "not_pass", "c0002": "not_pass"}}))
+    partial.write_text(json.dumps({"verdicts": {"c0001": "not_pass"}}))  # c0002 was never checked
+    for base, head in ((full, full), (full, partial), (partial, full)):
+        argv = ["--corpus", str(corpus_file), "compare", str(base), str(head)]
+        assert corpus_script.main(argv) == (0 if base == head else 1)
+    out = capsys.readouterr().out
+    assert "Cases missing from one of the runs: 1" in out
+    assert "FAILED: some corpus cases are missing from a run" in out
+
+
+def test_import_check_stops_when_the_code_check_is_not_from_src(tmp_path, monkeypatch):
+    # dlens is already imported from the installed package, so importing "from" an
+    # empty directory gets the installed module, and the guard must refuse it.
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    with pytest.raises(SystemExit, match="not from"):
+        corpus_script._import_check(str(tmp_path))
+
+
+def test_import_check_accepts_the_code_check_from_src(monkeypatch):
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    module, schema = corpus_script._import_check(str(corpus_script.ROOT / "src"))
+    assert hasattr(module, "compare_code_to_params")
+    assert hasattr(schema, "LensParameterSet")
 
 
 def test_compare_command_warns_on_github_about_crashes_and_false_failures(tmp_path, capsys, monkeypatch):
