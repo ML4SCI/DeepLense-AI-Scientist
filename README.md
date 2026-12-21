@@ -173,7 +173,7 @@ Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first.
 
 - Comment on an issue and wait to be assigned before you start. One assigned issue per person at a time.
 - Bug fixes need a regression test that fails without the fix.
-- Before opening a pull request, run `uv run pytest` and `uv run ruff check` on the files you changed.
+- Before opening a pull request, run `uv run pytest` and `uv run ruff check .` (CI lints the whole repository).
 
 New here? Pick one of the [unassigned good first issues](https://github.com/ML4SCI/DeepLense-AI-Scientist/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22%20no%3Aassignee).
 
