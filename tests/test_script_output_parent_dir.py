@@ -83,7 +83,8 @@ def _stop_after_parse_args(monkeypatch, module) -> None:
         monkeypatch.setattr(module, "_ref", _raise_stop)
 
     for attr_name, attr_val in vars(module).items():
-        if callable(attr_val) and attr_name != "main":
+        # Keep startup directory validation real; stop at data loading or agent calls.
+        if callable(attr_val) and attr_name not in {"main", "require_distinct_dirs"}:
             try:
                 monkeypatch.setattr(module, attr_name, _raise_stop)
             except (AttributeError, TypeError):
