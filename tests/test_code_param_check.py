@@ -3780,3 +3780,263 @@ def test_omitted_optional_and_unexpected_extra_keys_report_unresolved():
         assert not comp.passed
         assert expected_field in comp.unresolved
         assert comp.diverged == []
+def test_unrelated_numpy_save_is_rejected():
+    code = _IMAGE_MODEL_PROGRAM + """
+import numpy as np
+
+unrelated = np.arange(numPix * numPix).reshape(numPix, numPix)
+np.save("output.npy", unrelated)
+"""
+    comp = compare_code_to_params(code, _PARAMS)
+
+    assert not comp.passed
+    assert len(comp.matched) == 23
+    assert any("save" in message.lower() for message in comp.messages)
+
+
+def test_save_must_use_the_last_verified_render():
+    wrong_render = """
+wrong_image = image_model.image(
+    kwargs_lens=[{
+        'theta_E': 2.5,
+        'e1': 0.1,
+        'e2': 0.0,
+        'center_x': 0.0,
+        'center_y': 0.0
+    }],
+    kwargs_source=kwargs_source
+)
+"""
+    correct_render = """
+verified_image = image_model.image(
+    kwargs_lens=kwargs_lens,
+    kwargs_source=kwargs_source
+)
+"""
+    code = (
+        _IMAGE_MODEL_PROGRAM.replace(
+            "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+            wrong_render + correct_render,
+        )
+        + '\nimport numpy as np\nnp.save("output.npy", wrong_image)\n'
+    )
+
+    comp = compare_code_to_params(code, _PARAMS)
+
+    assert not comp.passed
+    assert any("save" in message.lower() for message in comp.messages)
+
+
+def test_helper_postprocessing_of_verified_render_can_be_saved():
+    code = _IMAGE_MODEL_PROGRAM + """
+import numpy as np
+
+def postprocess(images):
+    rendered = images[0]
+    noise = np.random.normal(0.0, 0.01, size=rendered.shape)
+    return np.clip(rendered + noise, 0.0, None).astype(np.float32)
+
+processed = postprocess([image])
+np_alias = np
+np_alias.save("output.npy", processed)
+"""
+
+    comp = compare_code_to_params(code, _PARAMS)
+
+    assert comp.passed, comp.messages
+
+
+def test_program_without_numpy_save_keeps_existing_behavior():
+    comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM, _PARAMS)
+
+    assert comp.passed, comp.messages
+
+@pytest.mark.parametrize(
+    ("label", "snippet"),
+    [
+        (
+            "Gaussian background noise",
+            """
+import numpy as np
+processed = image + np.random.normal(0.0, 0.01, size=image.shape)
+np.save("output.npy", processed)
+""",
+        ),
+        (
+            "Poisson noise with exposure time",
+            """
+import numpy as np
+exposure = kwargs_data["exposure_time"]
+processed = np.random.poisson(
+    np.clip(image, 0, None) * exposure
+) / exposure
+np.save("output.npy", processed)
+""",
+        ),
+        (
+            "PSF-like convolution",
+            """
+import numpy as np
+from scipy.ndimage import gaussian_filter
+processed = gaussian_filter(image, sigma=1.0)
+np.save("output.npy", processed)
+""",
+        ),
+        (
+            "Clipping, dtype conversion, normalization",
+            """
+import numpy as np
+processed = np.clip(image, 0, None).astype(np.float32)
+processed = processed / np.max(processed)
+np.save("output.npy", processed)
+""",
+        ),
+        (
+            "Render passed through a list",
+            """
+import numpy as np
+images = [image]
+processed = images[0] + 0.01
+np.save("output.npy", processed)
+""",
+        ),
+        (
+            "Save inside main guard",
+            """
+import numpy as np
+if __name__ == "__main__":
+    np.save("output.npy", image + 0.01)
+""",
+        ),
+        (
+            "Noise post-processing in helper",
+            """
+import numpy as np
+def postprocess(images):
+    rendered = images[0]
+    noise = np.random.normal(0.0, 0.01, size=rendered.shape)
+    return np.clip(rendered + noise, 0.0, None).astype(np.float32)
+processed = postprocess([image])
+np.save("output.npy", processed)
+""",
+        ),
+    ],
+)
+def test_approved_render_postprocessing_variants_pass(label, snippet):
+    comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM + snippet, _PARAMS)
+    assert comp.passed, f"{label}: {comp.messages}"
+
+
+@pytest.mark.parametrize(
+    ("label", "snippet"),
+    [
+        (
+            "NumPy module alias and alias chain",
+            """
+import numpy as np
+numpy_alias = np
+np_alias = numpy_alias
+np_alias.save("output.npy", image)
+""",
+        ),
+        (
+            "Imported save alias",
+            """
+from numpy import save as save_array
+save_array("output.npy", image)
+""",
+        ),
+        (
+            "Function alias of np.save",
+            """
+import numpy as np
+save_array = np.save
+save_array("output.npy", image)
+""",
+        ),
+        (
+            "Environment-derived destination passed to helper",
+            """
+import os
+import numpy as np
+def save_image(path, arr):
+    np.save(path, arr)
+output_path = os.environ.get("DLENS_OUTPUT", "output.npy")
+save_image(output_path, image)
+""",
+        ),
+        (
+            "Save inside helper",
+            """
+import numpy as np
+def save_image(arr):
+    np.save("output.npy", arr)
+save_image(image)
+""",
+        ),
+    ],
+)
+def test_render_save_alias_and_output_path_variants_pass(label, snippet):
+    comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM + snippet, _PARAMS)
+    assert comp.passed, f"{label}: {comp.messages}"
+
+
+def test_unrelated_second_save_is_rejected():
+    code = _IMAGE_MODEL_PROGRAM + """
+import numpy as np
+np.save("output.npy", image)
+np.save("output.npy", np.arange(10))
+"""
+    comp = compare_code_to_params(code, _PARAMS)
+    assert not comp.passed
+    assert any("save" in message.lower() for message in comp.messages)
+
+
+def test_untraceable_output_file_object_is_rejected():
+    code = _IMAGE_MODEL_PROGRAM + """
+import numpy as np
+with open("output.npy", "wb") as output_file:
+    np.save(output_file, image)
+"""
+    comp = compare_code_to_params(code, _PARAMS)
+    assert not comp.passed
+    assert any("save" in message.lower() for message in comp.messages)
+
+
+def test_escaped_callback_unrelated_output_is_rejected():
+    code = _IMAGE_MODEL_PROGRAM + """
+import atexit
+import numpy as np
+def report():
+    np.save("output.npy", np.arange(100))
+atexit.register(report)
+"""
+    comp = compare_code_to_params(code, _PARAMS)
+    assert not comp.passed
+    assert any("save" in message.lower() for message in comp.messages)
+
+
+def test_escaped_callback_verified_output_passes():
+    code = _IMAGE_MODEL_PROGRAM + """
+import atexit
+import numpy as np
+def report():
+    np.save("output.npy", image)
+atexit.register(report)
+"""
+    comp = compare_code_to_params(code, _PARAMS)
+    assert comp.passed, comp.messages
+
+
+def test_save_before_later_branch_render_is_rejected():
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    code = _IMAGE_MODEL_PROGRAM.replace(render, """
+import numpy as np
+image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)
+np.save("output.npy", image)
+
+if len(sys.argv) > 1:
+    later_image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)
+""")
+    result = compare_code_to_params(code, _PARAMS)
+    assert not result.passed, result.messages
