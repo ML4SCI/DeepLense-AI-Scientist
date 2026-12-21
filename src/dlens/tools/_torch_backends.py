@@ -253,6 +253,8 @@ def _load_images(ref: DatasetRef) -> tuple[np.ndarray, np.ndarray]:
                 continue
             item = load_npy(fp)
             if item.dtype == object:  # official axion files store [image, axion_mass]
+                if item.ndim != 1 or item.shape[0] == 0:
+                    raise ValueError(f"{fp}: object array has no image (shape {item.shape})")
                 item = np.asarray(item[0])
             if item.shape != ref.image_shape:
                 raise ValueError(f"{fp}: expected shape {ref.image_shape}, got {item.shape}")
