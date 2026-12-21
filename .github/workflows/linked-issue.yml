@@ -1,7 +1,7 @@
 name: linked-issue
 
-# Posts one friendly reminder when a pull request doesn't link an issue with a
-# closing keyword (`Fixes #N`, `Closes #N`, `Resolves #N` and their variants).
+# Posts one friendly reminder when a pull request has no closing link or
+# milestone reference.
 # It never fails the pull request. If an issue is linked later, the reminder is
 # edited to say so.
 #
@@ -64,9 +64,9 @@ jobs:
               if (pr.user.type === 'Bot') continue;
               const contributing = `https://github.com/${owner}/${repo}/blob/${context.payload.repository.default_branch}/CONTRIBUTING.md`;
 
-              // The keywords GitHub uses to close issues, followed by #N, owner/repo#N or an issue URL.
-              const closing = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+(?:(?:[\w.-]+\/[\w.-]+)?#\d+|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+)/i;
-              let linked = closing.test(pr.body || '');
+              // Milestone references link an issue without asking GitHub to close it.
+              const issueReference = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|part[ \t]+of|refs?):?\s+(?:(?:[\w.-]+\/[\w.-]+)?#\d+|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/\d+)/i;
+              let linked = issueReference.test(pr.body || '');
               if (!linked) {
                 // Also counts issues linked by hand in the Development sidebar.
                 try {
@@ -107,6 +107,7 @@ jobs:
                   `Thanks for the pull request, @${pr.user.login}! It doesn't link an issue yet.`,
                   '',
                   'If it fixes one, please add `Fixes #N` (or `Closes #N`) to the description, so the issue closes when this is merged. If there is no issue, a short note on why is fine.',
+                  'If it is one step of a larger issue, `Part of #N` is fine.',
                   '',
                   `This is only a reminder; it doesn't block anything. See [CONTRIBUTING.md](${contributing}#pull-requests).`,
                 ].join('\n'),

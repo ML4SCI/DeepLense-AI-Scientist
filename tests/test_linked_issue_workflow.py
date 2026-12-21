@@ -9,15 +9,23 @@ import pytest
 import yaml
 
 
-# Run the workflow script against two fork PRs and track their real reminder path.
+# Run the fork reminder path and check that milestone references suppress it.
 @pytest.mark.skipif(shutil.which("node") is None, reason="Node.js is required")
-def test_fork_reminders_are_created_once_and_updated_after_linking():
+@pytest.mark.parametrize("milestone", [
+    "Part of #494",
+    "Ref ML4SCI/DeepLense-AI-Scientist#494",
+    "Refs: https://github.com/ML4SCI/DeepLense-AI-Scientist/issues/494",
+])
+def test_fork_reminders_are_created_once_and_updated_after_linking(milestone):
     workflow = Path(__file__).resolve().parents[1] / ".github/workflows/linked-issue.yml"
     script = yaml.safe_load(workflow.read_text())["jobs"]["remind"]["steps"][0]["with"]["script"]
-    harness = f"const script = {json.dumps(script)};\n" + """
+    harness = (
+        f"const script = {json.dumps(script)};\n"
+        f"const milestone = {json.dumps(milestone)};\n"
+    ) + """
       const calls = { listed: [], fetched: [], created: [], updated: [] };
-      const bodies = { 3: 'No issue yet', 4: 'No issue yet' };
-      const comments = { 3: [], 4: [] };
+      const bodies = { 3: 'No issue yet', 4: 'No issue yet', 5: milestone };
+      const comments = { 3: [], 4: [], 5: [] };
       const github = {
         rest: {
           pulls: {
@@ -52,6 +60,7 @@ def test_fork_reminders_are_created_once_and_updated_after_linking():
               { number: 2, head: { sha: 'current', repo: { full_name: 'other/fork' } } },
               { number: 3, head: { sha: 'current', repo: { full_name: 'contributor/fork' } } },
               { number: 4, head: { sha: 'current', repo: { full_name: 'contributor/fork' } } },
+              { number: 5, head: { sha: 'current', repo: { full_name: 'contributor/fork' } } },
             ];
           }
           return comments[options.issue_number];
@@ -85,9 +94,11 @@ def test_fork_reminders_are_created_once_and_updated_after_linking():
 
     assert observed["calls"] == {
         "listed": ["contributor:fix"] * 3,
-        "fetched": [3, 4] * 3,
+        "fetched": [3, 4, 5] * 3,
         "created": [3, 4],
         "updated": [3],
     }
     assert "now links an issue" in observed["comments"]["3"][0]["body"]
     assert "doesn't link an issue yet" in observed["comments"]["4"][0]["body"]
+    assert "Part of #N" in observed["comments"]["4"][0]["body"]
+    assert observed["comments"]["5"] == []
