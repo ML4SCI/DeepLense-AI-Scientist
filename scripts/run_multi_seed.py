@@ -609,6 +609,12 @@ async def main() -> int:
     art_root = os.path.expanduser(args.artifact_root)
     if args.tag:
         art_root = os.path.join(art_root, args.tag)
+    markers = ("manifest.json", "seed_summary.json", "experiment_a", "experiment_b")
+    if any(os.path.exists(os.path.join(art_root, name)) for name in markers):
+        p.error(
+            f"Campaign already exists in {art_root!r}. "
+            "Use a fresh --artifact-root or a new --tag."
+        )
     os.makedirs(art_root, exist_ok=True)
 
     print(RULE)
