@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import platform
@@ -10,6 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Mapping
 
+from dlens.schemas._dataset_plan import DatasetManifest
 from dlens.schemas._downstream import DatasetRef
 from dlens.schemas._experiment import ExperimentState
 from dlens.schemas._run_manifest import (
@@ -22,20 +22,14 @@ from dlens.schemas._run_manifest import (
 )
 from dlens.tools._dataset_plan import _collect_software_versions
 from dlens.tools._provenance import _git_commit, _git_dirty
-from dlens.schemas._dataset_plan import DatasetManifest
+from dlens.tools._hashing import sha256_file
 
-
-def _sha256_file(path: Path) -> str | None:
+def _safe_sha256_file(path: Path) -> str | None:
     """Return a file's SHA-256 digest, or None if it cannot be read."""
     try:
-        digest = hashlib.sha256()
-        with path.open("rb") as file:
-            for chunk in iter(lambda: file.read(1024 * 1024), b""):
-                digest.update(chunk)
+        return sha256_file(path)
     except OSError:
         return None
-
-    return digest.hexdigest()
 
 
 def _relative_path(path: str | Path, manifest_path: Path) -> str:
@@ -90,10 +84,7 @@ def build_run_manifest(
         provenance = train_result.provenance
 
         training_runs.append(
-            TrainingRunProvenance(
-                iteration=run.iteration,
-                provenance=provenance,
-            )
+            TrainingRunProvenance(iteration=run.iteration)
         )
 
         if device is None and provenance is not None:
@@ -108,7 +99,10 @@ def build_run_manifest(
                     iteration=run.iteration,
                     kind="checkpoint",
                     path=_relative_path(weights_file, target),
-                    weights_sha256=_sha256_file(weights_file),
+                    weights_sha256=(
+                        train_result.weights_sha256
+                        or _safe_sha256_file(weights_file)
+                    ),
                 )
             )
 
@@ -128,7 +122,7 @@ def build_run_manifest(
 
     for stage, record_path in (stage_records or {}).items():
         record_file = Path(record_path)
-        digest = _sha256_file(record_file)
+        digest = _safe_sha256_file(record_file)
 
         if digest is None:
             continue

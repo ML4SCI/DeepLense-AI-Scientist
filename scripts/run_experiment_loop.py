@@ -73,11 +73,6 @@ async def main() -> int:
         help="Write a reproducibility run manifest next to the trajectory JSON.",
     )
     p.add_argument(
-        "--out-manifest",
-        default=None,
-        help="Deprecated: explicit path for the reproducibility run manifest.",
-    )
-    p.add_argument(
         "--planner-diagnostics",
         action="store_true",
         help="Enable opt-in diagnostic_summary context in ExperimentPlanner.",
@@ -92,6 +87,8 @@ async def main() -> int:
         ),
     )
     args = p.parse_args()
+    if (args.train_manifest or args.val_manifest) and not args.write_run_manifest:
+        p.error("--train-manifest and --val-manifest require --write-run-manifest")
     random_search = args.strategy == "random"
     tree_search = args.strategy == "tree"
     if (random_search or tree_search) and args.planner_diagnostics:
@@ -126,7 +123,7 @@ async def main() -> int:
     train_manifest = None
     val_manifest = None
 
-    if args.write_run_manifest or args.out_manifest:
+    if args.write_run_manifest:
         if args.train_manifest:
             train_manifest = load_manifest(args.train_manifest)
 
@@ -237,10 +234,8 @@ async def main() -> int:
     with open(out, "w") as fh:
         json.dump(compact, fh, indent=2)
     print(f"trajectory -> {out}")
-    if args.write_run_manifest or args.out_manifest:
-        manifest_path = args.out_manifest or os.path.join(
-            os.path.dirname(out), "run_manifest.json"
-        )
+    if args.write_run_manifest:
+        manifest_path = os.path.splitext(out)[0] + ".run_manifest.json"
 
         manifest = build_run_manifest(
             manifest_path=manifest_path,
@@ -258,16 +253,19 @@ async def main() -> int:
                 if dataset_manifest is not None
             },
             stage_records={
-                name: (
-                    os.path.join(dataset_manifest_path, "manifest.json")
-                    if os.path.isdir(dataset_manifest_path)
-                    else dataset_manifest_path
-                )
-                for name, dataset_manifest_path in {
-                    "training_dataset": args.train_manifest,
-                    "validation_dataset": args.val_manifest,
-                }.items()
-                if dataset_manifest_path is not None
+                "trajectory": out,
+                **{
+                    name: (
+                        os.path.join(dataset_manifest_path, "manifest.json")
+                        if os.path.isdir(dataset_manifest_path)
+                        else dataset_manifest_path
+                    )
+                    for name, dataset_manifest_path in {
+                        "training_dataset": args.train_manifest,
+                        "validation_dataset": args.val_manifest,
+                    }.items()
+                    if dataset_manifest_path is not None
+                },
             },
             planner_model=args.model if args.strategy == "react" else None,
             planner_seed=seed if random_search or tree_search else None,

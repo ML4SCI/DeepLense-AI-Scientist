@@ -224,3 +224,15 @@ def test_old_manifest_json_loads_without_new_optional_fields():
 
     assert manifest.planner_seed is None
     assert manifest.datasets == {}
+
+
+
+def test_build_manifest_records_empty_processor_as_none(tmp_path, monkeypatch):
+    monkeypatch.setattr("dlens.tools._run_manifest.platform.processor", lambda: "")
+
+    manifest = build_run_manifest(
+        manifest_path=tmp_path / "manifest.json",
+        state=ExperimentState(hypothesis="Test experiment"),
+    )
+
+    assert manifest.hardware.processor is None
