@@ -15,6 +15,7 @@ from dlens.agents._experiment_loop import (
     ExperimentLoop,
     _apply,
     best_run_by_val_accuracy,
+    compact_state,
 )
 from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStrategy
 from dlens.agents._report import ReportAgent
@@ -700,6 +701,128 @@ def test_report_agent_uses_compact_state():
     assert report_result.output.final_architecture == "resnet34"
 
 
+def test_compact_state_excludes_shadow_metadata_for_planner_and_report():
+    sim_cfg = SimConfig(substructure_type=SubstructureType.CDM)
+    base_run = ExperimentRun(
+        iteration=0,
+        sim_config=sim_cfg,
+        sim_output=SimOutput(
+            run_id="s0",
+            config=sim_cfg,
+            num_generated=4,
+            image_shape=(8, 8),
+            pixel_value_range=(0.0, 1.0),
+            timestamp="2026-01-01T00:00:00Z",
+            output_dir="/tmp/sim",
+            filenames=["cdm_0000.npy"],
+        ),
+        architecture=_arch("resnet18"),
+        training_config=_cfg(),
+        train_result=TrainResult(
+            run_id="t0",
+            weights_path="w",
+            backend="mock",
+            num_classes=2,
+            metrics={"train_accuracy": 0.8},
+            epochs_run=2,
+        ),
+        infer_result=InferResult(
+            run_id="i0",
+            num_samples=2,
+            num_classes=2,
+            predictions=[0, 1],
+            probabilities=[[0.9, 0.1], [0.2, 0.8]],
+            true_labels=[0, 1],
+            accuracy=0.78,
+            backend="mock",
+        ),
+        analysis_result=AnalysisResult(
+            accuracy=0.78,
+            confusion_matrix=[[1, 0], [0, 1]],
+            per_class={},
+            summary="gap closed",
+        ),
+        planner_decision=PlannerDecision(
+            action=PlannerAction.REPORT,
+            rationale="[loop guard] gap closed",
+            source="loop_guard",
+        ),
+    )
+    shadow_decision_run = base_run.model_copy(
+        update={
+            "shadow_planner_decision": PlannerDecision(
+                action=PlannerAction.TRAIN,
+                rationale="Try dropout.",
+                updated_params={"dropout": 0.3},
+                source="planner",
+            ),
+            "shadow_guard_kind": "gap_closed",
+        }
+    )
+    shadow_error_run = base_run.model_copy(
+        update={
+            "iteration": 1,
+            "shadow_guard_kind": "patience",
+            "shadow_planner_error": "RuntimeError",
+        }
+    )
+    base_state = ExperimentState(
+        hypothesis="h",
+        current_iteration=1,
+        max_iterations=2,
+        runs=[base_run, base_run.model_copy(update={"iteration": 1})],
+    )
+    shadow_state = ExperimentState(
+        hypothesis="h",
+        current_iteration=1,
+        max_iterations=2,
+        runs=[shadow_decision_run, shadow_error_run],
+    )
+
+    expected = compact_state(base_state)
+    actual = compact_state(shadow_state)
+    assert actual == expected
+    for run_payload in actual["runs"]:
+        for key in (
+            "sim_output",
+            "shadow_planner_decision",
+            "shadow_guard_kind",
+            "shadow_planner_error",
+        ):
+            assert key not in run_payload
+        infer_payload = run_payload["infer_result"]
+        assert "predictions" not in infer_payload
+        assert "probabilities" not in infer_payload
+        assert "true_labels" not in infer_payload
+
+    def _recording(inner: FunctionModel, prompts: list[str]) -> FunctionModel:
+        def respond(messages, info):
+            for msg in messages:
+                for part in msg.parts:
+                    if getattr(part, "part_kind", "") == "user-prompt":
+                        prompts.append(part.content)
+            return inner.function(messages, info)
+
+        return FunctionModel(respond)
+
+    planner_prompts: list[str] = []
+    report_prompts: list[str] = []
+    asyncio.run(
+        ExperimentPlanner(
+            model=_recording(make_scripted_planner_model([]), planner_prompts)
+        ).decide(shadow_state)
+    )
+    asyncio.run(
+        ReportAgent(
+            model=_recording(make_scripted_report_model(), report_prompts)
+        ).write(shadow_state)
+    )
+
+    expected_json = json.dumps(expected)
+    assert planner_prompts == [expected_json]
+    assert report_prompts == [expected_json]
+
+
 _MISSING_INFER_RESULT = object()
 
 
@@ -1257,3 +1380,549 @@ def test_loop_propagates_divergence_on_the_first_iteration():
             architecture=_arch(), training_config=_cfg(),
             max_iterations=3,
         ))
+
+
+def test_shadow_planner_disabled_by_default_makes_no_extra_call_or_keys():
+    class _CountingStrategy:
+        name = "counting"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def decide(self, state):
+            self.calls += 1
+            return PlannerDecision(
+                action=PlannerAction.TRAIN,
+                rationale="should not run",
+                updated_params={"dropout": 0.4},
+            )
+
+    strategy = _CountingStrategy()
+    train = _CountingTrain()
+    loop = ExperimentLoop(
+        strategy=strategy,
+        train_backend=train,
+        infer_backend=_ScriptedInfer([0.90]),
+    )
+    state = asyncio.run(loop.run(
+        hypothesis="h", train_ref=_ref(), val_ref=_ref(),
+        architecture=_arch(), training_config=_cfg(),
+        max_iterations=3, gap_threshold=0.06,
+    ))
+
+    assert strategy.calls == 0
+    assert len(train.calls) == 1
+    run = state.runs[0]
+    assert run.planner_decision.action == PlannerAction.REPORT
+    assert run.planner_decision.source == "loop_guard"
+    assert run.planner_decision.planner_decision is None
+    assert "gap closed" in run.planner_decision.rationale
+    dumped = state.model_dump(mode="json")["runs"][0]
+    for key in ("shadow_planner_decision", "shadow_guard_kind", "shadow_planner_error"):
+        assert key not in dumped
+
+
+def test_shadow_planner_gap_closed_records_unapplied_recommendation_and_isolates_state():
+    class _MutatingShadowStrategy:
+        name = "mutating-shadow"
+
+        def __init__(self) -> None:
+            self.calls = 0
+            self.saw_guard_decision = None
+            self.saw_shadow_kind = None
+
+        async def decide(self, state):
+            self.calls += 1
+            self.saw_guard_decision = state.runs[-1].planner_decision
+            self.saw_shadow_kind = state.runs[-1].shadow_guard_kind
+            state.hypothesis = "mutated by shadow"
+            state.runs[-1].training_config.dropout = 0.9
+            return PlannerDecision(
+                action=PlannerAction.TRAIN,
+                rationale="Would increase dropout.",
+                updated_params={"dropout": 0.4},
+                source="loop_guard",
+            )
+
+    strategy = _MutatingShadowStrategy()
+    train = _CountingTrain()
+    loop = ExperimentLoop(
+        strategy=strategy,
+        train_backend=train,
+        infer_backend=_ScriptedInfer([0.90]),
+    )
+    state = asyncio.run(loop.run(
+        hypothesis="original", train_ref=_ref(), val_ref=_ref(),
+        architecture=_arch(), training_config=_cfg(),
+        max_iterations=3, gap_threshold=0.06, shadow_planner=True,
+    ))
+
+    assert strategy.calls == 1
+    assert len(train.calls) == 1
+    assert strategy.saw_guard_decision is None
+    assert strategy.saw_shadow_kind is None
+    assert state.hypothesis == "original"
+    run = state.runs[0]
+    assert run.training_config.dropout == 0.0
+    assert run.planner_decision.action == PlannerAction.REPORT
+    assert run.planner_decision.source == "loop_guard"
+    assert run.planner_decision.planner_decision is None
+    assert "gap closed" in run.planner_decision.rationale
+    assert run.shadow_guard_kind == "gap_closed"
+    assert run.shadow_planner_error is None
+    assert run.shadow_planner_decision.action == PlannerAction.TRAIN
+    assert run.shadow_planner_decision.updated_params == {"dropout": 0.4}
+    assert run.shadow_planner_decision.rationale == "Would increase dropout."
+    assert run.shadow_planner_decision.source == "planner"
+
+
+def test_shadow_planner_failure_preserves_guard_stop_and_hides_raw_message():
+    class _FailingShadowStrategy:
+        name = "failing-shadow"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def decide(self, state):
+            self.calls += 1
+            raise RuntimeError("api_key=sk-secret-value raw provider failure")
+
+    strategy = _FailingShadowStrategy()
+    train = _CountingTrain()
+    loop = ExperimentLoop(
+        strategy=strategy,
+        train_backend=train,
+        infer_backend=_ScriptedInfer([0.90]),
+    )
+    state = asyncio.run(loop.run(
+        hypothesis="h", train_ref=_ref(), val_ref=_ref(),
+        architecture=_arch(), training_config=_cfg(),
+        max_iterations=3, gap_threshold=0.06, shadow_planner=True,
+    ))
+
+    assert strategy.calls == 1
+    assert len(train.calls) == 1
+    run = state.runs[0]
+    assert run.planner_decision.action == PlannerAction.REPORT
+    assert run.planner_decision.source == "loop_guard"
+    assert run.planner_decision.planner_decision is None
+    assert run.shadow_guard_kind == "gap_closed"
+    assert run.shadow_planner_decision is None
+    assert run.shadow_planner_error == "RuntimeError"
+    assert "sk-secret-value" not in json.dumps(state.model_dump(mode="json"))
+
+
+def test_shadow_planner_deep_copy_failure_preserves_guard_stop(monkeypatch):
+    class _CountingStrategy:
+        name = "counting"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def decide(self, state):
+            self.calls += 1
+            return PlannerDecision(
+                action=PlannerAction.TRAIN,
+                rationale="should not be called",
+                updated_params={"dropout": 0.4},
+            )
+
+    def _fail_copy(self, *args, **kwargs):
+        raise RuntimeError("copy failed secret=sk-copy-fail")
+
+    monkeypatch.setattr(ExperimentState, "model_copy", _fail_copy)
+    strategy = _CountingStrategy()
+    train = _CountingTrain()
+    loop = ExperimentLoop(
+        strategy=strategy,
+        train_backend=train,
+        infer_backend=_ScriptedInfer([0.90]),
+    )
+    state = asyncio.run(loop.run(
+        hypothesis="h", train_ref=_ref(), val_ref=_ref(),
+        architecture=_arch(), training_config=_cfg(),
+        max_iterations=3, gap_threshold=0.06, shadow_planner=True,
+    ))
+
+    assert strategy.calls == 0
+    assert len(train.calls) == 1
+    run = state.runs[0]
+    assert run.planner_decision.action == PlannerAction.REPORT
+    assert run.planner_decision.source == "loop_guard"
+    assert run.planner_decision.planner_decision is None
+    assert "gap closed" in run.planner_decision.rationale
+    assert run.shadow_guard_kind == "gap_closed"
+    assert run.shadow_planner_decision is None
+    assert run.shadow_planner_error == "RuntimeError"
+    dumped = state.model_dump(mode="json")
+    assert "shadow_planner_decision" not in dumped["runs"][0]
+    assert "sk-copy-fail" not in json.dumps(dumped)
+
+
+def test_shadow_planner_none_return_preserves_guard_stop():
+    class _NoneShadowStrategy:
+        name = "none-shadow"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def decide(self, state):
+            self.calls += 1
+            return None
+
+    strategy = _NoneShadowStrategy()
+    train = _CountingTrain()
+    loop = ExperimentLoop(
+        strategy=strategy,
+        train_backend=train,
+        infer_backend=_ScriptedInfer([0.90]),
+    )
+    state = asyncio.run(loop.run(
+        hypothesis="h", train_ref=_ref(), val_ref=_ref(),
+        architecture=_arch(), training_config=_cfg(),
+        max_iterations=3, gap_threshold=0.06, shadow_planner=True,
+    ))
+
+    assert strategy.calls == 1
+    assert len(train.calls) == 1
+    run = state.runs[0]
+    assert run.planner_decision.action == PlannerAction.REPORT
+    assert run.planner_decision.source == "loop_guard"
+    assert run.planner_decision.planner_decision is None
+    assert "gap closed" in run.planner_decision.rationale
+    assert run.shadow_guard_kind == "gap_closed"
+    assert run.shadow_planner_decision is None
+    assert run.shadow_planner_error == "AttributeError"
+    dumped = state.model_dump(mode="json")
+    assert "shadow_planner_decision" not in dumped["runs"][0]
+
+
+@pytest.mark.parametrize(
+    ("train_accs", "val_accs", "max_iterations", "patience", "expected_kind", "expected_text", "off_calls"),
+    [
+        # Patience exhausted before budget (it0: no_improve=0, it1: 1, it2: 2 -> stop).
+        ([0.90, 0.90, 0.90], [0.75, 0.75, 0.75], 4, 2, "patience", "not improved", 2),
+        # Budget reached while patience still remains (it0: 0, it1: 1 -> budget stop).
+        ([0.90, 0.90], [0.75, 0.75], 2, 3, "iteration_budget", "iteration budget", 1),
+        # Gap closed wins over iteration budget on final iteration.
+        ([0.8333], [0.8333], 1, 2, "gap_closed", "gap closed", 0),
+        # Patience wins over iteration budget on final iteration.
+        ([0.90, 0.90, 0.90], [0.75, 0.75, 0.75], 3, 2, "patience", "not improved", 2),
+        # Collapse blocks convergence; patience subsequently stops the run.
+        ([0.375, 0.375, 0.375], [0.3333, 0.3333, 0.3333], 4, 2, "patience", "not improved", 2),
+        # Regression blocks convergence; patience subsequently stops the run.
+        ([0.95, 0.55, 0.55], [0.75, 0.50, 0.50], 4, 2, "patience", "not improved", 2),
+    ],
+)
+def test_shadow_planner_guard_kinds_and_precedence(
+    train_accs, val_accs, max_iterations, patience, expected_kind, expected_text, off_calls,
+):
+    class _CountingStrategy:
+        name = "counting"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def decide(self, state):
+            self.calls += 1
+            return PlannerDecision(
+                action=PlannerAction.TRAIN,
+                rationale=f"step {self.calls}",
+                updated_params={"dropout": min(0.1 * self.calls, 0.8)},
+            )
+
+    off_strategy = _CountingStrategy()
+    off_train = _ScriptedTrain(train_accs)
+    off_state = asyncio.run(
+        ExperimentLoop(
+            strategy=off_strategy,
+            train_backend=off_train,
+            infer_backend=_ScriptedInfer(val_accs),
+        ).run(
+            hypothesis="h", train_ref=_ref3(), val_ref=_ref3(),
+            architecture=_arch(), training_config=_cfg(),
+            max_iterations=max_iterations, gap_threshold=0.06, patience=patience,
+            shadow_planner=False,
+        )
+    )
+
+    on_strategy = _CountingStrategy()
+    on_train = _ScriptedTrain(train_accs)
+    on_state = asyncio.run(
+        ExperimentLoop(
+            strategy=on_strategy,
+            train_backend=on_train,
+            infer_backend=_ScriptedInfer(val_accs),
+        ).run(
+            hypothesis="h", train_ref=_ref3(), val_ref=_ref3(),
+            architecture=_arch(), training_config=_cfg(),
+            max_iterations=max_iterations, gap_threshold=0.06, patience=patience,
+            shadow_planner=True,
+        )
+    )
+
+    assert off_strategy.calls == off_calls
+    assert on_strategy.calls == off_calls + 1
+    assert on_train.n == off_train.n
+    assert len(on_state.runs) == len(off_state.runs)
+    last = on_state.runs[-1]
+    assert last.planner_decision == off_state.runs[-1].planner_decision
+    assert last.planner_decision.action == PlannerAction.REPORT
+    assert last.planner_decision.source == "loop_guard"
+    assert last.planner_decision.planner_decision is None
+    assert expected_text in last.planner_decision.rationale
+    assert last.shadow_guard_kind == expected_kind
+    assert last.shadow_planner_decision.action == PlannerAction.TRAIN
+    assert last.shadow_planner_decision.source == "planner"
+    assert last.shadow_planner_error is None
+
+
+@pytest.mark.parametrize(
+    ("declare_source", "source_value", "expect_shadow"),
+    [
+        (False, None, True),
+        (True, None, True),
+        (True, "random_search", False),
+        (True, "tree_search", False),
+        (True, "heuristic", False),
+    ],
+)
+def test_shadow_planner_strategy_eligibility_by_decision_source(
+    declare_source, source_value, expect_shadow,
+):
+    class _Strategy:
+        name = "test-strategy"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def decide(self, state):
+            self.calls += 1
+            return PlannerDecision(
+                action=PlannerAction.TRAIN,
+                rationale="shadow candidate",
+                updated_params={"dropout": 0.3},
+            )
+
+    strategy = _Strategy()
+    if declare_source:
+        strategy.decision_source = source_value
+
+    state = asyncio.run(
+        ExperimentLoop(
+            strategy=strategy,
+            train_backend=_ScriptedTrain([0.8333]),
+            infer_backend=_ScriptedInfer([0.8333]),
+        ).run(
+            hypothesis="h", train_ref=_ref3(), val_ref=_ref3(),
+            architecture=_arch(), training_config=_cfg(),
+            max_iterations=3, gap_threshold=0.06, shadow_planner=True,
+        )
+    )
+
+    run = state.runs[0]
+    assert run.planner_decision.action == PlannerAction.REPORT
+    assert run.planner_decision.source == "loop_guard"
+    dumped = state.model_dump(mode="json")["runs"][0]
+    if expect_shadow:
+        assert strategy.calls == 1
+        assert run.shadow_guard_kind == "gap_closed"
+        assert run.shadow_planner_decision.source == "planner"
+    else:
+        assert strategy.calls == 0
+        for key in ("shadow_planner_decision", "shadow_guard_kind", "shadow_planner_error"):
+            assert key not in dumped
+
+
+@pytest.mark.parametrize("mode", ["context_enabled", "diagnostics_off", "context_unavailable"])
+def test_shadow_planner_dispatch_and_context_isolation(mode):
+    events: list[tuple[str, dict | None]] = []
+
+    class _BaseStrategy:
+        name = f"dispatch-{mode}"
+        include_diagnostics = mode != "diagnostics_off"
+
+        async def decide(self, state):
+            events.append(("decide", None))
+            state.runs[-1].train_result.metrics["train_accuracy"] = -1.0
+            return PlannerDecision(
+                action=PlannerAction.TRAIN,
+                rationale="from decide",
+                updated_params={"dropout": 0.2},
+            )
+
+    class _ContextStrategy(_BaseStrategy):
+        async def decide_with_context(self, state, loop_context):
+            snapshot = dict(loop_context)
+            events.append(("decide_with_context", snapshot))
+            loop_context["gap_threshold"] = 999.0
+            state.runs[-1].train_result.metrics["train_accuracy"] = -1.0
+            return PlannerDecision(
+                action=PlannerAction.TRAIN,
+                rationale="from decide_with_context",
+                updated_params={"dropout": 0.2},
+            )
+
+    strategy = _BaseStrategy() if mode == "context_unavailable" else _ContextStrategy()
+    state = asyncio.run(
+        ExperimentLoop(
+            strategy=strategy,
+            train_backend=_ScriptedTrain([0.8333]),
+            infer_backend=_ScriptedInfer([0.8333]),
+        ).run(
+            hypothesis="h", train_ref=_ref3(), val_ref=_ref3(),
+            architecture=_arch(), training_config=_cfg(),
+            max_iterations=3, gap_threshold=0.06, patience=2,
+            min_val_delta=0.005, max_val_regression=0.10,
+            shadow_planner=True,
+        )
+    )
+
+    assert len(events) == 1
+    assert state.runs[0].train_result.metrics["train_accuracy"] == pytest.approx(0.8333)
+    if mode == "context_enabled":
+        kind, ctx = events[0]
+        assert kind == "decide_with_context"
+        assert ctx == {
+            "gap_threshold": 0.06,
+            "val_floor": pytest.approx(1 / 3 + 0.05),
+            "patience": 2,
+            "no_improve": 0,
+            "min_val_delta": 0.005,
+            "max_val_regression": 0.10,
+        }
+    else:
+        assert events[0][0] == "decide"
+
+
+def test_shadow_planner_non_builtin_exception_uses_generic_fallback():
+    DynamicSecretError = type("Leak_sk_dyn_secret", (Exception,), {})
+
+    class _DynamicFailStrategy:
+        name = "dynamic-fail"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def decide(self, state):
+            self.calls += 1
+            raise DynamicSecretError("provider_body=sk_msg_secret")
+
+    strategy = _DynamicFailStrategy()
+    state = asyncio.run(
+        ExperimentLoop(
+            strategy=strategy,
+            train_backend=_ScriptedTrain([0.8333]),
+            infer_backend=_ScriptedInfer([0.8333]),
+        ).run(
+            hypothesis="h", train_ref=_ref3(), val_ref=_ref3(),
+            architecture=_arch(), training_config=_cfg(),
+            max_iterations=3, gap_threshold=0.06, shadow_planner=True,
+        )
+    )
+
+    assert strategy.calls == 1
+    run = state.runs[0]
+    assert run.planner_decision.action == PlannerAction.REPORT
+    assert run.planner_decision.source == "loop_guard"
+    assert run.shadow_guard_kind == "gap_closed"
+    assert run.shadow_planner_decision is None
+    assert run.shadow_planner_error == "PlannerError"
+    serialized = json.dumps(state.model_dump(mode="json"))
+    assert "sk_dyn_secret" not in serialized
+    assert "sk_msg_secret" not in serialized
+
+
+def test_shadow_planner_preserves_normal_exception_and_cancellation():
+    class _NormalBoom:
+        name = "normal-boom"
+
+        async def decide(self, state):
+            raise RuntimeError("normal failure")
+
+    with pytest.raises(RuntimeError, match="normal failure"):
+        asyncio.run(
+            ExperimentLoop(
+                strategy=_NormalBoom(),
+                train_backend=_ScriptedTrain([0.90]),
+                infer_backend=_ScriptedInfer([0.75]),
+            ).run(
+                hypothesis="h", train_ref=_ref3(), val_ref=_ref3(),
+                architecture=_arch(), training_config=_cfg(),
+                max_iterations=3, gap_threshold=0.06, shadow_planner=True,
+            )
+        )
+
+    class _CancelShadow:
+        name = "cancel-shadow"
+
+        async def decide(self, state):
+            raise asyncio.CancelledError("cancelled")
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(
+            ExperimentLoop(
+                strategy=_CancelShadow(),
+                train_backend=_ScriptedTrain([0.8333]),
+                infer_backend=_ScriptedInfer([0.8333]),
+            ).run(
+                hypothesis="h", train_ref=_ref3(), val_ref=_ref3(),
+                architecture=_arch(), training_config=_cfg(),
+                max_iterations=3, gap_threshold=0.06, shadow_planner=True,
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    ("action", "params", "expected_source"),
+    [
+        (PlannerAction.TRAIN, {"dropout": 1.0}, "loop_guard"),
+        (PlannerAction.STOP, {}, "planner"),
+        (PlannerAction.REPORT, {}, "planner"),
+    ],
+)
+def test_shadow_planner_skips_post_planner_guard_and_normal_stop(
+    action, params, expected_source,
+):
+    class _OneShotStrategy:
+        name = "one-shot"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def decide(self, state):
+            self.calls += 1
+            return PlannerDecision(
+                action=action,
+                rationale="one-shot decision",
+                updated_params=params,
+            )
+
+    strategy = _OneShotStrategy()
+    state = asyncio.run(
+        ExperimentLoop(
+            strategy=strategy,
+            train_backend=_ScriptedTrain([0.90]),
+            infer_backend=_ScriptedInfer([0.75]),
+        ).run(
+            hypothesis="h", train_ref=_ref3(), val_ref=_ref3(),
+            architecture=_arch(), training_config=_cfg(),
+            max_iterations=3, gap_threshold=0.06, patience=3, shadow_planner=True,
+        )
+    )
+
+    assert strategy.calls == 1
+    assert len(state.runs) == 1
+    decision = state.runs[0].planner_decision
+    assert decision.source == expected_source
+    if expected_source == "loop_guard":
+        assert decision.action == PlannerAction.REPORT
+        assert decision.planner_decision is not None
+        assert decision.planner_decision.action == action
+        assert decision.planner_decision.updated_params == params
+    else:
+        assert decision.action == action
+        assert decision.planner_decision is None
+    dumped = state.model_dump(mode="json")["runs"][0]
+    for key in ("shadow_planner_decision", "shadow_guard_kind", "shadow_planner_error"):
+        assert key not in dumped

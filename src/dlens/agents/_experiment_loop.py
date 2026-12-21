@@ -31,7 +31,7 @@ the planner react to the collapse instead of reporting success.
 from __future__ import annotations
 
 import math
-from typing import Any, Optional, Protocol, runtime_checkable
+from typing import Any, Literal, Optional, Protocol, runtime_checkable
 
 from pydantic import ValidationError
 
@@ -51,6 +51,7 @@ from dlens.tools._torch_backends import _BLOCKS_BY_NAME
 from dlens.tools._training import TrainBackend, TrainingDivergedError
 
 _TERMINAL = {PlannerAction.REPORT, PlannerAction.STOP}
+_MAX_SHADOW_ERROR_LEN = 64
 # Typed knobs the planner may change (validated on application).
 _ARCH_KEYS = ("name", "family", "physics_informed")
 _CFG_KEYS = (
@@ -72,6 +73,20 @@ def _validate_threshold(
         raise ValueError(f"{name} must be >= {lower}, got {value!r}")
     if upper is not None and value > upper:
         raise ValueError(f"{name} must be <= {upper}, got {value!r}")
+
+
+def _safe_shadow_error(exc: Exception) -> str:
+    """Return a bounded builtin exception class name or a fixed generic fallback."""
+    cls = type(exc)
+    name = getattr(cls, "__name__", "")
+    if (
+        cls.__module__ == "builtins"
+        and isinstance(name, str)
+        and name.isidentifier()
+        and len(name) <= _MAX_SHADOW_ERROR_LEN
+    ):
+        return name
+    return "PlannerError"
 
 
 @runtime_checkable
@@ -98,6 +113,33 @@ class ExperimentLoop:
         self.train_backend = train_backend
         self.infer_backend = infer_backend
 
+    async def _decide(
+        self,
+        state: ExperimentState,
+        *,
+        gap_threshold: float,
+        val_floor: float,
+        patience: int,
+        no_improve: int,
+        min_val_delta: float,
+        max_val_regression: float,
+    ) -> PlannerDecision:
+        """Dispatch one planner turn, reusing the loop's diagnostic context rules."""
+        decide_with_context = getattr(self.strategy, "decide_with_context", None)
+        if callable(decide_with_context) and bool(
+            getattr(self.strategy, "include_diagnostics", False)
+        ):
+            loop_context = {
+                "gap_threshold": gap_threshold,
+                "val_floor": val_floor,
+                "patience": patience,
+                "no_improve": no_improve,
+                "min_val_delta": min_val_delta,
+                "max_val_regression": max_val_regression,
+            }
+            return await decide_with_context(state, loop_context)
+        return await self.strategy.decide(state)
+
     async def run(
         self,
         *,
@@ -113,6 +155,7 @@ class ExperimentLoop:
         min_val_accuracy: Optional[float] = None,
         min_val_above_chance: float = 0.05,
         max_val_regression: float = 0.10,
+        shadow_planner: bool = False,
     ) -> ExperimentState:
         if isinstance(patience, bool) or patience < 1:
             raise ValueError(f"patience must be >= 1, got {patience!r}")
@@ -195,11 +238,13 @@ class ExperimentLoop:
             regressed = peak_val >= 0.0 and (peak_val - val_acc) > max_val_regression + 1e-9
 
             guard: Optional[str] = None
+            guard_kind: Optional[Literal["gap_closed", "patience", "iteration_budget"]] = None
             if abs(gap) <= gap_threshold and not (collapsed or regressed):
                 guard = (
                     f"absolute train/val gap {abs(gap):.3f} <= threshold "
                     f"{gap_threshold} — gap closed."
                 )
+                guard_kind = "gap_closed"
             elif abs(gap) <= gap_threshold:
                 why = (
                     f"val {val_acc:.4f} below floor {val_floor:.3f} (chance {chance:.3f})"
@@ -212,12 +257,36 @@ class ExperimentLoop:
                       "failed intervention, not convergence; continuing.", flush=True)
                 if no_improve >= patience:
                     guard = f"val accuracy has not improved for {patience} iterations."
+                    guard_kind = "patience"
             elif no_improve >= patience:
                 guard = f"val accuracy has not improved for {patience} iterations."
+                guard_kind = "patience"
             if i == max_iterations - 1 and guard is None:
                 guard = "iteration budget reached."
+                guard_kind = "iteration_budget"
 
             if guard is not None:
+                if shadow_planner and getattr(self.strategy, "decision_source", None) is None:
+                    try:
+                        shadow_state = state.model_copy(deep=True)
+                        run.shadow_guard_kind = guard_kind
+                        shadow_decision = await self._decide(
+                            shadow_state,
+                            gap_threshold=gap_threshold,
+                            val_floor=val_floor,
+                            patience=patience,
+                            no_improve=no_improve,
+                            min_val_delta=min_val_delta,
+                            max_val_regression=max_val_regression,
+                        )
+                        if shadow_decision.source != "planner":
+                            shadow_decision = shadow_decision.model_copy(
+                                update={"source": "planner"}
+                            )
+                        run.shadow_planner_decision = shadow_decision
+                    except Exception as exc:
+                        run.shadow_guard_kind = guard_kind
+                        run.shadow_planner_error = _safe_shadow_error(exc)
                 run.planner_decision = PlannerDecision(
                     action=PlannerAction.REPORT,
                     rationale=f"[loop guard] {guard}",
@@ -226,21 +295,15 @@ class ExperimentLoop:
                 break
 
             # --- REASON: one concrete change from the strategy ---
-            decide_with_context = getattr(self.strategy, "decide_with_context", None)
-            if callable(decide_with_context) and bool(
-                getattr(self.strategy, "include_diagnostics", False)
-            ):
-                loop_context = {
-                    "gap_threshold": gap_threshold,
-                    "val_floor": val_floor,
-                    "patience": patience,
-                    "no_improve": no_improve,
-                    "min_val_delta": min_val_delta,
-                    "max_val_regression": max_val_regression,
-                }
-                decision = await decide_with_context(state, loop_context)
-            else:
-                decision = await self.strategy.decide(state)
+            decision = await self._decide(
+                state,
+                gap_threshold=gap_threshold,
+                val_floor=val_floor,
+                patience=patience,
+                no_improve=no_improve,
+                min_val_delta=min_val_delta,
+                max_val_regression=max_val_regression,
+            )
             # Attribute decisions to the strategy, never to a model-supplied source.
             declared = getattr(self.strategy, "decision_source", None)
             source = declared if declared in ("random_search", "tree_search") else "planner"
@@ -329,6 +392,9 @@ def compact_state(state: ExperimentState) -> dict[str, Any]:
                     "infer_result": {"predictions", "probabilities", "true_labels"},
                     "train_result": {"weights_sha256"},
                     "sim_output": True,
+                    "shadow_planner_decision": True,
+                    "shadow_guard_kind": True,
+                    "shadow_planner_error": True,
                 }
             }
         },

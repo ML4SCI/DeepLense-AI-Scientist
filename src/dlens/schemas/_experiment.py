@@ -72,6 +72,23 @@ class ExperimentRun(BaseModel):
     infer_result: Optional[InferResult] = None
     analysis_result: Optional[AnalysisResult] = None
     planner_decision: Optional[PlannerDecision] = None
+    shadow_planner_decision: Optional[PlannerDecision] = Field(
+        default=None,
+        exclude_if=lambda v: v is None,
+        description="Unapplied recommendation from an opt-in shadow planner call.",
+    )
+    shadow_guard_kind: Optional[
+        Literal["gap_closed", "patience", "iteration_budget"]
+    ] = Field(
+        default=None,
+        exclude_if=lambda v: v is None,
+        description="Pre-planner guard kind for an eligible shadow planner attempt.",
+    )
+    shadow_planner_error: Optional[str] = Field(
+        default=None,
+        exclude_if=lambda v: v is None,
+        description="Bounded failure category when a shadow planner call fails.",
+    )
 
 
 class ExperimentState(BaseModel):
