@@ -230,17 +230,31 @@ def test_openai_compatible_provider_needs_a_base_url(monkeypatch):
     assert model.client.api_key == "shared-key"
 
 
-def test_open_weight_provider_uses_only_the_dlens_model_api_key(monkeypatch):
+@pytest.mark.parametrize("provider", OPEN_WEIGHT_PROVIDERS)
+def test_no_open_weight_provider_sends_the_hosted_key(monkeypatch, provider):
     _clear(monkeypatch)
-    # The hosted key belongs to Phase A; a gateway gets its own key or the
-    # "local" placeholder, never OPENAI_API_KEY.
+    # The hosted key belongs to Phase A. No provider may pick it up, including
+    # llama.cpp, whose OpenAI client would otherwise read it from the environment.
     monkeypatch.setenv("OPENAI_API_KEY", "sk-hosted")
     monkeypatch.setenv("DLENS_MODEL_BASE_URL", "https://gateway.example/v1")
-    model = build_llm(provider="openai_compatible")
-    assert model.client.api_key == "local"
+    assert build_llm(provider=provider).client.api_key != "sk-hosted"
 
+
+@pytest.mark.parametrize("provider", ("llamacpp", "openai_compatible"))
+def test_open_weight_provider_uses_the_dlens_model_api_key(monkeypatch, provider):
+    _clear(monkeypatch)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-hosted")
     monkeypatch.setenv("DLENS_MODEL_API_KEY", "gateway-key")
-    assert build_llm(provider="openai_compatible").client.api_key == "gateway-key"
+    monkeypatch.setenv("DLENS_MODEL_BASE_URL", "https://gateway.example/v1")
+    assert build_llm(provider=provider).client.api_key == "gateway-key"
+
+
+def test_local_factory_llamacpp_prefers_the_dlens_key(monkeypatch):
+    _clear(monkeypatch)
+    monkeypatch.setenv("DLENS_MODEL_PROVIDER", "llamacpp")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-hosted")
+    monkeypatch.setenv("DLENS_MODEL_API_KEY", "gw-key")
+    assert build_model_from_env().client.api_key == "gw-key"
 
 
 def test_open_weight_provider_falls_back_to_the_dlens_model_env_vars(monkeypatch):

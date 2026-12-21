@@ -92,7 +92,11 @@ class ModelSettings:
         if self.provider == "vllm":
             return VLLMModel(model_name=self.model, port=self.port or _DEFAULT_PORT["vllm"])
         if self.provider == "llamacpp":
-            return LlamaCppModel(model_name=self.model, port=self.port or _DEFAULT_PORT["llamacpp"])
+            return LlamaCppModel(
+                model_name=self.model,
+                port=self.port or _DEFAULT_PORT["llamacpp"],
+                api_key=self.api_key,
+            )
         if self.provider == "openai":
             if self.api_key:
                 return OpenAIChatModel(self.model, provider=OpenAIProvider(api_key=self.api_key))
@@ -177,9 +181,11 @@ def build_llm(
     pipeline stays hosted. ``model_id`` then defaults to that provider's tag
     (``qwen3:8b``) and never to ``DLENS_LLM``, which names a hosted model.
     ``port``, ``base_url`` and ``api_key`` fall back to ``DLENS_MODEL_PORT``,
-    ``DLENS_MODEL_BASE_URL`` and ``DLENS_MODEL_API_KEY``. ``OPENAI_API_KEY`` is
-    deliberately not used here: it belongs to the hosted model, and sending it
-    to a different gateway would hand that service the hosted key.
+    ``DLENS_MODEL_BASE_URL`` and ``DLENS_MODEL_API_KEY``, and the key otherwise
+    becomes the ``"local"`` placeholder. ``OPENAI_API_KEY`` is deliberately not
+    used here: it belongs to the hosted model, and every provider on this path
+    (including llama.cpp, whose OpenAI client would otherwise read it from the
+    environment) must not hand that key to another service.
     """
     name = (provider or "").strip().lower()
     if not name:
@@ -200,5 +206,5 @@ def build_llm(
         model=(model_id or "").strip() or _DEFAULT_MODEL_BY_PROVIDER[name],
         port=(port or "").strip() or _env("DLENS_MODEL_PORT"),
         base_url=(base_url or "").strip() or _env("DLENS_MODEL_BASE_URL"),
-        api_key=(api_key or "").strip() or _env("DLENS_MODEL_API_KEY"),
+        api_key=(api_key or "").strip() or _env("DLENS_MODEL_API_KEY") or "local",
     ).build()
