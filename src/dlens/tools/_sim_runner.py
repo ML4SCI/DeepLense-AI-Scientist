@@ -83,7 +83,7 @@ def execute_simulation(
         if not images:
             raise RuntimeError("Backend returned no images.")
 
-        validate_images(images)
+        validate_images(images, expected_count=config.num_images)
 
         filenames: list[str] = []
         for i, img in enumerate(images):
