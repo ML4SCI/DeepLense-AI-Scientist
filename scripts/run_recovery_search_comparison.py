@@ -4,19 +4,20 @@ Compares default ``ArchitectureSearch`` (fixed short budget, judge-only
 shortlist, no time cap or final recheck) against the opt-in #475 recovery
 configuration (``explore_k``, ``time_cap_s``/``probe_cost``,
 ``strategy="halving"``, and ``recheck_top_n``/``recheck_epochs``) on the
-same dataset splits, candidate budget, and seed.
+same dataset splits, candidate pool, and seed.
 
 Supports two modes:
 - ``--source <search.json>``: replays the recorded candidates and judge ranking
   from a saved run (such as ``docs/paper_run.json``) through real
   ``ArchitectureSearch`` + ``TorchTrainBackend`` + ``TorchInferBackend`` without
   needing an LLM API key.
-- ``--live-llm``: runs live LLM candidate generation and judging alongside real
-  ``TorchTrainBackend`` + ``TorchInferBackend``.
+- ``--live-llm``: generates and judges the round-1 candidate pool once with live
+  LLM agents, then replays that exact pool and ranking into both arms so the
+  comparison stays paired.
 
 Usage:
-    .venv/bin/python scripts/run_recovery_search_comparison.py \\
-        --source docs/paper_run.json --data-root ~/GSoC/deeplense_data/model1 \\
+    uv run python scripts/run_recovery_search_comparison.py \\
+        --source docs/paper_run.json --data-root <data-root> \\
         --train-dir train_small --val-dir val --out /tmp/m5_comparison.json
 """
 
@@ -24,35 +25,20 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import math
 import os
+import platform
+import random
+import subprocess
+import sys
 import time
 import types
 from pathlib import Path
 from typing import Any, Optional
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
-PUBLISHED_ARTIFACTS = (
-    _REPO_ROOT / "docs" / "paper_run.json",
-    _REPO_ROOT / "docs" / "ai_scientist_run.json",
-    _REPO_ROOT / "docs" / "model_comparison_results.json",
-    _REPO_ROOT / "docs" / "ARCHITECTURE_SEARCH_RESULTS.md",
-    _REPO_ROOT / "docs" / "AGENT_RELIABILITY.md",
-    _REPO_ROOT / "docs" / "BROADER_SEARCH_RESULTS.md",
-    _REPO_ROOT / "docs" / "BUDGET_FAIRNESS.md",
-    _REPO_ROOT / "docs" / "CLASSIFICATION_RESULTS.md",
-    _REPO_ROOT / "docs" / "MODEL_COMPARISON.md",
-    _REPO_ROOT / "docs" / "PAPER_RUN_RESULTS.md",
-    _REPO_ROOT / "docs" / "agent_reliability" / "e3b_paper_run.json",
-    _REPO_ROOT / "docs" / "agent_reliability" / "e4_paper_run.json",
-    _REPO_ROOT / "docs" / "agent_reliability" / "e4_expB_pilot.json",
-    _REPO_ROOT / "docs" / "broader_search" / "e4_budget_validity.json",
-    _REPO_ROOT / "docs" / "broader_search" / "e4_shortlist_50ep.json",
-    _REPO_ROOT / "docs" / "broader_search" / "e4_rejected_10ep.json",
-    _REPO_ROOT / "docs" / "broader_search" / "e4_rejected_25ep.json",
-    _REPO_ROOT / "docs" / "broader_search" / "e4_rejected_50ep.json",
-)
 
 
 def _load_search_section(path: str) -> dict[str, Any]:
@@ -110,7 +96,7 @@ def _specs_from_source(
 
 
 class _ReplayGenerator:
-    """Deterministic generator stub returning recorded candidates from --source."""
+    """Deterministic generator stub returning a fixed candidate list."""
 
     def __init__(self, specs):
         self._specs = list(specs)
@@ -121,13 +107,13 @@ class _ReplayGenerator:
         return types.SimpleNamespace(
             output=CandidateProposals(
                 candidates=list(self._specs),
-                reasoning="Replayed recorded candidates from --source.",
+                reasoning="Replayed fixed candidate pool.",
             )
         )
 
 
 class _ReplayJudge:
-    """Deterministic judge stub returning recorded ranking indices from --source."""
+    """Deterministic judge stub returning a fixed ranking order."""
 
     def __init__(self, ranking: list[int]):
         self._ranking = list(ranking)
@@ -138,13 +124,13 @@ class _ReplayJudge:
         return types.SimpleNamespace(
             output=JudgeVerdict(
                 ranking=list(self._ranking),
-                reasoning="Replayed recorded judge ranking from --source.",
+                reasoning="Replayed fixed judge ranking.",
             )
         )
 
 
 class _RecordingTrainBackend:
-    """Thin proxy recording saved checkpoint paths per (name, epochs) for --test-dir."""
+    """Proxy recording checkpoint paths per (architecture, epochs) for --test-dir."""
 
     def __init__(self, inner):
         self._inner = inner
@@ -158,14 +144,154 @@ class _RecordingTrainBackend:
         return tr
 
 
+def _wilson_ci(successes: int, total: int, z: float = 1.959963984540054) -> list[float]:
+    """Return 95% Wilson score interval [low, high] for a binomial proportion."""
+    if total <= 0:
+        return [0.0, 0.0]
+    p = successes / total
+    z2 = z * z
+    denom = 1.0 + z2 / total
+    center = (p + z2 / (2.0 * total)) / denom
+    half = (z / denom) * math.sqrt((p * (1.0 - p) + z2 / (4.0 * total)) / total)
+    return [round(max(0.0, center - half), 6), round(min(1.0, center + half), 6)]
+
+
+def _paired_bootstrap_ci(
+    base_correct: list[int],
+    rec_correct: list[int],
+    *,
+    n_boot: int = 2000,
+    seed: int = 0,
+) -> list[float]:
+    """Return 95% paired bootstrap percentile CI for (rec - base) accuracy."""
+    n = len(base_correct)
+    if n == 0 or n != len(rec_correct):
+        return [0.0, 0.0]
+    diffs = [r - b for b, r in zip(base_correct, rec_correct)]
+    rng = random.Random(seed)
+    means: list[float] = []
+    for _ in range(n_boot):
+        s = 0
+        for _ in range(n):
+            s += diffs[rng.randrange(n)]
+        means.append(s / n)
+    means.sort()
+    lo_idx = max(0, int(0.025 * (n_boot - 1)))
+    hi_idx = min(n_boot - 1, int(0.975 * (n_boot - 1)))
+    return [round(means[lo_idx], 6), round(means[hi_idx], 6)]
+
+
+def _mcnemar_exact_p(base_correct: list[int], rec_correct: list[int]) -> Optional[float]:
+    """Two-sided exact binomial McNemar p-value on discordant image pairs."""
+    if not base_correct or len(base_correct) != len(rec_correct):
+        return None
+    n01 = sum(1 for b, r in zip(base_correct, rec_correct) if b == 0 and r == 1)
+    n10 = sum(1 for b, r in zip(base_correct, rec_correct) if b == 1 and r == 0)
+    n = n01 + n10
+    if n == 0:
+        return 1.0
+    k = min(n01, n10)
+    tail = sum(math.comb(n, i) for i in range(k + 1)) / (2**n)
+    return round(min(1.0, 2.0 * tail), 6)
+
+
+def _dir_filelist_sha256(directory: Path) -> str:
+    """Compute a deterministic SHA-256 over sorted .npy filenames and contents."""
+    h = hashlib.sha256()
+    for p in sorted(directory.glob("*.npy")):
+        h.update(p.name.encode("utf-8"))
+        h.update(b"\0")
+        with p.open("rb") as fh:
+            while chunk := fh.read(65536):
+                h.update(chunk)
+        h.update(b"\0")
+    return h.hexdigest()
+
+
+def _collect_environment() -> dict[str, Any]:
+    """Collect runtime software, hardware, and git commit metadata."""
+    import torch
+
+    git_commit = None
+    try:
+        git_commit = (
+            subprocess.check_output(
+                ["git", "-C", str(_REPO_ROOT), "rev-parse", "--short", "HEAD"],
+                stderr=subprocess.DEVNULL,
+            )
+            .decode("utf-8")
+            .strip()
+        )
+    except Exception:
+        git_commit = None
+
+    cuda_avail = bool(torch.cuda.is_available())
+    return {
+        "python": platform.python_version(),
+        "platform": platform.platform(),
+        "torch": torch.__version__,
+        "cuda_available": cuda_avail,
+        "cuda_version": torch.version.cuda if cuda_avail else None,
+        "device": torch.cuda.get_device_name(0) if cuda_avail else "cpu",
+        "git_commit": git_commit,
+    }
+
+
+def _total_candidate_epochs(dump: dict[str, Any], default_epochs: int) -> int:
+    """Sum completed epochs across search rounds and rechecks."""
+    total = 0
+    for rnd in dump.get("rounds", []):
+        for ev in rnd:
+            epochs = ev.get("epochs_completed")
+            total += int(epochs) if epochs is not None else int(default_epochs)
+    for ev in dump.get("recheck_evals") or []:
+        epochs = ev.get("epochs_completed")
+        total += int(epochs) if epochs is not None else int(default_epochs)
+    return total
+
+
+def _guard_output_path(
+    p: argparse.ArgumentParser,
+    flag: str,
+    raw_path: Optional[str],
+    *,
+    allow_docs_new: bool = False,
+    overwrite: bool = False,
+) -> None:
+    """Refuse overwriting existing files and guard docs/ against accidental writes."""
+    if not raw_path:
+        return
+    resolved = Path(raw_path).expanduser().resolve()
+    docs_root = (_REPO_ROOT / "docs").resolve()
+    in_docs = resolved == docs_root or docs_root in resolved.parents
+    if in_docs and not allow_docs_new:
+        p.error(
+            f"argument {flag}: refusing to write inside docs/ ({resolved}); "
+            "pass a path outside docs/ or set --allow-docs-new for a new file"
+        )
+    if resolved.exists() and (in_docs or not overwrite):
+        p.error(
+            f"argument {flag}: refusing to overwrite existing file {resolved}; "
+            "pass a new output path"
+        )
+
+
 def summarize_comparison(
     baseline: dict[str, Any],
     recovery: dict[str, Any],
     *,
     baseline_wall_s: float,
     recovery_wall_s: float,
+    baseline_val_correct: Optional[list[int]] = None,
+    recovery_val_correct: Optional[list[int]] = None,
     baseline_test_accuracy: Optional[float] = None,
     recovery_test_accuracy: Optional[float] = None,
+    baseline_test_correct: Optional[list[int]] = None,
+    recovery_test_correct: Optional[list[int]] = None,
+    equal_budget_baseline_val: Optional[float] = None,
+    equal_budget_baseline_val_correct: Optional[list[int]] = None,
+    probe_count: int = 0,
+    probe_default_epochs: int = 0,
 ) -> dict[str, Any]:
     """Compute a side-by-side summary between baseline and recovery search dumps."""
     base_winner = baseline["winner"]["name"]
@@ -182,9 +308,7 @@ def summarize_comparison(
     base_evals = [ev for rnd in baseline.get("rounds", []) for ev in rnd]
     rec_evals = [ev for rnd in recovery.get("rounds", []) for ev in rnd]
     explored_names = {
-        ev["name"]
-        for ev in rec_evals
-        if ev.get("source") == "explore"
+        ev["name"] for ev in rec_evals if ev.get("source") == "explore"
     }
     recheck_evals = recovery.get("recheck_evals") or []
     pre_recheck_best = None
@@ -198,20 +322,97 @@ def summarize_comparison(
             finished_history, key=lambda ev: float(ev["val_accuracy"])
         )["name"]
 
+    base_val_ci = (
+        _wilson_ci(sum(baseline_val_correct), len(baseline_val_correct))
+        if baseline_val_correct
+        else None
+    )
+    rec_val_ci = (
+        _wilson_ci(sum(recovery_val_correct), len(recovery_val_correct))
+        if recovery_val_correct
+        else None
+    )
+    val_delta_ci = (
+        _paired_bootstrap_ci(baseline_val_correct, recovery_val_correct)
+        if baseline_val_correct and recovery_val_correct
+        else None
+    )
+
+    base_test_ci = (
+        _wilson_ci(sum(baseline_test_correct), len(baseline_test_correct))
+        if baseline_test_correct
+        else None
+    )
+    rec_test_ci = (
+        _wilson_ci(sum(recovery_test_correct), len(recovery_test_correct))
+        if recovery_test_correct
+        else None
+    )
+    test_delta_ci = (
+        _paired_bootstrap_ci(baseline_test_correct, recovery_test_correct)
+        if baseline_test_correct and recovery_test_correct
+        else None
+    )
+    test_mcnemar_p = (
+        _mcnemar_exact_p(baseline_test_correct, recovery_test_correct)
+        if baseline_test_correct and recovery_test_correct
+        else None
+    )
+
+    recheck_baseline_val = equal_budget_baseline_val
+    if recheck_baseline_val is None:
+        for ev in recheck_evals:
+            if ev["name"] == base_winner:
+                recheck_baseline_val = round(float(ev["val_accuracy"]), 6)
+                break
+    else:
+        recheck_baseline_val = round(float(recheck_baseline_val), 6)
+
+    eq_base_val_ci = (
+        _wilson_ci(
+            sum(equal_budget_baseline_val_correct),
+            len(equal_budget_baseline_val_correct),
+        )
+        if equal_budget_baseline_val_correct
+        else None
+    )
+    eq_val_delta_ci = (
+        _paired_bootstrap_ci(equal_budget_baseline_val_correct, recovery_val_correct)
+        if equal_budget_baseline_val_correct and recovery_val_correct
+        else None
+    )
+
+    default_epochs = int(probe_default_epochs)
+    base_epochs_total = _total_candidate_epochs(baseline, default_epochs)
+    rec_epochs_total = _total_candidate_epochs(recovery, default_epochs) + probe_count
+
     return {
         "baseline_winner": base_winner,
         "recovery_winner": rec_winner,
         "winner_changed": base_winner != rec_winner,
         "baseline_val_accuracy": round(base_val, 6),
+        "baseline_val_ci95": base_val_ci,
         "recovery_val_accuracy": round(rec_val, 6),
+        "recovery_val_ci95": rec_val_ci,
         "val_accuracy_delta": round(rec_val - base_val, 6),
+        "val_delta_ci95": val_delta_ci,
         "baseline_test_accuracy": round(float(baseline_test_accuracy), 6)
         if baseline_test_accuracy is not None
         else None,
+        "baseline_test_ci95": base_test_ci,
         "recovery_test_accuracy": round(float(recovery_test_accuracy), 6)
         if recovery_test_accuracy is not None
         else None,
+        "recovery_test_ci95": rec_test_ci,
         "test_accuracy_delta": test_delta,
+        "test_delta_ci95": test_delta_ci,
+        "test_mcnemar_p": test_mcnemar_p,
+        "equal_budget_baseline_val_at_recheck": recheck_baseline_val,
+        "equal_budget_baseline_val_ci95": eq_base_val_ci,
+        "equal_budget_val_delta": round(rec_val - recheck_baseline_val, 6)
+        if recheck_baseline_val is not None
+        else None,
+        "equal_budget_val_delta_ci95": eq_val_delta_ci,
         "recovery_explored_won": rec_winner in explored_names,
         "recovery_recheck_flipped_winner": (
             bool(recheck_evals)
@@ -224,47 +425,174 @@ def summarize_comparison(
         "recovery_timed_out_evals": sum(
             1 for ev in rec_evals if ev.get("timed_out")
         ),
+        "baseline_candidate_epochs": base_epochs_total,
+        "recovery_candidate_epochs": rec_epochs_total,
         "baseline_wall_s": round(float(baseline_wall_s), 3),
         "recovery_wall_s": round(float(recovery_wall_s), 3),
     }
 
 
+def _fmt_acc_ci(acc: Optional[float], ci: Optional[list[float]]) -> str:
+    if acc is None:
+        return "-"
+    if ci is None:
+        return f"{acc:.4f}"
+    return f"{acc:.4f} [{ci[0]:.3f}, {ci[1]:.3f}]"
+
+
 def format_markdown_report(payload: dict[str, Any]) -> str:
-    """Format a concise Markdown summary from the comparison output JSON."""
+    """Format the full Markdown report directly from the comparison payload."""
     comp = payload["comparison"]
     cfg = payload["config"]
+    env = payload.get("environment", {})
+    prov = payload.get("provenance", {})
+
     lines = [
         "# Recovery Architecture Search Comparison (#475 M5)",
         "",
-        f"- **Mode:** `{payload['mode']}`",
-        f"- **Data:** train=`{cfg['train_dir']}` ({cfg['n_train']}), val=`{cfg['val_dir']}` ({cfg['n_val']})",
+        f"- **Mode:** `{payload['mode']}`"
+        + (f" (`{payload['source']}`)" if payload.get("source") else ""),
+        f"- **Pool & budget:** {cfg['n_candidates']} candidates, `top_k={cfg['top_k']}`, `rounds={cfg['max_rounds']}`",
+        f"- **Data:** train=`{cfg['train_dir']}` ({cfg['n_train']}), val=`{cfg['val_dir']}` ({cfg['n_val']})"
+        + (f", test=`{cfg['test_dir']}` ({cfg['n_test']})" if cfg.get("test_dir") else ""),
         f"- **Epochs:** baseline `{cfg['candidate_epochs']}`, halving rungs `{cfg['halving_rungs']}`, recheck `{cfg['recheck_epochs']}`",
         f"- **Recovery knobs:** `explore_k={cfg['explore_k']}`, `time_cap_s={cfg['time_cap_s']}`, `probe_cost={cfg['probe_cost']}`, `recheck_top_n={cfg['recheck_top_n']}`",
         "",
-        "| Arm | Winner | Val Accuracy | Test Accuracy | History Evals | Recheck Evals | Wall (s) |",
-        "|---|---|---:|---:|---:|---:|---:|",
-        (
-            f"| Baseline (default) | `{comp['baseline_winner']}` | "
-            f"{comp['baseline_val_accuracy']:.4f} | "
-            f"{comp['baseline_test_accuracy']:.4f}" if comp["baseline_test_accuracy"] is not None else
-            f"| Baseline (default) | `{comp['baseline_winner']}` | "
-            f"{comp['baseline_val_accuracy']:.4f} | -"
-        )
-        + f" | {comp['baseline_evals']} | 0 | {comp['baseline_wall_s']:.2f} |",
-        (
-            f"| Recovery (#475) | `{comp['recovery_winner']}` | "
-            f"{comp['recovery_val_accuracy']:.4f} | "
-            f"{comp['recovery_test_accuracy']:.4f}" if comp["recovery_test_accuracy"] is not None else
-            f"| Recovery (#475) | `{comp['recovery_winner']}` | "
-            f"{comp['recovery_val_accuracy']:.4f} | -"
-        )
-        + f" | {comp['recovery_evals']} | {comp['recovery_recheck_evals']} | {comp['recovery_wall_s']:.2f} |",
+        "## Results",
         "",
-        f"- **Validation delta:** `{comp['val_accuracy_delta']:+.4f}`",
-        f"- **Explored candidate won:** `{comp['recovery_explored_won']}`",
-        f"- **Recheck flipped winner:** `{comp['recovery_recheck_flipped_winner']}`",
-        f"- **Timed-out candidate evals:** `{comp['recovery_timed_out_evals']}`",
     ]
+    if comp.get("equal_budget_baseline_val_at_recheck") is not None:
+        eq_ci = comp.get("equal_budget_baseline_val_ci95")
+        eq_delta_ci = comp.get("equal_budget_val_delta_ci95")
+        lines.extend(
+            [
+                f"### Equal-budget comparison ({cfg['recheck_epochs']} vs {cfg['recheck_epochs']} epochs)",
+                "",
+                f"- **Recovery (`{comp['recovery_winner']}` @ {cfg['recheck_epochs']} ep):** "
+                f"{_fmt_acc_ci(comp['recovery_val_accuracy'], comp.get('recovery_val_ci95'))}",
+                f"- **Baseline (`{comp['baseline_winner']}` @ {cfg['recheck_epochs']} ep):** "
+                f"{_fmt_acc_ci(comp['equal_budget_baseline_val_at_recheck'], eq_ci)}",
+                f"- **Equal-budget validation delta:** `{comp['equal_budget_val_delta']:+.4f}`"
+                + (
+                    f" (95% paired bootstrap CI `[{eq_delta_ci[0]:+.4f}, {eq_delta_ci[1]:+.4f}]`)"
+                    if eq_delta_ci
+                    else ""
+                ),
+                "",
+                f"### What each search delivers ({cfg['recheck_epochs']} vs {cfg['candidate_epochs']} epochs)",
+                "",
+            ]
+        )
+    lines.extend(
+        [
+            "| Arm | Winner | Val Accuracy (95% Wilson CI) | Test Accuracy (95% Wilson CI) | History Evals | Recheck Evals | Candidate-Epochs | Wall (s) |",
+        "|---|---|---:|---:|---:|---:|---:|---:|",
+        (
+            f"| Baseline (default) | `{comp['baseline_winner']}` | "
+            f"{_fmt_acc_ci(comp['baseline_val_accuracy'], comp.get('baseline_val_ci95'))} | "
+            f"{_fmt_acc_ci(comp.get('baseline_test_accuracy'), comp.get('baseline_test_ci95'))} | "
+            f"{comp['baseline_evals']} | 0 | {comp.get('baseline_candidate_epochs', '-')} | "
+            f"{comp['baseline_wall_s']:.2f} |"
+        ),
+        (
+            f"| Recovery (#475) | `{comp['recovery_winner']}` | "
+            f"{_fmt_acc_ci(comp['recovery_val_accuracy'], comp.get('recovery_val_ci95'))} | "
+            f"{_fmt_acc_ci(comp.get('recovery_test_accuracy'), comp.get('recovery_test_ci95'))} | "
+            f"{comp['recovery_evals']} | {comp['recovery_recheck_evals']} | "
+            f"{comp.get('recovery_candidate_epochs', '-')} | {comp['recovery_wall_s']:.2f} |"
+        ),
+        "",
+        f"- **Validation delta:** `{comp['val_accuracy_delta']:+.4f}`"
+        + (
+            f" (95% paired bootstrap CI `[{comp['val_delta_ci95'][0]:+.4f}, {comp['val_delta_ci95'][1]:+.4f}]`)"
+            if comp.get("val_delta_ci95")
+            else ""
+        ),
+        ]
+    )
+    if comp.get("test_accuracy_delta") is not None:
+        test_line = f"- **Test delta:** `{comp['test_accuracy_delta']:+.4f}`"
+        if comp.get("test_delta_ci95"):
+            test_line += (
+                f" (95% paired bootstrap CI `[{comp['test_delta_ci95'][0]:+.4f}, "
+                f"{comp['test_delta_ci95'][1]:+.4f}]`"
+            )
+            if comp.get("test_mcnemar_p") is not None:
+                test_line += f", exact McNemar p={comp['test_mcnemar_p']:.4f}"
+            test_line += ")"
+        lines.append(test_line)
+    if comp.get("equal_budget_baseline_val_at_recheck") is not None:
+        lines.append(
+            f"- **Like-for-like validation at {cfg['recheck_epochs']} epochs:** "
+            f"`{comp['recovery_winner']}` `{comp['recovery_val_accuracy']:.4f}` vs "
+            f"`{comp['baseline_winner']}` `{comp['equal_budget_baseline_val_at_recheck']:.4f}` "
+            f"(`{comp['equal_budget_val_delta']:+.4f}`)"
+        )
+    lines.extend(
+        [
+            f"- **Explored candidate won:** `{comp['recovery_explored_won']}`",
+            f"- **Recheck flipped winner:** `{comp['recovery_recheck_flipped_winner']}`",
+            f"- **Timed-out candidate evals:** `{comp['recovery_timed_out_evals']}`",
+            "",
+            "## How to Read This",
+            "",
+        ]
+    )
+    unpicked = max(0, cfg["n_candidates"] - cfg["top_k"])
+    draw_prob = (
+        min(1.0, cfg["explore_k"] / unpicked)
+        if cfg["explore_k"] > 0 and unpicked > 0
+        else 0.0
+    )
+    base_evals = {
+        (ev["name"], ev.get("epochs_completed") or cfg["candidate_epochs"]): float(ev["val_accuracy"])
+        for rnd in payload["baseline"].get("rounds", [])
+        for ev in rnd
+        if not ev.get("timed_out")
+    }
+    noise_notes: list[str] = []
+    for rnd in payload["recovery"].get("rounds", []):
+        for ev in rnd:
+            ep = ev.get("epochs_completed")
+            if not ev.get("timed_out") and (ev["name"], ep) in base_evals:
+                b_acc = base_evals[(ev["name"], ep)]
+                r_acc = float(ev["val_accuracy"])
+                diff_imgs = round(abs(r_acc - b_acc) * cfg["n_val"])
+                noise_notes.append(
+                    f"`{ev['name']}` @ {ep} ep scored {b_acc:.4f} (baseline) vs "
+                    f"{r_acc:.4f} (recovery, {diff_imgs}/{cfg['n_val']} images)"
+                )
+    if noise_notes:
+        lines.append(
+            "- **Run-to-run noise:** Same-seed, same-budget GPU evaluations varied ("
+            + "; ".join(noise_notes)
+            + ")."
+        )
+    lines.extend(
+        [
+            f"- **Budget asymmetry:** The baseline ran {comp.get('baseline_candidate_epochs', '?')} candidate-epochs ({comp['baseline_wall_s']:.2f} s), while recovery ran {comp.get('recovery_candidate_epochs', '?')} candidate-epochs ({comp['recovery_wall_s']:.2f} s) across probes, halving, and recheck.",
+            f"- **Exploration draw odds:** With `explore_k={cfg['explore_k']}` over {unpicked} unpicked candidates, any specific outside-shortlist architecture is sampled with probability {draw_prob:.1%}; unsampled outside-shortlist models are not trained here.",
+            f"- **Baseline settings:** Uses default `strategy='fixed'` with `top_k={cfg['top_k']}` and `rounds={cfg['max_rounds']}` on the {cfg['n_candidates']}-candidate pool.",
+            "- **Replay scope:** When replaying `docs/paper_run.json`, the judge ranking was originally generated for the 1,800-image Model I split, and `probe_cost=True` logs probe timings without altering the fixed replayed ranking.",
+        ]
+    )
+    if prov.get("command") or env:
+        lines.extend(["", "## Environment & Dataset Provenance", ""])
+        if env:
+            lines.append(
+                f"- **Hardware & stack:** `{env.get('device')}`, `torch=={env.get('torch')}`, "
+                f"`cuda={env.get('cuda_version')}`, `python=={env.get('python')}`, `commit={env.get('git_commit')}`"
+            )
+        if prov.get("dataset_generator"):
+            lines.append(f"- **Dataset generator:** {prov['dataset_generator']}")
+        if prov.get("split_sha256"):
+            hashes = ", ".join(
+                f"`{k}`=`{v[:16]}...`" for k, v in prov["split_sha256"].items()
+            )
+            lines.append(f"- **Split SHA-256 digests:** {hashes}")
+        if prov.get("command"):
+            lines.extend(["", "```sh", prov["command"], "```"])
+
     return "\n".join(lines) + "\n"
 
 
@@ -282,18 +610,27 @@ def main(argv: Optional[list[str]] = None) -> int:
     p = argparse.ArgumentParser(description=__doc__)
     mode_group = p.add_mutually_exclusive_group(required=True)
     mode_group.add_argument("--source", help="Saved search JSON to replay candidates/judge")
-    mode_group.add_argument("--live-llm", action="store_true", help="Run live LLM generator and judge")
+    mode_group.add_argument(
+        "--live-llm",
+        action="store_true",
+        help="Generate and judge round-1 once with live LLM, then replay into both arms",
+    )
     p.add_argument("--data-root", required=True)
     p.add_argument("--train-dir", default="train_small")
     p.add_argument("--val-dir", default="val")
     p.add_argument("--test-dir", default=None)
     p.add_argument("--classes", default="no_sub,cdm,axion")
     p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--n-candidates", type=int, default=4)
-    p.add_argument("--top-k", type=int, default=2)
+    p.add_argument(
+        "--n-candidates",
+        type=int,
+        default=None,
+        help="Candidate count (defaults to source pool size in --source mode, or 10 for --live-llm)",
+    )
+    p.add_argument("--top-k", type=int, default=4)
     p.add_argument("--max-rounds", type=int, default=1)
-    p.add_argument("--candidate-epochs", type=int, default=6)
-    p.add_argument("--explore-k", type=int, default=1)
+    p.add_argument("--candidate-epochs", type=int, default=4)
+    p.add_argument("--explore-k", type=int, default=2)
     p.add_argument("--explore-seed", type=int, default=0)
     p.add_argument("--time-cap-s", type=float, default=None)
     p.add_argument("--probe-cost", action="store_true")
@@ -301,29 +638,31 @@ def main(argv: Optional[list[str]] = None) -> int:
     p.add_argument("--halving-rungs", default=None, help="Comma-separated positive epoch rungs")
     p.add_argument("--recheck-top-n", type=int, default=2)
     p.add_argument("--recheck-epochs", type=int, default=None)
+    p.add_argument(
+        "--equal-budget-baseline",
+        action="store_true",
+        help="Also retrain baseline winner at --recheck-epochs for a like-for-like comparison",
+    )
+    p.add_argument("--dataset-generator", default=None, help="Dataset generator provenance note")
     p.add_argument("--out", required=True)
     p.add_argument("--md-out", default=None)
+    p.add_argument("--allow-docs-new", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--overwrite", action="store_true", help="Allow overwriting non-docs outputs")
     args = p.parse_args(argv)
 
-    def _guard_published(flag: str, raw_path: Optional[str]) -> None:
-        if not raw_path:
-            return
-        resolved = Path(raw_path).expanduser().resolve()
-        for published in PUBLISHED_ARTIFACTS:
-            if resolved == published.resolve():
-                p.error(
-                    f"argument {flag}: refusing to overwrite the published artifact "
-                    f"{published}; pass a separate output path"
-                )
+    _guard_output_path(
+        p, "--out", args.out, allow_docs_new=args.allow_docs_new, overwrite=args.overwrite
+    )
+    _guard_output_path(
+        p, "--md-out", args.md_out, allow_docs_new=args.allow_docs_new, overwrite=args.overwrite
+    )
 
-    _guard_published("--out", args.out)
-    _guard_published("--md-out", args.md_out)
     if args.seed < 0:
         p.error("--seed must be nonnegative")
     if args.candidate_epochs < 1:
         p.error("--candidate-epochs must be >= 1")
-    if args.source and args.max_rounds > 1:
-        p.error("--source replay only supports --max-rounds 1 (use --live-llm for multi-round)")
+    if args.max_rounds != 1:
+        p.error("paired comparison only supports --max-rounds 1 so both arms see the same pool")
     if args.recheck_top_n > 0 and args.recheck_epochs is None:
         args.recheck_epochs = max(args.candidate_epochs * 2, 1)
     if args.recheck_top_n == 0 and args.recheck_epochs is not None:
@@ -337,7 +676,14 @@ def main(argv: Optional[list[str]] = None) -> int:
     if not all(classes) or len(set(classes)) != len(classes):
         p.error("--classes must contain unique, nonempty class names")
 
-    from dlens.agents._architecture_search import ArchitectureSearch
+    from dlens.agents._architecture_search import (
+        ArchitectureGenerator,
+        ArchitectureJudge,
+        ArchitectureSearch,
+        _params_m,
+        _structure_key,
+    )
+    from dlens.schemas._model_design import ArchitectureSpec, TrainingConfig
     from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
     from dlens.tools._training import build_dataset_ref, require_distinct_dirs
 
@@ -348,25 +694,72 @@ def main(argv: Optional[list[str]] = None) -> int:
     train_ref = build_dataset_ref(train_path, classes)
     val_ref = build_dataset_ref(val_path, classes)
     test_ref = None
+    split_sha256: dict[str, str] = {
+        args.train_dir: _dir_filelist_sha256(Path(train_path)),
+        args.val_dir: _dir_filelist_sha256(Path(val_path)),
+    }
     if args.test_dir:
         test_path = os.path.join(root, args.test_dir)
         require_distinct_dirs(p, "--train-dir", train_path, "--test-dir", test_path)
         require_distinct_dirs(p, "--val-dir", val_path, "--test-dir", test_path)
         test_ref = build_dataset_ref(test_path, classes)
+        split_sha256[args.test_dir] = _dir_filelist_sha256(Path(test_path))
 
-    generator = None
-    judge = None
-    mode = "live-llm"
+    task_description = (
+        f"Classify {len(classes)}-class gravitational lensing images "
+        f"({', '.join(classes)})."
+    )
+
     if args.source:
         mode = "replay-source"
         section = _load_search_section(args.source)
         specs, ranked = _specs_from_source(section, num_classes=len(classes))
+        if args.n_candidates is None:
+            args.n_candidates = len(specs)
+        elif args.n_candidates != len(specs):
+            p.error(
+                f"--n-candidates ({args.n_candidates}) does not match source pool size ({len(specs)})"
+            )
+        generator = _ReplayGenerator(specs)
+        judge = _ReplayJudge(ranked)
+    else:
+        mode = "live-llm-paired"
+        if args.n_candidates is None:
+            args.n_candidates = 10
+        live_gen = ArchitectureGenerator()
+        live_judge = ArchitectureJudge()
+        gen_out = asyncio.run(
+            live_gen.arun(
+                f"{task_description}\nPropose exactly {args.n_candidates} candidates."
+            )
+        )
+        seen: set[tuple] = set()
+        specs = []
+        for c in gen_out.output.candidates:
+            k = _structure_key(c)
+            if k not in seen:
+                seen.add(k)
+                specs.append(c)
+        listing = "\n".join(
+            f"[{i}] {c.name} ({c.family}, depths={c.depths}, widths={c.widths}, params={_params_m(c)}M)"
+            for i, c in enumerate(specs)
+        )
+        judge_out = asyncio.run(
+            live_judge.arun(
+                f"Task: {task_description}\nCandidates:\n{listing}\n"
+                f"Rank all {len(specs)} candidates best-first."
+            )
+        )
+        ranked = list(judge_out.output.ranking)
         generator = _ReplayGenerator(specs)
         judge = _ReplayJudge(ranked)
 
-    def _run_arm(tag: str, **extra_kwargs) -> tuple[dict[str, Any], float, Optional[float]]:
+    out_path = Path(args.out).expanduser()
+    runs_dir = out_path.parent / f"{out_path.stem}_runs"
+
+    def _run_arm(tag: str, **extra_kwargs) -> dict[str, Any]:
         raw_train_backend = TorchTrainBackend(
-            output_root=os.path.join(root, f"m5_{tag}_runs"),
+            output_root=str(runs_dir / f"m5_{tag}"),
             seed=args.seed,
         )
         train_backend = _RecordingTrainBackend(raw_train_backend)
@@ -385,27 +778,51 @@ def main(argv: Optional[list[str]] = None) -> int:
         t0 = time.monotonic()
         result = asyncio.run(
             search.search(
-                task_description=(
-                    f"Classify {len(classes)}-class gravitational lensing images "
-                    f"({', '.join(classes)})."
-                ),
+                task_description=task_description,
                 train_ref=train_ref,
                 val_ref=val_ref,
             )
         )
         wall_s = time.monotonic() - t0
-        test_acc = None
-        if test_ref is not None:
-            winner_epochs = result.winner_eval.epochs_completed or args.candidate_epochs
-            weights_path = train_backend.weights_by_key.get(
-                (result.winner.name, winner_epochs)
-            ) or train_backend.last_weights_by_name.get(result.winner.name)
-            if weights_path:
-                test_acc = float(infer_backend.infer(weights_path, test_ref).accuracy)
-        return result.model_dump(exclude_none=True), wall_s, test_acc
+        winner_epochs = result.winner_eval.epochs_completed or args.candidate_epochs
+        weights_path = train_backend.weights_by_key.get(
+            (result.winner.name, winner_epochs)
+        ) or train_backend.last_weights_by_name.get(result.winner.name)
 
-    baseline_dump, baseline_wall_s, baseline_test_acc = _run_arm("baseline")
-    recovery_dump, recovery_wall_s, recovery_test_acc = _run_arm(
+        val_correct: Optional[list[int]] = None
+        test_acc: Optional[float] = None
+        test_correct: Optional[list[int]] = None
+        test_preds: Optional[list[int]] = None
+        test_labels: Optional[list[int]] = None
+
+        if weights_path:
+            val_ir = infer_backend.infer(weights_path, val_ref)
+            if val_ir.true_labels is not None:
+                val_correct = [
+                    int(p == y) for p, y in zip(val_ir.predictions, val_ir.true_labels)
+                ]
+            if test_ref is not None:
+                test_ir = infer_backend.infer(weights_path, test_ref)
+                test_acc = float(test_ir.accuracy)
+                test_preds = [int(x) for x in test_ir.predictions]
+                if test_ir.true_labels is not None:
+                    test_labels = [int(x) for x in test_ir.true_labels]
+                    test_correct = [
+                        int(p == y) for p, y in zip(test_preds, test_labels)
+                    ]
+
+        return {
+            "dump": result.model_dump(exclude_none=True),
+            "wall_s": wall_s,
+            "val_correct": val_correct,
+            "test_accuracy": test_acc,
+            "test_correct": test_correct,
+            "test_predictions": test_preds,
+            "test_true_labels": test_labels,
+        }
+
+    base_arm = _run_arm("baseline")
+    rec_arm = _run_arm(
         "recovery",
         explore_k=args.explore_k,
         explore_seed=args.explore_seed,
@@ -418,6 +835,28 @@ def main(argv: Optional[list[str]] = None) -> int:
         recheck_epochs=args.recheck_epochs,
     )
 
+    eq_base_val: Optional[float] = None
+    eq_base_val_correct: Optional[list[int]] = None
+    if args.equal_budget_baseline and args.recheck_epochs is not None:
+        eq_train = TorchTrainBackend(
+            output_root=str(runs_dir / "m5_eq_baseline"),
+            seed=args.seed,
+        )
+        eq_infer = TorchInferBackend()
+        base_spec = ArchitectureSpec.model_validate(base_arm["dump"]["winner"])
+        eq_cfg = TrainingConfig(
+            loss="cross_entropy",
+            epochs=args.recheck_epochs,
+            batch_size=32,
+        )
+        eq_tr = eq_train.train(train_ref, base_spec, eq_cfg)
+        eq_ir = eq_infer.infer(eq_tr.weights_path, val_ref)
+        eq_base_val = float(eq_ir.accuracy)
+        if eq_ir.true_labels is not None:
+            eq_base_val_correct = [
+                int(p == y) for p, y in zip(eq_ir.predictions, eq_ir.true_labels)
+            ]
+
     source_label = args.source
     if args.source:
         try:
@@ -427,9 +866,20 @@ def main(argv: Optional[list[str]] = None) -> int:
         except ValueError:
             source_label = args.source
 
+    cli_args = argv if argv is not None else sys.argv[1:]
+    command_str = "uv run python scripts/run_recovery_search_comparison.py " + " ".join(
+        cli_args
+    )
+
     payload: dict[str, Any] = {
         "mode": mode,
         "source": source_label,
+        "environment": _collect_environment(),
+        "provenance": {
+            "dataset_generator": args.dataset_generator,
+            "split_sha256": split_sha256,
+            "command": command_str,
+        },
         "config": {
             "train_dir": args.train_dir,
             "val_dir": args.val_dir,
@@ -451,19 +901,31 @@ def main(argv: Optional[list[str]] = None) -> int:
             "recheck_top_n": args.recheck_top_n,
             "recheck_epochs": args.recheck_epochs,
         },
-        "baseline": baseline_dump,
-        "recovery": recovery_dump,
+        "baseline": base_arm["dump"],
+        "recovery": rec_arm["dump"],
+        "winner_eval_details": {
+            "baseline_test_predictions": base_arm["test_predictions"],
+            "recovery_test_predictions": rec_arm["test_predictions"],
+            "test_true_labels": base_arm["test_true_labels"],
+        },
         "comparison": summarize_comparison(
-            baseline_dump,
-            recovery_dump,
-            baseline_wall_s=baseline_wall_s,
-            recovery_wall_s=recovery_wall_s,
-            baseline_test_accuracy=baseline_test_acc,
-            recovery_test_accuracy=recovery_test_acc,
+            base_arm["dump"],
+            rec_arm["dump"],
+            baseline_wall_s=base_arm["wall_s"],
+            recovery_wall_s=rec_arm["wall_s"],
+            baseline_val_correct=base_arm["val_correct"],
+            recovery_val_correct=rec_arm["val_correct"],
+            baseline_test_accuracy=base_arm["test_accuracy"],
+            recovery_test_accuracy=rec_arm["test_accuracy"],
+            baseline_test_correct=base_arm["test_correct"],
+            recovery_test_correct=rec_arm["test_correct"],
+            equal_budget_baseline_val=eq_base_val,
+            equal_budget_baseline_val_correct=eq_base_val_correct,
+            probe_count=len(specs) if args.probe_cost else 0,
+            probe_default_epochs=args.candidate_epochs,
         ),
     }
 
-    out_path = Path(args.out).expanduser()
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 

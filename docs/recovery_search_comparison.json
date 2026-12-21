@@ -1,16 +1,33 @@
 {
   "mode": "replay-source",
   "source": "docs/paper_run.json",
+  "environment": {
+    "python": "3.12.10",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "torch": "2.11.0+cu128",
+    "cuda_available": true,
+    "cuda_version": "12.8",
+    "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "git_commit": "e57a524"
+  },
+  "provenance": {
+    "dataset_generator": "scripts/gen_model1_dataset.py (DeepLenseSim a0c0191, pyHalo 64582db, lenstronomy 1.9.2, seeds 20261221/20261222/20261223, split seed 0)",
+    "split_sha256": {
+      "train_small": "5fc0e225695ddb447730c1c1b8ed3a69192d36286afa96aa860a8bab016cf4ac",
+      "val": "e1d74a3ec36cd227ff75c4de6533997ff7155cf88d2b9dac03b30bc1149cad9a"
+    },
+    "command": "uv run python scripts/run_recovery_search_comparison.py --source docs/paper_run.json --data-root <model1-data> --train-dir train_small --val-dir val --top-k 4 --max-rounds 1 --candidate-epochs 4 --explore-k 2 --explore-seed 0 --halving-rungs 2,4 --recheck-top-n 2 --recheck-epochs 12 --probe-cost --time-cap-s 60.0 --equal-budget-baseline --out <out.json> --md-out <out.md>"
+  },
   "config": {
-    "train_dir": "train",
+    "train_dir": "train_small",
     "val_dir": "val",
-    "test_dir": "test",
-    "n_train": 720,
-    "n_val": 270,
-    "n_test": 270,
+    "test_dir": null,
+    "n_train": 1800,
+    "n_val": 1800,
+    "n_test": null,
     "seed": 0,
-    "n_candidates": 6,
-    "top_k": 2,
+    "n_candidates": 10,
+    "top_k": 4,
     "max_rounds": 1,
     "candidate_epochs": 4,
     "explore_k": 2,
@@ -275,26 +292,44 @@
       1,
       9
     ],
-    "judge_reasoning": "Replayed recorded judge ranking from --source.",
+    "judge_reasoning": "Replayed fixed judge ranking.",
     "rounds": [
       [
         {
           "name": "resnet_wide_shallow_s3",
           "params_m": 1.227,
-          "train_accuracy": 0.6472,
-          "val_accuracy": 0.5925925925925926,
-          "gap": 0.0546,
-          "macro_auc": 0.8481481481481481,
-          "train_seconds": 7.1
+          "train_accuracy": 0.4417,
+          "val_accuracy": 0.3861111111111111,
+          "gap": 0.0556,
+          "macro_auc": 0.5707143518518518,
+          "train_seconds": 13.2
         },
         {
           "name": "resnet_small_s4",
           "params_m": 2.797,
-          "train_accuracy": 1.0,
-          "val_accuracy": 0.674074074074074,
-          "gap": 0.3259,
-          "macro_auc": 0.8341152263374486,
-          "train_seconds": 3.3
+          "train_accuracy": 0.8444,
+          "val_accuracy": 0.6966666666666667,
+          "gap": 0.1477,
+          "macro_auc": 0.8496819444444444,
+          "train_seconds": 9.1
+        },
+        {
+          "name": "cnn_small_deep_s4",
+          "params_m": 1.911,
+          "train_accuracy": 0.3678,
+          "val_accuracy": 0.3411111111111111,
+          "gap": 0.0267,
+          "macro_auc": 0.5072060185185184,
+          "train_seconds": 27.2
+        },
+        {
+          "name": "cnn_medium_s4",
+          "params_m": 2.539,
+          "train_accuracy": 0.38,
+          "val_accuracy": 0.35555555555555557,
+          "gap": 0.0244,
+          "macro_auc": 0.5224011574074073,
+          "train_seconds": 31.6
         }
       ]
     ],
@@ -551,35 +586,55 @@
           1,
           9
         ],
-        "judge_reasoning": "Replayed recorded judge ranking from --source.",
+        "judge_reasoning": "Replayed fixed judge ranking.",
         "shortlist": [
           "resnet_wide_shallow_s3",
-          "resnet_small_s4"
+          "resnet_small_s4",
+          "cnn_small_deep_s4",
+          "cnn_medium_s4"
         ],
         "evals": [
           {
             "name": "resnet_wide_shallow_s3",
             "params_m": 1.227,
-            "train_accuracy": 0.6472,
-            "val_accuracy": 0.5925925925925926,
-            "gap": 0.0546,
-            "macro_auc": 0.8481481481481481,
-            "train_seconds": 7.1
+            "train_accuracy": 0.4417,
+            "val_accuracy": 0.3861111111111111,
+            "gap": 0.0556,
+            "macro_auc": 0.5707143518518518,
+            "train_seconds": 13.2
           },
           {
             "name": "resnet_small_s4",
             "params_m": 2.797,
-            "train_accuracy": 1.0,
-            "val_accuracy": 0.674074074074074,
-            "gap": 0.3259,
-            "macro_auc": 0.8341152263374486,
-            "train_seconds": 3.3
+            "train_accuracy": 0.8444,
+            "val_accuracy": 0.6966666666666667,
+            "gap": 0.1477,
+            "macro_auc": 0.8496819444444444,
+            "train_seconds": 9.1
+          },
+          {
+            "name": "cnn_small_deep_s4",
+            "params_m": 1.911,
+            "train_accuracy": 0.3678,
+            "val_accuracy": 0.3411111111111111,
+            "gap": 0.0267,
+            "macro_auc": 0.5072060185185184,
+            "train_seconds": 27.2
+          },
+          {
+            "name": "cnn_medium_s4",
+            "params_m": 2.539,
+            "train_accuracy": 0.38,
+            "val_accuracy": 0.35555555555555557,
+            "gap": 0.0244,
+            "macro_auc": 0.5224011574074073,
+            "train_seconds": 31.6
           }
         ],
         "round_winner": "resnet_small_s4",
         "generate_s": 0.0,
-        "judge_s": 0.4,
-        "train_s": 10.5
+        "judge_s": 0.3,
+        "train_s": 81.3
       }
     ],
     "winner": {
@@ -609,18 +664,20 @@
     "winner_eval": {
       "name": "resnet_small_s4",
       "params_m": 2.797,
-      "train_accuracy": 1.0,
-      "val_accuracy": 0.674074074074074,
-      "gap": 0.3259,
-      "macro_auc": 0.8341152263374486,
-      "train_seconds": 3.3
+      "train_accuracy": 0.8444,
+      "val_accuracy": 0.6966666666666667,
+      "gap": 0.1477,
+      "macro_auc": 0.8496819444444444,
+      "train_seconds": 9.1
     },
     "timings": {
       "round1_generate_s": 0.0,
-      "round1_judge_s": 0.4,
-      "round1_c0_resnet_wide_shallow_s3_s": 7.1,
-      "round1_c1_resnet_small_s4_s": 3.3,
-      "search_total_s": 10.8
+      "round1_judge_s": 0.3,
+      "round1_c0_resnet_wide_shallow_s3_s": 13.2,
+      "round1_c1_resnet_small_s4_s": 9.1,
+      "round1_c2_cnn_small_deep_s4_s": 27.2,
+      "round1_c3_cnn_medium_s4_s": 31.6,
+      "search_total_s": 81.4
     }
   },
   "recovery": {
@@ -873,17 +930,17 @@
       1,
       9
     ],
-    "judge_reasoning": "Replayed recorded judge ranking from --source.",
+    "judge_reasoning": "Replayed fixed judge ranking.",
     "rounds": [
       [
         {
           "name": "resnet_wide_shallow_s3",
           "params_m": 1.227,
-          "train_accuracy": 0.3389,
-          "val_accuracy": 0.34074074074074073,
-          "gap": -0.0018,
-          "macro_auc": 0.6951440329218107,
-          "train_seconds": 2.2,
+          "train_accuracy": 0.3383,
+          "val_accuracy": 0.335,
+          "gap": 0.0033,
+          "macro_auc": 0.5085712962962964,
+          "train_seconds": 6.9,
           "source": "judge",
           "timed_out": false,
           "over_budget": false,
@@ -892,24 +949,50 @@
         {
           "name": "resnet_small_s4",
           "params_m": 2.797,
-          "train_accuracy": 1.0,
-          "val_accuracy": 0.6222222222222222,
-          "gap": 0.3778,
-          "macro_auc": 0.7949794238683127,
-          "train_seconds": 3.4,
+          "train_accuracy": 0.8367,
+          "val_accuracy": 0.6716666666666666,
+          "gap": 0.165,
+          "macro_auc": 0.8405523148148148,
+          "train_seconds": 9.2,
           "source": "judge",
           "timed_out": false,
           "over_budget": false,
           "epochs_completed": 4
         },
         {
-          "name": "cnn_tiny_s3",
-          "params_m": 0.024,
-          "train_accuracy": 0.5194,
-          "val_accuracy": 0.5407407407407407,
-          "gap": -0.0213,
-          "macro_auc": 0.7548148148148148,
-          "train_seconds": 1.6,
+          "name": "cnn_small_deep_s4",
+          "params_m": 1.911,
+          "train_accuracy": 0.3883,
+          "val_accuracy": 0.3472222222222222,
+          "gap": 0.0411,
+          "macro_auc": 0.5235902777777778,
+          "train_seconds": 25.6,
+          "source": "judge",
+          "timed_out": false,
+          "over_budget": false,
+          "epochs_completed": 4
+        },
+        {
+          "name": "cnn_medium_s4",
+          "params_m": 2.539,
+          "train_accuracy": 0.3806,
+          "val_accuracy": 0.3511111111111111,
+          "gap": 0.0295,
+          "macro_auc": 0.5231796296296296,
+          "train_seconds": 31.0,
+          "source": "judge",
+          "timed_out": false,
+          "over_budget": false,
+          "epochs_completed": 4
+        },
+        {
+          "name": "resnet_tiny_s3",
+          "params_m": 0.078,
+          "train_accuracy": 0.3872,
+          "val_accuracy": 0.33166666666666667,
+          "gap": 0.0555,
+          "macro_auc": 0.5049148148148148,
+          "train_seconds": 4.1,
           "source": "explore",
           "timed_out": false,
           "over_budget": false,
@@ -918,15 +1001,15 @@
         {
           "name": "resnet_large_s4",
           "params_m": 31.46,
-          "train_accuracy": 0.7764,
-          "val_accuracy": 0.6259259259259259,
-          "gap": 0.1505,
-          "macro_auc": 0.8335390946502058,
-          "train_seconds": 12.3,
+          "train_accuracy": 0.34,
+          "val_accuracy": 0.33555555555555555,
+          "gap": 0.0044,
+          "macro_auc": 0.5203916666666667,
+          "train_seconds": 18.9,
           "source": "explore",
           "timed_out": false,
           "over_budget": false,
-          "epochs_completed": 4
+          "epochs_completed": 2
         }
       ]
     ],
@@ -1183,37 +1266,39 @@
           1,
           9
         ],
-        "judge_reasoning": "Replayed recorded judge ranking from --source.",
+        "judge_reasoning": "Replayed fixed judge ranking.",
         "shortlist": [
           "resnet_wide_shallow_s3",
-          "resnet_small_s4"
+          "resnet_small_s4",
+          "cnn_small_deep_s4",
+          "cnn_medium_s4"
         ],
         "explored": [
-          "cnn_tiny_s3",
+          "resnet_tiny_s3",
           "resnet_large_s4"
         ],
         "probe_times_s": [
-          1.156,
-          1.187,
-          1.313,
-          3.094,
-          1.296,
-          1.891,
-          3.594,
-          1.625,
-          4.625,
-          4.172
+          2.937,
+          2.657,
+          3.062,
+          7.86,
+          2.906,
+          4.125,
+          9.344,
+          4.078,
+          11.765,
+          9.641
         ],
         "rung_evals": [
           [
             {
               "name": "resnet_wide_shallow_s3",
               "params_m": 1.227,
-              "train_accuracy": 0.3389,
-              "val_accuracy": 0.34074074074074073,
-              "gap": -0.0018,
-              "macro_auc": 0.6951440329218107,
-              "train_seconds": 2.2,
+              "train_accuracy": 0.3383,
+              "val_accuracy": 0.335,
+              "gap": 0.0033,
+              "macro_auc": 0.5085712962962964,
+              "train_seconds": 6.9,
               "source": "judge",
               "timed_out": false,
               "over_budget": false,
@@ -1222,24 +1307,50 @@
             {
               "name": "resnet_small_s4",
               "params_m": 2.797,
-              "train_accuracy": 0.8083,
-              "val_accuracy": 0.6148148148148148,
-              "gap": 0.1935,
-              "macro_auc": 0.8309053497942388,
-              "train_seconds": 2.2,
+              "train_accuracy": 0.5172,
+              "val_accuracy": 0.44555555555555554,
+              "gap": 0.0716,
+              "macro_auc": 0.7006212962962963,
+              "train_seconds": 5.8,
               "source": "judge",
               "timed_out": false,
               "over_budget": false,
               "epochs_completed": 2
             },
             {
-              "name": "cnn_tiny_s3",
-              "params_m": 0.024,
-              "train_accuracy": 0.5194,
-              "val_accuracy": 0.5407407407407407,
-              "gap": -0.0213,
-              "macro_auc": 0.7548148148148148,
-              "train_seconds": 1.6,
+              "name": "cnn_small_deep_s4",
+              "params_m": 1.911,
+              "train_accuracy": 0.37,
+              "val_accuracy": 0.34555555555555556,
+              "gap": 0.0244,
+              "macro_auc": 0.5080469907407407,
+              "train_seconds": 15.8,
+              "source": "judge",
+              "timed_out": false,
+              "over_budget": false,
+              "epochs_completed": 2
+            },
+            {
+              "name": "cnn_medium_s4",
+              "params_m": 2.539,
+              "train_accuracy": 0.3761,
+              "val_accuracy": 0.35777777777777775,
+              "gap": 0.0183,
+              "macro_auc": 0.5083143518518519,
+              "train_seconds": 18.3,
+              "source": "judge",
+              "timed_out": false,
+              "over_budget": false,
+              "epochs_completed": 2
+            },
+            {
+              "name": "resnet_tiny_s3",
+              "params_m": 0.078,
+              "train_accuracy": 0.3872,
+              "val_accuracy": 0.33166666666666667,
+              "gap": 0.0555,
+              "macro_auc": 0.5049148148148148,
+              "train_seconds": 4.1,
               "source": "explore",
               "timed_out": false,
               "over_budget": false,
@@ -1248,11 +1359,11 @@
             {
               "name": "resnet_large_s4",
               "params_m": 31.46,
-              "train_accuracy": 0.6611,
-              "val_accuracy": 0.6444444444444445,
-              "gap": 0.0167,
-              "macro_auc": 0.823477366255144,
-              "train_seconds": 7.2,
+              "train_accuracy": 0.34,
+              "val_accuracy": 0.33555555555555555,
+              "gap": 0.0044,
+              "macro_auc": 0.5203916666666667,
+              "train_seconds": 18.9,
               "source": "explore",
               "timed_out": false,
               "over_budget": false,
@@ -1263,25 +1374,38 @@
             {
               "name": "resnet_small_s4",
               "params_m": 2.797,
-              "train_accuracy": 1.0,
-              "val_accuracy": 0.6222222222222222,
-              "gap": 0.3778,
-              "macro_auc": 0.7949794238683127,
-              "train_seconds": 3.4,
+              "train_accuracy": 0.8367,
+              "val_accuracy": 0.6716666666666666,
+              "gap": 0.165,
+              "macro_auc": 0.8405523148148148,
+              "train_seconds": 9.2,
               "source": "judge",
               "timed_out": false,
               "over_budget": false,
               "epochs_completed": 4
             },
             {
-              "name": "resnet_large_s4",
-              "params_m": 31.46,
-              "train_accuracy": 0.7764,
-              "val_accuracy": 0.6259259259259259,
-              "gap": 0.1505,
-              "macro_auc": 0.8335390946502058,
-              "train_seconds": 12.3,
-              "source": "explore",
+              "name": "cnn_small_deep_s4",
+              "params_m": 1.911,
+              "train_accuracy": 0.3883,
+              "val_accuracy": 0.3472222222222222,
+              "gap": 0.0411,
+              "macro_auc": 0.5235902777777778,
+              "train_seconds": 25.6,
+              "source": "judge",
+              "timed_out": false,
+              "over_budget": false,
+              "epochs_completed": 4
+            },
+            {
+              "name": "cnn_medium_s4",
+              "params_m": 2.539,
+              "train_accuracy": 0.3806,
+              "val_accuracy": 0.3511111111111111,
+              "gap": 0.0295,
+              "macro_auc": 0.5231796296296296,
+              "train_seconds": 31.0,
+              "source": "judge",
               "timed_out": false,
               "over_budget": false,
               "epochs_completed": 4
@@ -1292,11 +1416,11 @@
           {
             "name": "resnet_wide_shallow_s3",
             "params_m": 1.227,
-            "train_accuracy": 0.3389,
-            "val_accuracy": 0.34074074074074073,
-            "gap": -0.0018,
-            "macro_auc": 0.6951440329218107,
-            "train_seconds": 2.2,
+            "train_accuracy": 0.3383,
+            "val_accuracy": 0.335,
+            "gap": 0.0033,
+            "macro_auc": 0.5085712962962964,
+            "train_seconds": 6.9,
             "source": "judge",
             "timed_out": false,
             "over_budget": false,
@@ -1305,24 +1429,50 @@
           {
             "name": "resnet_small_s4",
             "params_m": 2.797,
-            "train_accuracy": 1.0,
-            "val_accuracy": 0.6222222222222222,
-            "gap": 0.3778,
-            "macro_auc": 0.7949794238683127,
-            "train_seconds": 3.4,
+            "train_accuracy": 0.8367,
+            "val_accuracy": 0.6716666666666666,
+            "gap": 0.165,
+            "macro_auc": 0.8405523148148148,
+            "train_seconds": 9.2,
             "source": "judge",
             "timed_out": false,
             "over_budget": false,
             "epochs_completed": 4
           },
           {
-            "name": "cnn_tiny_s3",
-            "params_m": 0.024,
-            "train_accuracy": 0.5194,
-            "val_accuracy": 0.5407407407407407,
-            "gap": -0.0213,
-            "macro_auc": 0.7548148148148148,
-            "train_seconds": 1.6,
+            "name": "cnn_small_deep_s4",
+            "params_m": 1.911,
+            "train_accuracy": 0.3883,
+            "val_accuracy": 0.3472222222222222,
+            "gap": 0.0411,
+            "macro_auc": 0.5235902777777778,
+            "train_seconds": 25.6,
+            "source": "judge",
+            "timed_out": false,
+            "over_budget": false,
+            "epochs_completed": 4
+          },
+          {
+            "name": "cnn_medium_s4",
+            "params_m": 2.539,
+            "train_accuracy": 0.3806,
+            "val_accuracy": 0.3511111111111111,
+            "gap": 0.0295,
+            "macro_auc": 0.5231796296296296,
+            "train_seconds": 31.0,
+            "source": "judge",
+            "timed_out": false,
+            "over_budget": false,
+            "epochs_completed": 4
+          },
+          {
+            "name": "resnet_tiny_s3",
+            "params_m": 0.078,
+            "train_accuracy": 0.3872,
+            "val_accuracy": 0.33166666666666667,
+            "gap": 0.0555,
+            "macro_auc": 0.5049148148148148,
+            "train_seconds": 4.1,
             "source": "explore",
             "timed_out": false,
             "over_budget": false,
@@ -1331,45 +1481,45 @@
           {
             "name": "resnet_large_s4",
             "params_m": 31.46,
-            "train_accuracy": 0.7764,
-            "val_accuracy": 0.6259259259259259,
-            "gap": 0.1505,
-            "macro_auc": 0.8335390946502058,
-            "train_seconds": 12.3,
+            "train_accuracy": 0.34,
+            "val_accuracy": 0.33555555555555555,
+            "gap": 0.0044,
+            "macro_auc": 0.5203916666666667,
+            "train_seconds": 18.9,
             "source": "explore",
             "timed_out": false,
             "over_budget": false,
-            "epochs_completed": 4
+            "epochs_completed": 2
           }
         ],
-        "round_winner": "resnet_large_s4",
+        "round_winner": "resnet_small_s4",
         "generate_s": 0.0,
-        "judge_s": 0.3,
-        "train_s": 29.4
+        "judge_s": 0.4,
+        "train_s": 136.0
       }
     ],
     "recheck_evals": [
       {
-        "name": "resnet_large_s4",
-        "params_m": 31.46,
+        "name": "resnet_small_s4",
+        "params_m": 2.797,
         "train_accuracy": 1.0,
-        "val_accuracy": 0.6851851851851852,
-        "gap": 0.3148,
-        "macro_auc": 0.8474897119341563,
-        "train_seconds": 31.5,
-        "source": "explore",
+        "val_accuracy": 0.6744444444444444,
+        "gap": 0.3256,
+        "macro_auc": 0.848488888888889,
+        "train_seconds": 18.3,
+        "source": "judge",
         "timed_out": false,
         "over_budget": false,
         "epochs_completed": 12
       },
       {
-        "name": "resnet_small_s4",
-        "params_m": 2.797,
-        "train_accuracy": 1.0,
-        "val_accuracy": 0.662962962962963,
-        "gap": 0.337,
-        "macro_auc": 0.8314814814814815,
-        "train_seconds": 7.1,
+        "name": "cnn_medium_s4",
+        "params_m": 2.539,
+        "train_accuracy": 0.8,
+        "val_accuracy": 0.7022222222222222,
+        "gap": 0.0978,
+        "macro_auc": 0.8864726851851851,
+        "train_seconds": 79.4,
         "source": "judge",
         "timed_out": false,
         "over_budget": false,
@@ -1377,8 +1527,8 @@
       }
     ],
     "winner": {
-      "name": "resnet_large_s4",
-      "family": "resnet",
+      "name": "cnn_medium_s4",
+      "family": "cnn",
       "input_shape": [
         150,
         150
@@ -1386,65 +1536,101 @@
       "channels": 1,
       "num_classes": 3,
       "depths": [
-        5,
-        6,
-        6,
-        5
+        2,
+        3,
+        3,
+        4
       ],
       "widths": [
+        32,
         64,
         128,
-        256,
-        512
+        256
       ],
       "physics_informed": false,
-      "rationale": "Large ResNet to deliberately explore the high-capacity end where underfitting disappears but overfitting may require strong augmentation/regularization."
+      "rationale": "Medium-capacity VGG-like model to bracket the regime where plain CNNs may underfit less yet still generalize."
     },
     "winner_eval": {
-      "name": "resnet_large_s4",
-      "params_m": 31.46,
-      "train_accuracy": 1.0,
-      "val_accuracy": 0.6851851851851852,
-      "gap": 0.3148,
-      "macro_auc": 0.8474897119341563,
-      "train_seconds": 31.5,
-      "source": "explore",
+      "name": "cnn_medium_s4",
+      "params_m": 2.539,
+      "train_accuracy": 0.8,
+      "val_accuracy": 0.7022222222222222,
+      "gap": 0.0978,
+      "macro_auc": 0.8864726851851851,
+      "train_seconds": 79.4,
+      "source": "judge",
       "timed_out": false,
       "over_budget": false,
       "epochs_completed": 12
     },
     "timings": {
       "round1_generate_s": 0.0,
-      "round1_probe_s": 24.0,
-      "round1_judge_s": 0.3,
-      "round1_e2_c0_resnet_wide_shallow_s3_s": 2.2,
-      "round1_e2_c1_resnet_small_s4_s": 2.2,
-      "round1_e2_c2_cnn_tiny_s3_s": 1.6,
-      "round1_e2_c3_resnet_large_s4_s": 7.2,
-      "round1_e4_c1_resnet_small_s4_s": 3.4,
-      "round1_e4_c3_resnet_large_s4_s": 12.3,
-      "recheck_c0_resnet_large_s4_s": 31.5,
-      "recheck_c1_resnet_small_s4_s": 7.1,
-      "search_total_s": 91.8
+      "round1_probe_s": 58.4,
+      "round1_judge_s": 0.4,
+      "round1_e2_c0_resnet_wide_shallow_s3_s": 6.9,
+      "round1_e2_c1_resnet_small_s4_s": 5.8,
+      "round1_e2_c2_cnn_small_deep_s4_s": 15.8,
+      "round1_e2_c3_cnn_medium_s4_s": 18.3,
+      "round1_e2_c4_resnet_tiny_s3_s": 4.1,
+      "round1_e2_c5_resnet_large_s4_s": 18.9,
+      "round1_e4_c1_resnet_small_s4_s": 9.2,
+      "round1_e4_c2_cnn_small_deep_s4_s": 25.6,
+      "round1_e4_c3_cnn_medium_s4_s": 31.0,
+      "recheck_c0_resnet_small_s4_s": 18.3,
+      "recheck_c1_cnn_medium_s4_s": 79.4,
+      "search_total_s": 292.1
     }
+  },
+  "winner_eval_details": {
+    "baseline_test_predictions": null,
+    "recovery_test_predictions": null,
+    "test_true_labels": null
   },
   "comparison": {
     "baseline_winner": "resnet_small_s4",
-    "recovery_winner": "resnet_large_s4",
+    "recovery_winner": "cnn_medium_s4",
     "winner_changed": true,
-    "baseline_val_accuracy": 0.674074,
-    "recovery_val_accuracy": 0.685185,
-    "val_accuracy_delta": 0.011111,
-    "baseline_test_accuracy": 0.625926,
-    "recovery_test_accuracy": 0.681481,
-    "test_accuracy_delta": 0.055556,
-    "recovery_explored_won": true,
-    "recovery_recheck_flipped_winner": false,
-    "baseline_evals": 2,
-    "recovery_evals": 4,
+    "baseline_val_accuracy": 0.696667,
+    "baseline_val_ci95": [
+      0.67503,
+      0.717466
+    ],
+    "recovery_val_accuracy": 0.702222,
+    "recovery_val_ci95": [
+      0.680685,
+      0.722898
+    ],
+    "val_accuracy_delta": 0.005556,
+    "val_delta_ci95": [
+      -0.022222,
+      0.032778
+    ],
+    "baseline_test_accuracy": null,
+    "baseline_test_ci95": null,
+    "recovery_test_accuracy": null,
+    "recovery_test_ci95": null,
+    "test_accuracy_delta": null,
+    "test_delta_ci95": null,
+    "test_mcnemar_p": null,
+    "equal_budget_baseline_val_at_recheck": 0.668889,
+    "equal_budget_baseline_val_ci95": [
+      0.646809,
+      0.69025
+    ],
+    "equal_budget_val_delta": 0.033333,
+    "equal_budget_val_delta_ci95": [
+      0.005,
+      0.061667
+    ],
+    "recovery_explored_won": false,
+    "recovery_recheck_flipped_winner": true,
+    "baseline_evals": 4,
+    "recovery_evals": 6,
     "recovery_recheck_evals": 2,
     "recovery_timed_out_evals": 0,
-    "baseline_wall_s": 16.594,
-    "recovery_wall_s": 93.047
+    "baseline_candidate_epochs": 16,
+    "recovery_candidate_epochs": 52,
+    "baseline_wall_s": 85.968,
+    "recovery_wall_s": 292.812
   }
 }

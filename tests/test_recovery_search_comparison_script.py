@@ -35,21 +35,31 @@ class _EpochAwareStubTrain:
         )
 
 
-class _BudgetDependentStubInfer:
-    """Stub inference where a slow-starting explored candidate wins at higher epochs."""
+class _SplitAndBudgetStubInfer:
+    """Stub inference whose accuracy depends on candidate, split, and epochs."""
 
     def infer(self, weights_path, dataset):
         name, epochs_raw = weights_path.split("@", 1)
         epochs = int(epochs_raw)
+        is_test = Path(dataset.root).name == "test"
         result = MockInferBackend().infer(weights_path, dataset)
         labels = list(result.true_labels)
         n = len(labels)
-        if name == "cand_explored":
-            n_correct = max(1, n - 2) if epochs <= 4 else n
-        elif name == "cand_shortlist_1":
-            n_correct = max(1, n - 1)
+        if is_test:
+            if name == "cand_explored":
+                n_correct = n if epochs >= 8 else max(1, n // 2)
+            elif name == "cand_shortlist_1":
+                n_correct = max(1, n // 2)
+            else:
+                n_correct = max(1, n // 3)
         else:
-            n_correct = max(1, n // 2)
+            if name == "cand_explored":
+                n_correct = max(1, n - 2) if epochs <= 4 else n
+            elif name == "cand_shortlist_1":
+                n_correct = max(1, n - 1)
+            else:
+                n_correct = max(1, n // 2)
+
         preds = []
         probs = []
         for idx, lbl in enumerate(labels):
@@ -64,8 +74,34 @@ class _BudgetDependentStubInfer:
         )
 
 
-def _write_tiny_dataset(root: Path) -> None:
-    for split in ("train_small", "val"):
+class _JudgeAlwaysWinsStubInfer:
+    """Stub inference where the judge's top-ranked pick wins on all splits/budgets."""
+
+    def infer(self, weights_path, dataset):
+        name, _ = weights_path.split("@", 1)
+        result = MockInferBackend().infer(weights_path, dataset)
+        labels = list(result.true_labels)
+        n = len(labels)
+        n_correct = n if name == "cand_shortlist_1" else max(1, n // 3)
+        preds = []
+        probs = []
+        for idx, lbl in enumerate(labels):
+            row = [0.05, 0.05, 0.05]
+            pred = lbl if idx < n_correct else (lbl + 1) % 3
+            row[pred] = 0.90
+            preds.append(pred)
+            probs.append(row)
+        return result.model_copy(
+            update={
+                "accuracy": n_correct / n,
+                "predictions": preds,
+                "probabilities": probs,
+            }
+        )
+
+
+def _write_tiny_dataset(root: Path, splits: tuple[str, ...] = ("train_small", "val")) -> None:
+    for split in splits:
         split_dir = root / split
         split_dir.mkdir(exist_ok=True)
         for cls in CLASSES:
@@ -94,18 +130,18 @@ def _write_source_json(path: Path) -> None:
     path.write_text(json.dumps(payload), encoding="utf-8")
 
 
-def test_comparison_script_replays_source_and_recovers_winner(tmp_path, monkeypatch):
+def test_comparison_script_replays_source_with_test_dir_and_intervals(tmp_path, monkeypatch):
     import dlens.tools._torch_backends as torch_backends
     from scripts import run_recovery_search_comparison as script
 
-    _write_tiny_dataset(tmp_path)
+    _write_tiny_dataset(tmp_path, splits=("train_small", "val", "test"))
     source = tmp_path / "source.json"
     _write_source_json(source)
     out_json = tmp_path / "comparison.json"
     out_md = tmp_path / "comparison.md"
 
     monkeypatch.setattr(torch_backends, "TorchTrainBackend", _EpochAwareStubTrain)
-    monkeypatch.setattr(torch_backends, "TorchInferBackend", _BudgetDependentStubInfer)
+    monkeypatch.setattr(torch_backends, "TorchInferBackend", _SplitAndBudgetStubInfer)
 
     rc = script.main(
         [
@@ -117,8 +153,8 @@ def test_comparison_script_replays_source_and_recovers_winner(tmp_path, monkeypa
             "train_small",
             "--val-dir",
             "val",
-            "--n-candidates",
-            "3",
+            "--test-dir",
+            "test",
             "--top-k",
             "1",
             "--candidate-epochs",
@@ -141,67 +177,39 @@ def test_comparison_script_replays_source_and_recovers_winner(tmp_path, monkeypa
     report = json.loads(out_json.read_text(encoding="utf-8"))
     comp = report["comparison"]
 
+    assert report["config"]["n_candidates"] == 3
     assert comp["baseline_winner"] == "cand_shortlist_1"
     assert comp["recovery_winner"] == "cand_explored"
     assert comp["winner_changed"] is True
     assert comp["recovery_explored_won"] is True
     assert comp["recovery_recheck_flipped_winner"] is True
-    assert comp["val_accuracy_delta"] > 0.0
-    assert comp["baseline_evals"] == 1
-    assert comp["recovery_evals"] == 3
-    assert out_md.exists()
-    assert "Recovery Architecture Search Comparison" in out_md.read_text(encoding="utf-8")
+    assert comp["baseline_val_accuracy"] == pytest.approx(5 / 6)
+    assert comp["recovery_val_accuracy"] == pytest.approx(1.0)
+    assert comp["baseline_test_accuracy"] == pytest.approx(0.5)
+    assert comp["recovery_test_accuracy"] == pytest.approx(1.0)
+    assert comp["test_accuracy_delta"] == pytest.approx(0.5)
+    assert len(comp["baseline_test_ci95"]) == 2
+    assert len(comp["test_delta_ci95"]) == 2
+    assert len(report["winner_eval_details"]["baseline_test_predictions"]) == 6
+    assert len(report["winner_eval_details"]["recovery_test_predictions"]) == 6
+    assert set(report["provenance"]["split_sha256"].keys()) == {"train_small", "val", "test"}
+    assert "torch" in report["environment"]
+    md_text = out_md.read_text(encoding="utf-8")
+    assert "How to Read This" in md_text
+    assert "95% Wilson CI" in md_text
 
 
-def test_comparison_script_refuses_published_artifacts(tmp_path):
-    from scripts import run_recovery_search_comparison as script
-
-    published = REPO / "docs" / "paper_run.json"
-    with pytest.raises(SystemExit):
-        script.main(
-            [
-                "--source",
-                str(published),
-                "--data-root",
-                str(tmp_path),
-                "--out",
-                str(published),
-            ]
-        )
-
-    published_md = REPO / "docs" / "ARCHITECTURE_SEARCH_RESULTS.md"
-    with pytest.raises(SystemExit):
-        script.main(
-            [
-                "--source",
-                str(published),
-                "--data-root",
-                str(tmp_path),
-                "--out",
-                str(tmp_path / "ok.json"),
-                "--md-out",
-                str(published_md),
-            ]
-        )
-
-
-def test_comparison_script_parses_real_paper_run_and_allows_recheck_disabled(tmp_path, monkeypatch):
+def test_comparison_script_reports_false_when_judge_pick_wins(tmp_path, monkeypatch):
     import dlens.tools._torch_backends as torch_backends
     from scripts import run_recovery_search_comparison as script
 
-    paper_run = REPO / "docs" / "paper_run.json"
-    section = script._load_search_section(str(paper_run))
-    specs, ranked = script._specs_from_source(section)
-    assert len(specs) > 0
-    assert len(ranked) > 0
-
-    _write_tiny_dataset(tmp_path)
+    _write_tiny_dataset(tmp_path, splits=("train_small", "val"))
     source = tmp_path / "source.json"
     _write_source_json(source)
-    out_json = tmp_path / "no_recheck.json"
+    out_json = tmp_path / "judge_wins.json"
 
     monkeypatch.setattr(torch_backends, "TorchTrainBackend", _EpochAwareStubTrain)
-    monkeypatch.setattr(torch_backends, "TorchInferBackend", _BudgetDependentStubInfer)
+    monkeypatch.setattr(torch_backends, "TorchInferBackend", _JudgeAlwaysWinsStubInfer)
 
     rc = script.main(
         [
@@ -209,8 +217,6 @@ def test_comparison_script_parses_real_paper_run_and_allows_recheck_disabled(tmp
             str(source),
             "--data-root",
             str(tmp_path),
-            "--n-candidates",
-            "3",
             "--top-k",
             "1",
             "--candidate-epochs",
@@ -225,4 +231,69 @@ def test_comparison_script_parses_real_paper_run_and_allows_recheck_disabled(tmp
     )
     assert rc == 0
     report = json.loads(out_json.read_text(encoding="utf-8"))
-    assert report["comparison"]["recovery_recheck_evals"] == 0
+    comp = report["comparison"]
+    assert comp["baseline_winner"] == "cand_shortlist_1"
+    assert comp["recovery_winner"] == "cand_shortlist_1"
+    assert comp["winner_changed"] is False
+    assert comp["recovery_explored_won"] is False
+    assert comp["recovery_recheck_evals"] == 0
+
+
+def test_comparison_script_refuses_docs_and_existing_files_and_mismatched_n(tmp_path):
+    from scripts import run_recovery_search_comparison as script
+
+    published = REPO / "docs" / "paper_run.json"
+    with pytest.raises(SystemExit):
+        script.main(
+            [
+                "--source",
+                str(published),
+                "--data-root",
+                str(tmp_path),
+                "--out",
+                str(REPO / "docs" / "any_new_file.json"),
+            ]
+        )
+
+    with pytest.raises(SystemExit):
+        script.main(
+            [
+                "--source",
+                str(published),
+                "--data-root",
+                str(tmp_path),
+                "--out",
+                str(tmp_path / "ok.json"),
+                "--md-out",
+                str(REPO / "docs" / "any_new_file.md"),
+            ]
+        )
+
+    existing = tmp_path / "already_there.json"
+    existing.write_text("{}", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        script.main(
+            [
+                "--source",
+                str(published),
+                "--data-root",
+                str(tmp_path),
+                "--out",
+                str(existing),
+            ]
+        )
+
+    _write_tiny_dataset(tmp_path)
+    with pytest.raises(SystemExit):
+        script.main(
+            [
+                "--source",
+                str(published),
+                "--data-root",
+                str(tmp_path),
+                "--n-candidates",
+                "6",
+                "--out",
+                str(tmp_path / "mismatch.json"),
+            ]
+        )
