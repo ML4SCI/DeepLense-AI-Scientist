@@ -172,6 +172,21 @@ def test_build_dataset_ref_rejects_empty_image_files_naming_the_first_file(
     assert str(raised.value) == f"{first_file}: image has zero size (shape {shape})"
 
 
+@pytest.mark.parametrize("shape", [(64,), (1, 8, 8)])
+def test_build_dataset_ref_rejects_non_2d_image_files_naming_the_first_file(
+    tmp_path: Path, shape: tuple[int, ...]
+):
+    for class_name in ("no_sub", "cdm"):
+        for i in range(3):
+            np.save(tmp_path / f"{class_name}_{i}.npy", np.zeros(shape))
+
+    first_file = tmp_path / "no_sub_0.npy"
+    with pytest.raises(ValueError) as raised:
+        build_dataset_ref(str(tmp_path), ["no_sub", "cdm"])
+
+    assert str(raised.value) == f"{first_file}: expected a 2-D image, got shape {shape}"
+
+
 def test_build_dataset_ref_rejects_empty_object_array_file(tmp_path: Path):
     np.save(tmp_path / "no_sub_0.npy", np.array([], dtype=object), allow_pickle=True)
     np.save(tmp_path / "cdm_0.npy", np.zeros((2, 2)))
