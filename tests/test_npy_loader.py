@@ -55,6 +55,27 @@ def test_a_plain_numeric_file_loads_unchanged(tmp_path):
     assert np.array_equal(load_npy(str(tmp_path / "cdm_0.npy")), _IMAGE)
 
 
+@pytest.mark.parametrize("corruption", ["truncated", "empty", "not_npy"])
+def test_a_corrupt_numeric_file_raises_with_its_path(tmp_path, corruption):
+    path = tmp_path / "cdm_0.npy"
+    np.save(path, _IMAGE)
+    if corruption == "truncated":
+        path.write_bytes(path.read_bytes()[:-10])
+    elif corruption == "empty":
+        path.write_bytes(b"")
+    else:
+        path.write_bytes(b"not a .npy file")
+    with pytest.raises(ValueError) as raised:
+        load_npy(str(path))
+    assert str(path) in str(raised.value)
+
+
+def test_a_missing_file_still_raises_file_not_found(tmp_path):
+    path = tmp_path / "missing.npy"
+    with pytest.raises(FileNotFoundError):
+        load_npy(str(path))
+
+
 def test_a_crafted_file_raises_without_running_its_payload(tmp_path):
     marker = tmp_path / "ran.txt"
     with pytest.raises(ValueError, match="refusing to load"):
