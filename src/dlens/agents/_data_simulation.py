@@ -520,7 +520,7 @@ def format_approval_plan(
     """Format whichever approval-gated plan (``SimConfig`` or ``DatasetPlan``) is first."""
     cfg = extract_plan(requests)
     if cfg is not None:
-        return format_plan(cfg)
+        return format_plan(cfg, backend=backend_name)
     dataset_plan = extract_dataset_plan(requests)
     if dataset_plan is not None:
         return format_dataset_plan(
@@ -529,8 +529,13 @@ def format_approval_plan(
     return None
 
 
-def format_plan(cfg: SimConfig | DatasetPlan) -> str:
-    """Human-readable plan box for the approval checkpoint."""
+def format_plan(cfg: SimConfig | DatasetPlan, *, backend: str | None = None) -> str:
+    """Human-readable plan box for the approval checkpoint.
+
+    ``backend`` is the name of the backend that will run the plan. When it is
+    given, the box shows it, and says so plainly when the images will be
+    synthetic mock images. When it is ``None``, no backend line is shown.
+    """
     if isinstance(cfg, DatasetPlan):
         return format_dataset_plan(cfg)
     sub = {
@@ -543,6 +548,10 @@ def format_plan(cfg: SimConfig | DatasetPlan) -> str:
         "Model_II": "Model_II (64x64 px, Euclid instrument)",
         "Model_III": "Model_III (64x64 px, HST instrument)",
     }[cfg.model_config_name.value]
+    backend_line = ""
+    if backend is not None:
+        shown = "mock (synthetic test images, not DeepLenseSim)" if backend == "mock" else backend
+        backend_line = f"  Backend:       {shown}\n"
     bar = "=" * 52
     return (
         f"{bar}\n  PROPOSED SIMULATION PLAN (awaiting your approval)\n{bar}\n"
@@ -553,5 +562,6 @@ def format_plan(cfg: SimConfig | DatasetPlan) -> str:
         f"  z_halo:        {cfg.z_halo}\n"
         f"  z_source:      {cfg.z_source}\n"
         f"  Cosmology:     H0={cfg.cosmology.H0}, Om0={cfg.cosmology.Om0}, Ob0={cfg.cosmology.Ob0}\n"
+        f"{backend_line}"
         f"{bar}"
     )
