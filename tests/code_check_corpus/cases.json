@@ -12457,12 +12457,13 @@
    ],
    "new": [
     "def render():",
+    "    out = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
     "    def keep(x=(yield)):",
     "        pass",
-    "    return image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "    return out",
     "frames = render()",
     "kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
-    "image = next(frames, None)"
+    "image = next(frames)"
    ]
   },
   {
@@ -12530,6 +12531,112 @@
     "    f = lambda: (yield)",
     "    return image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
     "image = render()"
+   ]
+  },
+  {
+   "id": "c0854",
+   "label": "583 yield in a nested def's parameter annotation makes the outer function a generator",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def render():",
+    "    out = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "    def keep(x: (yield)):",
+    "        pass",
+    "    return out",
+    "frames = render()",
+    "kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "image = next(frames)"
+   ]
+  },
+  {
+   "id": "c0855",
+   "label": "583 yield in a nested def's return annotation makes the outer function a generator",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def render():",
+    "    out = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "    def keep() -> (yield):",
+    "        pass",
+    "    return out",
+    "frames = render()",
+    "kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "image = next(frames)"
+   ]
+  },
+  {
+   "id": "c0856",
+   "label": "583 yield in a nested def's decorator makes the outer function a generator",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def render():",
+    "    out = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "    @((yield) or (lambda f: f))",
+    "    def keep():",
+    "        pass",
+    "    return out",
+    "frames = render()",
+    "kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "image = next(frames)"
+   ]
+  },
+  {
+   "id": "c0857",
+   "label": "583 yield in a nested class's bases makes the outer function a generator",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def render():",
+    "    out = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "    class K((yield) or object):",
+    "        pass",
+    "    return out",
+    "frames = render()",
+    "kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "image = next(frames)"
+   ]
+  },
+  {
+   "id": "c0858",
+   "label": "583 yield from a list advanced after kwargs_lens is rebound",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def render():",
+    "    yield from [image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)]",
+    "frames = render()",
+    "kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "image = next(frames)"
+   ]
+  },
+  {
+   "id": "c0859",
+   "label": "583 generator edits kwargs_lens[0] through its argument when advanced",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def tweak(d):",
+    "    d['theta_E'] = 2.5",
+    "    yield",
+    "g = tweak(kwargs_lens[0])",
+    "next(g)"
    ]
   }
  ]

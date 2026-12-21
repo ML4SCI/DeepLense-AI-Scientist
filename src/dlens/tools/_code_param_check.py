@@ -1044,7 +1044,7 @@ def _runs_later(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
 
     A ``yield`` anywhere in the function's own scope makes it a generator, even one that can
     never run. The body of a nested def, lambda or class is another scope, but its decorators,
-    defaults and bases are evaluated in this one.
+    defaults, annotations and bases are evaluated in this one.
     """
     if isinstance(fn, ast.AsyncFunctionDef):
         return True
@@ -1055,7 +1055,12 @@ def _runs_later(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
             return True
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
             todo.extend(getattr(node, "decorator_list", ()))
-            todo.extend(d for d in (*node.args.defaults, *node.args.kw_defaults) if d is not None)
+            a = node.args
+            todo.extend(d for d in (*a.defaults, *a.kw_defaults) if d is not None)
+            params = (*a.posonlyargs, *a.args, *a.kwonlyargs, *(p for p in (a.vararg, a.kwarg) if p))
+            todo.extend(p.annotation for p in params if p.annotation is not None)
+            if getattr(node, "returns", None) is not None:
+                todo.append(node.returns)
         elif isinstance(node, ast.ClassDef):
             todo.extend((*node.decorator_list, *node.bases, *(kw.value for kw in node.keywords)))
         else:

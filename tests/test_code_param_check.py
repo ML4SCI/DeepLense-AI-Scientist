@@ -3189,6 +3189,12 @@ def test_try_edit_with_render_in_finally_reports_only_changed_field_unresolved(
 _RENDER_CALL = _RENDER.removeprefix("image = ")
 
 
+def _render_first(nested: str) -> str:
+    """A generator that renders, then runs ``nested`` (lines of its body) before it returns."""
+    return (f"def render():\n    out = {_RENDER_CALL}\n{nested}    return out\n"
+            f"frames = render()\n{_WRONG_LENS}image = next(frames)")
+
+
 @pytest.mark.parametrize(
     "replacement",
     [
@@ -3199,9 +3205,14 @@ _RENDER_CALL = _RENDER.removeprefix("image = ")
         f"frames = render()\n{_WRONG_LENS}image = next(frames)",
         # A yield that can never run still makes the function a generator.
         f"def render():\n    return {_RENDER_CALL}\n    yield\nframes = render()\n{_WRONG_LENS}image = next(frames, None)",
-        # A nested def's defaults are evaluated in the outer function's scope.
-        f"def render():\n    def keep(x=(yield)):\n        pass\n    return {_RENDER_CALL}\n"
-        f"frames = render()\n{_WRONG_LENS}image = next(frames, None)",
+        # A nested def's defaults, annotations and decorators, and a nested class's bases, are
+        # evaluated in the outer function's scope.
+        _render_first("    def keep(x=(yield)):\n        pass\n"),
+        _render_first("    def keep(x: (yield)):\n        pass\n"),
+        _render_first("    def keep() -> (yield):\n        pass\n"),
+        _render_first("    @((yield) or (lambda f: f))\n    def keep():\n        pass\n"),
+        _render_first("    class K((yield) or object):\n        pass\n"),
+        f"def render():\n    yield from [{_RENDER_CALL}]\nframes = render()\n{_WRONG_LENS}image = next(frames)",
         # The coroutine runs when it is awaited.
         f"import asyncio\nasync def render():\n    return {_RENDER_CALL}\n"
         f"job = render()\n{_WRONG_LENS}image = asyncio.run(job)",
@@ -3211,6 +3222,14 @@ def test_generator_or_coroutine_body_does_not_run_at_the_call(replacement):
     comp = compare_code_to_params(_with_render(replacement), _PARAMS)
     assert not comp.passed, replacement
     assert "kwargs_lens" in comp.unresolved, (replacement, comp.unresolved)
+
+
+def test_generator_that_edits_its_argument_lets_the_argument_escape():
+    # Advancing g edits kwargs_lens[0] through tweak's parameter.
+    snippet = f"def tweak(d):\n    d['theta_E'] = 2.5\n    yield\ng = tweak(kwargs_lens[0])\nnext(g)\n{_RENDER}"
+    comp = compare_code_to_params(_with_render(snippet), _PARAMS)
+    assert not comp.passed
+    assert comp.unresolved == ["kwargs_lens[0]"], comp.unresolved
 
 
 def test_global_write_in_a_generator_that_is_never_advanced_is_unresolved():
