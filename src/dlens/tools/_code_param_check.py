@@ -2254,6 +2254,15 @@ class _Walker:
             propagated_class_globals = self._global_writes.pop()
             if self._global_writes:
                 self._global_writes[-1].update(propagated_class_globals)
+        class_bindings = _direct_local_bindings(
+            ast.FunctionDef(
+                name=node.name,
+                args=ast.arguments(posonlyargs=[], args=[], kwonlyargs=[], kw_defaults=[], defaults=[]),
+                body=node.body,
+                decorator_list=[],
+            )
+        )
+        overwritten_globals = (propagated_class_globals - class_globals) & class_bindings
         class_globals |= propagated_class_globals
         self.functions = saved
         self._defs += 1
@@ -2266,7 +2275,13 @@ class _Walker:
                     state.aliases.pop(name, None)
                     state.value_aliases.pop(name, None)
             else:
-                _copy_shared_bindings(class_globals, body, state)
+                _copy_shared_bindings(class_globals - overwritten_globals, body, state)
+                for name in overwritten_globals:
+                    state.symbols[name] = UNRESOLVED
+                    state.aliases.pop(name, None)
+                    state.value_aliases.pop(name, None)
+                    if name in _CONVENTIONAL:
+                        state.found[f"assigned:{_CONVENTIONAL[name]}"] = UNRESOLVED
         if ended:
             return True
         for stmt in node.body:

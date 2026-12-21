@@ -3408,6 +3408,20 @@ def test_ordinary_imports_and_single_with_definition_still_pass():
             f"def g():\n    global kwargs_lens\n    kwargs_lens = {_BAD_KL}\n"
             "[g() for _ in range(1)]"
         ),
+        # Class body binds a class attribute with the same name as a helper's global write
+        (
+            f"def g():\n    global kwargs_lens\n    kwargs_lens = {_BAD_KL}\n"
+            f"class C:\n    g()\n    kwargs_lens = {_GOOD_KL}"
+        ),
+        (
+            f"def g():\n    global kwargs_lens\n    kwargs_lens = {_BAD_KL}\n"
+            "def f():\n    g()\n"
+            f"class C:\n    f()\n    kwargs_lens = {_GOOD_KL}"
+        ),
+        (
+            f"def g():\n    global kwargs_lens\n    kwargs_lens = {_BAD_KL}\n"
+            f"class A:\n    class B:\n        g()\n        kwargs_lens = {_GOOD_KL}"
+        ),
     ],
 )
 def test_scoping_edge_cases_report_unresolved(snippet):
