@@ -358,7 +358,9 @@ class ExperimentLoop:
 
             # A new `name` that is not a preset would train resnet18's blocks
             # (build_model's fallback) but record them under the requested name.
-            if arch.name != prev_arch.name and _is_unknown_preset(arch):
+            if _is_unknown_preset(arch) and (
+                arch.name != prev_arch.name or not _is_unknown_preset(prev_arch)
+            ):
                 why = (f"unknown preset {arch.name!r} (known: "
                        f"{', '.join(_BLOCKS_BY_NAME)})")
                 print(f"    [guard] {why} — not training.", flush=True)
