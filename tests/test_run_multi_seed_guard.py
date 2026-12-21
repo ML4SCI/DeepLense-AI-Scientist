@@ -231,9 +231,12 @@ def test_campaign_marker_checked_inside_tag(monkeypatch, tmp_path, marker):
     assert exc.value.code == 2
     assert list(used.iterdir()) == [used / marker]
 
+    # Only the resolved tag directory determines whether this campaign is new.
+    (tmp_path / "manifest.json").write_text("{}")
     monkeypatch.setattr(sys, "argv", [*argv, "fresh"])
     assert asyncio.run(script.main()) == 0
     assert (tmp_path / "fresh" / "manifest.json").is_file()
+    assert (tmp_path / "manifest.json").read_text() == "{}"
 
 
 def test_experiments_share_guard_within_campaign(monkeypatch, tmp_path):
