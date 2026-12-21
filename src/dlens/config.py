@@ -126,20 +126,25 @@ class ModelSettings:
 
 
 def _redact_base_url(url: str | None) -> str:
-    """Return a log-safe URL with userinfo, query parameters, and fragments stripped."""
+    """Return a log-safe URL with userinfo, query parameters, and fragments redacted."""
     if not url:
         return "-"
     try:
         parsed = urlsplit(url)
-        host = parsed.hostname or ""
-        port = parsed.port
     except ValueError:
         return "<invalid-url>"
 
-    if ":" in host:
-        host = f"[{host}]"
-    netloc = f"{host}:{port}" if port is not None else host
-    return urlunsplit((parsed.scheme, netloc, parsed.path, "", ""))
+    _, at, hostport = parsed.netloc.rpartition("@")
+    netloc = f"***@{hostport}" if at else hostport
+    return urlunsplit(
+        (
+            parsed.scheme,
+            netloc,
+            parsed.path,
+            "***" if parsed.query else "",
+            "***" if parsed.fragment else "",
+        )
+    )
 
 
 def build_model_from_env() -> Model:

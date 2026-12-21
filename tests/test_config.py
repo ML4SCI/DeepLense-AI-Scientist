@@ -74,38 +74,48 @@ def test_describe_is_key_safe(monkeypatch):
     [
         (
             "https://alice:s3cret-pass@llm.example.org/v1",
-            "https://llm.example.org/v1",
+            "https://***@llm.example.org/v1",
             ("alice", "s3cret-pass"),
         ),
         (
             "https://alice:s3cret-pass@llm.example.org:8443/v1",
-            "https://llm.example.org:8443/v1",
+            "https://***@llm.example.org:8443/v1",
             ("alice", "s3cret-pass"),
         ),
         (
+            "https://alice:p@ss@llm.example.org/v1",
+            "https://***@llm.example.org/v1",
+            ("alice", "p@ss"),
+        ),
+        (
             "https://tok@host.example/v1",
-            "https://host.example/v1",
+            "https://***@host.example/v1",
             ("tok@",),
         ),
         (
             "http://u:p@[::1]:8000/v1",
-            "http://[::1]:8000/v1",
+            "http://***@[::1]:8000/v1",
             ("u:p@",),
         ),
         (
             "https://gateway.example.org/v1?api_key=sk-in-the-query",
-            "https://gateway.example.org/v1",
+            "https://gateway.example.org/v1?***",
             ("sk-in-the-query", "?api_key="),
         ),
         (
             "https://gateway.example.org/v1#access_token=secret-frag",
-            "https://gateway.example.org/v1",
+            "https://gateway.example.org/v1#***",
             ("secret-frag", "access_token="),
         ),
         (
             "http://u:secret@[::1/v1",
             "<invalid-url>",
             ("secret", "[::1/v1"),
+        ),
+        (
+            "https://LLM.Example.org:8443/v1",
+            "https://LLM.Example.org:8443/v1",
+            (),
         ),
     ],
 )
