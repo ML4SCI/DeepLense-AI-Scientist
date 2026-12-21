@@ -304,6 +304,37 @@ def test_seed_from_digest_never_hits_a_small_training_seed(tmp_path):
         seed_from_digest("abc")
 
 
+@pytest.mark.parametrize("shape", [(0,), ()])
+def test_load_image_rejects_object_array_without_an_image_naming_the_file(tmp_path, shape):
+    path = tmp_path / "axion_1.npy"
+    np.save(path, np.empty(shape, dtype=object), allow_pickle=True)
+
+    with pytest.raises(ValueError) as raised:
+        load_image(path, (HW, HW))
+
+    assert str(raised.value) == f"{path}: object array has no image (shape {shape})"
+
+
+def test_load_image_rejects_axion_file_with_empty_image(tmp_path):
+    packed = np.empty(2, dtype=object)
+    packed[:] = [np.zeros((0, 5)), 1e-23]
+    path = tmp_path / "axion_1.npy"
+    np.save(path, packed, allow_pickle=True)
+
+    with pytest.raises(ValueError) as raised:
+        load_image(path, (HW, HW))
+
+    assert str(raised.value) == f"{path}: expected shape ({HW}, {HW}), got (0, 5)"
+
+
+def test_load_image_reads_plain_numeric_files_unchanged(tmp_path):
+    image = _image(10)
+    path = tmp_path / "cdm_1.npy"
+    np.save(path, image)
+
+    np.testing.assert_array_equal(load_image(path, (HW, HW)), image)
+
+
 def test_load_image_reads_axion_object_arrays(tmp_path):
     image = _image(10)
     obj = np.empty(2, dtype=object)
