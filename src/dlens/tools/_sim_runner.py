@@ -25,6 +25,7 @@ from typing import Any
 import numpy as np
 
 from dlens.schemas import SimConfig, SimOutput
+from dlens.tools._dataset_integrity import require_shared_hashing, sha256_file
 from dlens.tools._sim_backends import IMAGE_SEED_RULE, SimBackend, get_backend
 
 # 8-hex-char run ids are convenient to type but not collision-proof; a handful
@@ -39,6 +40,7 @@ def execute_simulation(
     output_root: str | os.PathLike[str] = "simulations",
     make_preview: bool = True,
     seed: int | None = None,
+    hash_files: bool = False,
 ) -> SimOutput:
     """Run ``config`` through ``backend`` and persist images + metadata.
 
@@ -53,6 +55,7 @@ def execute_simulation(
             When ``None``, the backend is called exactly as before and no
             ``seed.json`` is written, so unseeded runs, and custom backends
             that take no seed, are unchanged.
+        hash_files: If True, record SHA-256 digests of serialized ``.npy`` files.
 
     Returns:
         A :class:`SimOutput` (also serialized to ``metadata.json``).
@@ -61,6 +64,8 @@ def execute_simulation(
     # seed.json was written, and the cleanup below then deleted the whole run.
     if seed is not None:
         seed = validate_seed(seed)
+    if hash_files:
+        require_shared_hashing()
     backend = backend or get_backend("auto")
 
     # Short run_ids are convenient but can collide; exist_ok=False makes a
@@ -91,10 +96,14 @@ def execute_simulation(
         validate_images(images, expected_count=config.num_images)
 
         filenames: list[str] = []
+        file_sha256s: dict[str, str] | None = {} if hash_files else None
         for i, img in enumerate(images):
             fname = f"{config.substructure_type.value}_{i:04d}.npy"
-            np.save(output_dir / fname, img)
+            image_path = output_dir / fname
+            np.save(image_path, img)
             filenames.append(fname)
+            if file_sha256s is not None:
+                file_sha256s[fname] = sha256_file(image_path)
 
         all_pixels = np.concatenate([np.asarray(img).ravel() for img in images])
         shape = tuple(int(s) for s in np.asarray(images[0]).shape)
@@ -108,12 +117,14 @@ def execute_simulation(
             timestamp=datetime.now(timezone.utc).isoformat(),
             output_dir=str(output_dir),
             filenames=filenames,
+            file_sha256s=file_sha256s,
             backend=backend.name,
         )
 
-        (output_dir / "metadata.json").write_text(
-            json.dumps(output.model_dump(mode="json"), indent=2, default=str)
-        )
+        metadata = output.model_dump(mode="json")
+        if file_sha256s is None:
+            metadata.pop("file_sha256s")
+        (output_dir / "metadata.json").write_text(json.dumps(metadata, indent=2, default=str))
         if seed is not None:
             # Kept out of metadata.json, so unseeded runs write the same files
             # as before #422.

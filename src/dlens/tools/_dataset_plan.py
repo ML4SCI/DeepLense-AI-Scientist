@@ -37,6 +37,12 @@ from dlens.tools._sim_backends import (
     get_backend,
 )
 from dlens.tools._sim_runner import validate_images, validate_seed
+from dlens.tools._dataset_integrity import (
+    DATASET_SHA256_RULE,
+    dataset_sha256_from_hashes,
+    require_shared_hashing,
+    sha256_file,
+)
 
 _PLAN_ID_ATTEMPTS = 5
 _PLAN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
@@ -263,7 +269,21 @@ def _write_text_atomic(path: Path, text: str) -> None:
 
 
 def _write_manifest(output_dir: Path, manifest: DatasetManifest) -> None:
-    _write_text_atomic(output_dir / "manifest.json", manifest.model_dump_json(indent=2))
+    exclude: dict[str, object] = {}
+    if manifest.dataset_sha256 is None:
+        exclude["dataset_sha256"] = True
+        exclude["dataset_sha256_rule"] = True
+    chunk_exclusions = {
+        index: {"file_sha256s"}
+        for index, chunk in enumerate(manifest.chunks)
+        if chunk.file_sha256s is None
+    }
+    if chunk_exclusions:
+        exclude["chunks"] = chunk_exclusions
+    _write_text_atomic(
+        output_dir / "manifest.json",
+        manifest.model_dump_json(indent=2, exclude=exclude or None),
+    )
 
 
 def _allocate_output_dir(
@@ -317,6 +337,10 @@ def _run_pending_chunks(
     dataset_shape: tuple[int, int] | None,
 ) -> DatasetManifest:
     plan = manifest.plan
+    hash_files = manifest.hash_files
+    if hash_files:
+        manifest.dataset_sha256 = None
+        manifest.dataset_sha256_rule = None
     for task in tasks:
         chunk_rec = manifest.chunks[task.chunk_index]
         if chunk_rec.status == ChunkStatus.COMPLETED:
@@ -326,6 +350,7 @@ def _run_pending_chunks(
         chunk_rec.error = None
         chunk_rec.generated_count = 0
         chunk_rec.filenames = []
+        chunk_rec.file_sha256s = {} if hash_files else None
 
         try:
             if chunk_rec.seed is None:
@@ -339,17 +364,22 @@ def _run_pending_chunks(
             )
 
             filenames: list[str] = []
+            file_sha256s: dict[str, str] | None = {} if hash_files else None
             for fname, img in zip(
                 _expected_chunk_filenames(task, index_width), images, strict=True
             ):
-                _save_npy_atomic(output_dir / fname, img)
+                image_path = output_dir / fname
+                _save_npy_atomic(image_path, img)
                 filenames.append(fname)
+                if file_sha256s is not None:
+                    file_sha256s[fname] = sha256_file(image_path)
 
             all_pixels = np.concatenate([np.asarray(img).ravel() for img in images])
             chunk_ts = _utc_now()
             chunk_rec.generated_count = len(filenames)
             chunk_rec.status = ChunkStatus.COMPLETED
             chunk_rec.filenames = filenames
+            chunk_rec.file_sha256s = file_sha256s
             chunk_rec.pixel_value_range = (
                 float(all_pixels.min()),
                 float(all_pixels.max()),
@@ -370,6 +400,24 @@ def _run_pending_chunks(
             _write_manifest(output_dir, manifest)
             raise
 
+    if any(chunk.status != ChunkStatus.COMPLETED for chunk in manifest.chunks):
+        raise RuntimeError("Cannot complete dataset plan while chunks remain unfinished.")
+    if hash_files:
+        all_hashes = {
+            filename: digest
+            for chunk in manifest.chunks
+            for filename, digest in (chunk.file_sha256s or {}).items()
+        }
+        expected_files = {
+            filename for chunk in manifest.chunks for filename in chunk.filenames
+        }
+        if set(all_hashes) != expected_files:
+            raise RuntimeError("Cannot calculate dataset digest: chunk file hashes are incomplete.")
+        manifest.dataset_sha256 = dataset_sha256_from_hashes(all_hashes)
+        manifest.dataset_sha256_rule = DATASET_SHA256_RULE
+    else:
+        manifest.dataset_sha256 = None
+        manifest.dataset_sha256_rule = None
     manifest.status = DatasetPlanStatus.COMPLETED
     manifest.updated_at = _utc_now()
     _write_manifest(output_dir, manifest)
@@ -383,9 +431,12 @@ def execute_dataset_plan(
     output_root: str | os.PathLike[str] = "datasets",
     plan_id: str | None = None,
     seed: int | None = None,
+    hash_files: bool = False,
 ) -> DatasetManifest:
     """Execute ``plan`` into one directory with unique filenames and ``manifest.json``."""
     resolved_seed = _resolve_plan_seed(plan, seed)
+    if hash_files:
+        require_shared_hashing()
     backend = backend or get_backend("auto")
     resolved_id, output_dir = _allocate_output_dir(output_root, plan_id)
 
@@ -411,6 +462,7 @@ def execute_dataset_plan(
         },
         per_class_generated={name: 0 for name in class_names},
         backend=backend.name,
+        hash_files=hash_files,
         seed=resolved_seed,
         seed_rule=CHUNK_SEED_RULE if resolved_seed is not None else None,
         software_versions=_collect_software_versions(),
@@ -430,6 +482,7 @@ def execute_dataset_plan(
             for task in tasks
         ],
     )
+    manifest._manifest_dir = output_dir.resolve()
     _write_manifest(output_dir, manifest)
 
     return _run_pending_chunks(
@@ -519,7 +572,6 @@ def _validate_resume_layout(
                 f"Manifest chunk {chunk_rec.chunk_index} does not match expected plan layout."
             )
 
-
 def resume_dataset_plan(
     path: str | os.PathLike[str],
     *,
@@ -555,14 +607,25 @@ def resume_dataset_plan(
 
     for task, chunk_rec in zip(tasks, manifest.chunks, strict=True):
         expected_names = _expected_chunk_filenames(task, index_width)
+        files_valid = all(
+            _is_valid_chunk_file(output_dir / fname, manifest.image_shape)
+            for fname in expected_names
+        )
+        hashes_valid = not manifest.hash_files or (
+            files_valid
+            and set(chunk_rec.file_sha256s or {}) == set(expected_names)
+            and all(
+                sha256_file(output_dir / fname)
+                == (chunk_rec.file_sha256s or {})[fname].lower()
+                for fname in expected_names
+            )
+        )
         intact = (
             chunk_rec.status == ChunkStatus.COMPLETED
             and chunk_rec.generated_count == task.count
             and chunk_rec.filenames == expected_names
-            and all(
-                _is_valid_chunk_file(output_dir / fname, manifest.image_shape)
-                for fname in expected_names
-            )
+            and files_valid
+            and hashes_valid
         )
         if intact:
             per_class_done[task.disk_name] += task.count
@@ -574,6 +637,7 @@ def resume_dataset_plan(
         chunk_rec.status = ChunkStatus.PENDING
         chunk_rec.generated_count = 0
         chunk_rec.filenames = []
+        chunk_rec.file_sha256s = None
         chunk_rec.pixel_value_range = None
         chunk_rec.timestamp = None
         chunk_rec.error = None
@@ -591,10 +655,14 @@ def resume_dataset_plan(
         manifest.status == DatasetPlanStatus.COMPLETED
         and verified_completed == len(tasks)
         and manifest.image_shape is not None
+        and (not manifest.hash_files or manifest.dataset_sha256 is not None)
     ):
         return manifest
 
     dataset_shape = manifest.image_shape if verified_completed > 0 else None
+    if manifest.hash_files:
+        manifest.dataset_sha256 = None
+        manifest.dataset_sha256_rule = None
     manifest.status = DatasetPlanStatus.RUNNING
     manifest.image_shape = dataset_shape
     manifest.updated_at = _utc_now()
@@ -614,4 +682,8 @@ def load_manifest(path: str | os.PathLike[str]) -> DatasetManifest:
     """Load and validate ``manifest.json`` from a dataset directory or file path."""
     target = Path(path)
     manifest_path = target / "manifest.json" if target.is_dir() else target
-    return DatasetManifest.model_validate_json(manifest_path.read_text(encoding="utf-8"))
+    manifest = DatasetManifest.model_validate_json(
+        manifest_path.read_text(encoding="utf-8")
+    )
+    manifest._manifest_dir = manifest_path.resolve().parent
+    return manifest

@@ -13,10 +13,8 @@ without it; install with the ``training`` extra.
 from __future__ import annotations
 
 from contextlib import ExitStack, contextmanager
-import glob
 import hashlib
 import math
-import os
 import time
 import uuid
 from pathlib import Path
@@ -28,6 +26,7 @@ from dlens.schemas._model_design import ArchitectureSpec, TrainingConfig
 from dlens.tools._hashing import sha256_file
 from dlens.tools._npy import load_npy
 from dlens.tools._provenance import make_provenance
+from dlens.tools._dataset_discovery import iter_class_files
 from dlens.tools._training import TrainingDivergedError
 
 _BLOCKS_BY_NAME = {"resnet18": (2, 2, 2, 2), "resnet34": (3, 4, 6, 3)}
@@ -241,16 +240,8 @@ def _load_images(ref: DatasetRef) -> tuple[np.ndarray, np.ndarray]:
     """Load ``<class>_*.npy`` under ``ref.root`` into (X[N,1,H,W] float32, y[N])."""
     xs: list[np.ndarray] = []
     ys: list[int] = []
-    for label, name in enumerate(ref.class_names):
-        name_prefix = os.path.normcase(f"{name}_")
-        longer_prefixes = tuple(
-            os.path.normcase(f"{other}_")
-            for other in ref.class_names
-            if os.path.normcase(other).startswith(name_prefix)
-        )
-        for fp in sorted(glob.glob(os.path.join(glob.escape(ref.root), f"{glob.escape(name)}_*.npy"))):
-            if os.path.normcase(os.path.basename(fp)).startswith(longer_prefixes):
-                continue
+    for label, (_, files) in enumerate(iter_class_files(ref.root, ref.class_names)):
+        for fp in files:
             item = load_npy(fp)
             if item.dtype == object:  # official axion files store [image, axion_mass]
                 item = np.asarray(item[0])

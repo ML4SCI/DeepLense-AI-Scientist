@@ -145,6 +145,18 @@ Expected digest:
 `manifest.json` file hashes; full 10,800-image regeneration was not re-run in
 later recalculation audits).
 
+Python callers can calculate the same digest with
+`dlens.tools.canonical_dataset_sha256(dataset_directory, class_names)`. Dataset
+plan manifests can opt in to per-file and canonical dataset hashes with
+`execute_dataset_plan(..., hash_files=True)`; simulation runs use the same
+`hash_files=True` option on `execute_simulation`. Hashes cover the serialized
+`.npy` files, including their NumPy headers. Before conversion to a training
+`DatasetRef`, a manifest is checked against the exact class-prefixed `.npy`
+inventory discovered by both training loaders, so unlisted matching files are
+rejected even when recorded-file checksums are valid. Hash-enabled use requires
+the shared `dlens.tools._hashing` utility; if it is unavailable, the request
+fails before creating output.
+
 Notes on training-set provenance:
 
 - `gen_model1_dataset.py` uses one sequential `np.random.seed(seed)` stream per

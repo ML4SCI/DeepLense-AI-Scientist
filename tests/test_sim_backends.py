@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import math
 import sys
 import types
@@ -82,6 +83,7 @@ def test_runner_writes_expected_layout(tmp_path: Path):
     out = execute_simulation(cfg, backend=MockBackend(seed=1), output_root=tmp_path, make_preview=False)
 
     assert out.num_generated == 4
+    assert out.file_sha256s is None
     assert out.image_shape == (150, 150)
     assert out.backend == "mock"
     assert out.filenames == [f"vortex_{i:04d}.npy" for i in range(4)]
@@ -96,6 +98,58 @@ def test_runner_writes_expected_layout(tmp_path: Path):
     assert meta["image_shape"] == [150, 150]
     assert meta["config"]["substructure_type"] == "vortex"
     assert meta["config"]["axion_mass"] == 1e-23
+    assert "file_sha256s" not in meta
+
+
+def test_runner_hashes_exact_serialized_npy_bytes_when_enabled(
+    tmp_path: Path, monkeypatch
+):
+    helper = types.ModuleType("dlens.tools._hashing")
+
+    class ChecksumMismatchError(ValueError):
+        pass
+
+    def sha256_file(path):
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+    helper.ChecksumMismatchError = ChecksumMismatchError
+    helper.sha256_file = sha256_file
+    helper.verify_sha256 = lambda path, expected: None
+    monkeypatch.setitem(sys.modules, "dlens.tools._hashing", helper)
+
+    out = execute_simulation(
+        _cfg(num_images=2),
+        backend=MockBackend(seed=0),
+        output_root=tmp_path,
+        make_preview=False,
+        hash_files=True,
+    )
+    run_dir = Path(out.output_dir)
+    expected = {
+        name: hashlib.sha256((run_dir / name).read_bytes()).hexdigest()
+        for name in out.filenames
+    }
+
+    assert out.file_sha256s == expected
+    metadata = json.loads((run_dir / "metadata.json").read_text())
+    assert metadata["file_sha256s"] == expected
+
+
+def test_runner_hashing_uses_the_shared_helper(tmp_path: Path):
+    from dlens.tools._hashing import sha256_file
+
+    out = execute_simulation(
+        _cfg(num_images=2),
+        backend=MockBackend(seed=0),
+        output_root=tmp_path,
+        make_preview=False,
+        hash_files=True,
+    )
+
+    assert out.file_sha256s == {
+        filename: sha256_file(Path(out.output_dir) / filename)
+        for filename in out.filenames
+    }
 
 
 def test_runner_removes_run_directory_when_backend_fails(tmp_path: Path):

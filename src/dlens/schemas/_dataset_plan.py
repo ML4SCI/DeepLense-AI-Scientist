@@ -10,9 +10,17 @@ from __future__ import annotations
 
 import re
 from enum import Enum
+from pathlib import Path
 from typing import Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    field_validator,
+    model_validator,
+)
 
 from dlens.schemas._downstream import DatasetRef
 from dlens.schemas._simulation import (
@@ -252,6 +260,7 @@ class ChunkRecord(BaseModel):
     seed: Optional[int] = None
     status: ChunkStatus = ChunkStatus.PENDING
     filenames: list[str] = Field(default_factory=list)
+    file_sha256s: Optional[dict[str, str]] = None
     pixel_value_range: Optional[tuple[float, float]] = None
     timestamp: Optional[str] = None
     error: Optional[str] = None
@@ -285,10 +294,17 @@ class DatasetManifest(BaseModel):
     backend: str
     seed: Optional[int] = None
     seed_rule: Optional[str] = None
+    hash_files: bool = False
     software_versions: dict[str, Optional[str]] = Field(default_factory=dict)
     chunks: list[ChunkRecord] = Field(default_factory=list)
+    dataset_sha256: Optional[str] = None
+    dataset_sha256_rule: Optional[str] = None
 
-    def to_dataset_ref(self) -> DatasetRef:
+    _manifest_dir: Path | None = PrivateAttr(default=None)
+
+    def to_dataset_ref(
+        self, *, verify: bool = False, manifest_dir: str | Path | None = None
+    ) -> DatasetRef:
         """Build a :class:`DatasetRef` pointing at this completed dataset directory."""
         if self.status != DatasetPlanStatus.COMPLETED:
             raise ValueError(
@@ -300,8 +316,28 @@ class DatasetManifest(BaseModel):
             raise ValueError(
                 f"Dataset plan {self.plan_id!r} has no generated images yet."
             )
+        has_recorded_hashes = self.dataset_sha256 is not None or any(
+            chunk.file_sha256s for chunk in self.chunks
+        )
+        should_verify = verify or has_recorded_hashes
+        dataset_directory = self.output_dir
+        if should_verify:
+            dataset_directory = (
+                manifest_dir
+                if manifest_dir is not None
+                else self._manifest_dir
+                if self._manifest_dir is not None
+                else self.output_dir
+            )
+            resolved_manifest_dir = Path(dataset_directory).resolve()
+
+            from dlens.tools._dataset_integrity import verify_dataset_manifest
+
+            verify_dataset_manifest(self, resolved_manifest_dir)
+            dataset_directory = str(resolved_manifest_dir)
+
         return DatasetRef(
-            root=self.output_dir,
+            root=str(dataset_directory),
             class_names=list(self.class_names),
             image_shape=self.image_shape,
             num_samples=self.total_generated,
