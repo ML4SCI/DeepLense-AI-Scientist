@@ -1,4 +1,3 @@
-
 """Compare code-generation models on the V2 simulation agent's real workflow.
 
 For each model and each synthetic prompt, drives the agent's own primitives —
@@ -49,12 +48,7 @@ def build_model(model_id: str):
     return OpenAIModel(model_name=model_id)
 
 
-async def eval_prompt(
-    agent: SimulationCodegenAgent,
-    spec: SimSpec,
-    max_retries: int,
-    timeout: float,
-) -> dict:
+async def eval_prompt(agent: SimulationCodegenAgent, spec: SimSpec, max_retries: int, timeout: float) -> dict:
     rec: dict = {"attempts": [], "ok": False}
     last_error = None
     for n in range(1, max_retries + 1):
@@ -110,7 +104,6 @@ async def main() -> int:
 
     if args.max_retries < 1:
         p.error(f"argument --max-retries: must be at least 1 (got {args.max_retries})")
-
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         p.error(
             f"argument --timeout: must be a finite positive number (got {args.timeout})"
@@ -144,20 +137,11 @@ async def main() -> int:
         per_prompt: dict = {}
         for prompt in SYNTHETIC_PROMPTS:
             t0 = time.monotonic()
-            rec = await eval_prompt(
-                agent,
-                SimSpec(description=prompt["description"]),
-                args.max_retries,
-                args.timeout,
-            )
+            rec = await eval_prompt(agent, SimSpec(description=prompt["description"]), args.max_retries, args.timeout)
             rec["wall_s"] = round(time.monotonic() - t0, 1)
             per_prompt[prompt["name"]] = rec
             status = "PASS" if rec["ok"] else "FAIL"
-            print(
-                f"  {prompt['name']:<22} {status}  "
-                f"attempts={rec['n_attempts']}  wall={rec['wall_s']}s",
-                flush=True,
-            )
+            print(f"  {prompt['name']:<22} {status}  attempts={rec['n_attempts']}  wall={rec['wall_s']}s", flush=True)
         results["models"][model_id] = per_prompt
         with open(args.out, "w") as fh:
             json.dump(results, fh, indent=2)
