@@ -1656,3 +1656,35 @@ def test_phase3_additive_preserves_phase2_artifacts_on_disk(tmp_path: Path):
     assert _snapshot(out7) == snap_out7
     assert (out11 / "metrics.json").is_file()
     assert (out11 / "saliency_sample_selection.json").is_file()
+
+
+def test_train_dir_and_image_loader_name_a_truncated_file(tmp_path: Path):
+    train_dir = tmp_path / "train"
+    _make_synthetic_train(train_dir, per_class=4)
+    truncated = train_dir / "no_sub_00001.npy"
+    truncated.write_bytes(truncated.read_bytes()[:-10])
+
+    with pytest.raises(ValueError) as raised:
+        ev.load_and_verify_train_dir(train_dir, set(), expected_per_class=4)
+    assert str(truncated) in str(raised.value)
+
+    ref = ev.build_dataset_ref(str(train_dir), list(ev.CLASSES))
+    with pytest.raises(ValueError) as raised:
+        ev._load_images_from_dir(ref)
+    assert str(truncated) in str(raised.value)
+
+
+def test_benchmark_verification_names_a_truncated_file(tmp_path: Path):
+    bench = tmp_path / "bench"
+    manifest = _make_synthetic_benchmark(bench, n_groups=2)
+    truncated = bench / "000_no_sub_nominal.npy"
+    truncated.write_bytes(truncated.read_bytes()[:-10])
+    new_sha = sha256(truncated.read_bytes()).hexdigest()
+    for row in manifest["images"]:
+        if row["path"] == truncated.name:
+            row["sha256"] = new_sha
+    (bench / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+
+    with pytest.warns(RuntimeWarning, match="development"), pytest.raises(ValueError) as raised:
+        ev.load_and_verify_benchmark(bench, expected_groups=2, allow_development=True)
+    assert str(truncated) in str(raised.value)
