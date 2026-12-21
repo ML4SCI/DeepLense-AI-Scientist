@@ -237,7 +237,10 @@ class SlurmJobConfig(BaseModel):
         default=None,
         ge=0,
         description="Optional base seed; exports DLENS_SEED and DLENS_INDEX "
-        "(SLURM_ARRAY_TASK_ID for arrays, 0 for single jobs).",
+        "(SLURM_ARRAY_TASK_ID for arrays, 0 for single jobs). Under the "
+        "SeedSequence([DLENS_SEED, DLENS_INDEX + i]) convention, array tasks "
+        "write one image each so N tasks match a single N-image stack; "
+        "tasks writing K > 1 images must use DLENS_INDEX * K + i instead.",
     )
 
     # Every field above is rendered onto a single script line, so a newline
