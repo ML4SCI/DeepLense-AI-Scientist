@@ -16,7 +16,7 @@ from dlens.agents._base import BaseAgentConfig, DLensBaseAgent, OutputSchema
 from dlens.config import build_model_from_env
 from dlens.prompts._downstream import ANALYSIS_SYSTEM_PROMPT
 from dlens.schemas._downstream import AnalysisResult, InferResult
-from dlens.tools._analysis import AnalysisDeps, register_analysis_tool
+from dlens.tools._analysis import AnalysisDeps, _validate_infer_sample_count, register_analysis_tool
 
 
 class AnalysisReport(OutputSchema):
@@ -64,6 +64,7 @@ class AnalysisAgent(DLensBaseAgent):
         description goes through the model context — real prediction arrays are far
         too large to round-trip through an LLM.
         """
+        _validate_infer_sample_count(infer_result)
         deps = AnalysisDeps(infer_result=infer_result, class_names=class_names)
         self._last_deps = deps
         query = (

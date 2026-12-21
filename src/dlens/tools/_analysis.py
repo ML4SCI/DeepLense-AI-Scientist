@@ -65,6 +65,16 @@ def _macro_auc(probs: np.ndarray, y: np.ndarray, k: int) -> Optional[float]:
     return float(np.mean(aucs)) if aucs else None
 
 
+def _validate_infer_sample_count(infer: InferResult) -> None:
+    """Reject a declared count that does not describe the prediction array."""
+    prediction_count = len(infer.predictions)
+    if infer.num_samples != prediction_count:
+        raise ValueError(
+            f"InferResult.num_samples ({infer.num_samples}) must match "
+            f"InferResult.predictions length ({prediction_count})."
+        )
+
+
 def compute_analysis(infer: InferResult, class_names: Optional[list[str]] = None) -> AnalysisResult:
     """Evaluate predictions against ground truth into an :class:`AnalysisResult`."""
     if infer.true_labels is None:
@@ -95,6 +105,7 @@ def compute_analysis(infer: InferResult, class_names: Optional[list[str]] = None
             f"InferResult.predictions length ({pred.size}) must match "
             f"InferResult.true_labels length ({y.size})."
         )
+    _validate_infer_sample_count(infer)
 
     for values, field_name in ((y, "true_labels"), (pred, "predictions")):
         invalid = (values < 0) | (values >= k)
