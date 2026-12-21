@@ -107,6 +107,26 @@ def test_runner_removes_run_directory_when_backend_fails(tmp_path: Path):
     assert list(tmp_path.iterdir()) == []
 
 
+@pytest.mark.parametrize("seed", [None, 7])
+@pytest.mark.parametrize("returned", [2, 9])
+def test_runner_rejects_wrong_image_count_and_removes_run_directory(
+    tmp_path: Path, returned, seed
+):
+    class WrongCountBackend:
+        name = "wrong-count"
+
+        def generate(self, config, seed=None):
+            return [np.full((4, 4), i + 1.0, dtype=np.float32) for i in range(returned)]
+
+    with pytest.raises(
+        ValueError, match=f"^Backend returned {returned} image\\(s\\); expected 5\\.$"
+    ):
+        execute_simulation(_cfg(num_images=5), backend=WrongCountBackend(),
+                           output_root=tmp_path, make_preview=False, seed=seed)
+
+    assert list(tmp_path.iterdir()) == []
+    
+
 def test_runner_removes_run_directory_when_backend_returns_no_images(tmp_path: Path):
     class EmptyBackend:
         name = "empty"
