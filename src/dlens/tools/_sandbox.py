@@ -7,6 +7,10 @@ Agreed 2026-07-11: generated lenstronomy code runs in a self-hosted Docker image
 Convention: the generated script writes its final image as a numpy ``.npy`` file to
 the path in the ``DLENS_OUTPUT`` environment variable; the sandbox reads it back into
 memory for validation and deletes the job dir, so runs leave nothing on disk.
+When ``seed`` or ``index`` is passed to ``run()``, the sandbox also exports
+``DLENS_SEED`` and/or ``DLENS_INDEX``; programs generating a stack of images
+should seed image ``i`` with ``SeedSequence([DLENS_SEED, DLENS_INDEX + i])``
+(using ``DLENS_INDEX`` as the starting index, defaulting to ``0`` when unset).
 
 Two backends:
 * ``DockerSandbox`` — the real, isolated backend (see ../../sandbox/Dockerfile).
