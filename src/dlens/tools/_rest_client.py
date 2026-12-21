@@ -82,7 +82,8 @@ class RestClient:
 
     Features:
     - requests.Session connection pooling
-    - retries on transient 5xx errors
+    - retries on transient 5xx errors (GET only by default; add "POST" to
+      RestClientConfig.retry_methods to retry POST requests)
     - consistent JSON response handling
     - structured logging (no print spam)
     """
