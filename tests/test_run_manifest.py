@@ -8,6 +8,14 @@ from pathlib import Path
 
 from dlens.schemas._downstream import DatasetRef, TrainResult
 from dlens.schemas._experiment import ExperimentRun, ExperimentState
+from dlens.schemas._dataset_plan import (
+    DatasetClassSpec,
+    DatasetManifest,
+    DatasetPlan,
+    DatasetPlanStatus,
+    SubstructureType,
+)
+from dlens.schemas._run_manifest import RunManifest
 from dlens.tools._run_manifest import (
     _relative_path,
     build_run_manifest,
@@ -100,6 +108,55 @@ def test_build_manifest_records_existing_stage_records(tmp_path):
     assert stage.sha256 == hashlib.sha256(record.read_bytes()).hexdigest()
 
 
+def test_build_manifest_preserves_dataset_seed_metadata(tmp_path):
+    dataset = DatasetRef(
+        root=str(tmp_path / "dataset"),
+        class_names=["no_sub", "cdm", "axion"],
+        image_shape=(64, 64),
+        num_samples=30,
+    )
+
+    dataset_manifest = DatasetManifest(
+        plan_id="test-plan",
+        status=DatasetPlanStatus.COMPLETED,
+        created_at="2026-12-21T10:00:00+00:00",
+        updated_at="2026-12-21T10:00:00+00:00",
+        output_dir=dataset.root,
+        plan=DatasetPlan(
+            classes=[
+                DatasetClassSpec(
+                    substructure_type=SubstructureType.CDM,
+                    num_images=30,
+                )
+            ],
+        ),
+        class_names=dataset.class_names,
+        class_mapping={},
+        image_shape=dataset.image_shape,
+        total_requested=30,
+        total_generated=30,
+        per_class_requested={},
+        per_class_generated={},
+        backend="test",
+        seed=42,
+        seed_rule="test-seed-rule",
+    )
+
+    manifest = build_run_manifest(
+        manifest_path=tmp_path / "run_manifest.json",
+        state=ExperimentState(hypothesis="Test experiment"),
+        datasets={"training": dataset},
+        dataset_manifests={"training": dataset_manifest},
+        planner_seed=42,
+    )
+
+    identity = manifest.datasets["training"]
+    assert identity.seed == 42
+    assert identity.seed_rule == "test-seed-rule"
+    assert manifest.planner_seed == 42
+    assert identity.sha256 is None
+
+
 def test_build_manifest_skips_missing_stage_records(tmp_path):
     missing_record = tmp_path / "missing" / "manifest.json"
 
@@ -154,3 +211,16 @@ def test_relative_path_falls_back_when_drives_differ(tmp_path, monkeypatch):
     )
 
     assert _relative_path(artifact, manifest) == str(artifact.resolve())
+
+
+def test_old_manifest_json_loads_without_new_optional_fields():
+    old_manifest = {
+        "schema_version": 1,
+        "created_at": "2026-12-20T10:00:00+00:00",
+        "datasets": {},
+    }
+
+    manifest = RunManifest.model_validate(old_manifest)
+
+    assert manifest.planner_seed is None
+    assert manifest.datasets == {}

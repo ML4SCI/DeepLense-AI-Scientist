@@ -30,6 +30,7 @@ from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingCo
 from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
 from dlens.tools._training import build_dataset_ref as _ref
 from dlens.tools._training import require_distinct_dirs
+from dlens.tools._dataset_plan import load_manifest
 from dlens.tools._run_manifest import build_run_manifest, write_run_manifest
 
 
@@ -57,9 +58,24 @@ async def main() -> int:
     p.add_argument("--epochs", type=int, default=12, help="Baseline epochs (iteration 0).")
     p.add_argument("--out-json", default=None)
     p.add_argument(
+        "--train-manifest",
+        default=None,
+        help="Optional dataset manifest path or directory for training data.",
+    )
+    p.add_argument(
+        "--val-manifest",
+        default=None,
+        help="Optional dataset manifest path or directory for validation data.",
+    )
+    p.add_argument(
+        "--write-run-manifest",
+        action="store_true",
+        help="Write a reproducibility run manifest next to the trajectory JSON.",
+    )
+    p.add_argument(
         "--out-manifest",
         default=None,
-        help="Optional path to write a reproducibility run manifest.",
+        help="Deprecated: explicit path for the reproducibility run manifest.",
     )
     p.add_argument(
         "--planner-diagnostics",
@@ -106,6 +122,16 @@ async def main() -> int:
     require_distinct_dirs(p, "--train-dir", train_path, "--val-dir", val_path)
     train_ref = _ref(train_path, classes)
     val_ref = _ref(val_path, classes)
+
+    train_manifest = None
+    val_manifest = None
+
+    if args.write_run_manifest or args.out_manifest:
+        if args.train_manifest:
+            train_manifest = load_manifest(args.train_manifest)
+
+        if args.val_manifest:
+            val_manifest = load_manifest(args.val_manifest)
 
     # Iteration-0 config: what overfit in the baseline run (no regularization).
     arch = ArchitectureSpec(
@@ -211,17 +237,43 @@ async def main() -> int:
     with open(out, "w") as fh:
         json.dump(compact, fh, indent=2)
     print(f"trajectory -> {out}")
-    if args.out_manifest:
+    if args.write_run_manifest or args.out_manifest:
+        manifest_path = args.out_manifest or os.path.join(
+            os.path.dirname(out), "run_manifest.json"
+        )
+
         manifest = build_run_manifest(
-            manifest_path=args.out_manifest,
+            manifest_path=manifest_path,
             state=state,
             datasets={
                 "training": train_ref,
                 "validation": val_ref,
             },
-            planner_model=args.model,
+            dataset_manifests={
+                name: dataset_manifest
+                for name, dataset_manifest in {
+                    "training": train_manifest,
+                    "validation": val_manifest,
+                }.items()
+                if dataset_manifest is not None
+            },
+            stage_records={
+                name: (
+                    os.path.join(dataset_manifest_path, "manifest.json")
+                    if os.path.isdir(dataset_manifest_path)
+                    else dataset_manifest_path
+                )
+                for name, dataset_manifest_path in {
+                    "training_dataset": args.train_manifest,
+                    "validation_dataset": args.val_manifest,
+                }.items()
+                if dataset_manifest_path is not None
+            },
+            planner_model=args.model if args.strategy == "react" else None,
+            planner_seed=seed if random_search or tree_search else None,
         )
-        manifest_path = write_run_manifest(manifest, args.out_manifest)
+
+        manifest_path = write_run_manifest(manifest, manifest_path)
         print(f"run manifest -> {manifest_path}")
     return 0
 

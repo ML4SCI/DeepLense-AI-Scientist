@@ -30,6 +30,8 @@ class DatasetIdentity(RunManifestModel):
     """Dataset reference and optional content digest."""
 
     dataset: DatasetRef
+    seed: Optional[int] = None
+    seed_rule: Optional[str] = None
     sha256: Optional[str] = Field(
         default=None,
         pattern=r"^[0-9a-f]{64}$",
@@ -84,6 +86,11 @@ class RunManifest(RunManifestModel):
     hardware: HardwareInfo = Field(default_factory=HardwareInfo)
 
     planner_model: Optional[str] = None
+    planner_seed: Optional[int] = Field(
+        default=None,
+        ge=0,
+        description="Seed used by the random or tree planner strategy.",
+    )
     image_id: Optional[str] = Field(
         default=None,
         description="Sandbox image identifier when a code-generation sandbox was used.",

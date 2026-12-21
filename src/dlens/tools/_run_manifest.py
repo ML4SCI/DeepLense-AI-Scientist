@@ -22,6 +22,7 @@ from dlens.schemas._run_manifest import (
 )
 from dlens.tools._dataset_plan import _collect_software_versions
 from dlens.tools._provenance import _git_commit, _git_dirty
+from dlens.schemas._dataset_plan import DatasetManifest
 
 
 def _sha256_file(path: Path) -> str | None:
@@ -67,7 +68,9 @@ def build_run_manifest(
     manifest_path: str | Path,
     state: ExperimentState,
     datasets: Mapping[str, DatasetRef] | None = None,
+    dataset_manifests: Mapping[str, DatasetManifest] | None = None,
     planner_model: str | None = None,
+    planner_seed: int | None = None,
     image_id: str | None = None,
     stage_records: Mapping[str, str | Path] | None = None,
 ) -> RunManifest:
@@ -109,10 +112,17 @@ def build_run_manifest(
                 )
             )
 
-    dataset_identities = {
-        name: DatasetIdentity(dataset=dataset, sha256=None)
-        for name, dataset in (datasets or {}).items()
-    }
+    dataset_identities = {}
+
+    for name, dataset in (datasets or {}).items():
+        dataset_manifest = (dataset_manifests or {}).get(name)
+
+        dataset_identities[name] = DatasetIdentity(
+            dataset=dataset,
+            seed=dataset_manifest.seed if dataset_manifest else None,
+            seed_rule=dataset_manifest.seed_rule if dataset_manifest else None,
+            sha256=None,
+        )
 
     record_references = []
 
@@ -138,6 +148,7 @@ def build_run_manifest(
         software_versions=_collect_software_versions(),
         hardware=_collect_hardware_info(device),
         planner_model=planner_model,
+        planner_seed=planner_seed,
         image_id=image_id,
         datasets=dataset_identities,
         training_runs=training_runs,
