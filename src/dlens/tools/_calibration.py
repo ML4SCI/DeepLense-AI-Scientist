@@ -48,7 +48,9 @@ def _is_int(value: Any) -> bool:
 
 
 def _is_number(value: Any) -> bool:
-    return isinstance(value, (int, float, np.number)) and not isinstance(value, bool)
+    return isinstance(value, (int, float, np.number)) and not isinstance(
+        value, (bool, np.complexfloating)
+    )
 
 
 def validate_probabilities_and_labels(
@@ -57,7 +59,10 @@ def validate_probabilities_and_labels(
     *,
     num_classes: int | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Validate probability matrix ``(N, K)`` and integer ground-truth labels ``(N,)``."""
+    """Validate real probabilities ``(N, K)`` and integer ground-truth labels ``(N,)``.
+
+    NumPy probability arrays must have an integer or floating-point dtype.
+    """
     try:
         raw_probs = list(probabilities) if not isinstance(probabilities, np.ndarray) else probabilities
     except TypeError as exc:
@@ -68,6 +73,10 @@ def validate_probabilities_and_labels(
             raise ValueError("probabilities must contain numeric values, not booleans.")
         if raw_probs.ndim != 2:
             raise ValueError(f"probabilities must be 2-D, got shape {raw_probs.shape}.")
+        if raw_probs.dtype.kind not in ("i", "u", "f"):
+            raise ValueError(
+                f"probabilities must have an integer or floating-point dtype, got {raw_probs.dtype}."
+            )
         probs = raw_probs.astype(np.float64, copy=False)
     else:
         if not raw_probs:
