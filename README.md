@@ -168,7 +168,6 @@ The tag predates the `.python-version` pin, so `--python 3.12` keeps the environ
 
 The [docs folder](docs/) holds the other experiment write-ups.
 
-
 ## Contributing
 
 Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first. In short:
