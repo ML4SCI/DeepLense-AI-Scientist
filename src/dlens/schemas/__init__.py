@@ -32,6 +32,14 @@ from dlens.schemas._simulation import (
     SimOutput,
     SubstructureType,
 )
+from dlens.schemas._run_manifest import (
+    ArtifactReference,
+    DatasetIdentity,
+    HardwareInfo,
+    RunManifest,
+    StageRecordReference,
+    TrainingRunProvenance,
+)
 from dlens.schemas._super_resolution import SRDatasetRef
 
 __all__ = [
@@ -63,4 +71,11 @@ __all__ = [
     "TwoStageResult",
     # Paired super-resolution data
     "SRDatasetRef",
+    # Reproducible experiment run manifests (#606)
+    "RunManifest",
+    "HardwareInfo",
+    "DatasetIdentity",
+    "TrainingRunProvenance",
+    "ArtifactReference",
+    "StageRecordReference",
 ]

@@ -1,0 +1,167 @@
+"""Build and write reproducible experiment run manifests (#606)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import platform
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Mapping
+
+from dlens.schemas._downstream import DatasetRef
+from dlens.schemas._experiment import ExperimentState
+from dlens.schemas._run_manifest import (
+    ArtifactReference,
+    DatasetIdentity,
+    HardwareInfo,
+    RunManifest,
+    StageRecordReference,
+    TrainingRunProvenance,
+)
+from dlens.tools._dataset_plan import _collect_software_versions
+from dlens.tools._provenance import _git_commit, _git_dirty
+
+
+def _sha256_file(path: Path) -> str | None:
+    """Return a file's SHA-256 digest, or None if it cannot be read."""
+    try:
+        digest = hashlib.sha256()
+        with path.open("rb") as file:
+            for chunk in iter(lambda: file.read(1024 * 1024), b""):
+                digest.update(chunk)
+    except OSError:
+        return None
+
+    return digest.hexdigest()
+
+
+def _relative_path(path: str | Path, manifest_path: Path) -> str:
+    """Return a relative path, or an absolute path when drives differ."""
+    resolved_path = Path(path).resolve()
+    manifest_dir = manifest_path.parent.resolve()
+
+    try:
+        return os.path.relpath(resolved_path, start=manifest_dir)
+    except ValueError:
+        # Windows cannot calculate a relative path across different drives.
+        return str(resolved_path)
+
+
+def _collect_hardware_info(device: str | None = None) -> HardwareInfo:
+    """Capture best-effort hardware information without requiring a GPU."""
+    processor = platform.processor().strip() or None
+
+    return HardwareInfo(
+        platform=platform.platform() or None,
+        machine=platform.machine() or None,
+        processor=processor,
+        cpu_count=os.cpu_count(),
+        device=device,
+    )
+
+
+def build_run_manifest(
+    *,
+    manifest_path: str | Path,
+    state: ExperimentState,
+    datasets: Mapping[str, DatasetRef] | None = None,
+    planner_model: str | None = None,
+    image_id: str | None = None,
+    stage_records: Mapping[str, str | Path] | None = None,
+) -> RunManifest:
+    """Build a run manifest from explicitly supplied experiment records."""
+    target = Path(manifest_path)
+
+    training_runs = []
+    artifacts = []
+
+    device = None
+
+    for run in state.runs:
+        train_result = run.train_result
+        if train_result is None:
+            continue
+
+        provenance = train_result.provenance
+
+        training_runs.append(
+            TrainingRunProvenance(
+                iteration=run.iteration,
+                provenance=provenance,
+            )
+        )
+
+        if device is None and provenance is not None:
+            device = provenance.device
+
+        weights_path = train_result.weights_path
+        if weights_path:
+            weights_file = Path(weights_path)
+
+            artifacts.append(
+                ArtifactReference(
+                    iteration=run.iteration,
+                    kind="checkpoint",
+                    path=_relative_path(weights_file, target),
+                    weights_sha256=_sha256_file(weights_file),
+                )
+            )
+
+    dataset_identities = {
+        name: DatasetIdentity(dataset=dataset, sha256=None)
+        for name, dataset in (datasets or {}).items()
+    }
+
+    record_references = []
+
+    for stage, record_path in (stage_records or {}).items():
+        record_file = Path(record_path)
+        digest = _sha256_file(record_file)
+
+        if digest is None:
+            continue
+
+        record_references.append(
+            StageRecordReference(
+                stage=stage,
+                path=_relative_path(record_file, target),
+                sha256=digest,
+            )
+        )
+
+    return RunManifest(
+        created_at=datetime.now(timezone.utc).isoformat(),
+        git_commit=_git_commit(),
+        git_dirty=_git_dirty(),
+        software_versions=_collect_software_versions(),
+        hardware=_collect_hardware_info(device),
+        planner_model=planner_model,
+        image_id=image_id,
+        datasets=dataset_identities,
+        training_runs=training_runs,
+        artifacts=artifacts,
+        stage_records=record_references,
+    )
+
+
+def write_run_manifest(
+    manifest: RunManifest,
+    path: str | Path,
+) -> Path:
+    """Write a run manifest as UTF-8 JSON and return its path."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+
+    target.write_text(
+        json.dumps(
+            manifest.model_dump(mode="json"),
+            indent=2,
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
+    return target

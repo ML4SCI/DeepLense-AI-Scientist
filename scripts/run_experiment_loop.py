@@ -30,6 +30,7 @@ from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingCo
 from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
 from dlens.tools._training import build_dataset_ref as _ref
 from dlens.tools._training import require_distinct_dirs
+from dlens.tools._run_manifest import build_run_manifest, write_run_manifest
 
 
 async def main() -> int:
@@ -55,6 +56,11 @@ async def main() -> int:
     p.add_argument("--max-iterations", type=int, default=4)
     p.add_argument("--epochs", type=int, default=12, help="Baseline epochs (iteration 0).")
     p.add_argument("--out-json", default=None)
+    p.add_argument(
+        "--out-manifest",
+        default=None,
+        help="Optional path to write a reproducibility run manifest.",
+    )
     p.add_argument(
         "--planner-diagnostics",
         action="store_true",
@@ -205,6 +211,18 @@ async def main() -> int:
     with open(out, "w") as fh:
         json.dump(compact, fh, indent=2)
     print(f"trajectory -> {out}")
+    if args.out_manifest:
+        manifest = build_run_manifest(
+            manifest_path=args.out_manifest,
+            state=state,
+            datasets={
+                "training": train_ref,
+                "validation": val_ref,
+            },
+            planner_model=args.model,
+        )
+        manifest_path = write_run_manifest(manifest, args.out_manifest)
+        print(f"run manifest -> {manifest_path}")
     return 0
 
 
