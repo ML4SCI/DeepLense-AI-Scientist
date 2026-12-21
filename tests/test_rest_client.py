@@ -54,6 +54,24 @@ class TestRestClientConfigAndSession:
         with pytest.raises(FrozenInstanceError):
             cfg.timeout_s = 30  # type: ignore[misc]
 
+    def test_post_is_not_retried_by_default(self) -> None:
+        client = RestClient(RestClientConfig())
+        adapter = client.session.get_adapter("https://example.com")
+
+        assert adapter.max_retries.is_retry("POST", 503) is False
+
+    def test_get_is_retried_by_default(self) -> None:
+        client = RestClient(RestClientConfig())
+        adapter = client.session.get_adapter("https://example.com")
+
+        assert adapter.max_retries.is_retry("GET", 503) is True
+
+    def test_post_retry_can_be_enabled_explicitly(self) -> None:
+        client = RestClient(RestClientConfig(retry_methods=("GET", "POST")))
+        adapter = client.session.get_adapter("https://example.com")
+
+        assert adapter.max_retries.is_retry("POST", 503) is True
+
     def test_session_applies_user_agent_and_retry_policy(self) -> None:
         cfg = RestClientConfig(
             retries_total=5,
