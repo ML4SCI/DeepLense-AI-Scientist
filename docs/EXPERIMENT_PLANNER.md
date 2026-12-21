@@ -111,7 +111,10 @@ The planner now has TWO cooperating stages:
 
 Orchestrated end to end by `scripts/run_ai_scientist.py` (all knobs configurable,
 every phase timed). LLM default is gpt-5.6-luna via the Responses API
-(`dlens.config.build_llm`; gpt-5.2 switchable with DLENS_LLM).
+(`dlens.config.build_llm`; gpt-5.2 switchable with DLENS_LLM). Phase B's planner
+can also run on an open-weight model served locally, with `--planner-provider`
+(see [CONFIGURATION.md](./CONFIGURATION.md#open-weight-planner-opt-in)); Phase A
+and the default stay hosted.
 
 ## Results
 
