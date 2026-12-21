@@ -25,6 +25,7 @@ import numpy as np
 
 from dlens.schemas._downstream import DatasetRef, InferResult, TrainResult
 from dlens.schemas._model_design import ArchitectureSpec, TrainingConfig
+from dlens.tools._hashing import sha256_file
 from dlens.tools._npy import load_npy
 from dlens.tools._provenance import make_provenance
 from dlens.tools._training import TrainingDivergedError
@@ -632,6 +633,7 @@ class TorchTrainBackend:
         return TrainResult(
             run_id=run_id,
             weights_path=weights_path,
+            weights_sha256=sha256_file(weights_path),
             backend=self.name,
             num_classes=dataset.num_classes,
             metrics=metrics,

@@ -43,13 +43,13 @@ mean and std.
 
 from __future__ import annotations
 
-import hashlib
 import math
 from collections.abc import Callable
 from typing import Any, Optional
 
 import numpy as np
 
+from dlens.tools._hashing import sha256_file as file_sha256  # noqa: F401  (re-exported)
 from dlens.tools._rank_validity import spearman_rho
 
 #: Families Grad-CAM is offered for (plain convnets).
@@ -285,15 +285,6 @@ def seed_from_digest(sha256_hex: str) -> int:
     if len(sha256_hex) != 64:
         raise ValueError("expected a SHA-256 hex digest")
     return int(sha256_hex[:15], 16)
-
-
-def file_sha256(path: Any) -> str:
-    """SHA-256 of a file, read in chunks."""
-    h = hashlib.sha256()
-    with open(path, "rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
 
 
 def load_image(path: Any, shape: tuple[int, int]) -> np.ndarray:

@@ -45,6 +45,7 @@ from dlens.schemas._experiment import (
 )
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.tools._analysis import compute_analysis
+from dlens.tools._hashing import verify_sha256
 from dlens.tools._inference import InferBackend
 from dlens.tools._torch_backends import _BLOCKS_BY_NAME
 from dlens.tools._training import TrainBackend, TrainingDivergedError
@@ -162,6 +163,7 @@ class ExperimentLoop:
                     planner_decision=prev_decision,
                 )
                 break
+            verify_sha256(tr.weights_path, tr.weights_sha256)
             ir = self.infer_backend.infer(tr.weights_path, val_ref)
             ar = compute_analysis(ir, val_ref.class_names)
             run = ExperimentRun(
@@ -325,6 +327,7 @@ def compact_state(state: ExperimentState) -> dict[str, Any]:
             "runs": {
                 "__all__": {
                     "infer_result": {"predictions", "probabilities", "true_labels"},
+                    "train_result": {"weights_sha256"},
                     "sim_output": True,
                 }
             }
