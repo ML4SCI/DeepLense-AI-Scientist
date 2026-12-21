@@ -3084,108 +3084,159 @@ class _Walker:
         *,
         in_loop_iter: bool = False,
     ) -> bool:
-        name, found = _call_name(call), state.found
-        modeled = False
+        name = _call_name(call)
         if name in _BUILDERS:
+            self._model_builder_call(call, name, state, built)
             modeled = True
-            key = f"built:{name}"
-            previous = found.get(key, ())
-            obj = _build(call, state.symbols, self._alloc, built, state.mutated, self.bound_names)
-            self._record_built(obj)
-            if built is not None:
-                built[id(call)] = obj
-            found[key] = UNRESOLVED if previous == UNRESOLVED else previous + (obj,)
-            self._record_exc_point(state)
         elif name == "image" and isinstance(call.func, ast.Attribute):
+            self._model_image_call(call, state, built)
             modeled = True
-            recv_val = _resolve(call.func.value, state.symbols, self._alloc, built, state.mutated, self.bound_names)
-            args = _arguments(
-                call, state.symbols, _PARAMETERS["image"], self._alloc, built, state.mutated, self.bound_names
-            )
-            found["rendered"] = {
-                "kwargs_lens": args.get("kwargs_lens", _MISSING),
-                "kwargs_source": args.get("kwargs_source", _MISSING),
-                "unconvolved": args.get("unconvolved", _RENDER_FLAG_DEFAULTS["unconvolved"]),
-                "source_add": args.get("source_add", _RENDER_FLAG_DEFAULTS["source_add"]),
-                "image_model": recv_val,
-            }
-            self._record_exc_point(state)
-            if isinstance(recv_val, _Built) and recv_val.kind in _LENSTRONOMY_OBJECTS and recv_val.kind != "ImageModel":
-                self.invalidate(set(recv_val.obj_ids), state)
         else:
+            modeled = self._model_other_call(call, name, state, built, in_loop_iter)
+        self._invalidate_out_argument(call, state, built)
+        if self._record_exit(call, state):
+            return True
+        if isinstance(call.func, ast.Name) and call.func.id in self.functions:
+            return self.run(self.functions[call.func.id], call, state, built)
+        if not modeled and not self._is_safe_unmodeled_builtin(call, state, built, in_loop_iter):
+            self._escape_call_args(call, state, built, include_receiver=True)
+            self.run_escaped(state)
+        return False
+
+    def _model_builder_call(self, call: ast.Call, name: str, state: _State, built: dict[int, Any] | None) -> None:
+        """Record a lenstronomy builder call (ImageData(...), LensModel(...), ...)."""
+        found = state.found
+        key = f"built:{name}"
+        previous = found.get(key, ())
+        obj = _build(call, state.symbols, self._alloc, built, state.mutated, self.bound_names)
+        self._record_built(obj)
+        if built is not None:
+            built[id(call)] = obj
+        found[key] = UNRESOLVED if previous == UNRESOLVED else previous + (obj,)
+        self._record_exc_point(state)
+
+    def _model_image_call(self, call: ast.Call, state: _State, built: dict[int, Any] | None) -> None:
+        """Record a render call, <receiver>.image(...)."""
+        found = state.found
+        recv_val = _resolve(call.func.value, state.symbols, self._alloc, built, state.mutated, self.bound_names)
+        args = _arguments(
+            call, state.symbols, _PARAMETERS["image"], self._alloc, built, state.mutated, self.bound_names
+        )
+        found["rendered"] = {
+            "kwargs_lens": args.get("kwargs_lens", _MISSING),
+            "kwargs_source": args.get("kwargs_source", _MISSING),
+            "unconvolved": args.get("unconvolved", _RENDER_FLAG_DEFAULTS["unconvolved"]),
+            "source_add": args.get("source_add", _RENDER_FLAG_DEFAULTS["source_add"]),
+            "image_model": recv_val,
+        }
+        self._record_exc_point(state)
+        if isinstance(recv_val, _Built) and recv_val.kind in _LENSTRONOMY_OBJECTS and recv_val.kind != "ImageModel":
+            self.invalidate(set(recv_val.obj_ids), state)
+
+    def _model_other_call(
+        self, call: ast.Call, name: str, state: _State, built: dict[int, Any] | None, in_loop_iter: bool
+    ) -> bool:
+        """Apply the effects of any other method or function call; return whether the call is modeled."""
+        modeled = False
+        handled_method = False
+        if isinstance(call.func, ast.Attribute):
+            modeled, handled_method = self._model_method_call(call, name, state, built, in_loop_iter)
+        if not handled_method and name in _MUTATING_FUNCS and call.args:
+            mut_ids = self._first_arg_target_ids(call, state, built)
+            if mut_ids:
+                self.invalidate(mut_ids, state)
+                modeled = True
+        return modeled
+
+    def _model_method_call(
+        self, call: ast.Call, name: str, state: _State, built: dict[int, Any] | None, in_loop_iter: bool
+    ) -> tuple[bool, bool]:
+        """Apply the effects of <receiver>.<name>(...); return (modeled, handled_method)."""
+        recv = call.func.value
+        recv_name = recv.attr if isinstance(recv, ast.Attribute) else (
+            recv.id if isinstance(recv, ast.Name) else ""
+        )
+        if name in _MUTATING_METHODS:
             handled_method = False
-            if isinstance(call.func, ast.Attribute):
-                recv = call.func.value
-                recv_name = recv.attr if isinstance(recv, ast.Attribute) else (
-                    recv.id if isinstance(recv, ast.Name) else ""
+            if recv_name in _UNBOUND_MUTATOR_TYPES and call.args:
+                method_ids = self._first_arg_target_ids(call, state, built)
+            else:
+                method_ids = self._mutable_target_ids(recv, state, built)
+            if method_ids:
+                self.invalidate(method_ids, state)
+                handled_method = True
+            # Any tracked object passed into a mutating container call (e.g. bag.append(d),
+            # box[0].update({'a': d}), d_type.update(d, ...)) escapes into the receiver.
+            self._escape_call_args(call, state, built, include_receiver=False)
+            return handled_method or name not in _MUTATING_FUNCS, handled_method
+        # Any method call on a tracked lenstronomy object other than image()
+        # makes that object unresolved.
+        if recv_name in _LENSTRONOMY_OBJECTS and call.args:
+            target_ids = self._first_arg_target_ids(call, state, built) & self._lenstronomy_ids
+        else:
+            target_ids = (
+                self._mutable_target_ids(recv, state, built) | self._expr_aliases(recv, state)
+            ) & self._lenstronomy_ids
+        if target_ids:
+            self.invalidate(target_ids, state)
+            return True, False
+        if name in _SAFE_READONLY_CONTAINER_METHODS:
+            return self._model_readonly_container_call(call, name, recv, state, built, in_loop_iter), False
+        return False, False
+
+    def _model_readonly_container_call(
+        self,
+        call: ast.Call,
+        name: str,
+        recv: ast.expr,
+        state: _State,
+        built: dict[int, Any] | None,
+        in_loop_iter: bool,
+    ) -> bool:
+        """Model get/keys/values/items/count/index/copy on a container; return whether it is modeled."""
+        if name in ("keys", "values", "items", "copy"):
+            if call.args or call.keywords:
+                return False
+            if name in ("values", "items") and not in_loop_iter:
+                self.invalidate(self._dict_value_ids(recv, state), state)
+            elif name == "keys" and not in_loop_iter:
+                recv_val = _resolve(
+                    recv, state.symbols, built=built, mutated=state.mutated, bound=self.bound_names
                 )
-                if name in _MUTATING_METHODS:
-                    if recv_name in _UNBOUND_MUTATOR_TYPES and call.args:
-                        method_ids = self._first_arg_target_ids(call, state, built)
-                    else:
-                        method_ids = self._mutable_target_ids(recv, state, built)
-                    if method_ids:
-                        self.invalidate(method_ids, state)
-                        handled_method = True
-                    # Any tracked object passed into a mutating container call (e.g. bag.append(d),
-                    # box[0].update({'a': d}), d_type.update(d, ...)) escapes into the receiver.
-                    self._escape_call_args(call, state, built, include_receiver=False)
-                    if handled_method or name not in _MUTATING_FUNCS:
-                        modeled = True
-                else:
-                    # Any method call on a tracked lenstronomy object other than image()
-                    # makes that object unresolved.
-                    if recv_name in _LENSTRONOMY_OBJECTS and call.args:
-                        target_ids = self._first_arg_target_ids(call, state, built) & self._lenstronomy_ids
-                    else:
-                        target_ids = (
-                            self._mutable_target_ids(recv, state, built) | self._expr_aliases(recv, state)
-                        ) & self._lenstronomy_ids
-                    if target_ids:
-                        self.invalidate(target_ids, state)
-                        modeled = True
-                    elif name in _SAFE_READONLY_CONTAINER_METHODS:
-                        if name in ("keys", "values", "items", "copy"):
-                            if not call.args and not call.keywords:
-                                modeled = True
-                                if name in ("values", "items") and not in_loop_iter:
-                                    self.invalidate(self._dict_value_ids(recv, state), state)
-                                elif name == "keys" and not in_loop_iter:
-                                    recv_val = _resolve(
-                                        recv, state.symbols, built=built, mutated=state.mutated, bound=self.bound_names
-                                    )
-                                    is_known_dict = isinstance(recv_val, dict) or (
-                                        isinstance(recv_val, _Built) and recv_val.kind == "data_configure_simple"
-                                    )
-                                    if not is_known_dict:
-                                        self.invalidate(self._dict_value_ids(recv, state), state)
-                        elif not call.keywords and not any(isinstance(a, ast.Starred) for a in call.args):
-                            recv_val = _resolve(
-                                recv, state.symbols, built=built, mutated=state.mutated, bound=self.bound_names
-                            )
-                            is_tracked_recv = bool(self._expr_tracked_ids(recv, state, built, include_self=True))
-                            if name == "get":
-                                is_known_dict = isinstance(recv_val, dict) or (
-                                    isinstance(recv_val, _Built) and recv_val.kind == "data_configure_simple"
-                                )
-                                if (is_known_dict or is_tracked_recv) and 1 <= len(call.args) <= 2:
-                                    modeled = True
-                            elif name in ("count", "index"):
-                                if (
-                                    (recv_val != UNRESOLVED and isinstance(recv_val, (list, tuple, str)))
-                                    or is_tracked_recv
-                                ):
-                                    modeled = True
-            if not handled_method and name in _MUTATING_FUNCS and call.args:
-                mut_ids = self._first_arg_target_ids(call, state, built)
-                if mut_ids:
-                    self.invalidate(mut_ids, state)
-                    modeled = True
+                is_known_dict = isinstance(recv_val, dict) or (
+                    isinstance(recv_val, _Built) and recv_val.kind == "data_configure_simple"
+                )
+                if not is_known_dict:
+                    self.invalidate(self._dict_value_ids(recv, state), state)
+            return True
+        if call.keywords or any(isinstance(a, ast.Starred) for a in call.args):
+            return False
+        recv_val = _resolve(
+            recv, state.symbols, built=built, mutated=state.mutated, bound=self.bound_names
+        )
+        is_tracked_recv = bool(self._expr_tracked_ids(recv, state, built, include_self=True))
+        if name == "get":
+            is_known_dict = isinstance(recv_val, dict) or (
+                isinstance(recv_val, _Built) and recv_val.kind == "data_configure_simple"
+            )
+            return bool((is_known_dict or is_tracked_recv) and 1 <= len(call.args) <= 2)
+        if name in ("count", "index"):
+            return bool(
+                (recv_val != UNRESOLVED and isinstance(recv_val, (list, tuple, str)))
+                or is_tracked_recv
+            )
+        return False
+
+    def _invalidate_out_argument(self, call: ast.Call, state: _State, built: dict[int, Any] | None) -> None:
+        """A tracked data value passed as out= (e.g. np.add(a, b, out=x)) is overwritten."""
         for kw in call.keywords:
             if kw.arg == "out":
                 out_ids = self._mutable_target_ids(kw.value, state, built) & self._data_value_ids
                 if out_ids:
                     self.invalidate(out_ids, state)
+
+    def _record_exit(self, call: ast.Call, state: _State) -> bool:
+        """Record a program exit at this call; return True when the call always exits."""
         exit_kind = _exit_kind(call, self.shadowed_exits)
         if exit_kind == "soft":
             self.program_exits.append(state.copy())
@@ -3197,61 +3248,66 @@ class _Walker:
         if maybe_exit is not None:
             self.maybe_exited = True
             (self.program_exits if maybe_exit == "soft" else self.hard_exits).append(state.copy())
-        if isinstance(call.func, ast.Name) and call.func.id in self.functions:
-            return self.run(self.functions[call.func.id], call, state, built)
-        if not modeled:
-            if isinstance(call.func, ast.Name) and call.func.id not in self.bound_names:
-                if call.func.id in _SAFE_PURE_BUILTINS:
-                    return False
-                if in_loop_iter and _is_modeled_loop_iter_call(call, self.bound_names):
-                    return False
-                if call.func.id == "getattr":
-                    self._handle_getattr_call(call, state, built)
-                    return False
-                if (call.func.id in _COPY_BUILTINS and len(call.args) == 1
-                        and not isinstance(call.args[0], ast.Starred)):
-                    arg0 = call.args[0]
-                    arg_val = _resolve(
-                        arg0, state.symbols, built=built, mutated=state.mutated, bound=self.bound_names
-                    )
-                    if not call.keywords:
-                        is_modeled_copy = (
-                            (call.func.id in ("list", "tuple") and (
-                                isinstance(arg_val, (list, tuple))
-                                or self._is_flat_container_expr(arg0, state)
-                            ))
-                            or (call.func.id == "dict" and (
-                                isinstance(arg_val, dict)
-                                or (isinstance(arg_val, _Built) and arg_val.kind == "data_configure_simple")
-                                or self._is_flat_container_expr(arg0, state, dicts_only=True)
-                            ))
-                            or not self._expr_tracked_ids(arg0, state, built, include_self=True)
-                        )
-                        if is_modeled_copy or (in_loop_iter and call.func.id in _ITER_WRAPPERS):
-                            return False
-                    elif (call.func.id == "dict"
-                            and (
-                                self._is_flat_container_expr(arg0, state, dicts_only=True)
-                                or not self._expr_tracked_ids(arg0, state, built, include_self=True)
-                            )
-                            and all(
-                                (self._is_flat_container_expr(kw.value, state, dicts_only=True)
-                                 if kw.arg is None else False)
-                                or not self._expr_tracked_ids(kw.value, state, built, include_self=True)
-                                for kw in call.keywords
-                            )):
-                        return False
-                elif (call.func.id == "dict" and not call.args and call.keywords
-                        and all(
-                            (self._is_flat_container_expr(kw.value, state, dicts_only=True)
-                             if kw.arg is None else False)
-                            or not self._expr_tracked_ids(kw.value, state, built, include_self=True)
-                            for kw in call.keywords
-                        )):
-                    return False
-            self._escape_call_args(call, state, built, include_receiver=True)
-            self.run_escaped(state)
         return False
+
+    def _is_safe_unmodeled_builtin(
+        self, call: ast.Call, state: _State, built: dict[int, Any] | None, in_loop_iter: bool
+    ) -> bool:
+        """True when an unmodeled call is a builtin that lets no tracked object escape.
+
+        getattr(...) calls are handled here as well.
+        """
+        if not (isinstance(call.func, ast.Name) and call.func.id not in self.bound_names):
+            return False
+        if call.func.id in _SAFE_PURE_BUILTINS:
+            return True
+        if in_loop_iter and _is_modeled_loop_iter_call(call, self.bound_names):
+            return True
+        if call.func.id == "getattr":
+            self._handle_getattr_call(call, state, built)
+            return True
+        if (call.func.id in _COPY_BUILTINS and len(call.args) == 1
+                and not isinstance(call.args[0], ast.Starred)):
+            arg0 = call.args[0]
+            arg_val = _resolve(
+                arg0, state.symbols, built=built, mutated=state.mutated, bound=self.bound_names
+            )
+            if not call.keywords:
+                is_modeled_copy = (
+                    (call.func.id in ("list", "tuple") and (
+                        isinstance(arg_val, (list, tuple))
+                        or self._is_flat_container_expr(arg0, state)
+                    ))
+                    or (call.func.id == "dict" and (
+                        isinstance(arg_val, dict)
+                        or (isinstance(arg_val, _Built) and arg_val.kind == "data_configure_simple")
+                        or self._is_flat_container_expr(arg0, state, dicts_only=True)
+                    ))
+                    or not self._expr_tracked_ids(arg0, state, built, include_self=True)
+                )
+                return bool(is_modeled_copy or (in_loop_iter and call.func.id in _ITER_WRAPPERS))
+            return bool(
+                call.func.id == "dict"
+                and (
+                    self._is_flat_container_expr(arg0, state, dicts_only=True)
+                    or not self._expr_tracked_ids(arg0, state, built, include_self=True)
+                )
+                and all(
+                    (self._is_flat_container_expr(kw.value, state, dicts_only=True)
+                     if kw.arg is None else False)
+                    or not self._expr_tracked_ids(kw.value, state, built, include_self=True)
+                    for kw in call.keywords
+                )
+            )
+        return bool(
+            call.func.id == "dict" and not call.args and call.keywords
+            and all(
+                (self._is_flat_container_expr(kw.value, state, dicts_only=True)
+                 if kw.arg is None else False)
+                or not self._expr_tracked_ids(kw.value, state, built, include_self=True)
+                for kw in call.keywords
+            )
+        )
 
     def run(
         self,

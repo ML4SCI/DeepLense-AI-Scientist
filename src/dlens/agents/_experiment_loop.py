@@ -240,8 +240,8 @@ class ExperimentLoop:
             else:
                 decision = await self.strategy.decide(state)
             # Attribute decisions to the strategy, never to a model-supplied source.
-            is_random = getattr(self.strategy, "decision_source", None) == "random_search"
-            source = "random_search" if is_random else "planner"
+            declared = getattr(self.strategy, "decision_source", None)
+            source = declared if declared in ("random_search", "tree_search") else "planner"
             if decision.source != source:
                 decision = decision.model_copy(update={"source": source})
             run.planner_decision = decision

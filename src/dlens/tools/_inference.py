@@ -33,34 +33,49 @@ class CentroidInferBackend:
     name = "centroid"
 
     def infer(self, weights_path: str, dataset: DatasetRef) -> InferResult:
-        data = np.load(weights_path)
-        if "class_names" in data.files:
-            ckpt_classes = data["class_names"].tolist()
-            if ckpt_classes != list(dataset.class_names):
-                raise ValueError(
-                    f"Dataset class_names {list(dataset.class_names)} do not match "
-                    f"checkpoint class_names {ckpt_classes}"
-                )
-        centroids, mu, sd = data["centroids"], data["mean"], data["std"]
-        x, y = load_dataset(dataset)
-        xn = (x - mu) / sd
-        dists = np.linalg.norm(xn[:, None, :] - centroids[None, :, :], axis=2)
-        preds = dists.argmin(axis=1)
-        # softmax over negative distances -> pseudo-probabilities
-        logits = -dists
-        logits -= logits.max(axis=1, keepdims=True)
-        probs = np.exp(logits)
-        probs /= probs.sum(axis=1, keepdims=True)
-        return InferResult(
-            run_id=str(uuid.uuid4())[:8],
-            num_samples=int(len(y)),
-            num_classes=int(centroids.shape[0]),
-            predictions=preds.astype(int).tolist(),
-            probabilities=probs.tolist(),
-            true_labels=y.astype(int).tolist(),
-            accuracy=float((preds == y).mean()),
-            backend=self.name,
-        )
+        with np.load(weights_path) as data:
+            if "class_names" in data.files:
+                ckpt_classes = data["class_names"].tolist()
+                if ckpt_classes != list(dataset.class_names):
+                    raise ValueError(
+                        f"Dataset class_names {list(dataset.class_names)} do not match "
+                        f"checkpoint class_names {ckpt_classes}"
+                    )
+            if "image_shape" in data.files:
+                ckpt_shape = tuple(int(v) for v in data["image_shape"].tolist())
+                if ckpt_shape != tuple(dataset.image_shape):
+                    raise ValueError(
+                        f"Dataset image_shape {tuple(dataset.image_shape)} does not match "
+                        f"checkpoint image_shape {ckpt_shape}"
+                    )
+            else:
+                ckpt_pixels = int(data["mean"].size)
+                dataset_pixels = int(np.prod(dataset.image_shape))
+                if dataset_pixels != ckpt_pixels:
+                    raise ValueError(
+                        f"Dataset image_shape {tuple(dataset.image_shape)} ({dataset_pixels} pixels) "
+                        f"does not match checkpoint feature count {ckpt_pixels}"
+                    )
+            centroids, mu, sd = data["centroids"], data["mean"], data["std"]
+            x, y = load_dataset(dataset)
+            xn = (x - mu) / sd
+            dists = np.linalg.norm(xn[:, None, :] - centroids[None, :, :], axis=2)
+            preds = dists.argmin(axis=1)
+            # softmax over negative distances -> pseudo-probabilities
+            logits = -dists
+            logits -= logits.max(axis=1, keepdims=True)
+            probs = np.exp(logits)
+            probs /= probs.sum(axis=1, keepdims=True)
+            return InferResult(
+                run_id=str(uuid.uuid4())[:8],
+                num_samples=int(len(y)),
+                num_classes=int(centroids.shape[0]),
+                predictions=preds.astype(int).tolist(),
+                probabilities=probs.tolist(),
+                true_labels=y.astype(int).tolist(),
+                accuracy=float((preds == y).mean()),
+                backend=self.name,
+            )
 
 
 class MockInferBackend:

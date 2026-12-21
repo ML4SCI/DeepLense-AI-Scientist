@@ -1,9 +1,9 @@
 name: pr-checks
 
-# Runs the same ruff scope and pytest suite as the CI workflows on every pull
-# request, with a read-only token and no secrets, and saves the results as the
-# `pr-checks-results` artifact. The pr-report workflow turns that artifact into
-# one comment on the pull request.
+# Runs the ruff scope of the ci*.yml workflows and the same pytest suite as
+# ci.yml on every pull request, with a read-only token and no secrets, and
+# saves the results as the `pr-checks-results` artifact. The pr-report workflow
+# turns that artifact into one comment on the pull request.
 #
 # The ruff scope is read from the `uv run ruff check` steps in
 # .github/workflows/ci*.yml at run time, so it always matches CI.
@@ -49,8 +49,10 @@ jobs:
         run: |
           set -o pipefail
           results="$RUNNER_TEMP/pr-checks-results"
-          uv run python - > "$results/ruff-scope.txt" <<'PY'
+          # A scope error goes to ruff.txt too, so the pull request comment shows it.
+          if ! uv run python - > "$results/ruff-scope.txt" 2> "$results/ruff.txt" <<'PY'
           import glob
+          import posixpath
           import shlex
 
           import yaml
@@ -63,12 +65,30 @@ jobs:
                   for step in job.get("steps") or []:
                       words = shlex.split(step.get("run") or "")
                       if words[:4] == ["uv", "run", "ruff", "check"]:
-                          scope += [w for w in words[4:] if w not in scope]
+                          # With no paths, ruff lints the current directory.
+                          for word in words[4:] or ["."]:
+                              if word.startswith("-"):
+                                  raise SystemExit(
+                                      f"{path}: pr-checks passes only paths to ruff, but this step"
+                                      f" uses the flag {word!r}. Put ruff settings in"
+                                      " pyproject.toml, or teach pr-checks.yml to pass flags."
+                                  )
+                              word = posixpath.normpath(word)
+                              if word not in scope:
+                                  scope.append(word)
           if not scope:
               raise SystemExit("No 'uv run ruff check' step found in .github/workflows/ci*.yml")
-          # Drop paths inside another listed directory; ruff would report them twice.
-          print("\n".join(p for p in scope if not any(p.startswith(q.rstrip("/") + "/") for q in scope)))
+          # Drop paths inside another listed directory ("." covers every path);
+          # ruff would report them twice.
+          def inside(path, other):
+              return other != path and (other == "." or path.startswith(other + "/"))
+
+          print("\n".join(p for p in scope if not any(inside(p, q) for q in scope)))
           PY
+          then
+            cat "$results/ruff.txt" >&2
+            exit 1
+          fi
           scope=()
           while IFS= read -r path; do scope+=("$path"); done < "$results/ruff-scope.txt"
           echo "Linting ${#scope[@]} paths from the CI workflows."

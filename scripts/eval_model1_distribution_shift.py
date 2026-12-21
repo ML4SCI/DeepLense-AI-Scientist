@@ -37,6 +37,25 @@ CONDITIONS = (
     "ring_matched",
     "noise_redraw",
 )
+OBSERVATIONAL_CONDITIONS = (
+    "bkg_002",
+    "bkg_003",
+    "psf_012",
+    "psf_016",
+)
+EXTENDED_CONDITIONS = (*CONDITIONS, *OBSERVATIONAL_CONDITIONS)
+SUPPORTED_CONDITION_SETS = {
+    CONDITIONS: CONDITIONS,
+    EXTENDED_CONDITIONS: EXTENDED_CONDITIONS,
+}
+OBSERVATIONAL_PARAMS = {
+    "bkg_002": (0.02, 0.087),
+    "bkg_003": (0.03, 0.087),
+    "psf_012": (0.01, 0.12),
+    "psf_016": (0.01, 0.16),
+}
+NOMINAL_BACKGROUND_RMS = 0.01
+NOMINAL_PSF_FWHM = 0.087
 SALIENCY_GROUPS = (0, 50, 99)
 DEFAULT_SEEDS = (0, 1, 2, 3, 4)
 DEFAULT_N_BOOT = 2000
@@ -154,6 +173,19 @@ def parse_seeds(raw: str) -> list[int]:
     return seeds
 
 
+def _resolve_manifest_conditions(manifest: dict[str, Any]) -> tuple[str, ...]:
+    """Return validated benchmark condition tuple (7 Phase 1 or 11 extended conditions)."""
+    if "conditions" not in manifest:
+        return CONDITIONS
+    raw = manifest["conditions"]
+    if not isinstance(raw, list) or not raw:
+        raise ValueError(f"Invalid manifest 'conditions' list: {raw!r}")
+    conds = tuple(str(c) for c in raw)
+    if conds not in SUPPORTED_CONDITION_SETS:
+        raise ValueError(f"Unsupported manifest condition set: {conds!r}")
+    return SUPPORTED_CONDITION_SETS[conds]
+
+
 def load_and_verify_benchmark(
     benchmark_dir: str | Path,
     *,
@@ -161,7 +193,7 @@ def load_and_verify_benchmark(
     verify_pixels: bool = True,
     allow_development: bool = False,
 ) -> dict[str, Any]:
-    """Validate the Phase 1 benchmark directory, manifest, hashes, and pairing."""
+    """Validate the benchmark directory, manifest, hashes, and pairing (7 or 11 conditions)."""
     root = Path(benchmark_dir).resolve()
     if not root.is_dir():
         raise FileNotFoundError(f"Benchmark directory not found: {root}")
@@ -222,7 +254,8 @@ def load_and_verify_benchmark(
             f"Manifest streams count ({len(streams)}) != group count ({n_groups})"
         )
 
-    expected_keys = set(itertools.product(range(n_groups), CLASSES, CONDITIONS))
+    conditions = _resolve_manifest_conditions(manifest)
+    expected_keys = set(itertools.product(range(n_groups), CLASSES, conditions))
     if len(rows) != len(expected_keys):
         raise ValueError(
             f"Expected {len(expected_keys)} image rows, found {len(rows)}"
@@ -257,6 +290,31 @@ def load_and_verify_benchmark(
             abs_tol=0.0,
         ):
             raise ValueError(f"Inconsistent host_mass/factor for {rel_path}")
+        expected_bkg, expected_fwhm = OBSERVATIONAL_PARAMS.get(
+            key[2], (NOMINAL_BACKGROUND_RMS, NOMINAL_PSF_FWHM)
+        )
+        if key[2] in OBSERVATIONAL_PARAMS and not math.isclose(
+            float(row["factor"]), 1.0, rel_tol=1e-9, abs_tol=0.0
+        ):
+            raise ValueError(f"Observational shift {key[2]} must preserve nominal host factor: {rel_path}")
+        if conditions == EXTENDED_CONDITIONS:
+            if "background_rms" not in row or "psf_fwhm" not in row:
+                missing_obs = [k for k in ("background_rms", "psf_fwhm") if k not in row]
+                raise ValueError(
+                    f"Observational manifest row missing required metadata {missing_obs} for {rel_path}"
+                )
+        if "background_rms" in row and not math.isclose(
+            float(row["background_rms"]), expected_bkg, rel_tol=1e-9, abs_tol=0.0
+        ):
+            raise ValueError(
+                f"Unexpected background_rms for {rel_path}: {row['background_rms']} != {expected_bkg}"
+            )
+        if "psf_fwhm" in row and not math.isclose(
+            float(row["psf_fwhm"]), expected_fwhm, rel_tol=1e-9, abs_tol=0.0
+        ):
+            raise ValueError(
+                f"Unexpected psf_fwhm for {rel_path}: {row['psf_fwhm']} != {expected_fwhm}"
+            )
         if key[2] == "ring_matched" and key[1] != "no_sub":
             residual = abs(float(row["achieved"]) - float(row["target"]))
             if not math.isfinite(residual) or residual >= 1e-6:
@@ -312,6 +370,7 @@ def load_and_verify_benchmark(
         "manifest_path": manifest_path,
         "manifest_sha256": _sha256_file(manifest_path),
         "manifest": manifest,
+        "conditions": conditions,
         "n_groups": n_groups,
         "by_key": by_key,
         "all_hashes": set(unique_digests.keys()),
@@ -404,8 +463,9 @@ def select_saliency_samples(
             f"Requested saliency groups missing from manifest: {missing_groups}"
         )
 
+    conditions = _resolve_manifest_conditions(manifest)
     class_to_index = {cls: idx for idx, cls in enumerate(CLASSES)}
-    cond_to_index = {cond: idx for idx, cond in enumerate(CONDITIONS)}
+    cond_to_index = {cond: idx for idx, cond in enumerate(conditions)}
     selected_rows = [r for r in rows if int(r["group"]) in group_set]
     selected_rows.sort(
         key=lambda r: (
@@ -433,12 +493,12 @@ def select_saliency_samples(
             "sha256": str(row["sha256"]),
             "exposure": float(streams[group]["exposure"]),
         }
-        for key in ("target", "achieved", "residual"):
+        for key in ("background_rms", "psf_fwhm", "target", "achieved", "residual"):
             if key in row:
                 entry[key] = float(row[key])
         samples.append(entry)
 
-    expected_total = len(groups) * len(CLASSES) * len(CONDITIONS)
+    expected_total = len(groups) * len(CLASSES) * len(conditions)
     expected_nominal = len(groups) * len(CLASSES)
     n_nominal = sum(1 for s in samples if s["is_nominal"])
     if len(samples) != expected_total or n_nominal != expected_nominal:
@@ -455,7 +515,7 @@ def select_saliency_samples(
         "prediction_independent": True,
         "groups": [f"{g:03d}" for g in groups],
         "classes": list(CLASSES),
-        "conditions": list(CONDITIONS),
+        "conditions": list(conditions),
         "total_images": len(samples),
         "nominal_images": n_nominal,
         "source_manifest": {
@@ -936,6 +996,53 @@ def _aggregate_cnn_condition(
     }
 
 
+def _resolve_prediction_conditions(
+    cnn_predictions: dict[int, dict[str, Any]],
+    radial_predictions: dict[str, Any] | None,
+    conditions: tuple[str, ...] | None,
+) -> tuple[str, ...]:
+    if conditions is not None:
+        if conditions not in SUPPORTED_CONDITION_SETS:
+            raise ValueError(f"Unsupported condition set: {conditions!r}")
+        active = SUPPORTED_CONDITION_SETS[conditions]
+    else:
+        first_keys = set(next(iter(cnn_predictions.values()))["conditions"].keys())
+        if first_keys == set(EXTENDED_CONDITIONS):
+            active = EXTENDED_CONDITIONS
+        elif first_keys == set(CONDITIONS):
+            active = CONDITIONS
+        else:
+            raise ValueError(
+                f"Unsupported prediction condition keys: {sorted(first_keys)}"
+            )
+
+    expected_keys = set(active)
+    for seed, payload in sorted(cnn_predictions.items()):
+        conds_map = payload.get("conditions")
+        if not isinstance(conds_map, dict):
+            raise ValueError(f"Seed {seed} predictions must define a 'conditions' mapping")
+        actual_keys = set(conds_map.keys())
+        if actual_keys != expected_keys:
+            missing = sorted(expected_keys - actual_keys)
+            extra = sorted(actual_keys - expected_keys)
+            raise ValueError(
+                f"Seed {seed} prediction conditions mismatch: missing={missing}, extra={extra}"
+            )
+
+    if radial_predictions is not None:
+        rad_map = radial_predictions.get("conditions")
+        if not isinstance(rad_map, dict):
+            raise ValueError("Radial predictions must define a 'conditions' mapping")
+        actual_rad = set(rad_map.keys())
+        if actual_rad != expected_keys:
+            missing = sorted(expected_keys - actual_rad)
+            extra = sorted(actual_rad - expected_keys)
+            raise ValueError(
+                f"Radial baseline prediction conditions mismatch: missing={missing}, extra={extra}"
+            )
+    return active
+
+
 def compute_metrics_from_predictions(
     *,
     cnn_predictions: dict[int, dict[str, Any]],
@@ -943,6 +1050,7 @@ def compute_metrics_from_predictions(
     n_groups: int,
     n_boot: int = 2000,
     bootstrap_seed: int = 0,
+    conditions: tuple[str, ...] | None = None,
 ) -> dict[str, Any]:
     """Compute all benchmark metrics exclusively from saved prediction payloads."""
     if not cnn_predictions:
@@ -952,12 +1060,15 @@ def compute_metrics_from_predictions(
     if n_groups < 1:
         raise ValueError(f"n_groups must be >= 1, got {n_groups}")
 
+    active_conditions = _resolve_prediction_conditions(
+        cnn_predictions, radial_predictions, conditions
+    )
     seeds = sorted(cnn_predictions.keys())
     rng = np.random.default_rng(bootstrap_seed)
     boot_indices = rng.integers(0, n_groups, size=(n_boot, n_groups))
 
     cnn_conditions: dict[str, Any] = {}
-    for cond in CONDITIONS:
+    for cond in active_conditions:
         per_seed: dict[int, dict[str, Any]] = {}
         for seed in seeds:
             conds_map = cnn_predictions[seed]["conditions"]
@@ -977,7 +1088,7 @@ def compute_metrics_from_predictions(
     if radial_predictions is not None:
         radial_conditions = {}
         conds_map = radial_predictions["conditions"]
-        for cond in CONDITIONS:
+        for cond in active_conditions:
             if cond not in conds_map or "nominal" not in conds_map:
                 raise ValueError(
                     f"Radial baseline predictions missing condition {cond!r} or 'nominal'"
@@ -996,10 +1107,10 @@ def compute_metrics_from_predictions(
         "schema_version": 1,
         "artifact_type": "distribution_shift_metrics",
         "classes": list(CLASSES),
-        "conditions": list(CONDITIONS),
+        "conditions": list(active_conditions),
         "n_groups": n_groups,
         "n_images_per_condition": n_groups * len(CLASSES),
-        "total_eval_images": n_groups * len(CLASSES) * len(CONDITIONS),
+        "total_eval_images": n_groups * len(CLASSES) * len(active_conditions),
         "bootstrap": {
             "n_boot": n_boot,
             "seed": bootstrap_seed,
@@ -1225,6 +1336,7 @@ def recalculate_metrics(
 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     n_groups = int(manifest["benchmark"]["n_groups"])
+    conditions = _resolve_manifest_conditions(manifest)
     resolved_n_boot, resolved_seed = _resolve_recalc_bootstrap(
         manifest,
         n_boot,
@@ -1249,6 +1361,7 @@ def recalculate_metrics(
         n_groups=n_groups,
         n_boot=resolved_n_boot,
         bootstrap_seed=resolved_seed,
+        conditions=conditions,
     )
     payload_text = json.dumps(metrics, indent=2, allow_nan=False) + "\n"
     fd, tmp_name = tempfile.mkstemp(prefix=".metrics_", suffix=".json", dir=out)
@@ -1292,6 +1405,292 @@ def _software_versions() -> dict[str, Any]:
     return info
 
 
+def _expected_radial_stats(train_images: np.ndarray) -> tuple[np.ndarray, np.ndarray, int]:
+    """Compute expected radial standardization statistics and bin count from training images."""
+    feats = radial_brightness_features(train_images, bin_width=RADIAL_BIN_WIDTH)
+    mean = feats.mean(axis=0)
+    raw_std = feats.std(axis=0)
+    std = np.where(raw_std > 0.0, raw_std, 1.0)
+    return mean, std, int(feats.shape[1])
+
+
+def _expected_cnn_stats(train_images: np.ndarray) -> tuple[float, float]:
+    """Compute exact float32/float64 fallback normalization stats matching TorchTrainBackend."""
+    x = np.asarray(train_images, dtype=np.float32)
+    with np.errstate(over="ignore", invalid="ignore"):
+        mean, std = float(x.mean()), float(x.std())
+    if not (np.isfinite(mean) and np.isfinite(std)):
+        mean, std = float(x.mean(dtype=np.float64)), float(x.std(dtype=np.float64))
+    std = std or 1.0
+    return mean, std
+
+
+def _load_validated_reused_radial_checkpoint(
+    src_dir: Path,
+    *,
+    expected_mean: np.ndarray | None = None,
+    expected_std: np.ndarray | None = None,
+) -> tuple[Path, dict[str, Any]]:
+    """Read-only validate an existing ``radial_baseline.npz`` checkpoint."""
+    src_path = (src_dir / "radial_baseline.npz").resolve()
+    if not src_path.is_file():
+        raise FileNotFoundError(f"Missing reused radial checkpoint: {src_path}")
+    with np.load(src_path, allow_pickle=False) as data:
+        required = {"weights", "mean", "std", "alpha", "bin_width", "class_names"}
+        if not required.issubset(set(data.files)):
+            missing = sorted(required - set(data.files))
+            raise ValueError(f"Radial checkpoint missing arrays: {missing}")
+        weights = np.asarray(data["weights"], dtype=np.float64)
+        mean = np.asarray(data["mean"], dtype=np.float64)
+        std = np.asarray(data["std"], dtype=np.float64)
+        alpha = float(data["alpha"])
+        bin_width = float(data["bin_width"])
+        class_names = [str(c) for c in data["class_names"].tolist()]
+    if class_names != list(CLASSES):
+        raise ValueError(
+            f"Reused radial checkpoint class_names {class_names} != {list(CLASSES)}"
+        )
+    if not math.isclose(alpha, RADIAL_RIDGE_ALPHA, rel_tol=1e-9, abs_tol=0.0):
+        raise ValueError(f"Reused radial alpha {alpha} != {RADIAL_RIDGE_ALPHA}")
+    if not math.isclose(bin_width, RADIAL_BIN_WIDTH, rel_tol=1e-9, abs_tol=0.0):
+        raise ValueError(f"Reused radial bin_width {bin_width} != {RADIAL_BIN_WIDTH}")
+    if not (
+        np.isfinite(weights).all() and np.isfinite(mean).all() and np.isfinite(std).all()
+    ):
+        raise ValueError("Reused radial checkpoint contains non-finite values")
+    if np.any(std <= 0.0):
+        raise ValueError("Reused radial checkpoint std must be strictly positive")
+    _, _, expected_n_bins = _radial_bin_map(IMAGE_SHAPE, RADIAL_BIN_WIDTH)
+    if (
+        mean.shape != (expected_n_bins,)
+        or std.shape != (expected_n_bins,)
+        or weights.shape != (expected_n_bins + 1, len(CLASSES))
+    ):
+        raise ValueError(
+            f"Unexpected radial checkpoint shapes: weights={weights.shape}, "
+            f"mean={mean.shape}, std={std.shape} (expected n_bins={expected_n_bins})"
+        )
+    if expected_mean is not None and not np.allclose(mean, expected_mean, rtol=1e-5, atol=1e-6):
+        raise ValueError(
+            f"Reused radial checkpoint mean does not match training directory: {src_path}"
+        )
+    if expected_std is not None and not np.allclose(std, expected_std, rtol=1e-5, atol=1e-6):
+        raise ValueError(
+            f"Reused radial checkpoint std does not match training directory: {src_path}"
+        )
+    return src_path, {
+        "weights": weights,
+        "mean": mean,
+        "std": std,
+        "alpha": alpha,
+        "bin_width": bin_width,
+        "num_classes": len(CLASSES),
+        "n_bins": int(mean.shape[0]),
+    }
+
+
+def _validate_reused_cnn_checkpoint(
+    src_path: Path,
+    *,
+    arch: ArchitectureSpec,
+    cfg: TrainingConfig,
+    expected_mean: float | None = None,
+    expected_std: float | None = None,
+) -> None:
+    """Read-only validate trusted ``model.pt`` weights, architecture, class order, dropout, and stats."""
+    import torch
+    from dlens.tools._torch_backends import build_model
+
+    if not src_path.is_file():
+        raise FileNotFoundError(f"Missing reused CNN checkpoint: {src_path}")
+    ckpt = torch.load(src_path, map_location="cpu", weights_only=True)
+    if not isinstance(ckpt, dict):
+        raise ValueError(f"Expected dict checkpoint in {src_path}")
+    if ckpt.get("architecture") != arch.model_dump(mode="json"):
+        raise ValueError(
+            f"Reused checkpoint architecture mismatch in {src_path}: "
+            f"{ckpt.get('architecture')} != {arch.model_dump(mode='json')}"
+        )
+    ckpt_classes = ckpt.get("class_names")
+    if list(ckpt_classes or []) != list(CLASSES):
+        raise ValueError(
+            f"Reused checkpoint class_names {ckpt_classes!r} != {list(CLASSES)!r}"
+        )
+    if not math.isclose(float(ckpt.get("dropout", 0.0)), float(cfg.dropout), rel_tol=0.0, abs_tol=1e-12):
+        raise ValueError(
+            f"Reused checkpoint dropout {ckpt.get('dropout')!r} != {cfg.dropout!r}"
+        )
+    mean = ckpt.get("mean")
+    std = ckpt.get("std")
+    if mean is None or std is None:
+        raise ValueError(f"Reused checkpoint missing training normalization stats: {src_path}")
+    mean_arr = np.asarray(mean, dtype=np.float64)
+    std_arr = np.asarray(std, dtype=np.float64)
+    if not (np.isfinite(mean_arr).all() and np.isfinite(std_arr).all()) or np.any(std_arr <= 0):
+        raise ValueError(f"Invalid normalization stats in reused checkpoint: {src_path}")
+    if expected_mean is not None and not math.isclose(
+        float(mean_arr), expected_mean, rel_tol=1e-5, abs_tol=1e-6
+    ):
+        raise ValueError(
+            f"Reused checkpoint mean ({float(mean_arr)}) does not match training directory ({expected_mean}): {src_path}"
+        )
+    if expected_std is not None and not math.isclose(
+        float(std_arr), expected_std, rel_tol=1e-5, abs_tol=1e-6
+    ):
+        raise ValueError(
+            f"Reused checkpoint std ({float(std_arr)}) does not match training directory ({expected_std}): {src_path}"
+        )
+    state_dict = ckpt.get("state_dict")
+    if not isinstance(state_dict, dict) or not state_dict:
+        raise ValueError(f"Reused checkpoint missing non-empty 'state_dict': {src_path}")
+    model = build_model(arch, dropout=cfg.dropout)
+    model.load_state_dict(state_dict, strict=True)
+    for k, v in state_dict.items():
+        if torch.is_tensor(v) and v.is_floating_point() and not torch.isfinite(v).all():
+            raise ValueError(f"Reused checkpoint tensor {k!r} contains non-finite values: {src_path}")
+
+
+def _validate_reused_parent_manifest(
+    reused_ckpt_root: Path,
+    *,
+    train_records: list[dict[str, Any]],
+    cfg: TrainingConfig,
+    seeds: list[int],
+    radial_path: Path,
+    cnn_paths: dict[int, Path],
+) -> dict[str, Any]:
+    """Strictly verify reused checkpoints against their co-located parent eval ``manifest.json``."""
+    parent_manifest_path = reused_ckpt_root.parent / "manifest.json"
+    if not parent_manifest_path.is_file():
+        raise FileNotFoundError(
+            f"Reused checkpoints require co-located parent manifest: {parent_manifest_path}"
+        )
+    try:
+        parent_manifest = json.loads(parent_manifest_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            f"Malformed JSON in reused parent manifest {parent_manifest_path}: {exc}"
+        ) from exc
+    if not isinstance(parent_manifest, dict):
+        raise ValueError(f"Expected JSON object in parent manifest: {parent_manifest_path}")
+    if parent_manifest.get("artifact_type") != "distribution_shift_evaluation":
+        raise ValueError(
+            f"Unexpected artifact_type {parent_manifest.get('artifact_type')!r} in {parent_manifest_path}"
+        )
+
+    train_block = parent_manifest.get("train")
+    parent_train = train_block.get("images") if isinstance(train_block, dict) else None
+    if not isinstance(parent_train, list) or not parent_train:
+        raise ValueError(
+            f"Parent manifest missing non-empty train.images list: {parent_manifest_path}"
+        )
+    try:
+        parent_pairs = [(str(r["filename"]), str(r["sha256"])) for r in parent_train]
+    except (KeyError, TypeError) as exc:
+        raise ValueError(
+            f"Malformed train.images entries in parent manifest {parent_manifest_path}"
+        ) from exc
+    cur_pairs = [(r["filename"], r["sha256"]) for r in train_records]
+    if parent_pairs != cur_pairs:
+        raise ValueError(
+            f"Reused checkpoints parent manifest training set differs from {parent_manifest_path}"
+        )
+
+    parent_cfg = parent_manifest.get("training_config")
+    if not isinstance(parent_cfg, dict):
+        raise ValueError(
+            f"Parent manifest missing 'training_config' dictionary: {parent_manifest_path}"
+        )
+    if parent_cfg != cfg.model_dump(mode="json"):
+        raise ValueError(
+            f"Reused checkpoints parent training_config mismatch vs --epochs={cfg.epochs}: {parent_manifest_path}"
+        )
+
+    parent_seeds = parent_manifest.get("seeds")
+    if (
+        not isinstance(parent_seeds, list)
+        or not parent_seeds
+        or any(isinstance(s, bool) or not isinstance(s, int) for s in parent_seeds)
+    ):
+        raise ValueError(
+            f"Parent manifest missing valid integer 'seeds' list: {parent_manifest_path}"
+        )
+    missing_seeds = [s for s in seeds if s not in parent_seeds]
+    if missing_seeds:
+        raise ValueError(
+            f"Requested seeds {missing_seeds} absent from parent manifest seeds {parent_seeds}"
+        )
+
+    parent_ckpts = parent_manifest.get("checkpoints")
+    if not isinstance(parent_ckpts, list) or not parent_ckpts:
+        raise ValueError(
+            f"Parent manifest missing non-empty 'checkpoints' list: {parent_manifest_path}"
+        )
+    for rec in parent_ckpts:
+        if (
+            not isinstance(rec, dict)
+            or not isinstance(rec.get("model"), str)
+            or not rec.get("model")
+            or not isinstance(rec.get("file"), str)
+            or not rec.get("file")
+            or not isinstance(rec.get("sha256"), str)
+            or not rec.get("sha256")
+        ):
+            raise ValueError(
+                f"Malformed checkpoint entry in parent manifest {parent_manifest_path}: {rec!r}"
+            )
+
+    expected_rad_file = f"checkpoints/{radial_path.name}"
+    rad_matches = [
+        rec for rec in parent_ckpts
+        if rec["model"] == "radial_brightness_baseline"
+    ]
+    if len(rad_matches) != 1:
+        raise ValueError(
+            f"Expected unique radial_brightness_baseline checkpoint entry in {parent_manifest_path}, found {len(rad_matches)}"
+        )
+    if rad_matches[0]["file"] != expected_rad_file:
+        raise ValueError(
+            f"Radial checkpoint file mismatch in {parent_manifest_path}: {rad_matches[0]['file']!r} != {expected_rad_file!r}"
+        )
+    actual_rad_sha = _sha256_file(radial_path)
+    if actual_rad_sha != rad_matches[0]["sha256"]:
+        raise ValueError(
+            f"Reused radial checkpoint SHA-256 mismatch vs {parent_manifest_path}: "
+            f"{actual_rad_sha} != {rad_matches[0]['sha256']}"
+        )
+
+    for seed in seeds:
+        src_pt = cnn_paths[seed]
+        expected_cnn_file = f"checkpoints/{src_pt.name}"
+        cnn_matches = [
+            rec for rec in parent_ckpts
+            if rec["model"] == "cnn_medium_s4"
+            and not isinstance(rec.get("seed"), bool)
+            and rec.get("seed") == seed
+        ]
+        if len(cnn_matches) != 1:
+            raise ValueError(
+                f"Expected unique cnn_medium_s4 entry for seed {seed} in {parent_manifest_path}, found {len(cnn_matches)}"
+            )
+        if cnn_matches[0]["file"] != expected_cnn_file:
+            raise ValueError(
+                f"CNN seed {seed} file mismatch in {parent_manifest_path}: "
+                f"{cnn_matches[0]['file']!r} != {expected_cnn_file!r}"
+            )
+        actual_cnn_sha = _sha256_file(src_pt)
+        if actual_cnn_sha != cnn_matches[0]["sha256"]:
+            raise ValueError(
+                f"Reused CNN seed {seed} checkpoint SHA-256 mismatch vs {parent_manifest_path}: "
+                f"{actual_cnn_sha} != {cnn_matches[0]['sha256']}"
+            )
+
+    return {
+        "source_manifest_verified": True,
+        "source_manifest_sha256": _sha256_file(parent_manifest_path),
+    }
+
+
 def run_evaluation(
     *,
     train_dir: str | Path,
@@ -1306,8 +1705,9 @@ def run_evaluation(
     device: str | None = None,
     saliency_groups: tuple[int, ...] = SALIENCY_GROUPS,
     allow_development: bool = False,
+    checkpoints_dir: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Train cnn_medium_s4 seeds + radial baseline, score all 7 conditions, save artifacts."""
+    """Train or reuse cnn_medium_s4 + radial baseline, score active conditions, save artifacts."""
     out = destination(out_dir, allow_existing=False)
     bench = load_and_verify_benchmark(
         benchmark_dir,
@@ -1315,6 +1715,7 @@ def run_evaluation(
         verify_pixels=True,
         allow_development=allow_development,
     )
+    active_conditions = bench["conditions"]
     train_info = load_and_verify_train_dir(
         train_dir,
         bench["all_hashes"],
@@ -1328,6 +1729,61 @@ def run_evaluation(
         manifest_sha256=bench["manifest_sha256"],
     )
 
+    arch = default_cnn_architecture(
+        image_shape=tuple(train_info["dataset_ref"].image_shape),
+        num_classes=len(CLASSES),
+    )
+    cfg = default_training_config(epochs=epochs)
+
+    reused_ckpt_root: Path | None = None
+    reused_radial_src: tuple[Path, dict[str, Any]] | None = None
+    reused_cnn_sources: dict[int, Path] = {}
+    reused_parent_prov: dict[str, Any] = {}
+    train_x_preloaded: np.ndarray | None = None
+    train_y_preloaded: np.ndarray | None = None
+    if checkpoints_dir is not None:
+        reused_ckpt_root = Path(checkpoints_dir).resolve()
+        if not reused_ckpt_root.is_dir():
+            raise FileNotFoundError(
+                f"Reused checkpoints directory not found: {reused_ckpt_root}"
+            )
+        src_rad_path = (reused_ckpt_root / "radial_baseline.npz").resolve()
+        if not src_rad_path.is_file():
+            raise FileNotFoundError(f"Missing reused radial checkpoint: {src_rad_path}")
+        src_cnn_paths = {
+            seed: (reused_ckpt_root / f"cnn_medium_s4_seed{seed}.pt").resolve()
+            for seed in seeds
+        }
+        for seed, src_pt in src_cnn_paths.items():
+            if not src_pt.is_file():
+                raise FileNotFoundError(f"Missing reused CNN checkpoint for seed {seed}: {src_pt}")
+        reused_parent_prov = _validate_reused_parent_manifest(
+            reused_ckpt_root,
+            train_records=train_info["records"],
+            cfg=cfg,
+            seeds=seeds,
+            radial_path=src_rad_path,
+            cnn_paths=src_cnn_paths,
+        )
+        train_x_preloaded, train_y_preloaded = _load_images_from_dir(train_info["dataset_ref"])
+        exp_rad_mean, exp_rad_std, _ = _expected_radial_stats(train_x_preloaded)
+        exp_cnn_mean, exp_cnn_std = _expected_cnn_stats(train_x_preloaded)
+        reused_radial_src = _load_validated_reused_radial_checkpoint(
+            reused_ckpt_root,
+            expected_mean=exp_rad_mean,
+            expected_std=exp_rad_std,
+        )
+        for seed in seeds:
+            src_pt = src_cnn_paths[seed]
+            _validate_reused_cnn_checkpoint(
+                src_pt,
+                arch=arch,
+                cfg=cfg,
+                expected_mean=exp_cnn_mean,
+                expected_std=exp_cnn_std,
+            )
+            reused_cnn_sources[seed] = src_pt
+
     out.mkdir(parents=True, exist_ok=False)
     marker = out / "INCOMPLETE"
     marker.touch()
@@ -1338,46 +1794,49 @@ def run_evaluation(
         ckpt_dir.mkdir()
         pred_dir.mkdir()
 
-        arch = default_cnn_architecture(
-            image_shape=tuple(train_info["dataset_ref"].image_shape),
-            num_classes=len(CLASSES),
-        )
-        cfg = default_training_config(epochs=epochs)
-
-        # 1. Fit radial-brightness-only baseline strictly on training images.
-        t0 = time.monotonic()
-        train_x, train_y = _load_images_from_dir(train_info["dataset_ref"])
-        radial_model = fit_radial_ridge(train_x, train_y, num_classes=len(CLASSES))
-        radial_train_s = time.monotonic() - t0
+        # 1. Fit or reuse radial-brightness-only baseline strictly on training images.
         radial_ckpt_path = ckpt_dir / "radial_baseline.npz"
-        np.savez(
-            radial_ckpt_path,
-            weights=radial_model["weights"],
-            mean=radial_model["mean"],
-            std=radial_model["std"],
-            alpha=np.array(radial_model["alpha"]),
-            bin_width=np.array(radial_model["bin_width"]),
-            class_names=np.array(CLASSES),
-        )
+        radial_reused_from: str | None = None
+        if reused_radial_src is not None:
+            src_rad_path, radial_model = reused_radial_src
+            shutil.copy2(src_rad_path, radial_ckpt_path)
+            radial_reused_from = str(src_rad_path)
+            radial_train_s = 0.0
+        else:
+            t0 = time.monotonic()
+            train_x, train_y = _load_images_from_dir(train_info["dataset_ref"])
+            radial_model = fit_radial_ridge(train_x, train_y, num_classes=len(CLASSES))
+            radial_train_s = time.monotonic() - t0
+            np.savez(
+                radial_ckpt_path,
+                weights=radial_model["weights"],
+                mean=radial_model["mean"],
+                std=radial_model["std"],
+                alpha=np.array(radial_model["alpha"]),
+                bin_width=np.array(radial_model["bin_width"]),
+                class_names=np.array(CLASSES),
+            )
         radial_ckpt_sha = _sha256_file(radial_ckpt_path)
 
         # Stage per-condition directories once inside a temporary folder so
         # TorchInferBackend evaluates identical ordered files. Symlinks avoid
         # disk bloat; images are copied only where symlinks are not permitted.
         cnn_predictions: dict[int, dict[str, Any]] = {}
-        checkpoint_records: list[dict[str, Any]] = [
-            {
-                "model": "radial_brightness_baseline",
-                "file": f"checkpoints/{radial_ckpt_path.name}",
-                "sha256": radial_ckpt_sha,
-                "bytes": radial_ckpt_path.stat().st_size,
-            }
-        ]
+        radial_ckpt_record: dict[str, Any] = {
+            "model": "radial_brightness_baseline",
+            "file": f"checkpoints/{radial_ckpt_path.name}",
+            "sha256": radial_ckpt_sha,
+            "bytes": radial_ckpt_path.stat().st_size,
+            "reused": reused_radial_src is not None,
+        }
+        if radial_reused_from is not None:
+            radial_ckpt_record["reused_from"] = radial_reused_from
+        checkpoint_records: list[dict[str, Any]] = [radial_ckpt_record]
 
         with tempfile.TemporaryDirectory(prefix="dlens_shift_eval_") as tmp:
             stage_root = Path(tmp)
             cond_refs: dict[str, tuple[list[dict[str, Any]], DatasetRef]] = {}
-            for cond in CONDITIONS:
+            for cond in active_conditions:
                 ordered_rows = _condition_ordered_rows(bench["by_key"], n_groups, cond)
                 _, cond_ref = _stage_condition_dir(
                     stage_root, bench["root"], ordered_rows, cond
@@ -1387,7 +1846,7 @@ def run_evaluation(
             # Score radial baseline on every condition.
             radial_conds: dict[str, Any] = {}
             t_rad_inf = time.monotonic()
-            for cond in CONDITIONS:
+            for cond in active_conditions:
                 ordered_rows, cond_ref = cond_refs[cond]
                 eval_x, eval_y = _load_images_from_dir(cond_ref)
                 preds, probs, scores = predict_radial_ridge(radial_model, eval_x)
@@ -1421,37 +1880,54 @@ def run_evaluation(
                 encoding="utf-8",
             )
 
-            # 2. Train and evaluate cnn_medium_s4 across all seeds.
+            # 2. Train or reuse cnn_medium_s4 across all seeds.
             infer_backend = TorchInferBackend(device=device)
             with tempfile.TemporaryDirectory(prefix="dlens_shift_train_") as tr_tmp:
                 for seed in seeds:
-                    t_tr = time.monotonic()
-                    train_backend = TorchTrainBackend(
-                        output_root=str(Path(tr_tmp) / f"seed_{seed}"),
-                        device=device,
-                        seed=seed,
-                    )
-                    train_res = train_backend.train(
-                        train_info["dataset_ref"], arch, cfg
-                    )
-                    train_s = time.monotonic() - t_tr
-
                     ckpt_dest = ckpt_dir / f"cnn_medium_s4_seed{seed}.pt"
-                    shutil.copy2(train_res.weights_path, ckpt_dest)
-                    ckpt_sha = _sha256_file(ckpt_dest)
-                    checkpoint_records.append(
-                        {
-                            "model": "cnn_medium_s4",
-                            "seed": seed,
-                            "file": f"checkpoints/{ckpt_dest.name}",
-                            "sha256": ckpt_sha,
-                            "bytes": ckpt_dest.stat().st_size,
+                    if seed in reused_cnn_sources:
+                        src_pt = reused_cnn_sources[seed]
+                        shutil.copy2(src_pt, ckpt_dest)
+                        train_s = 0.0
+                        train_meta: dict[str, Any] = {
+                            "reused": True,
+                            "reused_from": str(src_pt),
                         }
-                    )
+                    else:
+                        t_tr = time.monotonic()
+                        train_backend = TorchTrainBackend(
+                            output_root=str(Path(tr_tmp) / f"seed_{seed}"),
+                            device=device,
+                            seed=seed,
+                        )
+                        train_res = train_backend.train(
+                            train_info["dataset_ref"], arch, cfg
+                        )
+                        train_s = time.monotonic() - t_tr
+                        shutil.copy2(train_res.weights_path, ckpt_dest)
+                        train_meta = {
+                            "reused": False,
+                            "run_id": train_res.run_id,
+                            "epochs_run": train_res.epochs_run,
+                            "metrics": train_res.metrics,
+                        }
+
+                    ckpt_sha = _sha256_file(ckpt_dest)
+                    ckpt_rec: dict[str, Any] = {
+                        "model": "cnn_medium_s4",
+                        "seed": seed,
+                        "file": f"checkpoints/{ckpt_dest.name}",
+                        "sha256": ckpt_sha,
+                        "bytes": ckpt_dest.stat().st_size,
+                        "reused": seed in reused_cnn_sources,
+                    }
+                    if seed in reused_cnn_sources:
+                        ckpt_rec["reused_from"] = str(reused_cnn_sources[seed])
+                    checkpoint_records.append(ckpt_rec)
 
                     t_inf = time.monotonic()
                     cond_payloads: dict[str, Any] = {}
-                    for cond in CONDITIONS:
+                    for cond in active_conditions:
                         ordered_rows, cond_ref = cond_refs[cond]
                         ir = infer_backend.infer(str(ckpt_dest), cond_ref)
                         cond_payloads[cond] = _condition_eval_payload(ordered_rows, ir)
@@ -1463,11 +1939,7 @@ def run_evaluation(
                         "seed": seed,
                         "architecture": arch.model_dump(mode="json"),
                         "training_config": cfg.model_dump(mode="json"),
-                        "train_result": {
-                            "run_id": train_res.run_id,
-                            "epochs_run": train_res.epochs_run,
-                            "metrics": train_res.metrics,
-                        },
+                        "train_result": train_meta,
                         "checkpoint": f"checkpoints/{ckpt_dest.name}",
                         "checkpoint_sha256": ckpt_sha,
                         "train_seconds": round(train_s, 3),
@@ -1485,7 +1957,7 @@ def run_evaluation(
             "artifact_type": "distribution_shift_evaluation",
             "issue": 360,
             "classes": list(CLASSES),
-            "conditions": list(CONDITIONS),
+            "conditions": list(active_conditions),
             "seeds": list(seeds),
             "bootstrap": {
                 "n_boot": int(n_boot),
@@ -1511,7 +1983,7 @@ def run_evaluation(
                 "dir": str(bench["root"]),
                 "manifest_sha256": bench["manifest_sha256"],
                 "n_groups": n_groups,
-                "total_images": n_groups * len(CLASSES) * len(CONDITIONS),
+                "total_images": n_groups * len(CLASSES) * len(active_conditions),
                 "campaign": bench["manifest"].get("campaign"),
                 "namespace": bench["manifest"].get("namespace"),
                 "development_run": bench["manifest"].get("campaign") != BENCHMARK_CAMPAIGN,
@@ -1530,6 +2002,8 @@ def run_evaluation(
                 "nominal_images": saliency["nominal_images"],
             },
             "checkpoints": checkpoint_records,
+            "checkpoints_reused_from": str(reused_ckpt_root) if reused_ckpt_root else None,
+            "checkpoints_provenance": reused_parent_prov if reused_ckpt_root else {"source_manifest_verified": False},
         }
         (out / "saliency_sample_selection.json").write_text(
             json.dumps(saliency, indent=2, allow_nan=False) + "\n",
@@ -1598,6 +2072,12 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Allow development/smoke manifests (namespace=[360, 1]) for pilot checks.",
     )
+    parser.add_argument(
+        "--checkpoints-dir",
+        type=Path,
+        default=None,
+        help="Optional existing checkpoints directory for read-only reuse without retraining.",
+    )
     parser.add_argument("--device", default=None, help="Optional torch device override (cpu|mps|cuda).")
     parser.add_argument(
         "--recalculate-only",
@@ -1656,6 +2136,7 @@ def main(argv: list[str] | None = None) -> int:
         device=args.device,
         saliency_groups=saliency_groups,
         allow_development=args.allow_development,
+        checkpoints_dir=args.checkpoints_dir,
     )
     print(_format_summary(metrics))
     return 0

@@ -253,3 +253,95 @@ except RuntimeError as exc:
         check=False,
     )
     assert proc.returncode == 0, f"stdout={proc.stdout!r}\nstderr={proc.stderr!r}"
+
+@pytest.mark.parametrize(
+    "flag",
+    [
+        "--num-candidates",
+        "--top-k",
+        "--rounds",
+        "--candidate-epochs",
+        "--tune-epochs",
+        "--tune-iterations",
+    ],
+)
+def test_run_paper_experiment_rejects_nonpositive_numeric_flags(
+    flag: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from scripts import run_paper_experiment as script
+
+    _make_dataset_dirs(tmp_path, "train_small", "val", "test")
+    out_json = tmp_path / "paper_run.json"
+
+    def _fail_if_called(*args, **kwargs):
+        raise AssertionError("Should not be called for invalid numeric flag")
+
+    monkeypatch.setattr(script, "build_llm", _fail_if_called)
+    monkeypatch.setattr(script, "ArchitectureSearch", _fail_if_called)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run_paper_experiment.py",
+            "--data-root",
+            str(tmp_path),
+            "--test-root",
+            str(tmp_path / "test"),
+            "--out-json",
+            str(out_json),
+            flag,
+            "0",
+        ],
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        asyncio.run(script.main())
+
+    assert exc.value.code == 2
+    assert flag in capsys.readouterr().err
+    assert not out_json.exists()
+
+
+def test_run_paper_experiment_rejects_missing_test_root(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from scripts import run_paper_experiment as script
+
+    _make_dataset_dirs(tmp_path, "train_small", "val")
+    missing_test = tmp_path / "missing_test"
+    out_json = tmp_path / "paper_run.json"
+
+    def _fail_if_called(*args, **kwargs):
+        raise AssertionError("ArchitectureSearch should not be called when --test-root is missing")
+
+    monkeypatch.setattr(
+        script,
+        "build_llm",
+        lambda *a, **kw: SimpleNamespace(model_name="gpt-5.2"),
+    )
+    monkeypatch.setattr(script, "ArchitectureSearch", _fail_if_called)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run_paper_experiment.py",
+            "--data-root",
+            str(tmp_path),
+            "--test-root",
+            str(missing_test),
+            "--out-json",
+            str(out_json),
+        ],
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        asyncio.run(script.main())
+
+    assert exc.value.code == 2
+    assert str(missing_test) in capsys.readouterr().err
+    assert not out_json.exists()

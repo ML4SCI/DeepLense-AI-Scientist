@@ -528,7 +528,31 @@ def test_search_rejects_non_positive_search_params(param, bad_value):
         )
     assert generator.mock_calls == []
     assert judge.mock_calls == []
-    
+
+
+@pytest.mark.parametrize("bad_rounds", [0, -1, -3, False, True])
+def test_search_rejects_invalid_rounds(bad_rounds):
+    with pytest.raises(ValueError, match=f"^rounds must be >= 1, got {bad_rounds!r}$"):
+        ArchitectureSearch(
+            generator=object(),
+            judge=object(),
+            train_backend=_MetricTrainBackend(),
+            infer_backend=_MetricInferBackend([]),
+            rounds=bad_rounds,
+        )
+
+
+@pytest.mark.parametrize("valid_rounds", [1, 2, 5])
+def test_search_accepts_positive_rounds(valid_rounds):
+    search = ArchitectureSearch(
+        generator=object(),
+        judge=object(),
+        train_backend=_MetricTrainBackend(),
+        infer_backend=_MetricInferBackend([]),
+        rounds=valid_rounds,
+    )
+    assert search.rounds == valid_rounds
+
 
 def test_search_top_k_larger_than_candidates_shortlists_all(monkeypatch):
     batch = [_cand("a"), _cand("b", family="cnn")]
@@ -744,6 +768,7 @@ def test_search_does_not_ban_untrained_judge_rejected_candidates(monkeypatch):
 
 def _clock_for_rounds(round_durations: list[tuple[float, float, list[float]]]):
     from types import SimpleNamespace
+
 
     now = 0.0
     ticks: list[float] = []
@@ -972,6 +997,7 @@ def test_search_default_matches_baseline_arch_search_result(monkeypatch):
         json.loads(result.model_dump_json()),
     ):
         assert dumped == expected_dump
+        assert "recheck_evals" not in dumped
         assert "explored" not in dumped["round_records"][0]
         assert "probe_times_s" not in dumped["round_records"][0]
         assert "rung_evals" not in dumped["round_records"][0]
@@ -986,6 +1012,7 @@ def test_search_default_matches_baseline_arch_search_result(monkeypatch):
         assert "timed_out" not in dumped["winner_eval"]
         assert "over_budget" not in dumped["winner_eval"]
         assert "epochs_completed" not in dumped["winner_eval"]
+    assert "recheck_evals" not in result.model_dump()
     assert "explored" not in result.round_records[0].model_dump()
     assert "probe_times_s" not in result.round_records[0].model_dump()
     assert "rung_evals" not in result.round_records[0].model_dump()
@@ -1244,6 +1271,7 @@ class _NamedValInferBackend:
 def test_search_time_cap_excludes_capped_candidate_and_annotates_history(monkeypatch):
     from types import SimpleNamespace
 
+
     seen_gen_prompts: list[str] = []
 
     class RecordingGen(ArchitectureGenerator):
@@ -1291,6 +1319,7 @@ def test_search_time_cap_excludes_capped_candidate_and_annotates_history(monkeyp
 def test_search_time_cap_preserves_incumbent_when_later_round_all_timed_out(monkeypatch):
     from types import SimpleNamespace
 
+
     clock = [0.0]
     monkeypatch.setattr("dlens.agents._architecture_search.time", SimpleNamespace(monotonic=lambda: clock[0]))
     monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
@@ -1327,6 +1356,7 @@ def test_search_time_cap_preserves_incumbent_when_later_round_all_timed_out(monk
 def test_search_time_cap_raises_when_no_round_finishes_any_candidate(monkeypatch):
     from types import SimpleNamespace
 
+
     clock = [0.0]
     monkeypatch.setattr("dlens.agents._architecture_search.time", SimpleNamespace(monotonic=lambda: clock[0]))
     monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
@@ -1353,6 +1383,7 @@ def test_search_time_cap_raises_when_no_round_finishes_any_candidate(monkeypatch
 
 def test_search_probe_cost_shows_epoch_time_to_judge_only_when_enabled(monkeypatch):
     from types import SimpleNamespace
+
 
     def _run_probe(probe_cost: bool):
         import random
@@ -1413,6 +1444,7 @@ def test_search_probe_cost_shows_epoch_time_to_judge_only_when_enabled(monkeypat
 def test_search_distinguishes_timed_out_vs_over_budget_and_checks_exact_deadlines(monkeypatch):
     """Mutants 4, 5, 6, 7: exact deadline = t0 + time_cap_s; backend flag vs elapsed budget."""
     from types import SimpleNamespace
+
 
     seen_gen_prompts: list[str] = []
 
@@ -1594,6 +1626,7 @@ def test_search_time_cap_does_not_pass_deadline_when_backend_omits_kwarg(monkeyp
 def test_search_probe_handles_duplicate_candidate_names(monkeypatch):
     """Review #1: structurally distinct candidates sharing a name keep separate probe times."""
     from types import SimpleNamespace
+
 
     clock = [0.0]
     seen_judge_prompts: list[str] = []
@@ -1906,6 +1939,7 @@ def test_search_halving_respects_time_cap_and_preserves_incumbent(monkeypatch):
     """Timed-out candidate cannot advance or win; all-timed-out intermediate rung stops cleanly."""
     from types import SimpleNamespace
 
+
     clock = [0.0]
     monkeypatch.setattr("dlens.agents._architecture_search.time", SimpleNamespace(monotonic=lambda: clock[0]))
     monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
@@ -2027,3 +2061,418 @@ def test_default_size_candidate_does_not_push_out_a_sized_one():
     assert record.dropped_unbuildable == ["vit_large"]
     assert record.dropped_duplicate == []
     assert trained == ["vit_small"]
+
+
+def test_search_rejects_halving_options_when_strategy_is_fixed():
+    backend = _TimedMockTrainBackend({}, [0.0])
+    infer = _NamedValInferBackend({})
+    for kwargs in ({"halving_rungs": [1, 2]}, {"halving_eta": 3}):
+        with pytest.raises(ValueError, match="require strategy='halving'"):
+            ArchitectureSearch(
+                generator=ArchitectureGenerator(model=make_scripted_generator([])),
+                judge=ArchitectureJudge(model=make_scripted_judge([])),
+                train_backend=backend,
+                infer_backend=infer,
+                **kwargs,
+            )
+
+
+def test_search_halving_breaks_ties_in_pool_order(monkeypatch):
+    """Equal validation scores promote in pool order (judge picks first)."""
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+
+    batch = [
+        _cand("tie_j0", "cnn", [1, 1], [8, 16]),
+        _cand("tie_j1", "cnn", [1, 2], [8, 16]),
+        _cand("tie_j2", "cnn", [2, 1], [8, 16]),
+        _cand("tie_exp", "vit", [1, 1], [16, 16]),
+    ]
+    scores = {
+        ("tie_j0", 1): 0.70,
+        ("tie_j0", 4): 0.70,
+        ("tie_j1", 1): 0.70,
+        ("tie_j1", 4): 0.70,
+        ("tie_j2", 1): 0.70,
+        ("tie_exp", 1): 0.70,
+    }
+    backend = _EpochCurveBackend()
+    search = ArchitectureSearch(
+        generator=ArchitectureGenerator(model=make_scripted_generator([batch])),
+        judge=ArchitectureJudge(model=make_scripted_judge([0, 1, 2, 3])),
+        train_backend=backend,
+        infer_backend=_EpochScoreInferBackend(scores),
+        num_candidates=4,
+        top_k=3,
+        rounds=1,
+        explore_k=1,
+        explore_seed=0,
+        strategy="halving",
+        halving_rungs=[1, 4],
+        halving_eta=2,
+    )
+    dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(16, 16), num_samples=20)
+    res = asyncio.run(search.search(task_description="tie order", train_ref=dataset, val_ref=dataset))
+
+    r1 = res.round_records[0]
+    assert r1.rung_evals is not None
+    assert [ev.name for ev in r1.rung_evals[1]] == ["tie_j0", "tie_j1"]
+    assert res.winner.name == "tie_j0"
+
+
+# ---------------------------------------------------------------------------
+# Milestone 4: Full-budget recheck (recheck_top_n / recheck_epochs)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"recheck_top_n": -1, "recheck_epochs": 4}, "recheck_top_n"),
+        ({"recheck_top_n": True, "recheck_epochs": 4}, "recheck_top_n"),
+        ({"recheck_epochs": 0, "recheck_top_n": 1}, "recheck_epochs"),
+        ({"recheck_epochs": True, "recheck_top_n": 1}, "recheck_epochs"),
+        ({"recheck_epochs": 8}, "recheck_top_n > 0"),
+        ({"recheck_top_n": 1}, "recheck_epochs is required"),
+        ({"recheck_top_n": 1, "candidate_epochs": 4, "recheck_epochs": 2}, "search final budget"),
+        (
+            {
+                "strategy": "halving",
+                "candidate_epochs": 4,
+                "halving_rungs": [4, 8, 16],
+                "recheck_top_n": 1,
+                "recheck_epochs": 8,
+            },
+            "search final budget",
+        ),
+    ],
+)
+def test_search_rejects_invalid_recheck_options(kwargs, match):
+    backend = _TimedMockTrainBackend({}, [0.0])
+    infer = _NamedValInferBackend({})
+    with pytest.raises(ValueError, match=match):
+        ArchitectureSearch(
+            generator=ArchitectureGenerator(model=make_scripted_generator([])),
+            judge=ArchitectureJudge(model=make_scripted_judge([])),
+            train_backend=backend,
+            infer_backend=infer,
+            **kwargs,
+        )
+
+
+def test_search_recheck_flips_winner_at_full_budget(monkeypatch):
+    """Short-budget runner-up can overtake short-budget winner at recheck_epochs."""
+    from types import SimpleNamespace
+
+    from dlens.agents._architecture_search import ArchSearchResult
+
+    clock = [0.0]
+    monkeypatch.setattr("dlens.agents._architecture_search.time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+
+    batch = [
+        _cand("fast_cnn", "cnn", [1, 1], [8, 16]),
+        _cand("slow_vit", "vit", [1, 1], [16, 16]),
+        _cand("weak_net", "cnn", [1, 2], [8, 16]),
+    ]
+    durations = {
+        ("fast_cnn", 2): (1.0, False),
+        ("slow_vit", 2): (1.0, False),
+        ("weak_net", 2): (1.0, False),
+        ("fast_cnn", 8): (2.0, False),
+        ("slow_vit", 8): (3.0, False),
+        ("weak_net", 8): (2.0, False),
+    }
+    scores = {
+        ("fast_cnn", 2): 0.85,
+        ("fast_cnn", 8): 0.85,
+        ("slow_vit", 2): 0.75,
+        ("slow_vit", 8): 0.95,
+        ("weak_net", 2): 0.50,
+        ("weak_net", 8): 0.99,  # proves lowest proxy candidate is not selected for recheck
+    }
+    backend = _EpochCurveBackend(clock_ref=clock, durations=durations)
+    search = ArchitectureSearch(
+        generator=ArchitectureGenerator(model=make_scripted_generator([batch])),
+        judge=ArchitectureJudge(model=make_scripted_judge([0, 1, 2])),
+        train_backend=backend,
+        infer_backend=_EpochScoreInferBackend(scores),
+        num_candidates=3,
+        top_k=3,
+        rounds=1,
+        candidate_epochs=2,
+        recheck_top_n=2,
+        recheck_epochs=8,
+    )
+    dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(16, 16), num_samples=20)
+    res = asyncio.run(search.search(task_description="recheck flip", train_ref=dataset, val_ref=dataset))
+
+    assert res.round_records[0].round_winner == "fast_cnn"
+    assert res.round_records[0].evals[1].val_accuracy == 0.75
+    assert res.recheck_evals is not None
+    assert [(ev.name, ev.val_accuracy, ev.epochs_completed) for ev in res.recheck_evals] == [
+        ("fast_cnn", 0.85, 8),
+        ("slow_vit", 0.95, 8),
+    ]
+    assert res.winner.name == "slow_vit"
+    assert res.winner_eval.val_accuracy == 0.95
+    assert res.winner_eval.epochs_completed == 8
+    assert res.timings["recheck_c0_fast_cnn_s"] == 2.0
+    assert res.timings["recheck_c1_slow_vit_s"] == 3.0
+    assert res.timings["search_total_s"] == 8.0
+    assert [(n, ep) for n, ep, _ in backend.calls[-2:]] == [("fast_cnn", 8), ("slow_vit", 8)]
+    assert ArchSearchResult.model_validate(res.model_dump(mode="json")) == res
+
+    # recheck_top_n > eligible pool size clamps cleanly when recheck_epochs == candidate_epochs.
+    clamped_res = asyncio.run(
+        ArchitectureSearch(
+            generator=ArchitectureGenerator(model=make_scripted_generator([batch])),
+            judge=ArchitectureJudge(model=make_scripted_judge([0, 1, 2])),
+            train_backend=_EpochCurveBackend(clock_ref=clock),
+            infer_backend=_EpochScoreInferBackend(scores),
+            num_candidates=3,
+            top_k=2,
+            rounds=1,
+            candidate_epochs=2,
+            recheck_top_n=10,
+            recheck_epochs=2,
+        ).search(task_description="clamped recheck top n", train_ref=dataset, val_ref=dataset)
+    )
+    assert clamped_res.recheck_evals is not None and len(clamped_res.recheck_evals) == 2
+    assert clamped_res.winner_eval.epochs_completed == 2
+
+
+def test_search_recheck_pairs_with_explore_and_excludes_timed_out_history(monkeypatch):
+    """Recheck preserves explore source, honors timed_out exclusion, and keeps over_budget."""
+    from types import SimpleNamespace
+
+
+    clock = [0.0]
+    monkeypatch.setattr("dlens.agents._architecture_search.time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+
+    batch = [
+        _cand("timed_out_proxy", "equivariant", [1, 1], [8, 16]),
+        _cand("judge_ok", "cnn", [1, 1], [8, 16]),
+        _cand("explore_vit", "vit", [1, 1], [16, 16]),
+    ]
+    durations = {
+        ("timed_out_proxy", 2): (1.0, True),
+        ("judge_ok", 2): (6.0, False),  # over_budget at search but completed -> stays eligible
+        ("judge_ok", 6): (2.0, False),
+        ("explore_vit", 2): (1.0, False),
+        ("explore_vit", 6): (2.0, False),
+    }
+    scores = {
+        ("timed_out_proxy", 2): 1.00,
+        ("judge_ok", 2): 0.80,
+        ("judge_ok", 6): 0.80,
+        ("explore_vit", 2): 0.70,
+        ("explore_vit", 6): 0.95,
+    }
+    search = ArchitectureSearch(
+        generator=ArchitectureGenerator(model=make_scripted_generator([batch])),
+        judge=ArchitectureJudge(model=make_scripted_judge([0, 1, 2])),
+        train_backend=_EpochCurveBackend(clock_ref=clock, durations=durations),
+        infer_backend=_EpochScoreInferBackend(scores),
+        num_candidates=3,
+        top_k=2,
+        rounds=1,
+        candidate_epochs=2,
+        explore_k=1,
+        explore_seed=7,
+        time_cap_s=5.0,
+        recheck_top_n=3,
+        recheck_epochs=6,
+    )
+    dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(16, 16), num_samples=20)
+    res = asyncio.run(search.search(task_description="recheck explore", train_ref=dataset, val_ref=dataset))
+
+    assert res.recheck_evals is not None
+    assert [ev.name for ev in res.recheck_evals] == ["judge_ok", "explore_vit"]
+    assert [ev.source for ev in res.recheck_evals] == ["judge", "explore"]
+    assert res.winner.name == "explore_vit"
+    assert res.winner_eval.source == "explore"
+
+
+def test_search_recheck_all_timed_out_preserves_search_winner(monkeypatch):
+    """If every recheck run exceeds deadline, the uncapped search winner is kept."""
+    from types import SimpleNamespace
+
+
+    clock = [0.0]
+    monkeypatch.setattr("dlens.agents._architecture_search.time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+
+    batch = [_cand("ok_short", "cnn", [1, 1], [8, 16]), _cand("runner_up", "cnn", [1, 2], [8, 16])]
+    durations = {
+        ("ok_short", 2): (1.0, False),
+        ("runner_up", 2): (1.0, False),
+        ("ok_short", 8): (1.0, True),
+        ("runner_up", 8): (1.0, True),
+    }
+    scores = {
+        ("ok_short", 2): 0.80,
+        ("runner_up", 2): 0.70,
+        ("ok_short", 8): 0.90,
+        ("runner_up", 8): 0.95,
+    }
+    search = ArchitectureSearch(
+        generator=ArchitectureGenerator(model=make_scripted_generator([batch])),
+        judge=ArchitectureJudge(model=make_scripted_judge([0, 1])),
+        train_backend=_EpochCurveBackend(clock_ref=clock, durations=durations),
+        infer_backend=_EpochScoreInferBackend(scores),
+        num_candidates=2,
+        top_k=2,
+        rounds=1,
+        candidate_epochs=2,
+        time_cap_s=5.0,
+        recheck_top_n=2,
+        recheck_epochs=8,
+    )
+    dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(16, 16), num_samples=20)
+    res = asyncio.run(search.search(task_description="recheck cap fallback", train_ref=dataset, val_ref=dataset))
+
+    assert res.recheck_evals is not None and all(ev.timed_out is True for ev in res.recheck_evals)
+    assert res.winner.name == "ok_short"
+    assert res.winner_eval.val_accuracy == 0.80
+    assert res.winner_eval.timed_out is False
+
+
+def test_search_recheck_with_halving_prefers_higher_rung_finalists(monkeypatch):
+    """When paired with halving, recheck ranks higher-rung survivors ahead of pruned candidates."""
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+
+    batch = [
+        _cand("finalist_a", "cnn", [1, 1], [8, 16]),
+        _cand("finalist_b", "vit", [1, 1], [16, 16]),
+        _cand("pruned_c", "cnn", [1, 2], [8, 16]),
+    ]
+    scores = {
+        ("finalist_a", 1): 0.90,
+        ("finalist_a", 4): 0.85,
+        ("finalist_a", 8): 0.85,
+        ("finalist_b", 1): 0.80,
+        ("finalist_b", 4): 0.70,  # dipped at rung 2 below pruned_c's rung-1 0.75
+        ("finalist_b", 8): 0.95,
+        ("pruned_c", 1): 0.75,    # pruned at rung 1
+    }
+    search = ArchitectureSearch(
+        generator=ArchitectureGenerator(model=make_scripted_generator([batch])),
+        judge=ArchitectureJudge(model=make_scripted_judge([0, 1, 2])),
+        train_backend=_EpochCurveBackend(),
+        infer_backend=_EpochScoreInferBackend(scores),
+        num_candidates=3,
+        top_k=3,
+        rounds=1,
+        strategy="halving",
+        halving_rungs=[1, 4],
+        halving_eta=2,
+        recheck_top_n=2,
+        recheck_epochs=8,
+    )
+    dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(16, 16), num_samples=20)
+    res = asyncio.run(search.search(task_description="halving recheck", train_ref=dataset, val_ref=dataset))
+
+    assert res.recheck_evals is not None
+    assert [ev.name for ev in res.recheck_evals] == ["finalist_a", "finalist_b"]
+    assert res.winner.name == "finalist_b"
+    assert res.winner_eval.val_accuracy == 0.95
+
+
+def test_search_recheck_scales_time_cap_by_epoch_budget(monkeypatch):
+    """Recheck scales time_cap_s by recheck_epochs / search_final_budget (fixed and halving)."""
+    from types import SimpleNamespace
+
+    clock = [0.0]
+    monkeypatch.setattr("dlens.agents._architecture_search.time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+
+    class _DeadlineRecordingBackend(_EpochCurveBackend):
+        def __init__(self, clock_ref, durations) -> None:
+            super().__init__(clock_ref=clock_ref, durations=durations)
+            self.deadlines: list[tuple[str, int, float | None, float]] = []
+
+        def train(self, dataset, architecture, config, *, deadline=None):
+            t_start = self._clock[0]
+            self.deadlines.append((architecture.name, config.epochs, deadline, t_start))
+            return super().train(dataset, architecture, config, deadline=deadline)
+
+    # Case 1 (fixed): candidate_epochs=4, time_cap_s=2.5, recheck_epochs=16 -> recheck cap = 10.0s.
+    # slow_vit runs 8.0s during recheck (<= 10.0s scaled cap, > 2.5s unscaled cap) and wins.
+    batch = [_cand("fast_cnn", "cnn", [1, 1], [8, 16]), _cand("slow_vit", "vit", [1, 1], [16, 16])]
+    durations_fixed = {
+        ("fast_cnn", 4): (1.0, False),
+        ("slow_vit", 4): (2.0, False),
+        ("fast_cnn", 16): (3.0, False),
+        ("slow_vit", 16): (8.0, False),
+    }
+    scores_fixed = {
+        ("fast_cnn", 4): 0.80,
+        ("slow_vit", 4): 0.70,
+        ("fast_cnn", 16): 0.80,
+        ("slow_vit", 16): 0.95,
+    }
+    b_fixed = _DeadlineRecordingBackend(clock, durations_fixed)
+    dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(16, 16), num_samples=20)
+    res_fixed = asyncio.run(
+        ArchitectureSearch(
+            generator=ArchitectureGenerator(model=make_scripted_generator([batch])),
+            judge=ArchitectureJudge(model=make_scripted_judge([0, 1])),
+            train_backend=b_fixed,
+            infer_backend=_EpochScoreInferBackend(scores_fixed),
+            num_candidates=2,
+            top_k=2,
+            rounds=1,
+            candidate_epochs=4,
+            time_cap_s=2.5,
+            recheck_top_n=2,
+            recheck_epochs=16,
+        ).search(task_description="scaled cap fixed", train_ref=dataset, val_ref=dataset)
+    )
+    assert res_fixed.winner.name == "slow_vit"
+    assert res_fixed.winner_eval.over_budget is False
+    for _name, _ep, dl, t_start in b_fixed.deadlines[-2:]:
+        assert dl == pytest.approx(t_start + 10.0)
+
+    # Case 2 (halving): candidate_epochs=4, halving_rungs=[4, 8, 16], time_cap_s=4.0, recheck_epochs=32
+    # -> scaled by 32 / 16 = 2x -> 8.0s (NOT 32 / 4 = 8x -> 32.0s).
+    durations_halving = {
+        ("fast_cnn", 4): (1.0, False),
+        ("fast_cnn", 8): (2.0, False),
+        ("fast_cnn", 16): (3.0, False),
+        ("fast_cnn", 32): (6.0, False),
+        ("slow_vit", 4): (1.0, False),
+        ("slow_vit", 8): (2.0, False),
+        ("slow_vit", 16): (3.5, False),
+    }
+    scores_halving = {
+        ("fast_cnn", 4): 0.80,
+        ("fast_cnn", 8): 0.80,
+        ("fast_cnn", 16): 0.85,
+        ("fast_cnn", 32): 0.90,
+        ("slow_vit", 4): 0.70,
+        ("slow_vit", 8): 0.70,
+        ("slow_vit", 16): 0.75,
+    }
+    b_halving = _DeadlineRecordingBackend(clock, durations_halving)
+    res_halving = asyncio.run(
+        ArchitectureSearch(
+            generator=ArchitectureGenerator(model=make_scripted_generator([batch])),
+            judge=ArchitectureJudge(model=make_scripted_judge([0, 1])),
+            train_backend=b_halving,
+            infer_backend=_EpochScoreInferBackend(scores_halving),
+            num_candidates=2,
+            top_k=2,
+            rounds=1,
+            candidate_epochs=4,
+            strategy="halving",
+            halving_rungs=[4, 8, 16],
+            halving_eta=2,
+            time_cap_s=4.0,
+            recheck_top_n=1,
+            recheck_epochs=32,
+        ).search(task_description="scaled cap halving", train_ref=dataset, val_ref=dataset)
+    )
+    assert res_halving.winner.name == "fast_cnn"
+    _name, ep, dl, t_start = b_halving.deadlines[-1]
+    assert ep == 32 and dl == pytest.approx(t_start + 8.0)

@@ -76,6 +76,12 @@ def _docker_job_root() -> str:
     return root
 
 
+def _validate_hardening(hardening: bool) -> None:
+    """Only real booleans enable or disable the opt-in hardening flags."""
+    if not isinstance(hardening, bool):
+        raise ValueError(f"hardening must be a bool, got {hardening!r}")
+
+
 def _validate_timeout(timeout: float) -> None:
     """Reject timeouts the subprocess and in-container `timeout` mishandle.
 
@@ -308,11 +314,32 @@ class ExecResult:
     provenance: Optional[SandboxProvenance] = None
 
 
+def _seed_env_vars(
+    seed: int | None, index: int | None
+) -> tuple[str, ...]:
+    """Validate optional seed/index and return ``KEY=VALUE`` pairs only when set."""
+    entries: list[str] = []
+    for name, value in (("DLENS_SEED", seed), ("DLENS_INDEX", index)):
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError(f"{name} must be a non-negative integer, got {value!r}")
+        entries.append(f"{name}={value}")
+    return tuple(entries)
+
+
 @runtime_checkable
 class Sandbox(Protocol):
     name: str
 
-    def run(self, code: str, *, timeout: float = 120.0) -> ExecResult:
+    def run(
+        self,
+        code: str,
+        *,
+        timeout: float = 120.0,
+        seed: int | None = None,
+        index: int | None = None,
+    ) -> ExecResult:
         ...
 
 
@@ -321,8 +348,16 @@ class LocalSandbox:
 
     name = "local"
 
-    def run(self, code: str, *, timeout: float = 120.0) -> ExecResult:
+    def run(
+        self,
+        code: str,
+        *,
+        timeout: float = 120.0,
+        seed: int | None = None,
+        index: int | None = None,
+    ) -> ExecResult:
         _validate_timeout(timeout)
+        seed_env = _seed_env_vars(seed, index)
         with _job_dir("dlens_local_sandbox_") as workdir:
             prog = os.path.join(workdir, "prog.py")
             out = os.path.join(workdir, _OUTPUT_NAME)
@@ -346,6 +381,9 @@ class LocalSandbox:
                 "SYSTEMROOT",
             )
             env = {key: os.environ[key] for key in allowed_env if key in os.environ}
+            for item in seed_env:
+                key, value = item.split("=", 1)
+                env[key] = value
             env["DLENS_OUTPUT"] = out
             stdout_path = os.path.join(workdir, "stdout.txt")
             stderr_path = os.path.join(workdir, "stderr.txt")
@@ -396,8 +434,15 @@ class DockerSandbox:
         memory: Optional[str] = None,
         cpus: Optional[float] = None,
         pids_limit: Optional[int] = None,
+        hardening: bool = False,
     ) -> None:
-        """Configure the container, preferring explicit values over environment variables."""
+        """Configure the container, preferring explicit values over environment variables.
+
+        Hardening is off by default. When enabled, the container gets a read-only
+        root filesystem with tmpfs cache mounts, no Linux capabilities,
+        no-new-privileges, and swap disabled.
+        """
+        _validate_hardening(hardening)
         self.image = (
             image if image is not None else os.getenv("DLENS_SANDBOX_IMAGE") or "dlens-lenstronomy:latest"
         )
@@ -406,6 +451,7 @@ class DockerSandbox:
         self.cpus = float(cpu_value)
         pid_value = pids_limit if pids_limit is not None else os.getenv("DLENS_SANDBOX_PIDS_LIMIT") or "256"
         self.pids_limit = int(pid_value)
+        self.hardening = hardening
         if not math.isfinite(self.cpus) or self.cpus <= 0:
             raise ValueError("cpus must be greater than zero")
         if self.pids_limit <= 0:
@@ -473,11 +519,20 @@ class DockerSandbox:
             colossus_version=labels.get("org.dlens.colossus.version"),
         ), None
 
-    def run(self, code: str, *, timeout: float = 120.0) -> ExecResult:
+    def run(
+        self,
+        code: str,
+        *,
+        timeout: float = 120.0,
+        seed: int | None = None,
+        index: int | None = None,
+    ) -> ExecResult:
+        extra_env = _seed_env_vars(seed, index)
         return self._run_container(
             input_name="prog.py",
             input_text=code,
             container_cmd=("python", "/work/prog.py"),
+            extra_env=extra_env,
             timeout=timeout,
         )
 
@@ -530,6 +585,19 @@ class DockerSandbox:
                 "docker", "run", "--rm", "--name", container_name,
                 "--network=none", f"--memory={self.memory}", f"--cpus={self.cpus:g}",
                 f"--pids-limit={self.pids_limit}",
+            ]
+            if self.hardening:
+                cmd += [
+                    "--read-only",
+                    "--tmpfs", "/tmp:rw,nosuid,nodev,size=64m",
+                    # Match `useradd -m -u 10001 sandbox` in sandbox/Dockerfile so
+                    # colossus can write its cache under ~/.colossus.
+                    "--tmpfs", "/home/sandbox:rw,nosuid,nodev,size=64m,uid=10001,gid=10001",
+                    "--cap-drop=ALL",
+                    "--security-opt=no-new-privileges",
+                    f"--memory-swap={self.memory}",
+                ]
+            cmd += [
                 "-v", f"{workdir}:/work", "-w", "/work",
                 *env_flags,
                 "-e", "DLENS_OUTPUT=/work/" + _OUTPUT_NAME,
@@ -602,11 +670,19 @@ def get_sandbox(
     memory: Optional[str] = None,
     cpus: Optional[float] = None,
     pids_limit: Optional[int] = None,
+    hardening: bool = False,
 ) -> Sandbox:
     """Return a sandbox backend. Default 'docker' (the real one); 'local' for tests."""
+    _validate_hardening(hardening)
     name = (name or "docker").lower()
     if name == "local":
         return LocalSandbox()
     if name == "docker":
-        return DockerSandbox(image=image, memory=memory, cpus=cpus, pids_limit=pids_limit)
+        return DockerSandbox(
+            image=image,
+            memory=memory,
+            cpus=cpus,
+            pids_limit=pids_limit,
+            hardening=hardening,
+        )
     raise ValueError(f"Unknown sandbox: {name!r} (expected docker | local)")

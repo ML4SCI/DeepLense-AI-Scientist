@@ -162,6 +162,7 @@ class CentroidTrainBackend:
             mean=mu,
             std=sd,
             class_names=np.array(dataset.class_names),
+            image_shape=np.array(dataset.image_shape),
         )
 
         return TrainResult(

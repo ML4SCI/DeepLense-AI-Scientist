@@ -4,10 +4,10 @@
 
 The Experiment Planner is the reasoning core of the AI-Scientist loop (see
 [WORKFLOW_DESIGN.md](./WORKFLOW_DESIGN.md), agent #6). The earlier version of this
-document proposed two strategies — a ReAct loop vs agentic tree search. **This branch
-implements the ReAct option end to end** and runs it for real; tree search remains an
-open alternative to explore together (the interface below was kept swappable exactly
-for that).
+document proposed two strategies — a ReAct loop vs agentic tree search. **ReAct is the
+default and runs end to end for real.** Random search and a best-first tree search are
+available as opt-in baselines that need no LLM (see [Tree-search strategy](#tree-search-strategy-opt-in)
+below). Whether either beats ReAct at equal compute has not been measured yet (#494).
 
 ## The loop (implemented)
 
@@ -25,9 +25,8 @@ initial (arch, config)
 - **Code:** `agents/_experiment_loop.py` (loop + guards), `agents/_experiment_planner.py`
   (LLM planner + `ReActPlannerStrategy`), `prompts/_planner.py` (metrics-only prompt).
 - **Strategy is swappable:** the loop takes any `PlannerStrategy` (`async decide(state)
-  -> PlannerDecision`). A tree-search strategy (expand several candidate changes,
-  evaluate, prune) can drop in without touching the loop — that's the design space to
-  explore with Pranath.
+  -> PlannerDecision`). Random search (`--strategy random`) and tree search
+  (`--strategy tree`) are opt-in strategies on this same protocol; the loop is unchanged.
 - **Inference is not a decision point** — it only scores the trained model.
 
 ## Knobs the planner can turn (typed, re-validated on application)
@@ -150,9 +149,36 @@ requested name. The loop ends with a `[loop guard]` decision instead, also when 
 same decision changes the training config. A custom name set by the caller on the
 starting spec is not checked.
 
+## Tree-search strategy (opt-in)
+
+`TreeSearchPlannerStrategy` (`agents/_tree_planner.py`) is a second non-LLM baseline next to
+random search, built on the same `PlannerStrategy` protocol. It needs no API key and the
+default ReAct path is unchanged.
+
+```
+python scripts/run_experiment_loop.py --strategy tree --planner-seed 0 \
+    --tree-branching 3 --tree-max-depth 3 --max-iterations 8
+```
+
+- The loop still trains one config per iteration, so the budget is the number of training
+  runs (`--max-iterations`). The loop's stop guards (gap closed, patience, collapse,
+  iteration budget) apply exactly as for the other strategies.
+- The strategy keeps a tree of configs. Each node is a training config plus the
+  validation accuracy of the run that trained it. After a node is trained, it is
+  expanded with up to `--tree-branching` children, each one random change to a training
+  field (the same proposer as random search, seeded by `--planner-seed`).
+- The next config trained is the best unevaluated node in the tree: highest parent
+  validation accuracy first, ties to the node created earliest. It can be a sibling or
+  cousin of the config just trained, so the returned update is the difference between the
+  two configs, not a single child step.
+- No config is proposed twice, `--tree-max-depth` caps the depth, and an empty frontier
+  ends the run with a REPORT decision.
+- `experiment_loop_tree.json` records the strategy, seed, branching, depth, epochs run,
+  wall-clock seconds and the full tree (`tree`: node, parent, change, validation accuracy).
+  Decisions are attributed to `tree_search`, never to a model-supplied source.
+
 ## Open items (for discussion)
 
-- Tree-search strategy as an alternative `PlannerStrategy` (cost/benefit vs ReAct).
 - Routing `design_model` decisions through the ModelDesignAgent (currently the loop
   applies typed architecture deltas directly — the agent's recommender carries a
   baseline bias we deliberately keep out of the planner's loop).
