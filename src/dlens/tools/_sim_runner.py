@@ -20,6 +20,7 @@ import uuid
 from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -56,6 +57,10 @@ def execute_simulation(
     Returns:
         A :class:`SimOutput` (also serialized to ``metadata.json``).
     """
+    # Before anything is rendered: an unusable seed used to surface only when
+    # seed.json was written, and the cleanup below then deleted the whole run.
+    if seed is not None:
+        seed = validate_seed(seed)
     backend = backend or get_backend("auto")
 
     # Short run_ids are convenient but can collide; exist_ok=False makes a
@@ -126,6 +131,23 @@ def execute_simulation(
         _write_preview(images, output, output_dir / "preview.png")
 
     return output
+
+
+def validate_seed(seed: Any) -> int:
+    """Return ``seed`` as a plain ``int``, or raise ``ValueError``.
+
+    NumPy integers are accepted, as ``DatasetPlan.seed`` accepts them, so a seed
+    from ``np.arange(...)`` or ``rng.integers(...)`` works; it is returned as an
+    ``int`` so ``seed.json`` and manifests hold a JSON integer. Booleans,
+    negative numbers and anything that isn't an integer are rejected.
+    """
+    if (
+        isinstance(seed, bool)
+        or not isinstance(seed, (int, np.integer))
+        or seed < 0
+    ):
+        raise ValueError(f"seed must be a non-negative integer; got {seed!r}.")
+    return int(seed)
 
 
 def validate_images(

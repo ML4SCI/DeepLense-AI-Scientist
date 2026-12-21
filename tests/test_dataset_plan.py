@@ -326,6 +326,23 @@ def test_seeded_plan_is_deterministic_regenerates_single_image_and_avoids_neighb
     assert m0.chunks[1].seed != m_adj.chunks[0].seed
 
 
+def test_numpy_seed_gives_the_same_dataset_as_the_int(tmp_path: Path):
+    # DatasetPlan(seed=np.int64(42)) was accepted, but the same seed passed to
+    # execute_dataset_plan() was rejected.
+    plan = _three_class_plan(count=3, max_chunk_size=2)
+    by_int = execute_dataset_plan(plan, backend=MockBackend(), output_root=tmp_path / "i", seed=42)
+    by_np = execute_dataset_plan(
+        plan, backend=MockBackend(), output_root=tmp_path / "n", seed=np.int64(42)
+    )
+    assert by_np.seed == 42 and type(by_np.seed) is int
+    assert [c.seed for c in by_np.chunks] == [c.seed for c in by_int.chunks]
+    assert chunk_seed(np.uint32(42), 1) == chunk_seed(42, 1)
+    for a, b in zip(by_int.chunks, by_np.chunks):
+        for fa, fb in zip(a.filenames, b.filenames):
+            assert np.array_equal(np.load(Path(by_int.output_dir) / fa, allow_pickle=False),
+                                  np.load(Path(by_np.output_dir) / fb, allow_pickle=False))
+
+
 def test_seed_validation_and_unseeded_call_semantics(tmp_path: Path):
     seen_kwargs: list[dict] = []
 

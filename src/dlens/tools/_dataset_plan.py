@@ -36,7 +36,7 @@ from dlens.tools._sim_backends import (
     deeplense_available,
     get_backend,
 )
-from dlens.tools._sim_runner import validate_images
+from dlens.tools._sim_runner import validate_images, validate_seed
 
 _PLAN_ID_ATTEMPTS = 5
 _PLAN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
@@ -196,20 +196,14 @@ def _plan_chunks(plan: DatasetPlan) -> list[_ChunkTask]:
 
 def chunk_seed(base_seed: int, chunk_index: int) -> int:
     """Derive a deterministic 64-bit seed for ``chunk_index`` from ``base_seed``."""
-    _validate_seed(base_seed)
+    base_seed = validate_seed(base_seed)
     words = np.random.SeedSequence([base_seed, chunk_index]).generate_state(2)
     return int((int(words[0]) << 32) | int(words[1]))
 
 
-def _validate_seed(seed: int) -> int:
-    if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0:
-        raise ValueError(f"seed must be a non-negative integer; got {seed!r}.")
-    return seed
-
-
 def _resolve_plan_seed(plan: DatasetPlan, seed: int | None) -> int | None:
     if seed is not None:
-        _validate_seed(seed)
+        seed = validate_seed(seed)
     if plan.seed is not None and seed is not None and plan.seed != seed:
         raise ValueError(
             f"Conflicting seeds: plan.seed={plan.seed} does not match seed={seed}."
