@@ -47,6 +47,16 @@ def params_to_codegen_notes(params: LensParameterSet) -> str:
 _MAX_NOTE_MESSAGE_CHARS = 300
 
 
+def _caller_notes_section(caller_notes: str) -> str:
+    if not caller_notes:
+        return ""
+    return (
+        "\n\nAdditional caller notes (the validated parameter values above "
+        "take precedence if these notes disagree):\n"
+        + caller_notes
+    )
+
+
 def _limit_note_message(message: str) -> str:
     if len(message) <= _MAX_NOTE_MESSAGE_CHARS:
         return message
@@ -105,10 +115,11 @@ class TwoStageSimulationAgent:
         # AST diff proves it used the validated parameters. Divergence triggers
         # a fresh pass carrying the exact per-field feedback (bounded).
         base_notes = params_to_codegen_notes(params)
+        caller_notes = _caller_notes_section(spec.notes)
         # The AST diff only reads numPix from the script; the sandbox check must
         # confirm that the saved image actually has that size.
         num_pix = params.kwargs_data.numPix
-        notes = base_notes
+        notes = base_notes + caller_notes
         codegen_result = None
         comparison = None
         # Every pass is recorded, accepted or not: a rejected program is the
@@ -145,6 +156,7 @@ class TwoStageSimulationAgent:
                 "parameters:\n- "
                 + "\n- ".join(_limit_note_message(m) for m in comparison.messages)
                 + "\nRewrite the script using the validated values as literals."
+                + caller_notes
             )
         return TwoStageResult(
             reasoning=reasoning, spec=spec, params=params,

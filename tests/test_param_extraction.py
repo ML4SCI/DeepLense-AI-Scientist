@@ -467,6 +467,83 @@ def test_two_stage_happy_path():
     assert "theta_E" in params_to_codegen_notes(res.params)
 
 
+class _RecordingCodegen(SimulationCodegenAgent):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.specs = []
+
+    async def generate_and_validate(self, spec, *, expected_shape=None):
+        self.specs.append(spec)
+        return await super().generate_and_validate(spec, expected_shape=expected_shape)
+
+
+def _recording_codegen(codes):
+    from pydantic_ai import ModelResponse, ToolCallPart
+    from pydantic_ai.models.function import FunctionModel
+
+    responses = iter(codes)
+
+    def respond(messages, info):
+        return ModelResponse(parts=[ToolCallPart(
+            info.output_tools[0].name,
+            {"reasoning": "scripted", "code": next(responses)},
+        )])
+
+    return _RecordingCodegen(model=FunctionModel(respond), sandbox=LocalSandbox())
+
+
+def test_two_stage_preserves_caller_notes_on_both_codegen_passes():
+    tampered = copy.deepcopy(GOOD_PARAMS)
+    tampered["kwargs_lens"] = [dict(tampered["kwargs_lens"][0], theta_E=9.9)]
+    codegen = _recording_codegen(
+        [render_offline_program(tampered), render_offline_program(GOOD_PARAMS)]
+    )
+    agent = TwoStageSimulationAgent(
+        extractor=ParamExtractionAgent(model=make_scripted_extraction_model()),
+        codegen=codegen,
+    )
+    caller_notes = "Prefer theta_E rounded to 2 decimals; keep the ring thin."
+    res = asyncio.run(agent.run(SimSpec(description="lens", notes=caller_notes)))
+
+    assert res.ok
+    assert res.codegen_passes == 2
+    assert len(codegen.specs) == 2
+    base_notes = params_to_codegen_notes(res.params)
+    for spec in codegen.specs:
+        assert spec.description == "lens"
+        assert spec.notes.startswith(base_notes)
+        assert "theta_E" in spec.notes
+        assert caller_notes in spec.notes
+        assert spec.notes.endswith(caller_notes)
+        assert "validated parameter values above take precedence" in spec.notes
+        assert spec.notes.index(base_notes) < spec.notes.index(caller_notes)
+
+
+def test_two_stage_codegen_notes_unchanged_without_caller_notes():
+    tampered = copy.deepcopy(GOOD_PARAMS)
+    tampered["kwargs_lens"] = [dict(tampered["kwargs_lens"][0], theta_E=9.9)]
+    codegen = _recording_codegen(
+        [render_offline_program(tampered), render_offline_program(GOOD_PARAMS)]
+    )
+    agent = TwoStageSimulationAgent(
+        extractor=ParamExtractionAgent(model=make_scripted_extraction_model()),
+        codegen=codegen,
+    )
+    res = asyncio.run(agent.run(SimSpec(description="lens", notes="")))
+
+    assert res.ok
+    assert res.codegen_passes == 2
+    base_notes = params_to_codegen_notes(res.params)
+    assert codegen.specs[0].notes == base_notes
+    retry_notes = codegen.specs[1].notes
+    assert retry_notes.startswith(
+        base_notes
+        + "\n\nThe previous script did not verifiably use the validated parameters:"
+    )
+    assert "Rewrite the script using the validated values as literals." in retry_notes
+    assert "Additional caller notes" not in retry_notes
+
+
 def _wrong_size_program() -> str:
     # Declares the validated numPix, but saves only every second pixel.
     good = render_offline_program(GOOD_PARAMS)
