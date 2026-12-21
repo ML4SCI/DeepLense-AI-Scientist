@@ -140,7 +140,8 @@ def _init_git_checkout(tmp_path: Path, monkeypatch) -> tuple[Path, Path]:
     subprocess.run(
         ["git", "-c", "user.name=Provenance Test",
          "-c", "user.email=provenance@example.invalid",
-         "commit", "-qm", "initial"],
+         "-c", "commit.gpgsign=false",
+         "commit", "--no-verify", "-qm", "initial"],
         cwd=repo,
         check=True,
     )
@@ -163,6 +164,23 @@ def test_git_dirty_detects_modified_tracked_file(tmp_path, monkeypatch):
     source.write_text("tracked provenance test fixture\nmodified\n")
 
     assert _provenance._git_dirty() is True
+
+
+def test_init_git_checkout_ignores_global_commit_signing(tmp_path, monkeypatch):
+    # A global config that turns on commit signing, and signing that always
+    # fails, must not stop the fixture's commit. gpg.format=openpgp makes
+    # gpg.program apply even on machines whose global config signs with SSH.
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "3")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "commit.gpgsign")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "true")
+    monkeypatch.setenv("GIT_CONFIG_KEY_1", "gpg.format")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_1", "openpgp")
+    monkeypatch.setenv("GIT_CONFIG_KEY_2", "gpg.program")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_2", "false")
+
+    _init_git_checkout(tmp_path, monkeypatch)
+
+    assert _provenance._git_commit() is not None
 
 
 def test_automatic_device_selection_uses_mps_when_available():
