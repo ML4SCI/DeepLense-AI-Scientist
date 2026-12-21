@@ -73,6 +73,17 @@ class TestRedactSecrets:
         )
         assert SECRET not in redact_secrets(text)
 
+    def test_masks_a_password_that_contains_an_at_sign(self) -> None:
+        masked = redact_secrets("https://alice:x@Zq9SECRET@h.example/p")
+        assert masked == f"https://{REDACTED}@h.example/p"
+
+    def test_an_at_sign_in_the_query_is_not_userinfo(self) -> None:
+        assert redact_secrets("https://h?mail=a@b") == "https://h?mail=a@b"
+        assert (
+            redact_secrets("https://alice:SECRET@h?mail=a@b")
+            == f"https://{REDACTED}@h?mail=a@b"
+        )
+
     def test_text_without_secrets_is_unchanged(self) -> None:
         assert redact_secrets("read timed out") == "read timed out"
         assert redact_secrets("user@example.com wrote") == "user@example.com wrote"
@@ -184,6 +195,17 @@ class TestRestClientErrorLogging:
 
         assert result is None
         assert SECRET not in caplog.text
+
+    def test_params_given_as_a_list_of_pairs_are_masked(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        client = _client_whose_get_raises(requests.Timeout("read timed out"))
+
+        with caplog.at_level("ERROR"):
+            client.get_json(URL, params=[("api_key", SECRET)])  # type: ignore[arg-type]
+
+        assert SECRET not in caplog.text
+        assert REDACTED in caplog.text
 
     def test_the_request_still_receives_the_real_params(self) -> None:
         client = _client_whose_get_raises(requests.Timeout("read timed out"))

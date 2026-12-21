@@ -65,7 +65,7 @@ _SENSITIVE_PAIR = re.compile(
     r"=(?P<value>[^&\s'\"#]+)",
     re.IGNORECASE,
 )
-_URL_USERINFO = re.compile(r"(?P<scheme>[a-zA-Z][a-zA-Z0-9+.-]*://)[^/\s@]+@")
+_URL_USERINFO = re.compile(r"(?P<scheme>[a-zA-Z][a-zA-Z0-9+.-]*://)[^/?#\s]*@")
 
 
 def redact_secrets(text: str) -> str:
@@ -208,14 +208,14 @@ class RestClient:
             timeout_s if timeout_s is not None else self.config.timeout_s
         )
         resp = None
+        query: Any = params
         try:
-            resp = self.session.get(
-                url, params=dict(params or {}), timeout=effective_timeout
-            )
+            query = dict(params or {})
+            resp = self.session.get(url, params=query, timeout=effective_timeout)
             resp.raise_for_status()
             return resp.json()
         except Exception as e:
-            self._handle_error("GET", url, params, e, resp)
+            self._handle_error("GET", url, query, e, resp)
             return None
 
     def post_json(
