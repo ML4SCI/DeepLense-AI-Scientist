@@ -27,6 +27,7 @@ from dlens.tools._dataset_plan import (
     chunk_seed,
     execute_dataset_plan,
     load_manifest,
+    resume_dataset_plan,
 )
 from dlens.tools._inference import CentroidInferBackend
 from dlens.tools._sim_backends import MockBackend, image_seed
@@ -537,3 +538,201 @@ def test_loaders_read_custom_class_name_override_and_train_backends_roundtrip(tm
     torch_infer = TorchInferBackend(device="cpu").infer(torch_train.weights_path, ref)
     assert torch_train.num_classes == 3
     assert torch_infer.num_samples == 18 and torch_infer.num_classes == 3
+
+
+def test_resume_seeded_plan_handles_partial_chunk_writes_and_matches_full_run(
+    tmp_path: Path, monkeypatch
+):
+    from dlens.tools import _dataset_plan as dp_mod
+
+    plan = _three_class_plan(
+        count=5, max_chunk_size=3, model_config_name=SimModelConfig.MODEL_II, seed=77
+    )
+    expected = execute_dataset_plan(
+        plan, backend=MockBackend(), output_root=tmp_path / "expected", plan_id="full"
+    )
+
+    real_save = dp_mod._save_npy_atomic
+
+    def fail_mid_chunk_3(path: Path, array: np.ndarray) -> None:
+        # Chunks 0..2 finish (no_sub: 3+2, cdm chunk 2: 3); inside chunk 3 (cdm_00003,
+        # cdm_00004), write cdm_00003 cleanly and abort before cdm_00004 finishes.
+        if path.name == "cdm_00004.npy":
+            raise OSError("simulated mid-chunk disk failure")
+        real_save(path, array)
+
+    monkeypatch.setattr(dp_mod, "_save_npy_atomic", fail_mid_chunk_3)
+    with pytest.raises(OSError, match="simulated mid-chunk disk failure"):
+        execute_dataset_plan(
+            plan, backend=MockBackend(), output_root=tmp_path / "work", plan_id="partial"
+        )
+    monkeypatch.undo()
+
+    partial_dir = tmp_path / "work" / "partial"
+    # Simulate a leftover .tmp file next to the orphaned partial chunk file cdm_00003.npy.
+    stale_tmp = partial_dir / ".cdm_00004.deadbeef.tmp"
+    stale_tmp.write_bytes(b"half-written")
+    assert (partial_dir / "cdm_00003.npy").is_file()
+    assert not (partial_dir / "cdm_00004.npy").exists()
+
+    failed = load_manifest(partial_dir)
+    assert failed.status == DatasetPlanStatus.FAILED
+    assert failed.total_generated == 8
+    assert failed.chunks[3].status == ChunkStatus.FAILED
+    with pytest.raises(ValueError, match="not completed"):
+        failed.to_dataset_ref()
+
+    resumed_calls: list[tuple[str, int, int | None]] = []
+
+    class CountingMock:
+        name = "mock"
+
+        def __init__(self) -> None:
+            self._inner = MockBackend()
+
+        def generate(self, config, *, seed=None):
+            resumed_calls.append((config.substructure_type.value, config.num_images, seed))
+            return self._inner.generate(config, seed=seed)
+
+    resumed = resume_dataset_plan(partial_dir, backend=CountingMock())
+    assert resumed.status == DatasetPlanStatus.COMPLETED
+    assert resumed.total_generated == 15
+    assert resumed.per_class_generated == {"no_sub": 5, "cdm": 5, "axion": 5}
+    assert all(c.status == ChunkStatus.COMPLETED for c in resumed.chunks)
+    assert not stale_tmp.exists()
+    assert not list(partial_dir.glob("*.tmp"))
+
+    # Only chunks 3..5 ran on resume (chunks 0..2 were already intact and skipped).
+    assert resumed_calls == [
+        ("cdm", 2, chunk_seed(77, 3)),
+        ("vortex", 3, chunk_seed(77, 4)),
+        ("vortex", 2, chunk_seed(77, 5)),
+    ]
+
+    # Resumed dataset matches the uninterrupted run pixel-for-pixel and passes both loaders.
+    for cls_name in expected.class_names:
+        for i in range(5):
+            fname = f"{cls_name}_{i:05d}.npy"
+            assert np.array_equal(
+                np.load(Path(expected.output_dir) / fname, allow_pickle=False),
+                np.load(partial_dir / fname, allow_pickle=False),
+            )
+    ref = resumed.to_dataset_ref()
+    assert load_dataset(ref)[0].shape == (15, 64 * 64)
+    assert _load_images(ref)[0].shape == (15, 1, 64, 64)
+
+
+def test_resume_unseeded_mock_backend_preserves_distinct_chunks(tmp_path: Path):
+    plan = _three_class_plan(count=4, max_chunk_size=2, model_config_name=SimModelConfig.MODEL_II)
+    calls = {"n": 0}
+
+    class FlakyMock:
+        name = "mock"
+
+        def generate(self, config):
+            calls["n"] += 1
+            if calls["n"] == 4:  # fail on chunk 3 (cdm chunk 1)
+                raise RuntimeError("transient interruption")
+            return MockBackend(seed=calls["n"] - 1).generate(config)
+
+    with pytest.raises(RuntimeError, match="transient interruption"):
+        execute_dataset_plan(
+            plan, backend=FlakyMock(), output_root=tmp_path, plan_id="unseeded_partial"
+        )
+
+    out_dir = tmp_path / "unseeded_partial"
+    # Resume with backend=None so resume resolves MockBackend from manifest.backend ("mock").
+    resumed = resume_dataset_plan(out_dir)
+    assert resumed.status == DatasetPlanStatus.COMPLETED
+    assert resumed.seed is None
+    assert resumed.total_generated == 12
+    for cls_name in resumed.class_names:
+        a = np.load(out_dir / f"{cls_name}_00000.npy", allow_pickle=False)
+        b = np.load(out_dir / f"{cls_name}_00002.npy", allow_pickle=False)
+        assert not np.array_equal(a, b)
+
+
+def test_resume_is_idempotent_and_repairs_missing_chunk_file(tmp_path: Path):
+    plan = _three_class_plan(
+        count=4, max_chunk_size=2, model_config_name=SimModelConfig.MODEL_II, seed=55
+    )
+    manifest = execute_dataset_plan(
+        plan, backend=MockBackend(), output_root=tmp_path, plan_id="repair"
+    )
+    out_dir = Path(manifest.output_dir)
+
+    class FailIfCalledBackend:
+        name = "mock"
+
+        def generate(self, config, **kwargs):
+            raise AssertionError("already-completed chunks must not be regenerated")
+
+    # Idempotent fast-path: completed directory makes zero backend calls.
+    same = resume_dataset_plan(out_dir, backend=FailIfCalledBackend())
+    assert same.status == DatasetPlanStatus.COMPLETED
+
+    # Delete one file from chunk 0 -> only chunk 0 regenerates cleanly.
+    target_file = out_dir / "no_sub_00001.npy"
+    expected_bytes = target_file.read_bytes()
+    target_file.unlink()
+
+    calls: list[tuple[str, int, int | None]] = []
+
+    class RecordingMock:
+        name = "mock"
+
+        def generate(self, config, *, seed=None):
+            calls.append((config.substructure_type.value, config.num_images, seed))
+            return MockBackend().generate(config, seed=seed)
+
+    repaired = resume_dataset_plan(out_dir / "manifest.json", backend=RecordingMock())
+    assert repaired.status == DatasetPlanStatus.COMPLETED
+    assert repaired.total_generated == 12
+    assert calls == [("no_sub", 2, chunk_seed(55, 0))]
+    assert target_file.read_bytes() == expected_bytes
+
+
+def test_resume_rejects_backend_mismatch_shape_drift_and_missing_manifest(tmp_path: Path):
+    with pytest.raises(FileNotFoundError):
+        resume_dataset_plan(tmp_path / "does_not_exist")
+
+    plan = DatasetPlan(
+        classes=[DatasetClassSpec(substructure_type=SubstructureType.CDM, num_images=4)],
+        model_config_name=SimModelConfig.MODEL_II,
+        max_chunk_size=2,
+        seed=5,
+    )
+    calls = {"n": 0}
+
+    class FailsChunk1:
+        name = "mock"
+
+        def generate(self, config, *, seed=None):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                raise RuntimeError("chunk 1 failed")
+            return MockBackend().generate(config, seed=seed)
+
+    with pytest.raises(RuntimeError, match="chunk 1 failed"):
+        execute_dataset_plan(
+            plan, backend=FailsChunk1(), output_root=tmp_path, plan_id="mismatch"
+        )
+
+    class OtherBackend:
+        name = "deeplense"
+
+        def generate(self, config, **kwargs):
+            return []
+
+    out_dir = tmp_path / "mismatch"
+    with pytest.raises(ValueError, match="Cannot resume dataset plan"):
+        resume_dataset_plan(out_dir, backend=OtherBackend())
+
+    class WrongShapeMock:
+        name = "mock"
+
+        def generate(self, config, *, seed=None):
+            return [np.ones((150, 150)) for _ in range(config.num_images)]
+
+    with pytest.raises(ValueError, match="expected \\(64, 64\\)"):
+        resume_dataset_plan(out_dir, backend=WrongShapeMock())
