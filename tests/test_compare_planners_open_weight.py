@@ -1,0 +1,231 @@
+"""Offline tests for the opt-in open-weight arm of the paired comparison."""
+
+import asyncio
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+from pydantic_ai.exceptions import UnexpectedModelBehavior
+from pydantic_ai.messages import ModelResponse, TextPart
+from pydantic_ai.models.function import FunctionModel
+
+from dlens.agents._scripted_planner import make_scripted_planner_model
+from dlens.config import OPEN_WEIGHT_PROVIDERS
+from dlens.schemas._downstream import InferResult
+from dlens.tools._training import MockTrainBackend
+from scripts import compare_planners as cli
+
+
+def run_comparison(out, *args):
+    assert asyncio.run(cli.main(["--out-dir", str(out), *args])) == 0
+    return json.loads((out / "comparison.json").read_text(encoding="utf-8"))
+
+
+@pytest.fixture
+def data_root(tmp_path):
+    for split in ("train_small", "val", "test"):
+        (tmp_path / split).mkdir()
+        for name in ("a", "b"):
+            np.save(tmp_path / split / f"{name}_0.npy", np.zeros((8, 8)))
+    return tmp_path
+
+
+@pytest.mark.parametrize("provider", OPEN_WEIGHT_PROVIDERS)
+def test_mock_open_weight_arm_needs_no_model_server(tmp_path, monkeypatch, provider):
+    def unexpected(*args, **kwargs):
+        pytest.fail("Mock comparison attempted to use real resources")
+
+    for name in ("build_llm", "build_dataset_ref", "TorchTrainBackend", "TorchInferBackend"):
+        monkeypatch.setattr(cli, name, unexpected)
+    out = tmp_path / "out"
+    report = run_comparison(
+        out, "--mock", "--seeds", "7", "--max-runs", "2", "--planner-provider", provider
+    )
+    (group,) = report["runs"]
+    assert set(group) == {"react", "random", "open_weight"}
+    row = group["open_weight"]
+    assert row["planner"] == {"provider": provider, "model": "scripted"}
+    assert "planner" not in group["react"]
+    assert group["react"]["training_runs"] == group["random"]["training_runs"] == 2
+    assert row["training_runs"] == 2
+    assert row["trajectory"][0]["decision"]["source"] == "planner"
+    assert row["trajectory"][1]["decision"]["source"] == "loop_guard"
+    assert (
+        row["trajectory"][0]["training_config"]
+        == group["react"]["trajectory"][0]["training_config"]
+    )
+    assert json.loads((out / "open_weight" / "seed_7.json").read_text(encoding="utf-8")) == row
+    assert report["summary"]["paired_minus_random"]["open_weight"]["matched_runs"] == [2]
+
+
+@pytest.mark.parametrize(
+    "provider,model,port",
+    [
+        ("vllm", "local-model", "8001"),
+        ("openai_compatible", None, None),
+    ],
+)
+def test_real_path_routes_models_and_pairs_held_out_results(
+    data_root, monkeypatch, provider, model, port
+):
+    calls, trained, tested = [], [], []
+    hosted = make_scripted_planner_model([{"action": "stop", "rationale": "Hosted stop"}])
+    local = make_scripted_planner_model(
+        [
+            {"action": "train", "updated_params": {"dropout": 0.25}, "rationale": "Try dropout."},
+            {"action": "train", "updated_params": {"augment": True}, "rationale": "Try flips."},
+        ]
+    )
+
+    def build_model(model_id, **kwargs):
+        calls.append((model_id, kwargs))
+        return local if kwargs else hosted
+
+    class Train(MockTrainBackend):
+        def __init__(self, output_root, seed):
+            self.root = Path(output_root)
+            self.seed = seed
+            self.iteration = 0
+
+        def train(self, dataset, architecture, config):
+            assert Path(dataset.root).name == "train_small"
+            trained.append((self.seed, self.root.parent.name, self.iteration, architecture, config))
+            result = super().train(dataset, architecture, config)
+            result.weights_path = str(self.root / str(self.iteration))
+            self.iteration += 1
+            return result
+
+    class Infer:
+        def infer(self, weights_path, dataset):
+            path = Path(weights_path)
+            arm = path.parts[-3]
+            if Path(dataset.root).name == "test":
+                tested.append(path)
+                correct = {"react": 1, "random": 2, "open_weight": 3}[arm]
+            else:
+                assert Path(dataset.root).name == "val"
+                scores = [0, 3, 2] if arm == "open_weight" else [0, 2, 1]
+                correct = scores[int(path.name)]
+            return InferResult(
+                run_id="stub",
+                num_samples=4,
+                num_classes=2,
+                true_labels=[0, 1, 0, 1],
+                predictions=[i % 2 if i < correct else 1 - i % 2 for i in range(4)],
+            )
+
+    monkeypatch.setattr(cli, "build_llm", build_model)
+    monkeypatch.setattr(cli, "TorchTrainBackend", Train)
+    monkeypatch.setattr(cli, "TorchInferBackend", Infer)
+    flags = ["--planner-provider", provider]
+    if model is not None:
+        flags += ["--planner-model", model]
+    if port is not None:
+        flags += ["--planner-port", port]
+    out = data_root / "out"
+    report = run_comparison(
+        out,
+        "--data-root",
+        str(data_root),
+        "--test-root",
+        str(data_root / "test"),
+        "--classes",
+        "a,b",
+        "--model",
+        "hosted-model",
+        "--epochs",
+        "5",
+        "--max-runs",
+        "3",
+        "--seeds",
+        "7,1,4",
+        *flags,
+    )
+    assert calls == [("hosted-model", {}), (model, {"provider": provider, "port": port})] * 3
+    assert report["react_model"] == "hosted-model"
+    assert len(trained) == 21
+    assert len(tested) == 9
+    for seed, group in zip((7, 1, 4), report["runs"], strict=True):
+        react, random, open_weight = (group[k] for k in ("react", "random", "open_weight"))
+        assert react["training_runs"] == 1
+        assert random["training_runs"] == open_weight["training_runs"] == 3
+        assert react["stop_reason"] == "Hosted stop"
+        assert open_weight["planner"] == {"provider": provider, "model": local.model_name}
+        assert open_weight["trajectory"][0]["decision"]["updated_params"] == {"dropout": 0.25}
+        assert open_weight["trajectory"][1]["decision"]["updated_params"] == {"augment": True}
+        assert open_weight["best_iteration"] == 1
+        assert open_weight["best_val_accuracy"] == 0.75
+        assert open_weight["test_accuracy"] == 0.75
+        assert open_weight["seed"] == seed
+        baseline = [r[3:] for r in trained if r[0] == seed and r[2] == 0]
+        assert len(baseline) == 3 and baseline[0] == baseline[1] == baseline[2]
+        for arm, index in (("react", 0), ("random", 1), ("open_weight", 1)):
+            assert out / arm / f"seed_{seed}" / str(index) in tested
+            saved = out / arm / f"seed_{seed}.json"
+            assert json.loads(saved.read_text(encoding="utf-8")) == group[arm]
+    diff = report["summary"]["paired_minus_random"]["open_weight"]
+    assert diff["matched_runs"] == [3] * 3
+    for metric in ("best_val_accuracy", "matched_best_val_accuracy", "test_accuracy"):
+        assert diff[metric]["values"] == [0.25] * 3
+        assert diff[metric]["ci95"] == [0.25, 0.25]
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--planner-model", "local-model"],
+        ["--planner-port", "8000"],
+        ["--planner-provider", "openai"],
+        ["--planner-provider", "openai_compatible", "--planner-port", "8000"],
+    ],
+)
+def test_invalid_open_weight_options_leave_no_output(tmp_path, flags):
+    out = tmp_path / "out"
+    with pytest.raises(SystemExit, match="2"):
+        run_comparison(out, "--mock", *flags)
+    assert not out.exists()
+
+
+def test_open_weight_setup_failure_leaves_output_path_available(data_root, monkeypatch):
+    def build_model(model_id, **kwargs):
+        if kwargs:
+            raise ValueError("Missing DLENS_MODEL_BASE_URL")
+        return make_scripted_planner_model([])
+
+    monkeypatch.setattr(cli, "build_llm", build_model)
+    out = data_root / "out"
+    with pytest.raises(ValueError, match="Missing DLENS_MODEL_BASE_URL"):
+        run_comparison(
+            out,
+            "--data-root",
+            str(data_root),
+            "--test-root",
+            str(data_root / "test"),
+            "--classes",
+            "a,b",
+            "--planner-provider",
+            "openai_compatible",
+        )
+    assert not out.exists()
+
+
+def test_invalid_open_weight_output_preserves_completed_arms(tmp_path, monkeypatch):
+    attempts = []
+
+    def invalid(messages, info):
+        attempts.append(1)
+        return ModelResponse(parts=[TextPart("Unstructured answer.")])
+
+    monkeypatch.setattr(cli, "_open_weight_model", lambda args: FunctionModel(invalid))
+    out = tmp_path / "out"
+    with pytest.raises(UnexpectedModelBehavior, match="retries"):
+        run_comparison(
+            out, "--mock", "--seeds", "7", "--max-runs", "2", "--planner-provider", "ollama"
+        )
+    assert attempts
+    for arm in ("react", "random"):
+        assert (out / arm / "seed_7.json").is_file()
+    assert not (out / "open_weight" / "seed_7.json").exists()
+    assert not (out / "comparison.json").exists()
+    assert not list(out.rglob("*.tmp"))
