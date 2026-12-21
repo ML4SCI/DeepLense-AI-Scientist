@@ -35,6 +35,7 @@ from pathlib import Path
 
 from pydantic_ai.models import Model
 
+from dlens import config as dlens_config
 from dlens.agents._experiment_loop import (
     ExperimentLoop,
     PlannerStrategy,
@@ -44,7 +45,7 @@ from dlens.agents._experiment_loop import (
 from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStrategy
 from dlens.agents._random_planner import RandomSearchPlannerStrategy
 from dlens.agents._scripted_planner import make_scripted_planner_model
-from dlens.config import OPEN_WEIGHT_PROVIDERS, _llm_model_id, build_llm
+from dlens.config import _llm_model_id, build_llm
 from dlens.schemas._downstream import DatasetRef, TrainResult
 from dlens.schemas._experiment import ExperimentState, PlannerAction, PlannerDecision
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
@@ -313,7 +314,7 @@ async def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model", help="Hosted ReAct model (defaults to DLENS_LLM)")
     parser.add_argument(
         "--planner-provider",
-        choices=OPEN_WEIGHT_PROVIDERS,
+        choices=dlens_config.OPEN_WEIGHT_PROVIDERS,
         help="Add a ReAct comparison arm served by this open-weight provider",
     )
     parser.add_argument(
@@ -353,16 +354,17 @@ async def main(argv: list[str] | None = None) -> int:
         parser.error("--out-dir must be a new directory")
     train, val, test = _datasets(parser, args)
     model = "scripted" if args.mock else _llm_model_id(args.model)
+    local_llm = _open_weight_model(args) if args.planner_provider else None
     result_paths = []
     for seed in seeds:
         strategies = _strategies(seed, args.mock, model)
-        if args.planner_provider:
-            local_llm = _open_weight_model(args)
-            strategies["open_weight"] = ReActPlannerStrategy(ExperimentPlanner(model=local_llm))
         if not result_paths:
             # Reserve a fresh directory only after planner credentials are checked.
             args.out_dir.mkdir(parents=True)
         paths = {}
+        if local_llm is not None:
+            # The model client is shared, while each seed gets a fresh planner.
+            strategies["open_weight"] = ReActPlannerStrategy(ExperimentPlanner(model=local_llm))
         for arm, strategy in strategies.items():
             print(f"Comparing {arm} on seed {seed}", flush=True)
             row = await _run_arm(

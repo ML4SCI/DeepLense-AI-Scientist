@@ -142,7 +142,7 @@ def test_real_path_routes_models_and_pairs_held_out_results(
         "7,1,4",
         *flags,
     )
-    assert calls == [("hosted-model", {}), (model, {"provider": provider, "port": port})] * 3
+    assert calls == [(model, {"provider": provider, "port": port})] + [("hosted-model", {})] * 3
     assert report["react_model"] == "hosted-model"
     assert len(trained) == 21
     assert len(tested) == 9
