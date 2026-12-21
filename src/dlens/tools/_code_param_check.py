@@ -2174,6 +2174,20 @@ class _Walker:
             if self.loop_continues:
                 self.loop_continues[-1].append(state.copy())
             return True
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                name = alias.asname or alias.name.split(".")[0]
+                state.symbols[name] = UNRESOLVED
+                state.aliases.pop(name, None)
+                state.value_aliases.pop(name, None)
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+                name = alias.asname or alias.name
+                state.symbols[name] = UNRESOLVED
+                state.aliases.pop(name, None)
+                state.value_aliases.pop(name, None)
         return False
 
     def with_stmt(self, node: ast.With | ast.AsyncWith, state: _State) -> bool:
@@ -2242,6 +2256,9 @@ class _Walker:
         self._defs += 1
         self.invalidate(body.mutated, state)
         state.found = _merge([state, body]).found
+        class_globals = _direct_globals(node.body)
+        if class_globals:
+            _copy_shared_bindings(class_globals, body, state)
         for stmt in node.body:
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 self.escape_function(stmt, state)
@@ -3477,7 +3494,12 @@ class _Walker:
         fn_globals = frozenset(n for node in ast.walk(fn) if isinstance(node, ast.Global) for n in node.names)
         fn_nonlocals = frozenset(_propagated_nonlocals(fn))
         fn_locals = frozenset(_direct_local_bindings(fn))
-        shared = fn_globals | fn_nonlocals
+        shared = set(fn_globals | fn_nonlocals)
+        global_writes = getattr(self, "_global_writes", None)
+        if global_writes is None:
+            global_writes = []
+            self._global_writes = global_writes
+        global_writes.append(set(fn_globals))
         saved_functions = dict(self.functions)
         self.active.append(fn.name)
         self._call_frames.append((fn_globals, fn_nonlocals, fn_locals, self._isolated_scope_depth))
@@ -3487,6 +3509,10 @@ class _Walker:
         self._call_frames.pop()
         self.active.pop()
         functions_changed = self.functions != saved_functions
+        propagated_globals = global_writes.pop()
+        if global_writes:
+            global_writes[-1].update(propagated_globals)
+        shared |= propagated_globals
         self.functions = saved_functions
         if functions_changed:
             self._defs += 1
@@ -3500,27 +3526,47 @@ class _Walker:
         state.walked = final.walked
         state.found = final.found
         self.invalidate(final.mutated, state)
-        for name in shared:
-            if name in final.symbols:
-                state.symbols[name] = final.symbols[name]
-                if name in final.aliases:
-                    state.aliases[name] = set(final.aliases[name])
-                else:
-                    state.aliases.pop(name, None)
-                if name in final.value_aliases:
-                    state.value_aliases[name] = set(final.value_aliases[name])
-                else:
-                    state.value_aliases.pop(name, None)
-                if name in _CONVENTIONAL:
-                    state.found[f"assigned:{_CONVENTIONAL[name]}"] = final.symbols[name]
-            else:
-                state.symbols.pop(name, None)
-                state.aliases.pop(name, None)
-                state.value_aliases.pop(name, None)
-                if name in _CONVENTIONAL:
-                    state.found.pop(f"assigned:{_CONVENTIONAL[name]}", None)
+        _copy_shared_bindings(shared, final, state)
         self._record_exc_point(state)
         return False
+
+
+def _direct_globals(stmts: list[ast.stmt]) -> set[str]:
+    """Return names declared ``global`` directly in ``stmts`` (not nested defs/classes)."""
+    names: set[str] = set()
+    stack: list[ast.AST] = list(stmts)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if isinstance(node, ast.Global):
+            names.update(node.names)
+        else:
+            stack.extend(ast.iter_child_nodes(node))
+    return names
+
+
+def _copy_shared_bindings(names: set[str], src: _State, dst: _State) -> None:
+    """Copy ``global``/``nonlocal`` variable bindings from ``src`` back to ``dst``."""
+    for name in names:
+        if name in src.symbols:
+            dst.symbols[name] = src.symbols[name]
+            if name in src.aliases:
+                dst.aliases[name] = set(src.aliases[name])
+            else:
+                dst.aliases.pop(name, None)
+            if name in src.value_aliases:
+                dst.value_aliases[name] = set(src.value_aliases[name])
+            else:
+                dst.value_aliases.pop(name, None)
+            if name in _CONVENTIONAL:
+                dst.found[f"assigned:{_CONVENTIONAL[name]}"] = src.symbols[name]
+        else:
+            dst.symbols.pop(name, None)
+            dst.aliases.pop(name, None)
+            dst.value_aliases.pop(name, None)
+            if name in _CONVENTIONAL:
+                dst.found.pop(f"assigned:{_CONVENTIONAL[name]}", None)
 
 
 def _exit_kind(call: ast.Call, shadowed: frozenset[str] = frozenset()) -> str | None:
