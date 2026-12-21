@@ -791,6 +791,146 @@ def test_clear_session_preserves_other_retries_and_last_output(tmp_path: Path):
     asyncio.run(run())
 
 
+def _shared_id_sessions(tmp_path: Path):
+    """Session A's approval fails after its simulation ran; session B then
+    proposes a different plan under the same tool-call ID, as a model that
+    numbers its calls per conversation does."""
+    state = {"fail": False}
+
+    def respond(messages, info):
+        returns = _sim_returns(messages)
+        if not returns:
+            prompt = next(p.content for m in messages for p in m.parts
+                          if p.part_kind == "user-prompt")
+            plan = _propose("cdm" if "CDM" in prompt else "no_sub", "Model_I")
+            plan.parts[0].tool_call_id = "call_0"
+            return plan
+        if state["fail"]:
+            raise RuntimeError("post-tool failure")
+        return _report(info)
+
+    agent = _agent(tmp_path, model=FunctionModel(respond))
+    a, b = agent.create_session(), agent.create_session()
+
+    async def setup():
+        await agent.arun("Smooth lens, 2 images.", session_id=a)
+        state["fail"] = True
+        with pytest.raises(RuntimeError, match="post-tool failure"):
+            await agent.approve(session_id=a)
+        state["fail"] = False
+        a_run = agent.last_output.run_id
+        turn = await agent.arun("CDM lens, 2 images.", session_id=b)
+        assert extract_plan(turn.output).substructure_type == SubstructureType.CDM
+        return a_run
+
+    return agent, a, b, setup
+
+
+def _sim_result(result) -> object:
+    (part,) = _sim_returns(result.new_messages())
+    return part.content
+
+
+def test_rejected_plan_does_not_reuse_another_sessions_simulation(tmp_path: Path):
+    async def run():
+        agent, a, b, setup = _shared_id_sessions(tmp_path)
+        a_run = await setup()
+
+        rejected = await agent.reject(session_id=b)
+        assert "declined" in str(_sim_result(rejected))
+        assert a_run not in str(_sim_result(rejected))
+
+        retried = await agent.approve(session_id=a)
+        assert _sim_result(retried)["run_id"] == a_run
+        assert len(_sim_dirs(tmp_path)) == 1
+
+    asyncio.run(run())
+
+
+def test_approved_plan_runs_its_own_simulation_when_another_session_shares_its_id(
+    tmp_path: Path,
+):
+    async def run():
+        agent, a, b, setup = _shared_id_sessions(tmp_path)
+        a_run = await setup()
+
+        approved = await agent.approve(session_id=b)
+        b_out = _sim_result(approved)
+        assert b_out["run_id"] != a_run
+        assert agent.last_output.config.substructure_type == SubstructureType.CDM
+
+        # A's retry still gets A's own run, without running it again.
+        retried = await agent.approve(session_id=a)
+        assert _sim_result(retried)["run_id"] == a_run
+        assert len(_sim_dirs(tmp_path)) == 2
+
+    asyncio.run(run())
+
+
+def test_failed_approval_does_not_take_another_sessions_result_as_its_own(tmp_path: Path):
+    async def run():
+        agent, a, b, setup = _shared_id_sessions(tmp_path)
+        a_run = await setup()
+
+        # B's approval fails before its simulation runs, while A's result is
+        # cached under the same ID. B's retry must run B's own plan.
+        _fail_first_run(agent)
+        with pytest.raises(ConnectionError):
+            await agent.approve(session_id=b)
+        retried = await agent.approve(session_id=b)
+        assert _sim_result(retried)["run_id"] != a_run
+        assert agent.last_output.config.substructure_type == SubstructureType.CDM
+        assert len(_sim_dirs(tmp_path)) == 2
+
+    asyncio.run(run())
+
+
+def test_overlapping_approvals_keep_their_own_results_under_a_shared_id(tmp_path: Path):
+    """A's simulation runs, and A waits in its post-tool model call while B's
+    simulation runs under the same ID and B finishes. A's call then fails, so
+    A's retry must reuse A's run: not B's, and without running A's plan again."""
+
+    async def run():
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def respond(messages, info):
+            prompt = next(p.content for m in messages for p in m.parts
+                          if p.part_kind == "user-prompt")
+            mine = "cdm" if "CDM" in prompt else "no_sub"
+            if not _sim_returns(messages):
+                plan = _propose(mine, "Model_I")
+                plan.parts[0].tool_call_id = "call_0"
+                return plan
+            if mine == "no_sub" and not release.is_set():
+                entered.set()
+                await release.wait()
+                raise RuntimeError("post-tool failure")
+            return _report(info)
+
+        agent = _agent(tmp_path, model=FunctionModel(respond))
+        a, b = agent.create_session(), agent.create_session()
+        await agent.arun("Smooth lens, 2 images.", session_id=a)
+        await agent.arun("CDM lens, 2 images.", session_id=b)
+
+        a_approval = asyncio.create_task(agent.approve(session_id=a))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=5)
+            a_run = agent.last_output.run_id
+            b_out = _sim_result(await agent.approve(session_id=b))
+            assert b_out["run_id"] != a_run
+            assert agent.last_output.config.substructure_type == SubstructureType.CDM
+        finally:
+            release.set()
+            with pytest.raises(RuntimeError, match="post-tool failure"):
+                await a_approval
+
+        retried = await agent.approve(session_id=a)
+        assert _sim_result(retried)["run_id"] == a_run
+        assert len(_sim_dirs(tmp_path)) == 2
+
+    asyncio.run(run())
+
+
 def test_clear_session_refused_during_approval(tmp_path: Path):
     async def run():
         entered, release = asyncio.Event(), asyncio.Event()

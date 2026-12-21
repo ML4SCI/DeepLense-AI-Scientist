@@ -30,7 +30,7 @@ from dlens.prompts._simulation import DATASET_PLAN_PROMPT_ADDENDUM, SIM_SYSTEM_P
 from dlens.schemas import DatasetManifest, DatasetPlan, SimConfig, SimOutput
 from dlens.tools._dataset_plan import estimate_dataset_plan_resources
 from dlens.tools._sim_backends import SimBackend, get_backend
-from dlens.tools._simulation import SimDeps, register_simulation_tool
+from dlens.tools._simulation import SimDeps, own_tool_results, register_simulation_tool
 
 
 class SimClarification(OutputSchema):
@@ -82,6 +82,9 @@ class _PendingPlan:
     run_kwargs: dict[str, Any]
     # Only the call approved for execution can produce a cached simulation.
     cache_key: str | None = None
+    # That call's result once it ran. A retry reuses it from here: the shared
+    # cache is keyed by tool-call ID, and another session's call can reuse the ID.
+    completed: dict[str, Any] | None = None
 
 
 class DataSimulationAgent(DLensConversationalAgent):
@@ -249,11 +252,9 @@ class DataSimulationAgent(DLensConversationalAgent):
         shown = _plan_call(pending.requests)
         results = DeferredToolResults()
         for call in pending.requests.approvals:
-            # Reuse a successfully completed tool call after a failed resume.
-            if call.tool_call_id in pending.deps.completed_tool_calls:
-                results.calls[call.tool_call_id] = (
-                    pending.deps.completed_tool_calls[call.tool_call_id]
-                )
+            # Reuse this plan's completed tool call after a failed resume.
+            if pending.completed is not None and call.tool_call_id == pending.cache_key:
+                results.calls[call.tool_call_id] = pending.completed
             elif not approved:
                 results.approvals[call.tool_call_id] = ToolDenied(reason)
             elif shown is not None and call.tool_call_id == shown.tool_call_id:
@@ -268,6 +269,8 @@ class DataSimulationAgent(DLensConversationalAgent):
                 results.approvals[call.tool_call_id] = ToolDenied(denied_msg)
         # Resume with the deps and options of the arun() that proposed the plan,
         # not the agent's own: the simulation runs here, not in arun() (#147).
+        own_results: dict[str, dict[str, Any]] = {}
+        token = own_tool_results.set(own_results)
         try:
             result = await self._agent.run(
                 message_history=pending.history,
@@ -276,13 +279,21 @@ class DataSimulationAgent(DLensConversationalAgent):
                 **pending.run_kwargs,
             )
         finally:
+            own_tool_results.reset(token)
+            if pending.completed is None and pending.cache_key is not None:
+                # Keep the result this resume's own tool call wrote. The shared
+                # cache can't tell: another session's call can reuse the ID and
+                # write it, even while this run waits on the model.
+                pending.completed = own_results.get(pending.cache_key)
             # A failure before the tool ran leaves no result to protect.
-            if pending.cache_key not in pending.deps.completed_tool_calls:
+            if pending.completed is None:
                 pending.cache_key = None
 
-        # Clear cached results only after a successful resume.
-        for call in pending.requests.approvals:
-            pending.deps.completed_tool_calls.pop(call.tool_call_id, None)
+        # Clear this plan's cached result only after a successful resume. Other
+        # entries under its call IDs belong to other sessions' plans.
+        cache = pending.deps.completed_tool_calls
+        if pending.cache_key is not None and cache.get(pending.cache_key) is pending.completed:
+            cache.pop(pending.cache_key)
 
         # The run succeeded, so this plan is answered. Drop it before
         # _hold_if_deferred, which may stash a new plan for this session.
