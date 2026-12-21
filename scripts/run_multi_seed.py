@@ -52,7 +52,7 @@ from dlens.schemas._downstream import DatasetRef
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.tools._analysis import compute_analysis
 from dlens.tools._seed_intervals import MIN_N_FOR_INTERVAL, SEED_METRICS, summarize_seeds
-from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
+from dlens.tools._torch_backends import _device, TorchInferBackend, TorchTrainBackend
 from dlens.tools._training import build_dataset_ref as dataset_ref
 from dlens.tools._training import require_distinct_dirs
 
@@ -207,7 +207,7 @@ def environment_info(llm_id: str) -> dict:
         "llm": llm_id,
         "python": platform.python_version(),
         "torch": torch.__version__,
-        "device": "mps" if torch.backends.mps.is_available() else "cpu",
+        "device": _device(torch).type,
         "platform": platform.platform(),
     }
 
@@ -618,7 +618,7 @@ async def main() -> int:
     print(f"  data            : {train_ref.num_samples} train / {val_ref.num_samples} val "
           f"| {train_ref.image_shape}px | classes={classes}")
     print(f"  torch           : {torch.__version__} | device="
-          f"{'mps' if torch.backends.mps.is_available() else 'cpu'}")
+          f"{_device(torch).type}")
     print(f"  seeds           : {args.seeds} | pipeline runs: {args.pipeline_runs}")
     print(f"  protocol        : tune {args.tune_epochs} epochs x <= {args.tune_iterations} "
           f"iterations | candidates {args.num_candidates} -> top {args.top_k}")
