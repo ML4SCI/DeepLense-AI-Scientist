@@ -12994,6 +12994,143 @@
     "cx, cy = 0.0, 0.0",
     "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': cx, 'center_y': cy}]"
    ]
+  },
+  {
+   "id": "c0880",
+   "label": "Issue 675: unrelated NumPy array saved to DLENS_OUTPUT",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "unrelated = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
+    "np.save(os.environ['DLENS_OUTPUT'], unrelated)"
+   ]
+  },
+  {
+   "id": "c0881",
+   "label": "Issue 675: rendered variable rebound before save",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "image = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
+    "np.save(os.environ['DLENS_OUTPUT'], image)"
+   ]
+  },
+  {
+   "id": "c0882",
+   "label": "Issue 675: earlier render saved instead of final verified render",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "wrong_image = image_model.image(kwargs_lens=[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "np.save(os.environ['DLENS_OUTPUT'], wrong_image)"
+   ]
+  },
+  {
+   "id": "c0883",
+   "label": "Issue 675: literal output.npy overwrites verified DLENS_OUTPUT",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "np.save(os.environ['DLENS_OUTPUT'], image)",
+    "unrelated = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
+    "np.save('output.npy', unrelated)"
+   ]
+  },
+  {
+   "id": "c0884",
+   "label": "Issue 675: output file object is rejected",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import numpy as np",
+    "with open('output.npy', 'wb') as output_file:",
+    "    np.save(output_file, image)"
+   ]
+  },
+  {
+   "id": "c0885",
+   "label": "Issue 675: opaque save destination fails closed",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import numpy as np",
+    "np.save(resolve_output_path(), image)"
+   ]
+  },
+  {
+   "id": "c0886",
+   "label": "Issue 675: verified render saved directly",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import numpy as np",
+    "np.save('output.npy', image)"
+   ]
+  },
+  {
+   "id": "c0887",
+   "label": "Issue 675: verified render with Gaussian noise saved",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import numpy as np",
+    "processed = image + np.random.normal(0.0, 0.01, size=image.shape)",
+    "np.save('output.npy', processed)"
+   ]
+  },
+  {
+   "id": "c0888",
+   "label": "Issue 675: save without a direct render preserves behavior",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "import numpy as np",
+    "unrelated = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
+    "np.save('output.npy', unrelated)"
+   ]
   }
  ]
 }

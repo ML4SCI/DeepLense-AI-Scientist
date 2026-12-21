@@ -4040,3 +4040,138 @@ if len(sys.argv) > 1:
 """)
     result = compare_code_to_params(code, _PARAMS)
     assert not result.passed, result.messages
+
+
+def test_no_render_call_with_numpy_save_keeps_existing_behavior():
+    code = _IMAGE_MODEL_PROGRAM.replace(_RENDER, "") + """
+import numpy as np
+unrelated = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)
+np.save("output.npy", unrelated)
+"""
+    comp = compare_code_to_params(code, _PARAMS)
+    assert comp.passed, comp.messages
+
+
+def test_untraceable_numpy_save_destination_fails_closed():
+    code = _IMAGE_MODEL_PROGRAM + """
+import numpy as np
+np.save(resolve_output_path(), image)
+"""
+    comp = compare_code_to_params(code, _PARAMS)
+    assert not comp.passed
+    assert any("save" in message.lower() for message in comp.messages)
+
+
+_MOCK_LENSTRONOMY_SETUP = r'''
+import sys
+import types
+import numpy as np
+
+def _install_module(name):
+    module = types.ModuleType(name)
+    module.__path__ = []
+    sys.modules[name] = module
+    parent, _, child = name.rpartition(".")
+    if parent:
+        setattr(sys.modules[parent], child, module)
+    return module
+
+for name in (
+    "lenstronomy",
+    "lenstronomy.Util",
+    "lenstronomy.Data",
+    "lenstronomy.ImSim",
+    "lenstronomy.LensModel",
+    "lenstronomy.LightModel",
+    "lenstronomy.Util.simulation_util",
+    "lenstronomy.Data.imaging_data",
+    "lenstronomy.Data.psf",
+    "lenstronomy.ImSim.image_model",
+    "lenstronomy.LensModel.lens_model",
+    "lenstronomy.LightModel.light_model",
+):
+    _install_module(name)
+
+def data_configure_simple(numPix, deltaPix, exposure_time, background_rms):
+    return {
+        "numPix": numPix,
+        "deltaPix": deltaPix,
+        "exposure_time": exposure_time,
+        "background_rms": background_rms,
+    }
+
+class Stub:
+    def __init__(self, *args, **kwargs):
+        self.args = args
+        self.kwargs = kwargs
+
+class ImageDataStub(Stub):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.numPix = kwargs["numPix"]
+
+class ImageModelStub(Stub):
+    def __init__(self, data_class, *args, **kwargs):
+        super().__init__(data_class, *args, **kwargs)
+        self.numPix = data_class.numPix
+
+    def image(self, **kwargs):
+        return np.arange(
+            self.numPix * self.numPix, dtype=np.float64
+        ).reshape(self.numPix, self.numPix)
+
+sys.modules["lenstronomy.Util.simulation_util"].data_configure_simple = data_configure_simple
+sys.modules["lenstronomy.Data.imaging_data"].ImageData = ImageDataStub
+sys.modules["lenstronomy.Data.psf"].PSF = Stub
+sys.modules["lenstronomy.ImSim.image_model"].ImageModel = ImageModelStub
+sys.modules["lenstronomy.LensModel.lens_model"].LensModel = Stub
+sys.modules["lenstronomy.LightModel.light_model"].LightModel = Stub
+'''
+
+
+def test_nonconstant_mock_render_positive_control_and_unrelated_output():
+    import io
+    import numpy as np
+    from dlens.agents._simulation_codegen import validate_output
+
+    rendered = np.arange(64 * 64, dtype=np.float64).reshape(64, 64)
+
+    cases = (
+        (
+            "verified render",
+            """
+import os
+import numpy as np
+np.save(os.environ["DLENS_OUTPUT"], image)
+""",
+            True,
+        ),
+        (
+            "unrelated non-constant array",
+            """
+import os
+import numpy as np
+unrelated = (
+    np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix) + 1.0
+)
+np.save(os.environ["DLENS_OUTPUT"], unrelated)
+""",
+            False,
+        ),
+    )
+
+    for label, suffix, expected in cases:
+        code = _IMAGE_MODEL_PROGRAM + suffix
+        comparison = compare_code_to_params(code, _PARAMS)
+        assert comparison.passed is expected, (label, comparison.messages)
+
+        result = LocalSandbox().run(_MOCK_LENSTRONOMY_SETUP + code, timeout=10)
+        assert result.ok, (label, result.error)
+
+        validation = validate_output(result, expected_shape=(64, 64))
+        assert validation.passed, (label, validation.message)
+        assert validation.checks["non_trivial"] is True
+
+        saved = np.load(io.BytesIO(result.output), allow_pickle=False)
+        assert bool(np.array_equal(saved, rendered)) == expected
+        assert (comparison.passed and validation.passed) == expected
