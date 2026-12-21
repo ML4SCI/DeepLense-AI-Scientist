@@ -3453,6 +3453,14 @@ _REBIND_LENS = "old = kwargs_lens\nkwargs_lens = None\n"
         # A def again in an `if` may not run, so the call may reach the first f.
         "d = kwargs_lens[0]\ndef f(x=d):\n    x['theta_E'] = 9.9\nif len(sys.argv) > 5:\n    d = {}\n"
         "    def f(x=d):\n        x['theta_E'] = 9.9\nfs = [f]\nfs[0]()",
+        # The same in a loop that may not run, and with the name set to None first.
+        "d = kwargs_lens[0]\ndef f(x=d):\n    x['theta_E'] = 9.9\nfor _ in range(len(sys.argv) - 2):\n    d = {}\n"
+        "    def f(x=d):\n        x['theta_E'] = 9.9\nfs = [f]\nfs[0]()",
+        "d = kwargs_lens[0]\ndef f(x=d):\n    x['theta_E'] = 9.9\nif len(sys.argv) > 5:\n    f = None\n    d = {}\n"
+        "    def f(x=d):\n        x['theta_E'] = 9.9\nfs = [f]\nfs[0]()",
+        # The default only holds kwargs_lens[0] on the loop's fourth pass.
+        "a = {}\nb = {}\nc = {}\nfs = []\nfor i in range(4):\n    fs.append(lambda x=c: x.update(theta_E=9.9))\n"
+        "    c = b\n    b = a\n    a = kwargs_lens[0]\nfs[-1]()",
     ],
 )
 def test_edit_through_default_bound_before_its_name_is_rebound_is_unresolved(snippet):
@@ -3501,6 +3509,15 @@ def _render_redefined(opener: str, first: str, closer: str, default: str = "th")
     )
 
 
+def _render_def(name: str = "render", default: str = "th", indent: str = "") -> str:
+    """The source of a function that renders with theta_E from its default."""
+    kl = "[{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+    return (
+        f"{indent}def {name}(t={default}):\n"
+        f"{indent}    return image_model.image(kwargs_lens={kl}, kwargs_source=kwargs_source)\n"
+    )
+
+
 @pytest.mark.parametrize(
     "program",
     [
@@ -3512,8 +3529,32 @@ def _render_redefined(opener: str, first: str, closer: str, default: str = "th")
         _render_redefined("if len(sys.argv) > 5:", "", ""),
         _render_redefined("try:", "int('x')\n    ", "except ValueError:\n    pass\n"),
         _render_redefined("try:", "import some_optional_module\n    ", "except ImportError:\n    pass\n"),
+        _render_redefined("for _ in range(len(sys.argv) - 2):", "", ""),
+        _with_render(
+            "th = 2.5\n" + _render_def() + "for i in range(3):\n    if i > 5:\n        th = 1.0\n"
+            + _render_def(indent=" " * 8) + "image = render()"
+        ),
+        # The name is bound to something else before the def in the block.
+        _render_redefined("if len(sys.argv) > 5:", "render = None\n    ", ""),
+        _with_render(
+            "th = 2.5\n" + _render_def("_first") + "render = _first\nif len(sys.argv) > 5:\n    th = 1.0\n"
+            + _render_def(indent="    ") + "image = render()"
+        ),
+        # The default only becomes 2.5 on the loop's fourth pass.
+        _with_render(
+            "a = 1.0\nb = 1.0\nc = 1.0\nfor i in range(4):\n" + _render_def(default="c", indent="    ")
+            + "    c = b\n    b = a\n    a = 2.5\nimage = render()"
+        ),
+        # A second def's default isn't read again at the call either.
+        _with_render(
+            "def render(t=0.0):\n    return None\nth = 2.5\n" + _render_def() + "th = 1.0\nimage = render()"
+        ),
     ],
-    ids=["rebound-scalar", "loop-variable", "redefined-in-if", "redefined-in-try", "redefined-in-try-import"],
+    ids=[
+        "rebound-scalar", "loop-variable", "redefined-in-if", "redefined-in-try", "redefined-in-try-import",
+        "redefined-in-for", "redefined-in-if-in-for", "none-then-redefined", "alias-then-redefined",
+        "loop-rotation", "redefined-then-rebound",
+    ],
 )
 def test_scalar_default_uses_its_value_when_the_def_ran(program):
     comp = compare_code_to_params(program, _PARAMS)
@@ -3524,6 +3565,16 @@ def test_scalar_default_uses_its_value_when_the_def_ran(program):
 def test_function_defined_twice_with_constant_defaults_passes():
     # Either render the call reaches uses the validated value.
     comp = compare_code_to_params(_render_redefined("if len(sys.argv) > 5:", "", "", default="1.0"), _PARAMS)
+    assert comp.passed, comp.messages
+
+
+def test_default_that_reads_a_name_in_a_main_guard_passes():
+    comp = compare_code_to_params(
+        _with_render(
+            'if __name__ == "__main__":\n    th = 1.0\n' + _render_def(indent="    ") + "    image = render()"
+        ),
+        _PARAMS,
+    )
     assert comp.passed, comp.messages
 
 

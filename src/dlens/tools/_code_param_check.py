@@ -74,8 +74,9 @@ from __future__ import annotations
 
 import ast
 import re
+from collections import Counter
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from dlens.schemas._lens_params import CodeParamComparison, FieldComparison, LensParameterSet
 
@@ -358,32 +359,42 @@ def _new_ids(alloc: Callable[[], int] | None) -> frozenset[int]:
     return frozenset((alloc(),)) if alloc else frozenset()
 
 
-def _bound_names(tree: ast.Module) -> frozenset[str]:
-    """Every identifier bound anywhere in ``tree`` (assignments, defs, classes, imports, params, targets)."""
-    names: set[str] = set()
+def _bindings(tree: ast.Module) -> Iterator[str]:
+    """The name at every binding site in ``tree`` (assignments, defs, classes, imports, params, targets)."""
     for node in ast.walk(tree):
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
-            names.add(node.id)
+            yield node.id
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            names.add(node.name)
+            yield node.name
         elif isinstance(node, ast.arg):
-            names.add(node.arg)
+            yield node.arg
         elif isinstance(node, ast.alias):
             if node.asname:
-                names.add(node.asname)
+                yield node.asname
             elif node.name == "*":
-                names.update(_SPECIAL_BUILTINS)
+                yield from _SPECIAL_BUILTINS
             else:
-                names.add(node.name.split(".")[0])
+                yield node.name.split(".")[0]
         elif isinstance(node, ast.ExceptHandler) and node.name:
-            names.add(node.name)
+            yield node.name
         elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
-            names.add(node.name)
+            yield node.name
         elif isinstance(node, ast.MatchMapping) and node.rest:
-            names.add(node.rest)
+            yield node.rest
         elif _TYPE_PARAM_NODES and isinstance(node, _TYPE_PARAM_NODES):
-            names.add(node.name)
-    return frozenset(names)
+            yield node.name
+
+
+def _bound_names(tree: ast.Module) -> frozenset[str]:
+    """Every identifier bound anywhere in ``tree``."""
+    return frozenset(_bindings(tree))
+
+
+def _binding_sites(tree: ast.Module) -> Counter[str]:
+    """How many places in ``tree`` bind or delete each name."""
+    sites = Counter(_bindings(tree))
+    sites.update(n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Del))
+    return sites
 
 
 def _numpy_aliases(tree: ast.Module) -> frozenset[str]:
@@ -1388,8 +1399,10 @@ class _Walker:
         bound_names: frozenset[str] = frozenset(),
         shadowed_exits: frozenset[str] = frozenset(),
         numpy_aliases: frozenset[str] = frozenset(),
+        binding_sites: Counter[str] | None = None,
     ) -> None:
         self.bound_names = bound_names
+        self.binding_sites = binding_sites or Counter()
         self.shadowed_exits = shadowed_exits
         self.numpy_aliases = numpy_aliases
         self.functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
@@ -2371,11 +2384,10 @@ class _Walker:
         positional = [p.arg for p in (*a.posonlyargs, *a.args)]
         pairs = list(zip(positional[len(positional) - len(a.defaults):], a.defaults))
         pairs += [(p.arg, d) for p, d in zip(a.kwonlyargs, a.kw_defaults) if d is not None]
-        earlier = self.functions.get(fn.name)
-        if earlier is not None and earlier is not fn:
-            # One table holds a name's last def, but a def in an `if` or `try` may not run, so
-            # a later call may reach the earlier one: trust no default that reads a name and
-            # fall back to the call-time ids.
+        if self.loop_breaks or self.binding_sites[fn.name] > 1:
+            # The call may not reach the def as it ran here: a name bound more than once may
+            # hold something else, and a loop may run more passes than are walked. Trust no
+            # default that reads a name and fall back to the call-time ids.
             reads = {name for name, expr in pairs if any(isinstance(n, ast.Name) for n in ast.walk(expr))}
             pairs = [(name, expr) for name, expr in pairs if name not in reads]
         else:
@@ -3730,6 +3742,7 @@ def extract_lenstronomy_inputs(code: str) -> _Extracted:
         _bound_names(tree),
         _shadowed_exit_names(tree),
         _numpy_aliases(tree),
+        _binding_sites(tree),
     )
     ended = walker.block(tree.body, state)
     # The script ends where it falls off the end or calls sys.exit(); if every path
