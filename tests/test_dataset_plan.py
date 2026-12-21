@@ -736,3 +736,80 @@ def test_resume_rejects_backend_mismatch_shape_drift_and_missing_manifest(tmp_pa
 
     with pytest.raises(ValueError, match="expected \\(64, 64\\)"):
         resume_dataset_plan(out_dir, backend=WrongShapeMock())
+
+
+def test_resume_validates_whole_manifest_before_deleting_any_files(tmp_path: Path):
+    plan = _three_class_plan(
+        count=4, max_chunk_size=2, model_config_name=SimModelConfig.MODEL_II, seed=33
+    )
+    manifest = execute_dataset_plan(
+        plan, backend=MockBackend(), output_root=tmp_path, plan_id="atomic_check"
+    )
+    out_dir = Path(manifest.output_dir)
+    manifest_path = out_dir / "manifest.json"
+    original_files = sorted(p.name for p in out_dir.iterdir())
+
+    # Reproduce: chunk 0 marked failed while later chunk 4 has a bad start_index.
+    bad_layout = json.loads(manifest_path.read_text(encoding="utf-8"))
+    bad_layout["chunks"][0]["status"] = "failed"
+    bad_layout["chunks"][4]["start_index"] = 99
+    manifest_path.write_text(json.dumps(bad_layout, indent=2), encoding="utf-8")
+    snapshot_bytes = manifest_path.read_bytes()
+
+    with pytest.raises(ValueError, match="does not match expected plan layout"):
+        resume_dataset_plan(out_dir)
+
+    assert sorted(p.name for p in out_dir.iterdir()) == original_files
+    assert manifest_path.read_bytes() == snapshot_bytes
+
+    # Chunk-count mismatch also leaves every file untouched.
+    bad_count = json.loads(snapshot_bytes.decode("utf-8"))
+    bad_count["chunks"].pop()
+    manifest_path.write_text(json.dumps(bad_count, indent=2), encoding="utf-8")
+    count_snapshot = manifest_path.read_bytes()
+
+    with pytest.raises(ValueError, match="Manifest chunk count"):
+        resume_dataset_plan(out_dir)
+
+    assert sorted(p.name for p in out_dir.iterdir()) == original_files
+    assert manifest_path.read_bytes() == count_snapshot
+
+
+def test_resume_repairs_corrupted_truncated_and_wrong_shape_chunk_files(tmp_path: Path):
+    plan = _three_class_plan(
+        count=4, max_chunk_size=2, model_config_name=SimModelConfig.MODEL_II, seed=88
+    )
+    manifest = execute_dataset_plan(
+        plan, backend=MockBackend(), output_root=tmp_path, plan_id="corrupt_repair"
+    )
+    out_dir = Path(manifest.output_dir)
+
+    orig_no_sub = (out_dir / "no_sub_00001.npy").read_bytes()
+    orig_cdm = (out_dir / "cdm_00000.npy").read_bytes()
+    orig_axion = (out_dir / "axion_00003.npy").read_bytes()
+
+    # 1. Junk bytes in chunk 0, 2. wrong-shape array in chunk 2, 3. truncated bytes in chunk 5.
+    (out_dir / "no_sub_00001.npy").write_bytes(b"not an npy file")
+    np.save(out_dir / "cdm_00000.npy", np.ones((10, 10), dtype=np.float32), allow_pickle=False)
+    (out_dir / "axion_00003.npy").write_bytes(orig_axion[:160])
+
+    calls: list[tuple[str, int, int | None]] = []
+
+    class RecordingMock:
+        name = "mock"
+
+        def generate(self, config, *, seed=None):
+            calls.append((config.substructure_type.value, config.num_images, seed))
+            return MockBackend().generate(config, seed=seed)
+
+    repaired = resume_dataset_plan(out_dir, backend=RecordingMock())
+    assert repaired.status == DatasetPlanStatus.COMPLETED
+    assert repaired.total_generated == 12
+    assert calls == [
+        ("no_sub", 2, chunk_seed(88, 0)),
+        ("cdm", 2, chunk_seed(88, 2)),
+        ("vortex", 2, chunk_seed(88, 5)),
+    ]
+    assert (out_dir / "no_sub_00001.npy").read_bytes() == orig_no_sub
+    assert (out_dir / "cdm_00000.npy").read_bytes() == orig_cdm
+    assert (out_dir / "axion_00003.npy").read_bytes() == orig_axion

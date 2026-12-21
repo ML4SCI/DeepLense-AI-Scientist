@@ -466,36 +466,57 @@ def _resolve_resume_backend(
     return backend
 
 
-def resume_dataset_plan(
-    path: str | os.PathLike[str],
-    *,
-    backend: SimBackend | None = None,
-) -> DatasetManifest:
-    """Resume an interrupted dataset plan from its ``manifest.json`` on disk.
+def _is_valid_chunk_file(path: Path, expected_shape: tuple[int, int] | None) -> bool:
+    """Verify ``path`` is a readable, untruncated 2-D numeric ``.npy`` file."""
+    readers = {
+        (1, 0): np.lib.format.read_array_header_1_0,
+        (2, 0): np.lib.format.read_array_header_2_0,
+    }
+    try:
+        with open(path, "rb") as f:
+            reader = readers.get(np.lib.format.read_magic(f))
+            if reader is None:
+                return False
+            shape, _, dtype = reader(f)
+            data_offset = f.tell()
+        if (
+            dtype.hasobject
+            or not np.issubdtype(dtype, np.number)
+            or np.issubdtype(dtype, np.bool_)
+            or len(shape) != 2
+        ):
+            return False
+        if (
+            expected_shape is not None
+            and (int(shape[0]), int(shape[1])) != expected_shape
+        ):
+            return False
+        if int(shape[0]) <= 0 or int(shape[1]) <= 0:
+            return False
+        expected_bytes = int(shape[0]) * int(shape[1]) * int(dtype.itemsize)
+        return (path.stat().st_size - data_offset) == expected_bytes
+    except Exception:
+        return False
 
-    Completed chunks whose ``.npy`` files are intact on disk are kept without
-    re-running. Any incomplete chunk (including partial files left behind when
-    a write failed mid-chunk) and stray temp files are cleaned and re-executed.
-    """
-    target = Path(path)
-    output_dir = target if target.is_dir() else target.parent
-    manifest = load_manifest(target)
-    resolved_backend = _resolve_resume_backend(manifest, backend)
 
-    tasks = _plan_chunks(manifest.plan)
+def _validate_resume_layout(
+    manifest: DatasetManifest, tasks: list[_ChunkTask]
+) -> None:
+    """Validate the whole manifest layout against ``tasks`` before mutating disk."""
+    if manifest.class_names != manifest.plan.resolved_class_names():
+        raise ValueError(
+            f"Manifest class_names ({manifest.class_names}) do not match "
+            f"plan class names ({manifest.plan.resolved_class_names()})."
+        )
     if len(manifest.chunks) != len(tasks):
         raise ValueError(
             f"Manifest chunk count ({len(manifest.chunks)}) does not match plan "
             f"chunk count ({len(tasks)})."
         )
-
-    index_width = _index_width(manifest.plan)
-    per_class_done = {name: 0 for name in manifest.class_names}
-    verified_completed = 0
-
     for task, chunk_rec in zip(tasks, manifest.chunks, strict=True):
         if (
             chunk_rec.chunk_index != task.chunk_index
+            or chunk_rec.substructure_type != task.spec.substructure_type
             or chunk_rec.class_name != task.disk_name
             or chunk_rec.start_index != task.start_index
             or chunk_rec.requested_count != task.count
@@ -504,25 +525,66 @@ def resume_dataset_plan(
                 f"Manifest chunk {chunk_rec.chunk_index} does not match expected plan layout."
             )
 
+
+def resume_dataset_plan(
+    path: str | os.PathLike[str],
+    *,
+    backend: SimBackend | None = None,
+) -> DatasetManifest:
+    """Resume an interrupted dataset plan from its ``manifest.json`` on disk.
+
+    Completed chunks whose ``.npy`` files are present and pass a header/shape
+    check against ``manifest.image_shape`` are kept without re-running. Any
+    incomplete or corrupted chunk (including partial files left behind when a
+    write failed mid-chunk) and stray temp files are cleaned and re-executed.
+
+    When ``backend`` is ``None``, the backend is reconstructed from
+    ``manifest.backend`` with default settings (``get_backend(manifest.backend)``),
+    so constructor options such as an unseeded ``MockBackend`` seed or a custom
+    Docker image are not carried over—pass an identically configured
+    ``backend`` explicitly when resuming if those settings must match. Call this
+    only after the prior run has stopped: there is no directory lock, and cleanup
+    deletes ``.*.tmp`` files that a concurrent live run could still be writing.
+    """
+    target = Path(path)
+    output_dir = target if target.is_dir() else target.parent
+    manifest = load_manifest(target)
+    resolved_backend = _resolve_resume_backend(manifest, backend)
+
+    tasks = _plan_chunks(manifest.plan)
+    _validate_resume_layout(manifest, tasks)
+
+    index_width = _index_width(manifest.plan)
+    per_class_done = {name: 0 for name in manifest.class_names}
+    verified_completed = 0
+    to_reset: list[tuple[ChunkRecord, list[str]]] = []
+
+    for task, chunk_rec in zip(tasks, manifest.chunks, strict=True):
         expected_names = _expected_chunk_filenames(task, index_width)
         intact = (
             chunk_rec.status == ChunkStatus.COMPLETED
             and chunk_rec.generated_count == task.count
             and chunk_rec.filenames == expected_names
-            and all((output_dir / fname).is_file() for fname in expected_names)
+            and all(
+                _is_valid_chunk_file(output_dir / fname, manifest.image_shape)
+                for fname in expected_names
+            )
         )
         if intact:
             per_class_done[task.disk_name] += task.count
             verified_completed += 1
         else:
-            chunk_rec.status = ChunkStatus.PENDING
-            chunk_rec.generated_count = 0
-            chunk_rec.filenames = []
-            chunk_rec.pixel_value_range = None
-            chunk_rec.timestamp = None
-            chunk_rec.error = None
-            for fname in expected_names:
-                (output_dir / fname).unlink(missing_ok=True)
+            to_reset.append((chunk_rec, expected_names))
+
+    for chunk_rec, expected_names in to_reset:
+        chunk_rec.status = ChunkStatus.PENDING
+        chunk_rec.generated_count = 0
+        chunk_rec.filenames = []
+        chunk_rec.pixel_value_range = None
+        chunk_rec.timestamp = None
+        chunk_rec.error = None
+        for fname in expected_names:
+            (output_dir / fname).unlink(missing_ok=True)
 
     for tmp_file in output_dir.glob(".*.tmp"):
         tmp_file.unlink(missing_ok=True)
