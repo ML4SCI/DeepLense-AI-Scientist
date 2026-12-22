@@ -25,6 +25,34 @@ def _inputs() -> tuple[ArchitectureSpec, TrainingConfig]:
     )
 
 
+def _inputs_with_stages() -> tuple[ArchitectureSpec, TrainingConfig]:
+    """Inputs whose architecture carries mutable per-stage lists."""
+    return (
+        ArchitectureSpec(
+            name="cnn_s2w8",
+            family=ArchFamily.CNN,
+            input_shape=(16, 16),
+            num_classes=2,
+            depths=[1, 1],
+            widths=[8, 16],
+        ),
+        TrainingConfig(loss="cross_entropy", epochs=2),
+    )
+
+
+def _edit_inputs(arch: ArchitectureSpec, config: TrainingConfig) -> None:
+    """Edit the caller's objects in place, as when reusing them for a next run."""
+    config.epochs = 77
+    arch.widths[1] = 512
+    arch.depths[0] = 3
+
+
+def _assert_original_inputs_recorded(record) -> None:
+    assert record.training_config.epochs == 2
+    assert record.architecture.widths == [8, 16]
+    assert record.architecture.depths == [1, 1]
+
+
 def test_provenance_records_git_and_configuration(monkeypatch):
     arch, config = _inputs()
 
@@ -270,3 +298,49 @@ def test_provenance_records_rng_isolation_and_loads_legacy_payload():
     assert restored.rng_isolation is False
     assert restored.seed == 3
     assert restored.backend == "torch"
+
+
+def test_provenance_is_a_snapshot_of_caller_inputs():
+    arch, config = _inputs_with_stages()
+    record = _provenance.make_provenance(
+        backend="torch",
+        device="cpu",
+        seed=0,
+        architecture=arch,
+        training_config=config,
+    )
+    _assert_original_inputs_recorded(record)
+    snapshot = record.model_dump(mode="json")
+
+    _edit_inputs(arch, config)
+
+    _assert_original_inputs_recorded(record)
+    assert record.model_dump(mode="json") == snapshot
+
+
+def test_mock_result_provenance_survives_caller_mutation():
+    arch, config = _inputs_with_stages()
+    dataset = DatasetRef(root="/unused", class_names=["a", "b"], image_shape=(16, 16))
+
+    result = MockTrainBackend().train(dataset, arch, config)
+    snapshot = result.model_dump(mode="json")
+    _edit_inputs(arch, config)
+
+    _assert_original_inputs_recorded(result.provenance)
+    assert result.model_dump(mode="json") == snapshot
+
+
+def test_centroid_result_provenance_survives_caller_mutation(tmp_path):
+    arch, config = _inputs_with_stages()
+    dataset = DatasetRef(root=str(tmp_path), class_names=["a", "b"], image_shape=(16, 16))
+    for label, name in enumerate(dataset.class_names):
+        np.save(tmp_path / f"{name}_0.npy", np.full((16, 16), label, dtype=np.float32))
+
+    result = CentroidTrainBackend(output_root=str(tmp_path / "models")).train(
+        dataset, arch, config
+    )
+    snapshot = result.model_dump(mode="json")
+    _edit_inputs(arch, config)
+
+    _assert_original_inputs_recorded(result.provenance)
+    assert result.model_dump(mode="json") == snapshot

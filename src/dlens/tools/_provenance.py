@@ -82,6 +82,8 @@ def make_provenance(
         seed=seed,
         rng_isolation=rng_isolation,
         backend=backend,
-        architecture=architecture,
-        training_config=training_config,
+        # Pydantic keeps the caller's instances, so copy them (deep, for the
+        # depths/widths lists) to stop later edits from changing the record.
+        architecture=architecture.model_copy(deep=True),
+        training_config=training_config.model_copy(deep=True),
     )
