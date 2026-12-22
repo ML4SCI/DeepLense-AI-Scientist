@@ -102,6 +102,7 @@ _PARAMETERS = {
 }
 _PSF_DEFAULT_TYPE = "NONE"
 _RENDER_FLAG_DEFAULTS = {"unconvolved": False, "source_add": True}
+_EXTRA_RENDER_KWARGS = ("kwargs_lens_light", "kwargs_ps", "kwargs_extinction", "kwargs_special")
 # The calls whose results the check follows through names.
 _BUILDERS = ("LensModel", "LightModel", "PSF", "ImageModel", "ImageData", "data_configure_simple")
 _LENSTRONOMY_OBJECTS = frozenset({"LensModel", "LightModel", "PSF", "ImageModel", "ImageData"})
@@ -353,6 +354,7 @@ class _Extracted:
         self.psf_pixel_size: Any = _MISSING
         self.unconvolved: Any = _MISSING
         self.source_add: Any = _MISSING
+        self.extra_render_kwargs: dict[str, Any] = {}
 
 
 def _new_ids(alloc: Callable[[], int] | None) -> frozenset[int]:
@@ -3283,6 +3285,7 @@ class _Walker:
             "unconvolved": args.get("unconvolved", _RENDER_FLAG_DEFAULTS["unconvolved"]),
             "source_add": args.get("source_add", _RENDER_FLAG_DEFAULTS["source_add"]),
             "image_model": recv_val,
+            **{k: args.get(k) for k in _EXTRA_RENDER_KWARGS},
         }
         self._record_exc_point(state)
         if isinstance(recv_val, _Built) and recv_val.kind in _LENSTRONOMY_OBJECTS and recv_val.kind != "ImageModel":
@@ -3764,6 +3767,9 @@ def extract_lenstronomy_inputs(code: str) -> _Extracted:
         # The arguments of the last image() call outrank same-named assignments.
         found.kwargs_lens, found.kwargs_source = rendered["kwargs_lens"], rendered["kwargs_source"]
         found.unconvolved, found.source_add = rendered["unconvolved"], rendered["source_add"]
+        found.extra_render_kwargs = {
+            k: _unwrap(rendered[k]) for k in _EXTRA_RENDER_KWARGS if rendered.get(k) is not None
+        }
         image_model = rendered["image_model"]
         if not (isinstance(image_model, _Built) and image_model.kind == "ImageModel"):
             image_model = UNRESOLVED  # the image() call's ImageModel cannot be identified
@@ -3928,9 +3934,22 @@ def compare_code_to_params(code: str, params: LensParameterSet) -> CodeParamComp
             f"{f}: value is computed at runtime and cannot be verified — write the "
             "validated value as a literal."
         )
+    extra_messages: list[str] = []
+    for name, actual in found.extra_render_kwargs.items():
+        if actual == UNRESOLVED:
+            extra_messages.append(
+                f"{name}: value is computed at runtime and cannot be verified — "
+                f"omit {name} or pass None (the validated parameter set does not include it)."
+            )
+        else:
+            extra_messages.append(
+                f"{name}: script passes {actual!r}, but the validated parameter set does not "
+                f"include {name} — omit it or pass None."
+            )
+    messages.extend(extra_messages)
 
     return CodeParamComparison(
-        passed=not (diverged or missing or unresolved),
+        passed=not (diverged or missing or unresolved or extra_messages),
         matched=sorted(matched),
         diverged=diverged,
         missing=sorted(missing),
