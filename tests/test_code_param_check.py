@@ -1542,7 +1542,7 @@ def test_kwargs_data_pre_imagedata_alias_and_non_regressions():
         ("image = image_model.image(", "m.count(kwargs_lens[0])", "kwargs_lens[0]"),
         ("image = image_model.image(", "m.index(kwargs_lens[0])", "kwargs_lens[0]"),
         ("image = image_model.image(", "from custom_mod import *\nprint(kwargs_lens)", "kwargs_lens"),
-        ("image = image_model.image(", "from custom_mod import *\ngetattr(kwargs_lens[0], 'get')('theta_E')", "kwargs_lens[0]"),
+        ("image = image_model.image(", "from custom_mod import *\ngetattr(kwargs_lens[0], 'get')('theta_E')", "kwargs_lens"),
     ],
 )
 def test_indirect_calls_on_tracked_objects_are_unresolved(anchor, snippet, expected_field):
@@ -4142,3 +4142,99 @@ def test_chain_or_identity(lines: list[str], passes: bool) -> None:
     code = _IMAGE_MODEL_PROGRAM.replace(render, "\n".join(lines), 1)
     assert code != _IMAGE_MODEL_PROGRAM
     assert compare_code_to_params(code, _PARAMS).passed is passes
+
+
+def test_star_import_marks_existing_bindings_unresolved():
+    prog = _IMAGE_MODEL_PROGRAM.replace(
+        "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+        "e = 0.0\n"
+        "from math import *\n"
+        "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': e, 'center_x': 0.0, 'center_y': 0.0}]",
+    )
+    assert not compare_code_to_params(prog, _PARAMS).passed
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        # 4. recursion
+        (
+            "def f(n):\n"
+            "    global kwargs_lens\n"
+            "    if n == 0:\n"
+            f"        kwargs_lens = {_BAD_KL}\n"
+            "    else:\n"
+            "        f(n - 1)\n"
+            "f(1)"
+        ),
+        # 5. 23-call chain exceeding _MAX_CALL_DEPTH
+        (
+            "\n".join(f"def f{i}():\n    f{i + 1}()" for i in range(22))
+            + f"\ndef f22():\n    global kwargs_lens\n    kwargs_lens = {_BAD_KL}\nf0()"
+        ),
+        # 6. function defined under global inside another function
+        (
+            "def setup():\n"
+            "    global f\n"
+            "    def f():\n"
+            "        kwargs_lens[0]['theta_E'] = 9.9\n"
+            "setup()\n"
+            "f()"
+        ),
+    ],
+)
+def test_586_scoping_and_depth_gaps_report_unresolved(snippet):
+    assert not compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS).passed
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        # 2. nonlocal through an intermediate call
+        (
+            "def outer():\n"
+            f"    kl = {_GOOD_KL}\n"
+            "    def inner():\n"
+            "        nonlocal kl\n"
+            f"        kl = {_BAD_KL}\n"
+            "    def mid():\n"
+            "        inner()\n"
+            "    mid()\n"
+            "    global image\n"
+            "    image = image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)\n"
+            "outer()"
+        ),
+        # 3. nonlocal in a class body
+        (
+            "def go():\n"
+            f"    kl = {_GOOD_KL}\n"
+            "    class C:\n"
+            "        nonlocal kl\n"
+            f"        kl = {_BAD_KL}\n"
+            "    global image\n"
+            "    image = image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)\n"
+            "go()"
+        ),
+    ],
+)
+def test_586_nonlocal_render_gaps_report_unresolved(snippet):
+    assert not compare_code_to_params(_with_render(snippet), _PARAMS).passed
+
+
+def test_ordinary_helper_chain_and_nonlocal_counter_still_pass():
+    snippet = (
+        "def h2():\n"
+        "    return 1.0\n"
+        "def h1():\n"
+        "    return h2()\n"
+        "def outer():\n"
+        "    count = 0\n"
+        "    def inc():\n"
+        "        nonlocal count\n"
+        "        count += 1\n"
+        "    inc()\n"
+        "    return h1()\n"
+        "theta_check = outer()"
+    )
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+    assert comp.passed, comp.messages
