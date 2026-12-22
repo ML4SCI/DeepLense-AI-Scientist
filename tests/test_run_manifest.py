@@ -79,6 +79,49 @@ def test_build_manifest_handles_missing_checkpoint(tmp_path):
     assert manifest.artifacts[0].weights_sha256 is None
 
 
+def test_build_manifest_training_run_has_only_iteration_key(tmp_path):
+    manifest = build_run_manifest(
+        manifest_path=tmp_path / "manifest.json",
+        state=_experiment_state(tmp_path / "model.pt"),
+    )
+
+    data = manifest.model_dump()
+
+    assert data["training_runs"] == [{"iteration": 1}]
+
+
+def test_build_manifest_prefers_recorded_checkpoint_hash(tmp_path):
+    missing_weights = tmp_path / "missing" / "model.pt"
+    recorded_hash = "ab" * 32
+
+    train_result = TrainResult(
+        run_id="test-run",
+        weights_path=str(missing_weights),
+        backend="torch",
+        num_classes=3,
+        metrics={"accuracy": 0.95},
+        weights_sha256=recorded_hash,
+    )
+
+    state = ExperimentState(
+        hypothesis="Test recorded checkpoint hash",
+        runs=[
+            ExperimentRun(
+                iteration=1,
+                train_result=train_result,
+            )
+        ],
+    )
+
+    manifest = build_run_manifest(
+        manifest_path=tmp_path / "manifest.json",
+        state=state,
+    )
+
+    assert not missing_weights.exists()
+    assert manifest.artifacts[0].weights_sha256 == recorded_hash
+
+
 def test_build_manifest_records_existing_stage_records(tmp_path):
     record = tmp_path / "datasets" / "manifest.json"
     record.parent.mkdir(parents=True)

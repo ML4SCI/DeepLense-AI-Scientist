@@ -6,7 +6,7 @@ from typing import Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from dlens.schemas._downstream import DatasetRef, ProvenanceRecord
+from dlens.schemas._downstream import DatasetRef
 
 
 class RunManifestModel(BaseModel):
@@ -40,10 +40,9 @@ class DatasetIdentity(RunManifestModel):
 
 
 class TrainingRunProvenance(RunManifestModel):
-    """Provenance associated with one completed training iteration."""
+    """Compact reference to one completed training iteration."""
 
     iteration: int = Field(ge=0)
-    provenance: Optional[ProvenanceRecord] = None
 
 
 class ArtifactReference(RunManifestModel):
