@@ -12,7 +12,7 @@
     "git_dirty": false
   },
   "provenance": {
-    "dataset_generator": "scripts/gen_model1_dataset.py outside Docker in a Python 3.10 venv with sandbox/Dockerfile pins (DeepLenseSim a0c0191, pyHalo 64582db, lenstronomy 1.9.2, numpy 1.26.4, scipy 1.13.1, astropy 5.3.4): 1,200/class (seeds 20261221/20261222/20261223) split 50/50 via prepare_deeplense_dataset.py (--val-frac 0.5 --seed 0) into train_small (1,800) and val (1,800), plus 600/class held-out test (seeds 777/778/779)",
+    "dataset_generator": "scripts/gen_model1_dataset.py outside Docker in a Python 3.10 venv with sandbox/Dockerfile pins (DeepLenseSim a0c0191, pyHalo 64582db, lenstronomy 1.9.2, numpy 1.26.4, scipy 1.13.1, astropy 5.3.4): `python scripts/gen_model1_dataset.py no_sub 1200 <raw> 20261221`, `cdm 1200 <raw> 20261222`, `axion 1200 <raw> 20261223`; split 50/50 via `uv run python scripts/prepare_deeplense_dataset.py --src <raw> --out <model1-data> --classes no_sub,cdm,axion --val-frac 0.5 --seed 0` and rename `<model1-data>/train` to `<model1-data>/train_small` (1,800 train_small, 1,800 val); held-out test generated via `gen_model1_dataset.py no_sub 600 <model1-data>/test 777`, `cdm 600 <model1-data>/test 778`, `axion 600 <model1-data>/test 779` (1,800 test).",
     "split_sha256": {
       "train_small": "a45df20b89814704c80571e494547f0cea484b0561f77fc9c8b65b98fad7db8d",
       "val": "cde05b5eb4161bcb48345610fae3eb4f6321a5e0a9887e951b2eda111f132985",
@@ -16148,7 +16148,7 @@
       0.784333,
       0.821041
     ],
-    "test_accuracy_delta": 0.122778,
+    "test_accuracy_delta": 0.122777,
     "test_delta_ci95": [
       0.097778,
       0.146667
@@ -16180,8 +16180,8 @@
     "pool_best_name": "cnn_medium_s4",
     "pool_best_val_accuracy": 0.806111,
     "baseline_4ep_regret": 0.133333,
-    "baseline_equal_budget_regret": 0.155555,
-    "recovery_regret": 0.017778,
+    "baseline_equal_budget_regret": 0.151667,
+    "recovery_regret": 0.0,
     "recovery_explored_won": false,
     "recovery_recheck_flipped_winner": true,
     "baseline_evals": 4,
@@ -16192,5 +16192,27 @@
     "recovery_candidate_epochs": 58,
     "baseline_wall_s": 93.063,
     "recovery_wall_s": 300.234
+  },
+  "pool_provenance": {
+    "e4": {
+      "mode": "e4",
+      "source": "docs/paper_run.json",
+      "epochs": 12,
+      "seed": 0,
+      "train_dir": "train_small",
+      "val_dir": "val",
+      "n_train": 1800,
+      "n_val": 1800
+    },
+    "e3b": {
+      "mode": "e3b",
+      "source": "docs/paper_run.json",
+      "epochs": 12,
+      "seed": 0,
+      "train_dir": "train_small",
+      "val_dir": "val",
+      "n_train": 1800,
+      "n_val": 1800
+    }
   }
 }
