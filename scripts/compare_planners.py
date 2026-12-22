@@ -12,6 +12,11 @@ Measured run (Torch and hosted ReAct, requires OPENAI_API_KEY):
         --train-dir train_small --val-dir val --test-root data/test \
         --seeds 0,1,2 --max-runs 4 --epochs 12 --out-dir results/comparison
 
+Add an open-weight ReAct arm to the measured command with
+``--planner-provider ollama --planner-model qwen3:8b``, or exercise it offline:
+    uv run python scripts/compare_planners.py --mock --planner-provider ollama \
+        --out-dir results/open_weight_smoke
+
 Use a new output directory for each invocation. The baseline counts as run one.
 Each completed arm is saved to <arm>/seed_<seed>.json immediately. These files
 survive an interrupted run. Only a complete comparison produces comparison.json.
@@ -32,6 +37,9 @@ import time
 from itertools import combinations
 from pathlib import Path
 
+from pydantic_ai.models import Model
+
+from dlens import config as dlens_config
 from dlens.agents._experiment_loop import (
     ExperimentLoop,
     PlannerStrategy,
@@ -290,6 +298,25 @@ def _datasets(
     return tuple(build_dataset_ref(str(path), classes) for path in paths.values())
 
 
+def _open_weight_model(args: argparse.Namespace) -> Model:
+    if args.mock:
+        return make_scripted_planner_model(
+            [
+                {
+                    "action": "train",
+                    "updated_params": {"dropout": 0.15},
+                    "rationale": "Try dropout.",
+                },
+                {
+                    "action": "train",
+                    "updated_params": {"weight_decay": 0.001},
+                    "rationale": "Try weight decay.",
+                },
+            ]
+        )
+    return build_llm(args.planner_model, provider=args.planner_provider, port=args.planner_port)
+
+
 def _write_json(path: Path, payload: dict) -> None:
     """Publish only complete, strictly serializable results."""
     text = json.dumps(payload, indent=2, allow_nan=False) + "\n"
@@ -311,6 +338,17 @@ async def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--test-root", type=Path)
     parser.add_argument("--classes", default="no_sub,cdm,axion")
     parser.add_argument("--model", help="Hosted ReAct model (defaults to DLENS_LLM)")
+    parser.add_argument(
+        "--planner-provider",
+        choices=dlens_config.OPEN_WEIGHT_PROVIDERS,
+        help="Add a ReAct comparison arm served by this open-weight provider",
+    )
+    parser.add_argument(
+        "--planner-model", help="Open-weight model id/tag (provider default if unset)"
+    )
+    parser.add_argument(
+        "--planner-port", help="Local planner server port (provider default if unset)"
+    )
     parser.add_argument("--seeds", default="0,1,2")
     parser.add_argument(
         "--max-runs", type=int, default=4, help="Per arm and seed, including baseline"
@@ -323,6 +361,15 @@ async def main(argv: list[str] | None = None) -> int:
         "--out-dir", required=True, type=Path, help="New directory for this comparison"
     )
     args = parser.parse_args(argv)
+    if args.planner_provider is None and (
+        args.planner_model is not None or args.planner_port is not None
+    ):
+        parser.error("--planner-model and --planner-port require --planner-provider")
+    if args.planner_provider == "openai_compatible" and args.planner_port is not None:
+        parser.error(
+            "--planner-port does not apply to --planner-provider openai_compatible; "
+            "set the gateway address with DLENS_MODEL_BASE_URL instead"
+        )
     try:
         seeds = [int(s) for s in args.seeds.split(",")]
     except ValueError:
@@ -346,6 +393,7 @@ async def main(argv: list[str] | None = None) -> int:
         parser.error("--out-dir must be a new directory")
     train, val, test = _datasets(parser, args)
     model = "scripted" if args.mock else _llm_model_id(args.model)
+    local_llm = _open_weight_model(args) if args.planner_provider else None
     result_paths = []
     for seed in seeds:
         strategies = _strategies(
@@ -360,11 +408,19 @@ async def main(argv: list[str] | None = None) -> int:
             # Reserve a fresh directory only after planner credentials are checked.
             args.out_dir.mkdir(parents=True)
         paths = {}
+        if local_llm is not None:
+            # The model client is shared, while each seed gets a fresh planner.
+            strategies["open_weight"] = ReActPlannerStrategy(ExperimentPlanner(model=local_llm))
         for arm, strategy in strategies.items():
             print(f"Comparing {arm} on seed {seed}", flush=True)
             row = await _run_arm(
                 strategy=strategy, seed=seed, train=train, val=val, test=test, args=args, arm=arm
             )
+            if arm == "open_weight":
+                row["planner"] = {
+                    "provider": args.planner_provider,
+                    "model": "scripted" if args.mock else local_llm.model_name,
+                }
             path = args.out_dir / arm / f"seed_{seed}.json"
             path.parent.mkdir(exist_ok=True)
             _write_json(path, row)
