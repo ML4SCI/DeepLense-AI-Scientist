@@ -198,6 +198,9 @@ def test_annulus_mask_custom_center_and_bad_values():
     for r, w in [(-1, 1), (5, 0), (float("nan"), 1), (5, True)]:
         with pytest.raises(ValueError):
             annulus_mask((HW, HW), r, w)
+    for center in [(float("nan"), 4), (3, float("inf")), (3,), (3, 4, 5), "34", (True, 4)]:
+        with pytest.raises(ValueError, match="center"):
+            annulus_mask((HW, HW), 0, 0.5, center=center)
 
 
 def test_annulus_share_values():
@@ -217,6 +220,9 @@ def test_annulus_share_rejects_bad_maps():
         annulus_share(np.ones((4, 4)), mask)
     with pytest.raises(ValueError, match="non-finite"):
         annulus_share(np.full((HW, HW), np.nan), mask)
+    for bad_mask in (mask.astype(int), mask.astype(float)):
+        with pytest.raises(ValueError, match="bool"):
+            annulus_share(np.ones((HW, HW)), bad_mask)
 
 
 def test_ig_is_zero_where_the_input_equals_the_baseline():
