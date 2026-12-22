@@ -19,12 +19,13 @@ import re
 import shlex
 import shutil
 import subprocess
-from typing import Optional
+from typing import Literal, Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 _PROGRAM_NAME = "prog.py"
 _SCRIPT_NAME = "job.sbatch"
+_CONTAINER_RUNTIMES = ("apptainer", "singularity")
 
 # Slurm time limits: minutes, MM:SS, HH:MM:SS, D-HH, D-HH:MM or D-HH:MM:SS.
 # Sub-hour components are exactly two digits; the leading component is one or
@@ -124,6 +125,44 @@ def _validate_positive_int(field_name: str, value: object) -> None:
         raise ValueError(f"{field_name} must be an integer >= 1, got {value!r}")
 
 
+def _validate_non_negative_int(field_name: str, value: object) -> None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"{field_name} must be an integer >= 0, got {value!r}")
+
+
+def _validate_container_arg(field_name: str, value: str) -> str:
+    """Validate a container image path or bind spec rendered on a shell line."""
+    _validate_single_line(field_name, value)
+    if not value.strip():
+        raise ValueError(f"{field_name} must not be empty or whitespace-only")
+    if any(ord(char) < 32 or ord(char) == 127 for char in value):
+        raise ValueError(f"{field_name} must not contain control characters, got {value!r}")
+    if value.startswith("-"):
+        raise ValueError(
+            f"{field_name} must not start with '-' (would be parsed as a container option), "
+            f"got {value!r}"
+        )
+    return value
+
+
+def _validate_container_image(value: str | None) -> str | None:
+    return None if value is None else _validate_container_arg("container_image", value)
+
+
+def _validate_container_bind(value: str) -> str:
+    return _validate_container_arg("container_binds", value)
+
+
+def _validate_container_runtime(value: str | None) -> str | None:
+    if value is None:
+        return None
+    if value not in _CONTAINER_RUNTIMES:
+        raise ValueError(
+            f"container_runtime must be one of {_CONTAINER_RUNTIMES}, got {value!r}"
+        )
+    return value
+
+
 def _validate_workdir(value: str) -> str:
     return _validate_no_whitespace_quotes_or_control(
         "workdir (used for #SBATCH --chdir)", value
@@ -182,6 +221,27 @@ class SlurmJobConfig(BaseModel):
         default_factory=list,
         description="Raw additional #SBATCH directives (e.g. '--gres=gpu:1').",
     )
+    container_image: str | None = Field(
+        default=None,
+        description="Optional Apptainer/Singularity image path (e.g. 'dlens.sif').",
+    )
+    container_runtime: Literal["apptainer", "singularity"] | None = Field(
+        default=None,
+        description="Container runtime for container_image; defaults to 'apptainer' when unset.",
+    )
+    container_binds: list[str] = Field(
+        default_factory=list,
+        description="Optional --bind mounts for container_image (e.g. ['/data:/data:ro']).",
+    )
+    seed: int | None = Field(
+        default=None,
+        ge=0,
+        description="Optional base seed; exports DLENS_SEED and DLENS_INDEX "
+        "(SLURM_ARRAY_TASK_ID for arrays, 0 for single jobs). Under the "
+        "SeedSequence([DLENS_SEED, DLENS_INDEX + i]) convention, array tasks "
+        "write one image each so N tasks match a single N-image stack; "
+        "tasks writing K > 1 images must use DLENS_INDEX * K + i instead.",
+    )
 
     # Every field above is rendered onto a single script line, so a newline
     # or carriage return in it would inject whole new directives or shell
@@ -227,6 +287,39 @@ class SlurmJobConfig(BaseModel):
             _validate_single_line("extra_directives", directive)
         return value
 
+    @field_validator("container_image")
+    @classmethod
+    def _validate_container_image_field(cls, value: str | None) -> str | None:
+        return _validate_container_image(value)
+
+    @field_validator("container_runtime")
+    @classmethod
+    def _validate_container_runtime_field(cls, value: str | None) -> str | None:
+        return _validate_container_runtime(value)
+
+    @field_validator("container_binds")
+    @classmethod
+    def _validate_container_binds_field(cls, value: list[str]) -> list[str]:
+        for bind in value:
+            _validate_container_bind(bind)
+        return value
+
+    @field_validator("seed", mode="before")
+    @classmethod
+    def _validate_seed_field(cls, value: object) -> object:
+        if value is not None:
+            _validate_non_negative_int("seed", value)
+        return value
+
+    @model_validator(mode="after")
+    def _validate_container_consistency(self) -> SlurmJobConfig:
+        if self.container_image is None:
+            if self.container_runtime is not None:
+                raise ValueError("container_runtime requires container_image")
+            if self.container_binds:
+                raise ValueError("container_binds requires container_image")
+        return self
+
 
 def _validate_config(config: SlurmJobConfig) -> None:
     """Re-run the field checks before rendering.
@@ -247,6 +340,17 @@ def _validate_config(config: SlurmJobConfig) -> None:
     _validate_positive_int("cpus_per_task", config.cpus_per_task)
     if config.array_size is not None:
         _validate_positive_int("array_size", config.array_size)
+    _validate_container_image(config.container_image)
+    _validate_container_runtime(config.container_runtime)
+    for bind in config.container_binds:
+        _validate_container_bind(bind)
+    if config.container_image is None:
+        if config.container_runtime is not None:
+            raise ValueError("container_runtime requires container_image")
+        if config.container_binds:
+            raise ValueError("container_binds requires container_image")
+    if config.seed is not None:
+        _validate_non_negative_int("seed", config.seed)
 
 
 def render_sbatch(
@@ -297,7 +401,22 @@ def render_sbatch(
         )
     else:
         lines.append(f"export DLENS_OUTPUT={shlex.quote(config.output_dir + '/image.npy')}")
-    lines.append(f"python {shlex.quote(program)}")
+    if config.seed is not None:
+        lines.append(f"export DLENS_SEED={config.seed}")
+        if is_array:
+            lines.append('export DLENS_INDEX="${SLURM_ARRAY_TASK_ID}"')
+        else:
+            lines.append("export DLENS_INDEX=0")
+    python_cmd = f"python {shlex.quote(program)}"
+    if config.container_image is not None:
+        runtime = config.container_runtime or "apptainer"
+        parts = [runtime, "exec"]
+        for bind in config.container_binds:
+            parts.extend(("--bind", shlex.quote(bind)))
+        parts.append(shlex.quote(config.container_image))
+        lines.append(f"{' '.join(parts)} {python_cmd}")
+    else:
+        lines.append(python_cmd)
     return "\n".join(lines) + "\n"
 
 

@@ -403,3 +403,140 @@ def test_render_default_output_is_byte_identical():
         "python prog.py\n"
     )
     assert render_sbatch(SlurmJobConfig()) == expected
+
+
+def test_render_container_defaults_to_apptainer_and_supports_singularity_and_binds(
+    tmp_path: Path, monkeypatch
+):
+    default_rt = render_sbatch(SlurmJobConfig(container_image="/images/dlens.sif"))
+    assert default_rt.splitlines()[-1] == "apptainer exec /images/dlens.sif python prog.py"
+    assert "DLENS_SEED" not in default_rt
+    assert "DLENS_INDEX" not in default_rt
+
+    sing = render_sbatch(
+        SlurmJobConfig(
+            container_image="/images/dlens.sif",
+            container_runtime="singularity",
+            container_binds=["/data:/data:ro", "/scratch:/work/scratch"],
+        )
+    )
+    assert sing.splitlines()[-1] == (
+        "singularity exec --bind /data:/data:ro --bind /scratch:/work/scratch "
+        "/images/dlens.sif python prog.py"
+    )
+
+    monkeypatch.setattr(_slurm.shutil, "which", lambda _: None)
+    _, script_path = write_job(
+        str(tmp_path),
+        "print('hi')\n",
+        SlurmJobConfig(container_image="/images/dlens.sif", array_size=4, seed=7),
+    )
+    assert check_sbatch(script_path) == (True, [])
+    assert not hasattr(_slurm, "submit")
+
+
+def test_render_quotes_container_image_binds_and_program():
+    script = render_sbatch(
+        SlurmJobConfig(
+            container_image="/my images/dlens;echo.sif",
+            container_binds=["/my data:/data:ro", "$(id):/x"],
+        ),
+        program="my dir/prog.py; echo X",
+    )
+    assert script.splitlines()[-1] == (
+        "apptainer exec --bind '/my data:/data:ro' --bind '$(id):/x' "
+        "'/my images/dlens;echo.sif' python 'my dir/prog.py; echo X'"
+    )
+
+
+def test_render_seed_exports_for_single_and_array_jobs():
+    single = render_sbatch(SlurmJobConfig(seed=0))
+    assert "export DLENS_SEED=0" in single
+    assert "export DLENS_INDEX=0" in single
+    assert "SLURM_ARRAY_TASK_ID" not in single
+
+    single_one = render_sbatch(SlurmJobConfig(array_size=1, seed=9))
+    assert "export DLENS_SEED=9" in single_one
+    assert "export DLENS_INDEX=0" in single_one
+
+    array = render_sbatch(
+        SlurmJobConfig(array_size=4, seed=42, container_image="dlens.sif")
+    )
+    lines = array.splitlines()
+    assert "#SBATCH --array=0-3" in lines
+    seed_idx = lines.index("export DLENS_SEED=42")
+    index_idx = lines.index('export DLENS_INDEX="${SLURM_ARRAY_TASK_ID}"')
+    cmd_idx = lines.index("apptainer exec dlens.sif python prog.py")
+    assert seed_idx < cmd_idx
+    assert index_idx < cmd_idx
+    assert cmd_idx == len(lines) - 1
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"container_image": ""}, "container_image"),
+        ({"container_image": "   "}, "container_image"),
+        ({"container_image": "--evil"}, "container_image"),
+        ({"container_image": "a\nb.sif"}, "container_image"),
+        ({"container_image": "a\rb.sif"}, "container_image"),
+        ({"container_image": "a\x00b.sif"}, "container_image"),
+        ({"container_image": "a\x1bb.sif"}, "container_image"),
+        ({"container_image": "dlens.sif", "container_binds": [""]}, "container_binds"),
+        ({"container_image": "dlens.sif", "container_binds": ["   "]}, "container_binds"),
+        ({"container_image": "dlens.sif", "container_binds": ["--bind"]}, "container_binds"),
+        ({"container_image": "dlens.sif", "container_binds": ["/a\n/b"]}, "container_binds"),
+        ({"container_image": "dlens.sif", "container_binds": ["/a\x7f/b"]}, "container_binds"),
+        ({"container_image": "dlens.sif", "container_runtime": "docker"}, "container_runtime"),
+        ({"container_runtime": "singularity"}, "container_runtime requires container_image"),
+        ({"container_binds": ["/a:/b"]}, "container_binds requires container_image"),
+        ({"seed": -1}, "seed"),
+        ({"seed": True}, "seed"),
+        ({"seed": False}, "seed"),
+        ({"seed": "42"}, "seed"),
+        ({"seed": 1.5}, "seed"),
+    ],
+)
+def test_container_and_seed_validation_at_construction(kwargs, match):
+    with pytest.raises(ValueError, match=match):
+        SlurmJobConfig(**kwargs)
+
+
+def test_render_and_write_job_revalidate_mutated_container_and_seed(tmp_path: Path):
+    work = tmp_path / "job"
+
+    cfg = SlurmJobConfig(container_image="dlens.sif")
+    cfg.container_image = "bad\ntouch /tmp/pwned"
+    with pytest.raises(ValueError, match="container_image"):
+        write_job(str(work), "print('hi')\n", cfg)
+    assert not work.exists()
+
+    cfg = SlurmJobConfig(container_image="dlens.sif")
+    cfg.container_binds = ["--evil"]
+    with pytest.raises(ValueError, match="container_binds"):
+        render_sbatch(cfg)
+
+    cfg = SlurmJobConfig(container_image="dlens.sif")
+    cfg.container_runtime = "podman"
+    with pytest.raises(ValueError, match="container_runtime"):
+        render_sbatch(cfg)
+
+    cfg = SlurmJobConfig()
+    cfg.container_binds = ["/data:/data"]
+    with pytest.raises(ValueError, match="container_binds requires container_image"):
+        render_sbatch(cfg)
+
+    cfg = SlurmJobConfig()
+    cfg.container_runtime = "apptainer"
+    with pytest.raises(ValueError, match="container_runtime requires container_image"):
+        render_sbatch(cfg)
+
+    cfg = SlurmJobConfig()
+    cfg.seed = True
+    with pytest.raises(ValueError, match="seed"):
+        render_sbatch(cfg)
+
+    cfg = SlurmJobConfig()
+    cfg.seed = -5
+    with pytest.raises(ValueError, match="seed"):
+        render_sbatch(cfg)
