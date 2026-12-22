@@ -271,6 +271,45 @@ def test_randomized_model_is_seeded_and_leaves_the_rng_alone():
     assert not a.training
 
 
+def test_randomized_model_does_not_seed_accelerators(monkeypatch):
+    calls: list[tuple[str, int]] = []
+    monkeypatch.setattr(
+        torch.cuda, "manual_seed_all", lambda seed: calls.append(("cuda", seed))
+    )
+    if hasattr(torch, "mps") and hasattr(torch.mps, "manual_seed"):
+        monkeypatch.setattr(
+            torch.mps, "manual_seed", lambda seed: calls.append(("mps", seed))
+        )
+
+    randomized_model(lambda: build_model(_spec(ArchFamily.CNN)), seed=7)
+    assert calls == []
+
+
+def test_randomized_model_restores_cpu_rng_on_build_error():
+    torch.manual_seed(123)
+    state = torch.get_rng_state()
+
+    def failing_build():
+        torch.randn(4)
+        raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError, match="boom"):
+        randomized_model(failing_build, seed=7)
+
+    assert torch.equal(torch.get_rng_state(), state)
+
+
+@pytest.mark.skipif(
+    not (hasattr(torch.backends, "mps") and torch.backends.mps.is_available()),
+    reason="MPS not available",
+)
+def test_randomized_model_leaves_mps_rng_alone():
+    torch.mps.manual_seed(123)
+    mps_state = torch.mps.get_rng_state()
+    randomized_model(lambda: build_model(_spec(ArchFamily.CNN)), seed=7)
+    assert torch.equal(torch.mps.get_rng_state(), mps_state)
+
+
 def test_map_similarity():
     a = _image(6)
     assert map_similarity(a, -a) == pytest.approx(1.0)  # absolute values
