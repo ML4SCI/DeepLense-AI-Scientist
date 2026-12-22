@@ -5536,6 +5536,30 @@ np.save("output.npy", np.zeros_like(image) + unrelated)
             False,
         ),
         (
+            "ones_like cannot lend render provenance to unrelated data",
+            """import numpy as np
+unrelated = np.arange(numPix * numPix).reshape(numPix, numPix)
+np.save("output.npy", np.ones_like(image) + unrelated)
+""",
+            False,
+        ),
+        (
+            "empty_like cannot lend render provenance to unrelated data",
+            """import numpy as np
+unrelated = np.arange(numPix * numPix).reshape(numPix, numPix)
+np.save("output.npy", np.empty_like(image) + unrelated)
+""",
+            False,
+        ),
+        (
+            "full_like cannot lend render provenance to unrelated data",
+            """import numpy as np
+unrelated = np.arange(numPix * numPix).reshape(numPix, numPix)
+np.save("output.npy", np.full_like(image, 0) + unrelated)
+""",
+            False,
+        ),
+        (
             "from-import rebinds the rendered name",
             """import sys
 import numpy as np
@@ -5762,6 +5786,24 @@ subprocess.run(["cp", "tmp.npy", "output.npy"])
 import numpy as np
 np.save("output.npy", image)
 os.system("cp tmp.npy output.npy")
+""",
+            False,
+        ),
+        (
+            "os.popen can overwrite sandbox output",
+            """import os
+import numpy as np
+np.save("output.npy", image)
+os.popen("cp tmp.npy output.npy")
+""",
+            False,
+        ),
+        (
+            "os.spawnv can overwrite sandbox output",
+            """import os
+import numpy as np
+np.save("output.npy", image)
+os.spawnv(os.P_WAIT, "/bin/cp", ["cp", "tmp.npy", "output.npy"])
 """,
             False,
         ),

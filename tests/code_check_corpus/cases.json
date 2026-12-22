@@ -14816,6 +14816,83 @@
     "output_path = os.environ.get(\"DLENS_OUTPUT\", \"output.npy\")",
     "save_image(output_path, image)"
    ]
+  },
+  {
+   "id": "c0957",
+   "label": "Issue 675 review: ones_like cannot lend render provenance",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import numpy as np",
+    "unrelated = np.arange(numPix * numPix).reshape(numPix, numPix)",
+    "np.save(\"output.npy\", np.ones_like(image) + unrelated)"
+   ]
+  },
+  {
+   "id": "c0958",
+   "label": "Issue 675 review: empty_like cannot lend render provenance",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import numpy as np",
+    "unrelated = np.arange(numPix * numPix).reshape(numPix, numPix)",
+    "np.save(\"output.npy\", np.empty_like(image) + unrelated)"
+   ]
+  },
+  {
+   "id": "c0959",
+   "label": "Issue 675 review: full_like cannot lend render provenance",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import numpy as np",
+    "unrelated = np.arange(numPix * numPix).reshape(numPix, numPix)",
+    "np.save(\"output.npy\", np.full_like(image, 0) + unrelated)"
+   ]
+  },
+  {
+   "id": "c0960",
+   "label": "Issue 675 review: os.popen can overwrite output after verified save",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "np.save(\"output.npy\", image)",
+    "os.popen(\"cp tmp.npy output.npy\")"
+   ]
+  },
+  {
+   "id": "c0961",
+   "label": "Issue 675 review: os.spawnv can overwrite output after verified save",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "np.save(\"output.npy\", image)",
+    "os.spawnv(os.P_WAIT, \"/bin/cp\", [\"cp\", \"tmp.npy\", \"output.npy\"])"
+   ]
   }
  ]
 }
