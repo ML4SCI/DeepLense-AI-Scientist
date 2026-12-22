@@ -407,85 +407,65 @@ def _binding_sites(tree: ast.Module) -> Counter[str]:
 
 
 def _numpy_aliases(tree: ast.Module) -> frozenset[str]:
-    """Return safe NumPy module aliases, including simple alias assignments."""
+    """Return NumPy module aliases that are not rebound or mutated."""
     aliases: set[str] = set()
 
+    # Identify aliases introduced by importing NumPy.
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.name == "numpy":
                     aliases.add(alias.asname or "numpy")
 
-    # Follow simple assignments such as np_alias = np and np2 = np_alias.
-    alias_bindings: dict[str, list[ast.Name]] = {}
-    seen_alias_assignments: set[int] = set()
-    changed = True
-    while changed:
-        changed = False
-        for node in ast.walk(tree):
-            if id(node) in seen_alias_assignments:
-                continue
-            if isinstance(node, ast.Assign):
-                value = node.value
-                targets = node.targets
-            elif isinstance(node, ast.AnnAssign):
-                value = node.value
-                targets = [node.target]
-            else:
-                continue
-
-            if not isinstance(value, ast.Name) or value.id not in aliases:
-                continue
-
-            seen_alias_assignments.add(id(node))
-            for target in targets:
-                if isinstance(target, ast.Name):
-                    alias_bindings.setdefault(target.id, []).append(target)
-                    if target.id not in aliases:
-                        aliases.add(target.id)
-                        changed = True
-
-    allowed_alias_stores = {
-        id(nodes[0])
-        for nodes in alias_bindings.values()
-        if len(nodes) == 1
-    }
-
     unsafe_aliases: set[str] = set()
+
     for node in ast.walk(tree):
+        # Ordinary assignments and deletions.
         if isinstance(node, ast.Name) and node.id in aliases:
-            if isinstance(node.ctx, (ast.Store, ast.Del)) and id(node) not in allowed_alias_stores:
+            if isinstance(node.ctx, (ast.Store, ast.Del)):
                 unsafe_aliases.add(node.id)
 
+        # Attribute mutation, e.g. np.clip = custom_function.
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
-            if node.value.id in aliases and isinstance(node.ctx, (ast.Store, ast.Del)):
+            if node.value.id in aliases and isinstance(
+                node.ctx, (ast.Store, ast.Del)
+            ):
                 unsafe_aliases.add(node.value.id)
 
+        # Import rebinding, e.g. import mymod as np.
         if isinstance(node, ast.Import):
             for alias in node.names:
                 bound_name = alias.asname or alias.name.split(".")[0]
                 if bound_name in aliases and alias.name != "numpy":
                     unsafe_aliases.add(bound_name)
 
+        # From-import rebinding, e.g. from mymod import thing as np.
         if isinstance(node, ast.ImportFrom):
             for alias in node.names:
-                if alias.name != "*":
-                    bound_name = alias.asname or alias.name
-                    if bound_name in aliases:
-                        unsafe_aliases.add(bound_name)
+                if alias.name == "*":
+                    continue
 
+                bound_name = alias.asname or alias.name
+                if bound_name in aliases:
+                    unsafe_aliases.add(bound_name)
+
+        # Exception-handler rebinding, e.g. except Exception as np.
         if isinstance(node, ast.ExceptHandler) and node.name in aliases:
             unsafe_aliases.add(node.name)
 
+        # Function/class definitions that shadow an alias.
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             if node.name in aliases:
                 unsafe_aliases.add(node.name)
 
+        # Parameters that shadow an alias.
         if isinstance(node, ast.arg) and node.arg in aliases:
             unsafe_aliases.add(node.arg)
 
-        if isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name in aliases:
-            unsafe_aliases.add(node.name)
+        # Structural pattern matching bindings.
+        if isinstance(node, (ast.MatchAs, ast.MatchStar)):
+            if node.name in aliases:
+                unsafe_aliases.add(node.name)
 
         if isinstance(node, ast.MatchMapping) and node.rest in aliases:
             unsafe_aliases.add(node.rest)
@@ -496,78 +476,151 @@ def _numpy_aliases(tree: ast.Module) -> frozenset[str]:
 
     return frozenset(aliases - unsafe_aliases)
 
+def _numpy_save_aliases(tree: ast.Module) -> frozenset[str]:
+    """Find names imported directly from numpy.save.
+
+    Keep rebound names in this set so their calls are still recorded, while
+    ``_numpy_save_usage_errors`` separately rejects the ambiguous rebinding.
+    """
+    return frozenset(
+        item.asname or item.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module == "numpy"
+        for item in node.names
+        if item.name == "save"
+    )
 
 
-def _numpy_save_aliases(tree: ast.Module, numpy_aliases: frozenset[str]) -> frozenset[str]:
-    """Find imported or directly aliased numpy.save functions."""
-    aliases: set[str] = set()
+def _numpy_save_module_aliases(
+    tree: ast.Module,
+) -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
+    """Return imported NumPy names plus one-hop simple aliases used only for save detection.
 
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module == "numpy":
-            for item in node.names:
-                if item.name == "save":
-                    aliases.add(item.asname or item.name)
-
-    assignments = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Assign):
-            targets, value = node.targets, node.value
-        elif isinstance(node, ast.AnnAssign) and node.value is not None:
-            targets, value = [node.target], node.value
-        else:
-            continue
-
-        if isinstance(value, ast.Name) and value.id in aliases:
-            valid_source = True
-        elif (
-            isinstance(value, ast.Attribute)
-            and value.attr == "save"
-            and isinstance(value.value, ast.Name)
-            and value.value.id in numpy_aliases
-        ):
-            valid_source = True
-        else:
-            valid_source = False
-
-        if valid_source:
-            for target in targets:
-                if isinstance(target, ast.Name):
-                    assignments.append((target.id, target))
-
+    This intentionally does not feed ``_numpy_aliases``: save provenance must not change the
+    general parameter check's alias/shadowing rules.
+    """
+    imported = {
+        item.asname or "numpy"
+        for node in ast.walk(tree) if isinstance(node, ast.Import)
+        for item in node.names if item.name == "numpy"
+    }
+    aliases = set(imported)
+    bindings: dict[str, list[ast.Name]] = {}
+    source_nodes: set[int] = set()
+    processed_assignments: set[int] = set()
     changed = True
     while changed:
         changed = False
-        for name, target in assignments:
-            if name not in aliases:
-                aliases.add(name)
-                changed = True
+        for node in ast.walk(tree):
+            if id(node) in processed_assignments:
+                continue
+            if isinstance(node, ast.Assign):
+                value, targets = node.value, node.targets
+            elif isinstance(node, ast.AnnAssign):
+                value, targets = node.value, [node.target]
+            else:
+                continue
+            if not isinstance(value, ast.Name) or value.id not in aliases:
+                continue
+            processed_assignments.add(id(node))
+            source_nodes.add(id(value))
+            for target in targets:
+                if isinstance(target, ast.Name):
+                    bindings.setdefault(target.id, []).append(target)
+                    if target.id not in aliases:
+                        aliases.add(target.id)
+                        changed = True
 
-    allowed_stores = {id(target) for _, target in assignments}
-    unsafe = set()
-
+    unsafe: set[str] = set()
+    allowed_stores = {
+        id(nodes[0]) for nodes in bindings.values() if len(nodes) == 1
+    }
     for node in ast.walk(tree):
         if isinstance(node, ast.Name) and node.id in aliases:
             if isinstance(node.ctx, (ast.Store, ast.Del)) and id(node) not in allowed_stores:
                 unsafe.add(node.id)
         elif isinstance(node, ast.arg) and node.arg in aliases:
             unsafe.add(node.arg)
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            if node.name in aliases:
-                unsafe.add(node.name)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.name in aliases:
+            unsafe.add(node.name)
         elif isinstance(node, ast.ExceptHandler) and node.name in aliases:
             unsafe.add(node.name)
         elif isinstance(node, ast.Import):
             for item in node.names:
                 bound = item.asname or item.name.split(".")[0]
-                if bound in aliases:
+                if bound in aliases and item.name != "numpy":
                     unsafe.add(bound)
         elif isinstance(node, ast.ImportFrom):
             for item in node.names:
                 bound = item.asname or item.name
                 if bound in aliases and not (node.module == "numpy" and item.name == "save"):
                     unsafe.add(bound)
+    return frozenset(aliases), frozenset(source_nodes), frozenset(unsafe)
 
-    return frozenset(aliases - unsafe)
+
+def _numpy_save_usage_errors(
+    tree: ast.Module,
+    numpy_module_aliases: frozenset[str],
+    alias_source_ids: frozenset[int],
+    unsafe_module_names: frozenset[str],
+    save_aliases: frozenset[str],
+) -> list[str]:
+    """Reject NumPy/save values that escape a direct, statically traceable save call."""
+    parents: dict[ast.AST, ast.AST] = {}
+    for parent in ast.walk(tree):
+        for child in ast.iter_child_nodes(parent):
+            parents[child] = parent
+
+    errors: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id in numpy_module_aliases:
+            parent = parents.get(node)
+            is_attribute_receiver = isinstance(parent, ast.Attribute) and parent.value is node
+            is_simple_alias_source = id(node) in alias_source_ids
+            if isinstance(node.ctx, (ast.Store, ast.Del)):
+                continue
+            if node.id in unsafe_module_names and is_attribute_receiver:
+                errors.append(
+                    f"NumPy alias `{node.id}` is rebound ambiguously and cannot be used for saving."
+                )
+            elif not (is_attribute_receiver or is_simple_alias_source):
+                errors.append(
+                    f"NumPy module `{node.id}` is used outside a direct attribute access or a simple save-check alias."
+                )
+        if isinstance(node, ast.Attribute):
+            receiver = node.value
+            receiver_name = receiver.id if isinstance(receiver, ast.Name) else None
+            if receiver_name in numpy_module_aliases and node.attr == "save":
+                parent = parents.get(node)
+                if not (isinstance(parent, ast.Call) and parent.func is node):
+                    errors.append(
+                        f"NumPy save at line {getattr(node, 'lineno', 0)} is referenced indirectly; call `np.save(...)` directly."
+                    )
+            elif receiver_name in numpy_module_aliases and node.attr in {
+                "__dict__", "__getattribute__", "__getattr__"
+            }:
+                errors.append(
+                    f"NumPy module introspection at line {getattr(node, 'lineno', 0)} can bypass direct-save tracking."
+                )
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "getattr":
+            if node.args and isinstance(node.args[0], ast.Name) and node.args[0].id in numpy_module_aliases:
+                errors.append(
+                    f"Dynamic NumPy attribute lookup at line {getattr(node, 'lineno', 0)} is not traceable; call `np.save(...)` directly."
+                )
+        if isinstance(node, ast.Name) and node.id in save_aliases:
+            if isinstance(node.ctx, (ast.Store, ast.Del)):
+                errors.append(
+                    f"Imported NumPy save alias `{node.id}` is rebound at line {getattr(node, 'lineno', 0)}."
+                )
+            elif isinstance(node.ctx, ast.Load):
+                parent = parents.get(node)
+                if not (isinstance(parent, ast.Call) and parent.func is node):
+                    errors.append(
+                        f"Imported NumPy save alias `{node.id}` escapes a direct call at line {getattr(node, 'lineno', 0)}."
+                    )
+
+    # Keep diagnostics deterministic and avoid repeating the same structural finding.
+    return list(dict.fromkeys(errors))
 
 
 def _numpy_save_path_info(tree: ast.Module) -> tuple[frozenset[str], frozenset[int]]:
@@ -617,13 +670,38 @@ def _numpy_save_path_info(tree: ast.Module) -> tuple[frozenset[str], frozenset[i
         if isinstance(node, ast.Name):
             return node.id in known
 
-        if isinstance(node, ast.Subscript):
-            return is_environ(node.value)
+        if isinstance(node, ast.Subscript) and is_environ(node.value):
+            return (
+                isinstance(node.slice, ast.Constant)
+                and node.slice.value == "DLENS_OUTPUT"
+            )
 
         if isinstance(node, ast.Call):
             func = node.func
 
-            if isinstance(func, ast.Name) and func.id in getenv_names:
+            if (
+                isinstance(func, ast.Attribute)
+                and func.attr == "getcwd"
+                and isinstance(func.value, ast.Name)
+                and func.value.id in os_modules
+            ):
+                return True
+
+            if (
+                isinstance(func, ast.Attribute)
+                and func.attr in {"cwd", "home"}
+                and isinstance(func.value, ast.Name)
+                and func.value.id in pathlib_modules
+            ):
+                return True
+
+            if (
+                isinstance(func, ast.Name)
+                and func.id in getenv_names
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and node.args[0].value == "DLENS_OUTPUT"
+            ):
                 return True
 
             if (
@@ -631,10 +709,20 @@ def _numpy_save_path_info(tree: ast.Module) -> tuple[frozenset[str], frozenset[i
                 and func.attr == "getenv"
                 and isinstance(func.value, ast.Name)
                 and func.value.id in os_modules
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and node.args[0].value == "DLENS_OUTPUT"
             ):
                 return True
 
-            if isinstance(func, ast.Attribute) and func.attr == "get" and is_environ(func.value):
+            if (
+                isinstance(func, ast.Attribute)
+                and func.attr == "get"
+                and is_environ(func.value)
+                and node.args
+                and isinstance(node.args[0], ast.Constant)
+                and node.args[0].value == "DLENS_OUTPUT"
+            ):
                 return True
 
             is_path_constructor = (
@@ -648,9 +736,18 @@ def _numpy_save_path_info(tree: ast.Module) -> tuple[frozenset[str], frozenset[i
             if is_path_constructor and node.args:
                 return is_path_expr(node.args[0], known)
 
+            if (
+                isinstance(func, ast.Attribute)
+                and func.attr in {"resolve", "absolute"}
+                and not node.args
+            ):
+                return isinstance(func.value, ast.Call) or (
+                    isinstance(func.value, ast.Name) and func.value.id in known
+                )
+
             is_path_join = (
                 isinstance(func, ast.Attribute)
-                and func.attr in {"join", "abspath", "expanduser"}
+                and func.attr in {"join", "abspath", "normpath", "realpath", "expanduser"}
                 and isinstance(func.value, ast.Attribute)
                 and func.value.attr == "path"
                 and isinstance(func.value.value, ast.Name)
@@ -658,6 +755,9 @@ def _numpy_save_path_info(tree: ast.Module) -> tuple[frozenset[str], frozenset[i
             )
             if is_path_join and node.args:
                 return all(is_path_expr(arg, known) for arg in node.args)
+
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            return is_path_expr(node.left, known) and is_path_expr(node.right, known)
 
         return False
 
@@ -762,12 +862,15 @@ def _numpy_save_output_info(tree: ast.Module) -> tuple[frozenset[str], frozenset
     environ_names: set[str] = set()
     getenv_names: set[str] = set()
     path_types: set[str] = set()
+    pathlib_modules: set[str] = set()
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for item in node.names:
                 if item.name == "os":
                     os_modules.add(item.asname or "os")
+                elif item.name == "pathlib":
+                    pathlib_modules.add(item.asname or "pathlib")
         elif isinstance(node, ast.ImportFrom):
             for item in node.names:
                 bound = item.asname or item.name
@@ -793,9 +896,13 @@ def _numpy_save_output_info(tree: ast.Module) -> tuple[frozenset[str], frozenset
 
     def is_output_expr(node: ast.AST, known: set[str]) -> bool:
         if isinstance(node, ast.Constant):
-            return isinstance(node.value, str) and node.value in {
-                "output.npy", "./output.npy"
-            }
+            if not isinstance(node.value, str):
+                return False
+            import os
+            basename = os.path.basename(os.path.normpath(node.value)).casefold()
+            if not basename.endswith(".npy"):
+                basename += ".npy"
+            return basename == "output.npy"
 
         if isinstance(node, ast.Name):
             return node.id in known
@@ -846,28 +953,52 @@ def _numpy_save_output_info(tree: ast.Module) -> tuple[frozenset[str], frozenset
             ):
                 return is_output_expr(node.args[0], known)
 
+            if (
+                isinstance(func, ast.Attribute)
+                and func.attr in {"Path", "PurePath", "PurePosixPath", "PureWindowsPath"}
+                and isinstance(func.value, ast.Name)
+                and func.value.id in pathlib_modules
+                and node.args
+            ):
+                return is_output_expr(node.args[0], known)
+
             if isinstance(func, ast.Name) and func.id == "open" and node.args:
                 return is_output_expr(node.args[0], known)
 
             if (
                 isinstance(func, ast.Attribute)
-                and func.attr == "join"
+                and func.attr in {"resolve", "absolute"}
+                and not node.args
+            ):
+                return is_output_expr(func.value, known)
+
+            if (
+                isinstance(func, ast.Attribute)
+                and func.attr == "with_suffix"
+                and node.args
+            ):
+                return is_output_expr(func.value, known)
+
+            if (
+                isinstance(func, ast.Attribute)
+                and func.attr == "with_name"
+                and node.args
+            ):
+                return is_output_expr(node.args[0], known)
+
+            if (
+                isinstance(func, ast.Attribute)
+                and func.attr in {"join", "abspath", "normpath", "realpath", "expanduser"}
                 and isinstance(func.value, ast.Attribute)
                 and func.value.attr == "path"
                 and isinstance(func.value.value, ast.Name)
                 and func.value.value.id in os_modules
                 and node.args
             ):
-                return (
-                    is_output_expr(node.args[-1], known)
-                    or any(is_output_expr(arg, known) for arg in node.args)
-                )
+                return bool(node.args) and is_output_expr(node.args[-1], known)
 
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
-            return (
-                is_output_expr(node.left, known)
-                or is_output_expr(node.right, known)
-            )
+            return is_output_expr(node.right, known)
 
         return False
 
@@ -963,6 +1094,156 @@ def _numpy_save_output_info(tree: ast.Module) -> tuple[frozenset[str], frozenset
         if is_output_expr(node, known)
     )
     return frozenset(known), expr_ids
+
+
+
+def _numpy_output_write_errors(
+    tree: ast.Module,
+    path_names: frozenset[str],
+    path_expr_ids: frozenset[int],
+    output_names: frozenset[str],
+    output_expr_ids: frozenset[int],
+) -> list[str]:
+    """Flag writes/copies/renames that may target the sandbox output outside np.save."""
+    os_modules: set[str] = set()
+    shutil_modules: set[str] = set()
+    shutil_functions: dict[str, str] = {}
+    os_functions: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for item in node.names:
+                if item.name == "os":
+                    os_modules.add(item.asname or "os")
+                elif item.name == "shutil":
+                    shutil_modules.add(item.asname or "shutil")
+        elif isinstance(node, ast.ImportFrom):
+            for item in node.names:
+                bound = item.asname or item.name
+                if node.module == "shutil" and item.name in {
+                    "copy", "copy2", "copyfile", "move", "copyfileobj"
+                }:
+                    shutil_functions[bound] = item.name
+                elif node.module == "os" and item.name in {
+                    "replace", "rename", "link", "symlink"
+                }:
+                    os_functions[bound] = item.name
+
+    parents: dict[ast.AST, ast.AST] = {}
+    for parent in ast.walk(tree):
+        for child in ast.iter_child_nodes(parent):
+            parents[child] = parent
+
+    def known_path(node: ast.AST) -> bool:
+        return id(node) in path_expr_ids or (
+            isinstance(node, ast.Name) and node.id in path_names
+        )
+
+    def output_path(node: ast.AST) -> bool:
+        return id(node) in output_expr_ids or (
+            isinstance(node, ast.Name) and node.id in output_names
+        )
+
+    def may_be_output(node: ast.AST) -> bool:
+        # Only a statically known, different filename is safe to ignore. Unknown names,
+        # file handles, environment paths, and expressions are fail-closed.
+        return not (known_path(node) and not output_path(node))
+
+    def mode_writes(node: ast.AST | None) -> bool:
+        if node is None:
+            return False
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return any(flag in node.value for flag in ("w", "a", "x", "+"))
+        return True
+
+    errors: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        name = _call_name(node)
+        lineno = getattr(node, "lineno", 0)
+
+        # open(path, write_mode) creates a writable route to the destination. This also
+        # covers a later numpy.lib.format.write_array(file_handle, array).
+        if isinstance(func, ast.Name) and func.id == "open" and node.args:
+            mode = node.args[1] if len(node.args) > 1 else next(
+                (kw.value for kw in node.keywords if kw.arg == "mode"), None
+            )
+            if mode is not None and mode_writes(mode) and may_be_output(node.args[0]):
+                errors.append(f"Output file write via open() at line {lineno} is not traceable to a direct np.save().")
+
+        # Path and file-object write methods. A file object opened on the output
+        # path is tracked by _numpy_save_output_info, including ``with open(...)``.
+        if isinstance(func, ast.Attribute) and func.attr in {
+            "write", "writelines", "write_bytes", "write_text", "truncate"
+        }:
+            if may_be_output(func.value):
+                errors.append(f"Output file write via .{func.attr}() at line {lineno} is not traceable to a direct np.save().")
+        if isinstance(func, ast.Attribute) and func.attr == "open":
+            mode = node.args[0] if node.args else next(
+                (kw.value for kw in node.keywords if kw.arg == "mode"), None
+            )
+            if mode is not None and mode_writes(mode) and may_be_output(func.value):
+                errors.append(f"Output file write via Path.open() at line {lineno} is not traceable to a direct np.save().")
+
+        # shutil.copy/copy2/copyfile/move: destination is the second argument.
+        if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id in shutil_modules:
+            if name in {"copy", "copy2", "copyfile", "move"} and len(node.args) >= 2:
+                if may_be_output(node.args[1]):
+                    errors.append(f"Output file replacement via shutil.{name}() at line {lineno} is not traceable to a direct np.save().")
+            elif name == "copyfileobj" and len(node.args) >= 2:
+                if may_be_output(node.args[1]):
+                    errors.append(f"Output file write via shutil.copyfileobj() at line {lineno} is not traceable to a direct np.save().")
+            if name in {"copy", "copy2", "copyfile", "move", "copyfileobj"}:
+                parent = parents.get(func)
+                if not (isinstance(parent, ast.Call) and parent.func is func):
+                    errors.append(f"Indirect shutil.{name} reference at line {lineno} may bypass output tracking.")
+
+        if isinstance(func, ast.Name) and func.id in shutil_functions:
+            kind = shutil_functions[func.id]
+            if kind in {"copy", "copy2", "copyfile", "move", "copyfileobj"} and len(node.args) >= 2:
+                if may_be_output(node.args[1]):
+                    errors.append(f"Output file replacement via imported shutil.{kind}() at line {lineno} is not traceable to a direct np.save().")
+
+        # rename/replace/link/symlink can make an otherwise unrelated saved file become
+        # the sandbox output (or make an alias to the existing output).
+        if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id in os_modules:
+            if name in {"replace", "rename"} and len(node.args) >= 2:
+                if may_be_output(node.args[1]):
+                    errors.append(f"Output path replacement via os.{name}() at line {lineno} is not traceable to a direct np.save().")
+            elif name in {"link", "symlink"} and len(node.args) >= 2:
+                if may_be_output(node.args[0]) or may_be_output(node.args[1]):
+                    errors.append(f"Output path alias via os.{name}() at line {lineno} is not traceable to a direct np.save().")
+            if name in {"replace", "rename", "link", "symlink"}:
+                parent = parents.get(func)
+                if not (isinstance(parent, ast.Call) and parent.func is func):
+                    errors.append(f"Indirect os.{name} reference at line {lineno} may bypass output tracking.")
+
+        if isinstance(func, ast.Name) and func.id in os_functions:
+            kind = os_functions[func.id]
+            if kind in {"replace", "rename"} and len(node.args) >= 2:
+                if may_be_output(node.args[1]):
+                    errors.append(f"Output path replacement via imported os.{kind}() at line {lineno} is not traceable to a direct np.save().")
+            elif kind in {"link", "symlink"} and len(node.args) >= 2:
+                if may_be_output(node.args[0]) or may_be_output(node.args[1]):
+                    errors.append(f"Output path alias via imported os.{kind}() at line {lineno} is not traceable to a direct np.save().")
+
+        # Path.replace/rename and Path.symlink_to/hardlink_to mutate paths
+        # without calling the os module functions directly.
+        if isinstance(func, ast.Attribute) and func.attr in {
+            "replace", "rename", "symlink_to", "hardlink_to"
+        }:
+            receiver_is_path = known_path(func.value) or output_path(func.value)
+            target_may_be_output = bool(node.args and may_be_output(node.args[0]))
+            if (receiver_is_path and may_be_output(func.value)) or target_may_be_output:
+                errors.append(f"Output path mutation via Path.{func.attr}() at line {lineno} is not traceable to a direct np.save().")
+
+        # numpy.lib.format.write_array(file, array) bypasses the direct np.save call
+        # that the provenance event tracker understands.
+        if name == "write_array" and node.args and may_be_output(node.args[0]):
+            errors.append(f"Output array write via write_array() at line {lineno} is not traceable to a direct np.save().")
+
+    return list(dict.fromkeys(errors))
 
 
 def _shadowed_exit_names(tree: ast.Module) -> frozenset[str]:
@@ -1631,13 +1912,17 @@ def _snapshot(state: _State, names: tuple[str, ...]) -> tuple[Any, ...]:
             state.symbols.get(n, _ABSENT),
             frozenset(state.aliases.get(n, ())),
             frozenset(state.value_aliases.get(n, ())),
+            state.render_values.get(n, _ABSENT),
         )
         for n in names
     )
 
 
 def _same_snapshot(a: tuple[Any, ...], b: tuple[Any, ...]) -> bool:
-    return len(a) == len(b) and all(x[0] is y[0] and x[1] == y[1] and x[2] == y[2] for x, y in zip(a, b))
+    return len(a) == len(b) and all(
+        x[0] is y[0] and x[1] == y[1] and x[2] == y[2] and x[3] == y[3]
+        for x, y in zip(a, b)
+    )
 
 
 class _State:
@@ -2164,7 +2449,8 @@ class _Walker:
 
         This is static provenance tracking, not semantic proof of image content.
         It cannot distinguish genuine processing from expressions such as
-        ``image * 0 + unrelated_array``; runtime fingerprinting is deliberately
+        ``image * 0 + unrelated_array``, ``image[:] = unrelated_array`` or
+        ``np.copyto(image, unrelated_array)``; runtime fingerprinting is deliberately
         outside this check.
         """
         if expr is None:
@@ -2242,19 +2528,36 @@ class _Walker:
                 return recorded
 
             name = _call_name(expr)
-            supported_transforms = {
+            array_transforms = {
                 "astype", "copy", "reshape", "transpose", "ravel", "flatten",
                 "squeeze", "clip", "convolve", "convolve1d", "convolve2d",
-                "gaussian_filter", "gaussian_filter1d", "fftconvolve",
-                "oaconvolve", "correlate", "correlate2d", "median_filter",
-                "uniform_filter", "normalize", "nan_to_num", "maximum",
-                "minimum", "where", "add", "subtract", "multiply", "divide",
-                "true_divide", "sqrt", "absolute", "abs", "exp", "log",
-                "power", "mean", "std", "sum", "max", "min", "amax", "amin",
-                "poisson", "normal", "asarray", "array", "stack", "hstack",
-                "vstack", "concatenate", "pad", "rot90", "flip", "flipud",
-                "fliplr", "roll", "resize", "rescale", "resample",
+                "gaussian_filter", "gaussian_filter1d", "fftconvolve", "oaconvolve",
+                "correlate", "correlate2d", "median_filter", "uniform_filter",
+                "normalize", "nan_to_num", "maximum", "minimum", "where", "add",
+                "subtract", "multiply", "divide", "true_divide", "sqrt", "absolute",
+                "abs", "exp", "log", "log1p", "power", "asarray", "array",
+                "float16", "float32", "float64", "int16", "int32", "int64",
+                "round", "around", "ascontiguousarray", "stack", "hstack", "vstack",
+                "concatenate", "pad", "rot90", "flip", "flipud", "fliplr", "roll",
+                "resize", "rescale", "resample", "fft2", "ifft2", "fftn", "ifftn",
+                "fft", "ifft", "rfft", "irfft", "fftn", "ifftn", "real", "imag",
             }
+            scalar_reductions = {
+                "mean", "std", "sum", "max", "min", "amax", "amin", "median",
+                "nanmean", "nanstd", "nansum", "nanmax", "nanmin", "nanmedian",
+                "percentile", "nanpercentile", "quantile", "nanquantile",
+            }
+            noise_generators = {"normal", "standard_normal", "random", "rand", "randn"}
+            noise_helpers = {"add_poisson", "add_background"}
+            if name == "poisson":
+                # Poisson noise is sampled from its lambda/rate array. Preserve that
+                # input's provenance; an independent Gaussian/random draw must not
+                # acquire image provenance merely because its scale used image.std().
+                rate = expr.args[0] if expr.args else next(
+                    (kw.value for kw in expr.keywords if kw.arg in {"lam", "lambda_"}),
+                    None,
+                )
+                return self._render_provenance(rate, state, built)
             values = [
                 self._render_provenance(arg, state, built)
                 for arg in expr.args
@@ -2266,10 +2569,12 @@ class _Walker:
             if isinstance(expr.func, ast.Attribute):
                 values.append(self._render_provenance(expr.func.value, state, built))
 
+            if name in scalar_reductions or name in noise_generators or name in noise_helpers:
+                return None
             combined = self._render_provenance_union(values)
             if combined is None:
                 return None
-            if name in supported_transforms:
+            if name in array_transforms:
                 return combined
             return UNRESOLVED
 
@@ -2553,8 +2858,40 @@ class _Walker:
         for name in _target_names(target):
             state.aliases[name] = set(alias_ids)
 
+    def _loop_element_render_provenance(self, provenance: Any) -> Any:
+        """Return provenance shared by every possible element of an iterable.
+
+        A loop target is safe only when every possible value comes from a verified
+        render. In particular, ``[image, unrelated]`` must not inherit the render
+        provenance from only its first element.
+        """
+        if isinstance(provenance, (tuple, list)):
+            if not provenance:
+                return None
+            if all(item is None for item in provenance):
+                return None
+            if any(item is None for item in provenance):
+                return UNRESOLVED
+            return self._render_provenance_union(list(provenance))
+        return provenance
+
     def _bind_loop_target(self, target: ast.AST, iter_node: ast.AST, state: _State) -> None:
+        iterable_provenance = self._render_provenance(iter_node, state)
         self.bind(target, UNRESOLVED, state)
+        if isinstance(target, ast.Name):
+            element_provenance = self._loop_element_render_provenance(iterable_provenance)
+            self._bind_render_provenance(target, element_provenance, state)
+        elif isinstance(target, (ast.Tuple, ast.List)) and isinstance(iterable_provenance, (tuple, list)):
+            rows = iterable_provenance
+            if rows and all(
+                isinstance(row, (tuple, list)) and len(row) == len(target.elts)
+                for row in rows
+            ):
+                for index, item in enumerate(target.elts):
+                    column = [row[index] for row in rows]
+                    self._bind_render_provenance(
+                        item, self._loop_element_render_provenance(column), state
+                    )
         paired = (isinstance(target, (ast.Tuple, ast.List))
                   and not any(isinstance(el, ast.Starred) for el in target.elts))
         if isinstance(iter_node, ast.Call):
@@ -2927,11 +3264,13 @@ class _Walker:
                 if mut_ids:
                     self.invalidate(mut_ids, state)
                 current = ast.BinOp(left=ast.Name(id=node.target.id, ctx=ast.Load()), op=node.op, right=node.value)
+                render_provenance = self._render_provenance(current, state, built_now)
                 self.bind(
                     node.target,
                     _resolve(current, state.symbols, self._alloc, built_now, state.mutated, self.bound_names),
                     state,
                 )
+                self._bind_render_provenance(node.target, render_provenance, state)
             elif isinstance(node.target, (ast.Subscript, ast.Attribute)):
                 mut_ids = self._mutable_target_ids(node.target.value, state, built_now)
                 direct_val = _resolve(
@@ -3422,7 +3761,7 @@ class _Walker:
             return True
         entry = state.copy()
         all_breaks: list[_State] = []
-        for _ in range(3):
+        for _ in range(8):
             body = entry.copy()
             self.loop_breaks.append([])
             self.loop_continues.append([])
@@ -3440,7 +3779,12 @@ class _Walker:
                 self.invalidate(body.mutated, joined)
             if (joined.symbols == entry.symbols and joined.found == entry.found
                     and joined.mutated == entry.mutated and joined.aliases == entry.aliases
-                    and joined.value_aliases == entry.value_aliases):
+                    and joined.value_aliases == entry.value_aliases
+                    and joined.render_values == entry.render_values
+                    and joined.render_expr_values == entry.render_expr_values
+                    and joined.last_render_ids == entry.last_render_ids
+                    and joined.save_events == entry.save_events
+                    and joined.return_render_ids == entry.return_render_ids):
                 break
             entry = joined
         # A break exits the loop directly and skips orelse; normal completion runs orelse.
@@ -3560,6 +3904,7 @@ class _Walker:
                 path.symbols[handler.name] = UNRESOLVED
                 path.aliases.pop(handler.name, None)
                 path.value_aliases.pop(handler.name, None)
+                path.render_values.pop(handler.name, None)
                 self._record_exc_point(path)
             h_raises = self._raises
             if has_finally:
@@ -3704,6 +4049,7 @@ class _Walker:
         self._record_built(value)
         if isinstance(target, ast.Name):
             self.functions.pop(target.id, None)  # no longer the def that was bound to this name
+            state.render_values.pop(target.id, None)
             state.symbols[target.id] = value
             if alias_ids:
                 state.aliases[target.id] = set(alias_ids)
@@ -3819,7 +4165,9 @@ class _Walker:
             value = _resolve(node.value, state.symbols, self._alloc, built, state.mutated, self.bound_names)
             alias_ids = self._expr_aliases(node.value, state) if value == UNRESOLVED else set()
             value_alias_ids = self._expr_value_aliases(node.value, state) - _all_tracked_ids(value)
+            render_provenance = self._render_provenance(node.value, state, built)
             self.bind(node.target, value, state, alias_ids=alias_ids, value_alias_ids=value_alias_ids)
+            self._bind_render_provenance(node.target, render_provenance, state)
             if walrus_state is not None and walrus_state is not state:
                 # Walrus inside a comprehension binds in the enclosing scope (0 or more iterations).
                 after = walrus_state.copy()
@@ -3827,6 +4175,7 @@ class _Walker:
                 self._isolated_scope_depth = self._walrus_iso_depth
                 try:
                     self.bind(node.target, value, after, alias_ids=alias_ids, value_alias_ids=value_alias_ids)
+                    self._bind_render_provenance(node.target, render_provenance, after)
                 finally:
                     self._isolated_scope_depth = saved_iso
                 walrus_state.take(_merge([walrus_state, after]))
@@ -4043,17 +4392,6 @@ class _Walker:
             or len(call.args) > 4
         )
 
-        known_path = (
-            file_node is not None
-            and (
-                id(file_node) in getattr(self, "numpy_save_path_expr_ids", frozenset())
-                or (
-                    isinstance(file_node, ast.Name)
-                    and file_node.id in getattr(self, "numpy_save_path_names", frozenset())
-                )
-            )
-        )
-
         output_path = (
             file_node is not None
             and (
@@ -4065,8 +4403,20 @@ class _Walker:
             )
         )
 
-        # A known non-output filename (e.g. k.npy) cannot overwrite the
-        # sandbox artifact and should not affect output validation.
+        known_path = output_path or (
+            file_node is not None
+            and (
+                id(file_node) in getattr(self, "numpy_save_path_expr_ids", frozenset())
+                or (
+                    isinstance(file_node, ast.Name)
+                    and file_node.id in getattr(self, "numpy_save_path_names", frozenset())
+                )
+            )
+        )
+
+        # Skip only statically known, different filenames (e.g. the corpus's k.npy
+        # callback). Dynamic environment paths other than DLENS_OUTPUT are ambiguous
+        # and must fail closed rather than being assumed unrelated.
         if known_path and not output_path:
             return
 
@@ -4105,7 +4455,7 @@ class _Walker:
                 isinstance(call.func, ast.Attribute)
                 and call.func.attr == "save"
                 and isinstance(call.func.value, ast.Name)
-                and call.func.value.id in self.numpy_aliases
+                and call.func.value.id in getattr(self, "numpy_save_modules", self.numpy_aliases)
             )
             or (
                 isinstance(call.func, ast.Name)
@@ -4113,7 +4463,7 @@ class _Walker:
             )
         ):
             self._record_numpy_save(call, state, built)
-            modeled = True
+            modeled = False
         else:
             modeled = self._model_other_call(call, name, state, built, in_loop_iter)
         self._invalidate_out_argument(call, state, built)
@@ -4702,10 +5052,41 @@ def extract_lenstronomy_inputs(code: str) -> _Extracted:
         _numpy_aliases(tree),
         _binding_sites(tree),
     )
-    walker.numpy_save_aliases = _numpy_save_aliases(tree, walker.numpy_aliases)
+    (
+        walker.numpy_save_modules,
+        walker.numpy_save_module_alias_sources,
+        walker.numpy_save_unsafe_modules,
+    ) = _numpy_save_module_aliases(tree)
+    walker.numpy_save_aliases = _numpy_save_aliases(tree)
+    walker.numpy_save_usage_errors = _numpy_save_usage_errors(
+        tree, walker.numpy_save_modules, walker.numpy_save_module_alias_sources,
+        walker.numpy_save_unsafe_modules, walker.numpy_save_aliases,
+    )
     walker.numpy_save_path_names, walker.numpy_save_path_expr_ids = _numpy_save_path_info(tree)
     walker.numpy_output_path_names, walker.numpy_output_path_expr_ids = _numpy_save_output_info(tree)
+    walker.numpy_output_write_errors = _numpy_output_write_errors(
+        tree,
+        walker.numpy_save_path_names,
+        walker.numpy_save_path_expr_ids,
+        walker.numpy_output_path_names,
+        walker.numpy_output_path_expr_ids,
+    )
     ended = walker.block(tree.body, state)
+    # Re-walk escaped callbacks at script completion only when the main walk found
+    # a direct render call. This supplies final globals to atexit callbacks for the
+    # saved-render check without changing the no-render fallback (#116).
+    exit_states = tuple(walker.program_exits)
+    has_rendered_call = any(
+        "rendered" in path.found for path in (state, *exit_states)
+    )
+    if has_rendered_call:
+        if not ended:
+            walker.run_escaped(state)
+        # A callback may itself call sys.exit(), appending another program-exit state.
+        # Iterate the states recorded by the main walk, not the growing list, or a
+        # signal/atexit handler can be re-run indefinitely.
+        for exit_state in exit_states:
+            walker.run_escaped(exit_state)
     # The script ends where it falls off the end or calls sys.exit(); if every path
     # raises (or a shadowed possible exit preceded a raise), keep the walked state too.
     paths = walker.program_exits + walker.hard_exits + ([] if ended and not walker.maybe_exited else [state])
@@ -4737,6 +5118,8 @@ def extract_lenstronomy_inputs(code: str) -> _Extracted:
     # Every NumPy save must use a traceable path and an array derived from
     # the most recent verified ImageModel.image() result.
     if (rendered is not None and rendered != UNRESOLVED and isinstance(image_model, _Built) and image_model.kind == "ImageModel"):
+        found.output_errors.extend(getattr(walker, "numpy_save_usage_errors", ()))
+        found.output_errors.extend(getattr(walker, "numpy_output_write_errors", ()))
         final_render_ids = state.last_render_ids
 
         for save_render_ids, saved_provenance, has_array, line in state.save_events:

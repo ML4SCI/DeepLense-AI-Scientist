@@ -3947,14 +3947,6 @@ save_array("output.npy", image)
 """,
         ),
         (
-            "Function alias of np.save",
-            """
-import numpy as np
-save_array = np.save
-save_array("output.npy", image)
-""",
-        ),
-        (
             "Environment-derived destination passed to helper",
             """
 import os
@@ -4175,3 +4167,389 @@ np.save(os.environ["DLENS_OUTPUT"], unrelated)
         saved = np.load(io.BytesIO(result.output), allow_pickle=False)
         assert bool(np.array_equal(saved, rendered)) == expected
         assert (comparison.passed and validation.passed) == expected
+
+
+@pytest.mark.parametrize(
+    ("label", "snippet"),
+    [
+        (
+            "for target rebinding",
+            """
+import numpy as np
+for image in [np.arange(numPix * numPix).reshape(numPix, numPix)]:
+    pass
+np.save("output.npy", image)
+""",
+        ),
+        (
+            "walrus rebinding",
+            """
+import numpy as np
+if (image := np.arange(numPix * numPix).reshape(numPix, numPix)) is not None:
+    pass
+np.save("output.npy", image)
+""",
+        ),
+        (
+            "with-as rebinding",
+            """
+import contextlib
+import numpy as np
+with contextlib.nullcontext(np.arange(numPix * numPix).reshape(numPix, numPix)) as image:
+    pass
+np.save("output.npy", image)
+""",
+        ),
+        (
+            "except-as rebinding",
+            """
+import numpy as np
+try:
+    raise ValueError()
+except ValueError as image:
+    np.save("output.npy", image)
+""",
+        ),
+    ],
+)
+def test_non_assignment_name_rebinding_drops_render_provenance(label, snippet):
+    comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM + snippet, _PARAMS)
+    assert not comp.passed, f"{label}: {comp.messages}"
+    assert any("save" in message.lower() for message in comp.messages)
+
+
+@pytest.mark.parametrize(
+    ("label", "snippet"),
+    [
+        (
+            "loop array rebound after first iteration",
+            """
+import numpy as np
+arr = image
+for _ in range(2):
+    np.save("output.npy", arr)
+    arr = np.arange(numPix * numPix).reshape(numPix, numPix)
+""",
+        ),
+        (
+            "three-hop loop alias propagation",
+            """
+import numpy as np
+x = image
+y = image
+z = image
+for _ in range(3):
+    z = y
+    y = x
+    x = np.arange(numPix * numPix).reshape(numPix, numPix)
+np.save("output.npy", z)
+""",
+        ),
+        (
+            "while-loop rebind on later iteration",
+            """
+import numpy as np
+arr = image
+i = 0
+while i < 2:
+    if i:
+        arr = np.arange(numPix * numPix).reshape(numPix, numPix)
+    i += 1
+np.save("output.npy", arr)
+""",
+        ),
+    ],
+)
+def test_loop_fixed_point_tracks_render_provenance(label, snippet):
+    comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM + snippet, _PARAMS)
+    assert not comp.passed, f"{label}: {comp.messages}"
+
+
+def test_loop_over_single_render_list_preserves_provenance():
+    code = _IMAGE_MODEL_PROGRAM + """
+import numpy as np
+images = [image]
+for rendered in images:
+    np.save("output.npy", rendered)
+"""
+    comp = compare_code_to_params(code, _PARAMS)
+    assert comp.passed, comp.messages
+
+
+def test_loop_over_mixed_render_and_unrelated_arrays_fails_closed():
+    code = _IMAGE_MODEL_PROGRAM + """
+import numpy as np
+images = [image, np.arange(numPix * numPix).reshape(numPix, numPix)]
+for rendered in images:
+    np.save("output.npy", rendered)
+"""
+    comp = compare_code_to_params(code, _PARAMS)
+    assert not comp.passed
+    assert any("save" in message.lower() for message in comp.messages)
+
+
+def test_atexit_callback_uses_final_global_provenance():
+    code = _IMAGE_MODEL_PROGRAM + """
+import atexit
+import numpy as np
+final = image
+def report():
+    np.save("output.npy", final)
+atexit.register(report)
+final = np.arange(numPix * numPix).reshape(numPix, numPix)
+"""
+    comp = compare_code_to_params(code, _PARAMS)
+    assert not comp.passed
+    assert any("save" in message.lower() for message in comp.messages)
+
+
+@pytest.mark.parametrize(
+    ("label", "path"),
+    [
+        ("bare NumPy output stem", '"output"'),
+        ("relative NumPy output stem", '"./output"'),
+        ("Path output stem", 'Path("output")'),
+        ("joined output stem", 'os.path.join(".", "output")'),
+        ("absolute output filename", 'os.path.abspath("output.npy")'),
+        ("case-insensitive output filename", '"OUTPUT.NPY"'),
+    ],
+)
+def test_numpy_output_filename_variants_cannot_be_overwritten(label, path):
+    code = _IMAGE_MODEL_PROGRAM + f"""
+import os
+import numpy as np
+from pathlib import Path
+unrelated = np.arange(numPix * numPix).reshape(numPix, numPix)
+np.save({path}, unrelated)
+"""
+    comp = compare_code_to_params(code, _PARAMS)
+    assert not comp.passed, f"{label}: {comp.messages}"
+    assert any("save" in message.lower() for message in comp.messages)
+
+
+@pytest.mark.parametrize(
+    ("label", "snippet"),
+    [
+        (
+            "shutil copy to output",
+            """
+import os
+import numpy as np
+import shutil
+np.save("temporary.npy", np.arange(8))
+shutil.copy("temporary.npy", os.environ["DLENS_OUTPUT"])
+""",
+        ),
+        (
+            "os replace to output",
+            """
+import os
+import numpy as np
+np.save("temporary.npy", np.arange(8))
+os.replace("temporary.npy", os.environ["DLENS_OUTPUT"])
+""",
+        ),
+        (
+            "open and write_array",
+            """
+import os
+import numpy as np
+with open(os.environ["DLENS_OUTPUT"], "wb") as output_file:
+    np.lib.format.write_array(output_file, np.arange(8))
+""",
+        ),
+        (
+            "symlink followed by save",
+            """
+import os
+import numpy as np
+os.symlink(os.environ["DLENS_OUTPUT"], "temporary.npy")
+np.save("temporary.npy", np.arange(8))
+""",
+        ),
+    ],
+)
+def test_non_numpy_output_writers_fail_closed(label, snippet):
+    comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM + snippet, _PARAMS)
+    assert not comp.passed, f"{label}: {comp.messages}"
+    assert any("output" in message.lower() for message in comp.messages)
+
+
+@pytest.mark.parametrize(
+    ("label", "snippet"),
+    [
+        (
+            "function alias of np.save",
+            """
+import numpy as np
+save_array = np.save
+save_array("output.npy", image)
+""",
+        ),
+        (
+            "getattr save lookup",
+            """
+import os
+import numpy as np
+getattr(np, "save")(os.environ["DLENS_OUTPUT"], image)
+""",
+        ),
+        (
+            "partial save",
+            """
+import os
+import numpy as np
+import functools
+functools.partial(np.save, os.environ["DLENS_OUTPUT"])(image)
+""",
+        ),
+        (
+            "map save",
+            """
+import os
+import numpy as np
+list(map(np.save, [os.environ["DLENS_OUTPUT"]], [image]))
+""",
+        ),
+        (
+            "dictionary-held save",
+            """
+import os
+import numpy as np
+{"save": np.save}["save"](os.environ["DLENS_OUTPUT"], image)
+""",
+        ),
+        (
+            "rebound imported save",
+            """
+import os
+import numpy as np
+from numpy import save as save_array
+save_array = lambda *args: None
+save_array(os.environ["DLENS_OUTPUT"], image)
+""",
+        ),
+        (
+            "repeated NumPy alias binding",
+            """
+import os
+import numpy as np
+np_alias = np
+np_alias = np
+np_alias.save(os.environ["DLENS_OUTPUT"], image)
+""",
+        ),
+        (
+            "conditional NumPy alias binding",
+            """
+import os
+import numpy as np
+np_alias = np if True else None
+np_alias.save(os.environ["DLENS_OUTPUT"], image)
+""",
+        ),
+        (
+            "NumPy alias returned from helper",
+            """
+import os
+import numpy as np
+def get_numpy():
+    return np
+get_numpy().save(os.environ["DLENS_OUTPUT"], image)
+""",
+        ),
+        (
+            "NumPy alias in loop target",
+            """
+import os
+import numpy as np
+for module in [np]:
+    module.save(os.environ["DLENS_OUTPUT"], image)
+""",
+        ),
+    ],
+)
+def test_indirect_numpy_save_routes_are_rejected(label, snippet):
+    comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM + snippet, _PARAMS)
+    assert not comp.passed, f"{label}: {comp.messages}"
+
+
+def test_numpy_imported_save_alias_direct_call_remains_supported():
+    code = _IMAGE_MODEL_PROGRAM + """
+from numpy import save as save_array
+save_array("output.npy", image)
+"""
+    comp = compare_code_to_params(code, _PARAMS)
+    assert comp.passed, comp.messages
+
+
+def test_numpy_alias_single_simple_assignment_remains_supported():
+    code = _IMAGE_MODEL_PROGRAM + """
+import numpy as np
+np_alias = np
+np_alias.save("output.npy", image)
+"""
+    comp = compare_code_to_params(code, _PARAMS)
+    assert comp.passed, comp.messages
+
+
+@pytest.mark.parametrize(
+    ("label", "snippet"),
+    [
+        (
+            "independent Gaussian generated from image standard deviation",
+            """
+import numpy as np
+rng = np.random.default_rng(2)
+noise = rng.normal(0.0, image.std(), image.shape)
+np.save("output.npy", noise)
+""",
+        ),
+        (
+            "image reduction multiplied by unrelated array",
+            """
+import numpy as np
+unrelated = np.arange(numPix * numPix).reshape(numPix, numPix)
+np.save("output.npy", image.max() * unrelated)
+""",
+        ),
+    ],
+)
+def test_reductions_do_not_lend_image_provenance_to_independent_noise(label, snippet):
+    comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM + snippet, _PARAMS)
+    assert not comp.passed, f"{label}: {comp.messages}"
+
+
+def test_augmented_noise_addition_keeps_verified_render_provenance():
+    code = _IMAGE_MODEL_PROGRAM + """
+import numpy as np
+image += np.random.normal(0.0, 0.01, size=image.shape)
+np.save("output.npy", image)
+"""
+    comp = compare_code_to_params(code, _PARAMS)
+    assert comp.passed, comp.messages
+
+
+def test_lenstronomy_poisson_and_background_helpers_keep_render_provenance():
+    code = _IMAGE_MODEL_PROGRAM + """
+import numpy as np
+processed = (
+    image
+    + image_util.add_poisson(image, exp_time=kwargs_data["exposure_time"])
+    + image_util.add_background(image, sigma_bkd=0.01)
+)
+np.save("output.npy", processed)
+"""
+    comp = compare_code_to_params(code, _PARAMS)
+    assert comp.passed, comp.messages
+
+
+def test_file_handle_write_method_to_output_is_rejected():
+    code = _IMAGE_MODEL_PROGRAM + """
+import os
+with open(os.environ["DLENS_OUTPUT"], "wb") as output_file:
+    output_file.write(b"unrelated")
+"""
+    comp = compare_code_to_params(code, _PARAMS)
+    assert not comp.passed
+    assert any("write" in message.lower() for message in comp.messages)
