@@ -155,6 +155,7 @@ class SimOutput(BaseModel):
     filenames: list[str] = Field(description="List of saved .npy filenames")
     file_sha256s: Optional[dict[str, str]] = Field(
         default=None,
+        exclude_if=lambda value: value is None,
         description="Optional SHA-256 digests of the serialized .npy files.",
     )
     backend: str = Field(

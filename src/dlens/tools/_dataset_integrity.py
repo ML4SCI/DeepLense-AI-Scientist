@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from dlens.tools._dataset_discovery import iter_class_files
+from dlens.tools._hashing import ChecksumMismatchError, sha256_file, verify_sha256
 from dlens.schemas._dataset_plan import ChunkStatus
 
 if TYPE_CHECKING:
@@ -17,34 +18,6 @@ if TYPE_CHECKING:
 DATASET_SHA256_RULE = (
     "SHA-256 of UTF-8 filename-sorted '<file_sha256>  <filename>\\n' lines."
 )
-
-
-def _shared_hashing():
-    try:
-        from dlens.tools._hashing import (
-            ChecksumMismatchError,
-            sha256_file,
-            verify_sha256,
-        )
-    except ModuleNotFoundError as exc:
-        if exc.name != "dlens.tools._hashing":
-            raise
-        raise RuntimeError(
-            "Dataset SHA-256 requires dlens.tools._hashing from PR #665; "
-            "hashing is unavailable in this checkout."
-        ) from exc
-    return sha256_file, verify_sha256, ChecksumMismatchError
-
-
-def require_shared_hashing() -> None:
-    """Fail before writing output if opt-in hashing's shared helper is unavailable."""
-    _shared_hashing()
-
-
-def sha256_file(path: str | os.PathLike[str]) -> str:
-    """Return a file's SHA-256 using the shared Milestone 3 implementation."""
-    shared_sha256_file, _, _ = _shared_hashing()
-    return shared_sha256_file(path)
 
 
 def dataset_sha256_from_hashes(file_hashes: Mapping[str, str]) -> str:
@@ -58,7 +31,13 @@ def dataset_sha256_from_hashes(file_hashes: Mapping[str, str]) -> str:
 def canonical_dataset_sha256(
     dataset_directory: str | os.PathLike[str], class_names: Sequence[str]
 ) -> str:
-    """Calculate the canonical digest for files visible to both training loaders."""
+    """Hash loader-visible class ``.npy`` files in canonical filename order.
+
+    A published dataset recipe may instead hash every ``*.npy`` in the
+    directory. Both use filename-sorted ``<sha256>  <filename>\\n`` records, so
+    the digests match when no unrelated ``.npy`` files are present; otherwise
+    the recipe may include files this loader-focused digest excludes.
+    """
     if not class_names:
         raise ValueError("class_names must not be empty.")
     root = Path(dataset_directory)
@@ -173,17 +152,16 @@ def verify_dataset_manifest(
         )
 
     if recorded_hashes or digest_present:
-        shared_sha256_file, verify_sha256, checksum_error = _shared_hashing()
         if digest_present:
             actual_hashes = {
-                filename: shared_sha256_file(root / filename)
+                filename: sha256_file(root / filename)
                 for filenames in actual_by_class.values()
                 for filename in filenames
             }
             for filename, expected in recorded_hashes.items():
                 actual = actual_hashes[filename]
                 if actual != expected.lower():
-                    raise checksum_error(root / filename, expected, actual)
+                    raise ChecksumMismatchError(root / filename, expected, actual)
             actual_digest = dataset_sha256_from_hashes(actual_hashes)
             if actual_digest != manifest.dataset_sha256:
                 raise ValueError(

@@ -260,7 +260,9 @@ class ChunkRecord(BaseModel):
     seed: Optional[int] = None
     status: ChunkStatus = ChunkStatus.PENDING
     filenames: list[str] = Field(default_factory=list)
-    file_sha256s: Optional[dict[str, str]] = None
+    file_sha256s: Optional[dict[str, str]] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     pixel_value_range: Optional[tuple[float, float]] = None
     timestamp: Optional[str] = None
     error: Optional[str] = None
@@ -297,15 +299,23 @@ class DatasetManifest(BaseModel):
     hash_files: bool = False
     software_versions: dict[str, Optional[str]] = Field(default_factory=dict)
     chunks: list[ChunkRecord] = Field(default_factory=list)
-    dataset_sha256: Optional[str] = None
-    dataset_sha256_rule: Optional[str] = None
+    dataset_sha256: Optional[str] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    dataset_sha256_rule: Optional[str] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     _manifest_dir: Path | None = PrivateAttr(default=None)
 
     def to_dataset_ref(
         self, *, verify: bool = False, manifest_dir: str | Path | None = None
     ) -> DatasetRef:
-        """Build a :class:`DatasetRef` pointing at this completed dataset directory."""
+        """Build a DatasetRef, verifying explicitly or whenever hashes are recorded.
+
+        Hashless manifests retain their original ``output_dir`` path behavior
+        unless ``verify=True`` is requested.
+        """
         if self.status != DatasetPlanStatus.COMPLETED:
             raise ValueError(
                 f"Dataset plan {self.plan_id!r} is not completed; "

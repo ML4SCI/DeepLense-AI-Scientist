@@ -40,9 +40,8 @@ from dlens.tools._sim_runner import validate_images, validate_seed
 from dlens.tools._dataset_integrity import (
     DATASET_SHA256_RULE,
     dataset_sha256_from_hashes,
-    require_shared_hashing,
-    sha256_file,
 )
+from dlens.tools._hashing import sha256_file
 
 _PLAN_ID_ATTEMPTS = 5
 _PLAN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
@@ -269,20 +268,9 @@ def _write_text_atomic(path: Path, text: str) -> None:
 
 
 def _write_manifest(output_dir: Path, manifest: DatasetManifest) -> None:
-    exclude: dict[str, object] = {}
-    if manifest.dataset_sha256 is None:
-        exclude["dataset_sha256"] = True
-        exclude["dataset_sha256_rule"] = True
-    chunk_exclusions = {
-        index: {"file_sha256s"}
-        for index, chunk in enumerate(manifest.chunks)
-        if chunk.file_sha256s is None
-    }
-    if chunk_exclusions:
-        exclude["chunks"] = chunk_exclusions
     _write_text_atomic(
         output_dir / "manifest.json",
-        manifest.model_dump_json(indent=2, exclude=exclude or None),
+        manifest.model_dump_json(indent=2),
     )
 
 
@@ -433,10 +421,12 @@ def execute_dataset_plan(
     seed: int | None = None,
     hash_files: bool = False,
 ) -> DatasetManifest:
-    """Execute ``plan`` into one directory with unique filenames and ``manifest.json``."""
+    """Execute ``plan`` into one directory with unique filenames and a manifest.
+
+    With ``hash_files=True``, record SHA-256 for each serialized ``.npy`` file
+    and a canonical dataset digest after every chunk completes successfully.
+    """
     resolved_seed = _resolve_plan_seed(plan, seed)
-    if hash_files:
-        require_shared_hashing()
     backend = backend or get_backend("auto")
     resolved_id, output_dir = _allocate_output_dir(output_root, plan_id)
 

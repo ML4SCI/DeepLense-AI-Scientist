@@ -6,8 +6,6 @@ import importlib.metadata
 import hashlib
 import json
 import shutil
-import sys
-import types
 from pathlib import Path
 
 import numpy as np
@@ -53,29 +51,6 @@ def _three_class_plan(*, count: int = 5, max_chunk_size: int = 100, **kw) -> Dat
         max_chunk_size=max_chunk_size,
         **kw,
     )
-
-
-def _install_hashing_helper(monkeypatch) -> None:
-    helper = types.ModuleType("dlens.tools._hashing")
-
-    class ChecksumMismatchError(ValueError):
-        def __init__(self, path, expected, actual):
-            super().__init__(
-                f"SHA-256 mismatch for {path}: expected {expected}, got {actual}"
-            )
-
-    def sha256_file(path):
-        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
-
-    def verify_sha256(path, expected):
-        actual = sha256_file(path)
-        if actual != expected.lower():
-            raise ChecksumMismatchError(path, expected, actual)
-
-    helper.ChecksumMismatchError = ChecksumMismatchError
-    helper.sha256_file = sha256_file
-    helper.verify_sha256 = verify_sha256
-    monkeypatch.setitem(sys.modules, "dlens.tools._hashing", helper)
 
 
 def test_default_class_mapping_uses_published_axion_layout():
@@ -417,12 +392,10 @@ def test_hashless_manifest_remains_usable_and_omits_hash_metadata(tmp_path: Path
     assert manifest.to_dataset_ref().num_samples == manifest.total_generated
 
 
-def test_canonical_dataset_digest_uses_sorted_exact_format(
-    tmp_path: Path, monkeypatch
-):
-    _install_hashing_helper(monkeypatch)
+def test_canonical_dataset_digest_uses_sorted_exact_format(tmp_path: Path):
     (tmp_path / "b_1.npy").write_bytes(b"second file")
     (tmp_path / "a_1.npy").write_bytes(b"first file")
+    (tmp_path / "unrelated.npy").write_bytes(b"not loader-visible")
     ordered = ["a_1.npy", "b_1.npy"]
     expected_lines = "".join(
         f"{hashlib.sha256((tmp_path / name).read_bytes()).hexdigest()}  {name}\n"
@@ -434,9 +407,8 @@ def test_canonical_dataset_digest_uses_sorted_exact_format(
 
 
 def test_opt_in_dataset_hashes_cover_serialized_npy_and_digest(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path,
 ):
-    _install_hashing_helper(monkeypatch)
     manifest = execute_dataset_plan(
         _three_class_plan(count=2, model_config_name=SimModelConfig.MODEL_II),
         backend=MockBackend(seed=0),
@@ -463,6 +435,13 @@ def test_opt_in_dataset_hashes_cover_serialized_npy_and_digest(
         expected_lines.encode("utf-8")
     ).hexdigest()
     assert manifest.dataset_sha256_rule == DATASET_SHA256_RULE
+    raw = json.loads((Path(manifest.output_dir) / "manifest.json").read_text())
+    assert raw["dataset_sha256"] == manifest.dataset_sha256
+    assert raw["dataset_sha256_rule"] == DATASET_SHA256_RULE
+    assert all(
+        raw_chunk["file_sha256s"] == chunk.file_sha256s
+        for raw_chunk, chunk in zip(raw["chunks"], manifest.chunks, strict=True)
+    )
     assert manifest.to_dataset_ref().num_samples == manifest.total_generated
 
 
@@ -560,6 +539,7 @@ def test_dataset_digest_verification_hashes_each_file_once(
     tmp_path: Path, monkeypatch
 ):
     from dlens.tools import _hashing
+    from dlens.tools import _dataset_integrity
 
     hashed_files: list[str] = []
     verified_files: list[str] = []
@@ -576,6 +556,7 @@ def test_dataset_digest_verification_hashes_each_file_once(
 
     monkeypatch.setattr(_hashing, "sha256_file", counted_sha256_file)
     monkeypatch.setattr(_hashing, "verify_sha256", counted_verify_sha256)
+    monkeypatch.setattr(_dataset_integrity, "sha256_file", counted_sha256_file)
     manifest = execute_dataset_plan(
         _three_class_plan(count=2, model_config_name=SimModelConfig.MODEL_II),
         backend=MockBackend(seed=0),
@@ -598,6 +579,7 @@ def test_per_file_only_verification_uses_shared_verify_without_pre_hashing(
     tmp_path: Path, monkeypatch
 ):
     from dlens.tools import _hashing
+    from dlens.tools import _dataset_integrity
 
     original_sha256_file = _hashing.sha256_file
     original_verify_sha256 = _hashing.verify_sha256
@@ -627,7 +609,7 @@ def test_per_file_only_verification_uses_shared_verify_without_pre_hashing(
         return original_verify_sha256(path, expected)
 
     monkeypatch.setattr(_hashing, "sha256_file", counted_sha256_file)
-    monkeypatch.setattr(_hashing, "verify_sha256", counted_verify_sha256)
+    monkeypatch.setattr(_dataset_integrity, "verify_sha256", counted_verify_sha256)
 
     manifest.to_dataset_ref(verify=True)
 
@@ -635,9 +617,14 @@ def test_per_file_only_verification_uses_shared_verify_without_pre_hashing(
     assert sorted(hashed_files) == expected_files
     assert len(hashed_files) == len(set(hashed_files))
 
+    changed_file = Path(manifest.output_dir) / expected_files[0]
+    changed_file.write_bytes(changed_file.read_bytes() + b"changed")
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        manifest.to_dataset_ref(verify=True)
+
 
 def test_hashless_manifest_verification_skips_hashing(tmp_path: Path, monkeypatch):
-    from dlens.tools import _hashing
+    from dlens.tools import _dataset_integrity
 
     manifest = execute_dataset_plan(
         _three_class_plan(count=2, model_config_name=SimModelConfig.MODEL_II),
@@ -648,14 +635,13 @@ def test_hashless_manifest_verification_skips_hashing(tmp_path: Path, monkeypatc
     def fail_if_called(*args, **kwargs):
         raise AssertionError("hash helper called without recorded hashes")
 
-    monkeypatch.setattr(_hashing, "sha256_file", fail_if_called)
-    monkeypatch.setattr(_hashing, "verify_sha256", fail_if_called)
+    monkeypatch.setattr(_dataset_integrity, "sha256_file", fail_if_called)
+    monkeypatch.setattr(_dataset_integrity, "verify_sha256", fail_if_called)
 
     manifest.to_dataset_ref(verify=True)
 
 
-def test_manifest_hash_mismatch_is_detected(tmp_path: Path, monkeypatch):
-    _install_hashing_helper(monkeypatch)
+def test_manifest_hash_mismatch_is_detected(tmp_path: Path):
     manifest = execute_dataset_plan(
         _three_class_plan(count=2, model_config_name=SimModelConfig.MODEL_II),
         backend=MockBackend(seed=0),
@@ -669,8 +655,7 @@ def test_manifest_hash_mismatch_is_detected(tmp_path: Path, monkeypatch):
         manifest.to_dataset_ref()
 
 
-def test_dataset_digest_mismatch_is_detected(tmp_path: Path, monkeypatch):
-    _install_hashing_helper(monkeypatch)
+def test_dataset_digest_mismatch_is_detected(tmp_path: Path):
     manifest = execute_dataset_plan(
         _three_class_plan(count=2, model_config_name=SimModelConfig.MODEL_II),
         backend=MockBackend(seed=0),

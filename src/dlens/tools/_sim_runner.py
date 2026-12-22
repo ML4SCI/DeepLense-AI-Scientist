@@ -25,7 +25,7 @@ from typing import Any
 import numpy as np
 
 from dlens.schemas import SimConfig, SimOutput
-from dlens.tools._dataset_integrity import require_shared_hashing, sha256_file
+from dlens.tools._hashing import sha256_file
 from dlens.tools._sim_backends import IMAGE_SEED_RULE, SimBackend, get_backend
 
 # 8-hex-char run ids are convenient to type but not collision-proof; a handful
@@ -56,6 +56,8 @@ def execute_simulation(
             ``seed.json`` is written, so unseeded runs, and custom backends
             that take no seed, are unchanged.
         hash_files: If True, record SHA-256 digests of serialized ``.npy`` files.
+            Defaults to False; hashes cover the saved file bytes, including the
+            NumPy header.
 
     Returns:
         A :class:`SimOutput` (also serialized to ``metadata.json``).
@@ -64,8 +66,6 @@ def execute_simulation(
     # seed.json was written, and the cleanup below then deleted the whole run.
     if seed is not None:
         seed = validate_seed(seed)
-    if hash_files:
-        require_shared_hashing()
     backend = backend or get_backend("auto")
 
     # Short run_ids are convenient but can collide; exist_ok=False makes a
@@ -122,8 +122,6 @@ def execute_simulation(
         )
 
         metadata = output.model_dump(mode="json")
-        if file_sha256s is None:
-            metadata.pop("file_sha256s")
         (output_dir / "metadata.json").write_text(json.dumps(metadata, indent=2, default=str))
         if seed is not None:
             # Kept out of metadata.json, so unseeded runs write the same files

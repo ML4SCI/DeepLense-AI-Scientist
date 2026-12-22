@@ -101,22 +101,7 @@ def test_runner_writes_expected_layout(tmp_path: Path):
     assert "file_sha256s" not in meta
 
 
-def test_runner_hashes_exact_serialized_npy_bytes_when_enabled(
-    tmp_path: Path, monkeypatch
-):
-    helper = types.ModuleType("dlens.tools._hashing")
-
-    class ChecksumMismatchError(ValueError):
-        pass
-
-    def sha256_file(path):
-        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
-
-    helper.ChecksumMismatchError = ChecksumMismatchError
-    helper.sha256_file = sha256_file
-    helper.verify_sha256 = lambda path, expected: None
-    monkeypatch.setitem(sys.modules, "dlens.tools._hashing", helper)
-
+def test_runner_hashes_exact_serialized_npy_bytes_when_enabled(tmp_path: Path):
     out = execute_simulation(
         _cfg(num_images=2),
         backend=MockBackend(seed=0),
