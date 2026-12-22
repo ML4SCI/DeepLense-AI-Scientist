@@ -389,6 +389,11 @@ def test_hashless_manifest_remains_usable_and_omits_hash_metadata(tmp_path: Path
     assert all(chunk.file_sha256s is None for chunk in manifest.chunks)
     assert "dataset_sha256" not in raw
     assert all("file_sha256s" not in chunk for chunk in raw["chunks"])
+    assert "hash_files" not in raw
+    assert manifest.hash_files is False
+    legacy = DatasetManifest.model_validate(raw)
+    assert legacy.hash_files is False
+    assert "hash_files" not in json.loads(legacy.model_dump_json())
     assert manifest.to_dataset_ref().num_samples == manifest.total_generated
 
 
@@ -436,6 +441,7 @@ def test_opt_in_dataset_hashes_cover_serialized_npy_and_digest(
     ).hexdigest()
     assert manifest.dataset_sha256_rule == DATASET_SHA256_RULE
     raw = json.loads((Path(manifest.output_dir) / "manifest.json").read_text())
+    assert raw["hash_files"] is True
     assert raw["dataset_sha256"] == manifest.dataset_sha256
     assert raw["dataset_sha256_rule"] == DATASET_SHA256_RULE
     assert all(
@@ -443,6 +449,51 @@ def test_opt_in_dataset_hashes_cover_serialized_npy_and_digest(
         for raw_chunk, chunk in zip(raw["chunks"], manifest.chunks, strict=True)
     )
     assert manifest.to_dataset_ref().num_samples == manifest.total_generated
+
+
+def test_resume_regenerates_chunk_when_hashed_files_are_swapped(tmp_path: Path):
+    plan = _three_class_plan(
+        count=5,
+        model_config_name=SimModelConfig.MODEL_II,
+        seed=42,
+    )
+    manifest = execute_dataset_plan(
+        plan,
+        backend=MockBackend(),
+        output_root=tmp_path,
+        plan_id="swapped",
+        hash_files=True,
+    )
+    output_dir = Path(manifest.output_dir)
+    first = output_dir / "no_sub_00000.npy"
+    second = output_dir / "no_sub_00004.npy"
+    original_first = first.read_bytes()
+    original_second = second.read_bytes()
+
+    first.write_bytes(original_second)
+    second.write_bytes(original_first)
+
+    from dlens.tools import _dataset_plan as dp_mod
+
+    assert dp_mod._is_valid_chunk_file(first, manifest.image_shape)
+    assert dp_mod._is_valid_chunk_file(second, manifest.image_shape)
+
+    calls: list[tuple[str, int, int | None]] = []
+
+    class RecordingMock:
+        name = "mock"
+
+        def generate(self, config, *, seed=None):
+            calls.append((config.substructure_type.value, config.num_images, seed))
+            return MockBackend().generate(config, seed=seed)
+
+    resumed = resume_dataset_plan(output_dir, backend=RecordingMock())
+
+    assert calls == [("no_sub", 5, chunk_seed(42, 0))]
+    assert first.read_bytes() == original_first
+    assert second.read_bytes() == original_second
+    assert resumed.dataset_sha256 == manifest.dataset_sha256
+    assert canonical_dataset_sha256(output_dir, resumed.class_names) == manifest.dataset_sha256
 
 
 @pytest.mark.parametrize(
@@ -488,8 +539,11 @@ def test_hashing_survives_interrupted_execution_and_resume(
 
     output_dir = tmp_path / "interrupted" / "run"
     interrupted = load_manifest(output_dir)
+    persisted = json.loads((output_dir / "manifest.json").read_text())
     assert interrupted.hash_files is True
     assert interrupted.dataset_sha256 is None
+    assert interrupted.chunks[fail_on_call - 1].file_sha256s is None
+    assert "file_sha256s" not in persisted["chunks"][fail_on_call - 1]
     assert [chunk.status for chunk in interrupted.chunks[: fail_on_call - 1]] == [
         ChunkStatus.COMPLETED
     ] * (fail_on_call - 1)
@@ -533,6 +587,88 @@ def test_resume_clears_stale_hashes_when_regenerating_a_chunk(tmp_path: Path):
     assert repaired.hash_files is True
     assert repaired.chunks[0].file_sha256s == {stale_filename: actual_hash}
     assert repaired.chunks[0].file_sha256s[stale_filename] != "0" * 64
+
+
+@pytest.mark.parametrize(
+    ("field", "incorrect_value"),
+    [
+        ("dataset_sha256", "0" * 64),
+        ("dataset_sha256_rule", "stale-digest-rule"),
+    ],
+)
+def test_resume_repairs_inconsistent_dataset_digest(
+    tmp_path: Path, field: str, incorrect_value: str
+):
+    manifest = execute_dataset_plan(
+        _three_class_plan(count=2, model_config_name=SimModelConfig.MODEL_II),
+        backend=MockBackend(seed=0),
+        output_root=tmp_path,
+        hash_files=True,
+    )
+    output_dir = Path(manifest.output_dir)
+    expected_digest = manifest.dataset_sha256
+    raw = json.loads((output_dir / "manifest.json").read_text())
+    for chunk in raw["chunks"]:
+        chunk["file_sha256s"] = {
+            filename: digest.upper()
+            for filename, digest in chunk["file_sha256s"].items()
+        }
+    raw[field] = incorrect_value
+    (output_dir / "manifest.json").write_text(json.dumps(raw))
+
+    class FailIfCalledBackend:
+        name = "mock"
+
+        def generate(self, config, **kwargs):
+            raise AssertionError("intact chunks must not be regenerated")
+
+    repaired = resume_dataset_plan(output_dir, backend=FailIfCalledBackend())
+
+    assert repaired.status == DatasetPlanStatus.COMPLETED
+    assert repaired.dataset_sha256 == expected_digest
+    assert repaired.dataset_sha256_rule == DATASET_SHA256_RULE
+    persisted = load_manifest(output_dir)
+    assert persisted.dataset_sha256 == expected_digest
+    assert persisted.dataset_sha256_rule == DATASET_SHA256_RULE
+
+
+@pytest.mark.parametrize("chunk_status", [ChunkStatus.PENDING, ChunkStatus.FAILED])
+def test_resume_skips_file_validation_for_unfinished_chunks(
+    tmp_path: Path, monkeypatch, chunk_status: ChunkStatus
+):
+    from dlens.tools import _dataset_plan as dp_mod
+
+    plan = DatasetPlan(
+        classes=[DatasetClassSpec(substructure_type=SubstructureType.CDM, num_images=1)],
+        model_config_name=SimModelConfig.MODEL_II,
+    )
+    manifest = execute_dataset_plan(
+        plan,
+        backend=MockBackend(seed=0),
+        output_root=tmp_path,
+        plan_id="unfinished",
+    )
+    output_dir = Path(manifest.output_dir)
+    raw = json.loads((output_dir / "manifest.json").read_text())
+    raw["status"] = DatasetPlanStatus.FAILED.value
+    raw["chunks"][0]["status"] = chunk_status.value
+    raw["chunks"][0]["generated_count"] = 0
+    raw["chunks"][0]["filenames"] = []
+    (output_dir / "manifest.json").write_text(json.dumps(raw))
+
+    validated_paths: list[Path] = []
+    original_validator = dp_mod._is_valid_chunk_file
+
+    def record_validation(path: Path, expected_shape: tuple[int, int] | None) -> bool:
+        validated_paths.append(path)
+        return original_validator(path, expected_shape)
+
+    monkeypatch.setattr(dp_mod, "_is_valid_chunk_file", record_validation)
+
+    resumed = resume_dataset_plan(output_dir, backend=MockBackend(seed=0))
+
+    assert resumed.status == DatasetPlanStatus.COMPLETED
+    assert validated_paths == []
 
 
 def test_dataset_digest_verification_hashes_each_file_once(

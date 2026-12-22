@@ -338,7 +338,7 @@ def _run_pending_chunks(
         chunk_rec.error = None
         chunk_rec.generated_count = 0
         chunk_rec.filenames = []
-        chunk_rec.file_sha256s = {} if hash_files else None
+        chunk_rec.file_sha256s = None
 
         try:
             if chunk_rec.seed is None:
@@ -392,7 +392,7 @@ def _run_pending_chunks(
         raise RuntimeError("Cannot complete dataset plan while chunks remain unfinished.")
     if hash_files:
         all_hashes = {
-            filename: digest
+            filename: digest.lower()
             for chunk in manifest.chunks
             for filename, digest in (chunk.file_sha256s or {}).items()
         }
@@ -569,8 +569,9 @@ def resume_dataset_plan(
 ) -> DatasetManifest:
     """Resume an interrupted dataset plan from its ``manifest.json`` on disk.
 
-    Completed chunks whose ``.npy`` files are present and pass a header/shape
-    check against ``manifest.image_shape`` are kept without re-running. Any
+    Completed chunks whose ``.npy`` files pass a header/shape check against
+    ``manifest.image_shape`` are kept without re-running. For hashed manifests,
+    each file's contents are also checked against its recorded SHA-256. Any
     incomplete or corrupted chunk (including partial files left behind when a
     write failed mid-chunk) and stray temp files are cleaned and re-executed.
 
@@ -597,6 +598,15 @@ def resume_dataset_plan(
 
     for task, chunk_rec in zip(tasks, manifest.chunks, strict=True):
         expected_names = _expected_chunk_filenames(task, index_width)
+        metadata_valid = (
+            chunk_rec.status == ChunkStatus.COMPLETED
+            and chunk_rec.generated_count == task.count
+            and chunk_rec.filenames == expected_names
+        )
+        if not metadata_valid:
+            to_reset.append((chunk_rec, expected_names))
+            continue
+
         files_valid = all(
             _is_valid_chunk_file(output_dir / fname, manifest.image_shape)
             for fname in expected_names
@@ -610,13 +620,7 @@ def resume_dataset_plan(
                 for fname in expected_names
             )
         )
-        intact = (
-            chunk_rec.status == ChunkStatus.COMPLETED
-            and chunk_rec.generated_count == task.count
-            and chunk_rec.filenames == expected_names
-            and files_valid
-            and hashes_valid
-        )
+        intact = files_valid and hashes_valid
         if intact:
             per_class_done[task.disk_name] += task.count
             verified_completed += 1
@@ -641,11 +645,26 @@ def resume_dataset_plan(
     manifest.total_generated = sum(per_class_done.values())
     manifest.per_class_generated = per_class_done
 
+    expected_dataset_sha256 = None
+    if manifest.hash_files and verified_completed == len(tasks):
+        all_hashes = {
+            filename: digest.lower()
+            for chunk in manifest.chunks
+            for filename, digest in (chunk.file_sha256s or {}).items()
+        }
+        expected_dataset_sha256 = dataset_sha256_from_hashes(all_hashes)
+
     if (
         manifest.status == DatasetPlanStatus.COMPLETED
         and verified_completed == len(tasks)
         and manifest.image_shape is not None
-        and (not manifest.hash_files or manifest.dataset_sha256 is not None)
+        and (
+            not manifest.hash_files
+            or (
+                manifest.dataset_sha256 == expected_dataset_sha256
+                and manifest.dataset_sha256_rule == DATASET_SHA256_RULE
+            )
+        )
     ):
         return manifest
 

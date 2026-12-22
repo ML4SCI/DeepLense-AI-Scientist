@@ -44,12 +44,14 @@ cryptographic integrity checks without recorded hashes.
 
 ## Interrupted dataset plans
 
-The manifest records the `hash_files` choice so it remains enabled when an
+The manifest records `hash_files: true` so hashing remains enabled when an
 interrupted plan is resumed, including when interruption occurs before any
-chunk hash or dataset digest has been written. Each regenerated chunk receives
-fresh per-file hashes; stale hashes are cleared when a chunk is reset. A
-dataset-level digest is written only after every chunk has completed
-successfully and every generated file has a recorded hash.
+chunk hash or dataset digest has been written. The default `false` value is
+omitted from serialization and applied when reading hashless or legacy
+manifests. Each regenerated chunk receives fresh per-file hashes; stale hashes
+are cleared when a chunk is reset. A dataset-level digest is written only after
+every chunk has completed successfully and every generated file has a recorded
+hash.
 
 Legacy manifests without the `hash_files` field load with hashing disabled.
 Optional hash fields with no value are omitted from serialized manifests and

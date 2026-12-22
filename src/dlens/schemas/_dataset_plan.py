@@ -296,7 +296,7 @@ class DatasetManifest(BaseModel):
     backend: str
     seed: Optional[int] = None
     seed_rule: Optional[str] = None
-    hash_files: bool = False
+    hash_files: bool = Field(default=False, exclude_if=lambda v: v is False)
     software_versions: dict[str, Optional[str]] = Field(default_factory=dict)
     chunks: list[ChunkRecord] = Field(default_factory=list)
     dataset_sha256: Optional[str] = Field(
