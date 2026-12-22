@@ -11,6 +11,34 @@ from types import SimpleNamespace
 import pytest
 
 
+@pytest.mark.parametrize(
+    ("cuda_available", "mps_available", "expected_device"),
+    [
+        (True, False, "cuda"),
+        (True, True, "cuda"),
+        (False, True, "mps"),
+        (False, False, "cpu"),
+    ],
+)
+def test_environment_info_reports_selected_torch_device(
+    monkeypatch, cuda_available, mps_available, expected_device
+):
+    from scripts import run_multi_seed as script
+
+    import torch
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: cuda_available)
+    monkeypatch.setattr(
+        torch.backends.mps,
+        "is_available",
+        lambda: mps_available,
+    )
+
+    environment = script.environment_info("test-model")
+
+    assert environment["device"] == expected_device
+
+
 def _install_fake_backends(monkeypatch, script):
     class FakeTrainBackend:
         def __init__(self, output_root, seed):
