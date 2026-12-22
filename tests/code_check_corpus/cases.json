@@ -13751,6 +13751,90 @@
     "image += np.random.normal(0.0, 0.01, size=image.shape)",
     "np.save(\"output.npy\", image)"
    ]
+  },
+  {
+   "id": "c0907",
+   "label": "Issue 675 review: while loop rebinds the saved render on a later iteration",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import numpy as np",
+    "arr = image",
+    "i = 0",
+    "while i < 2:",
+    "    if i:",
+    "        arr = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
+    "    i += 1",
+    "np.save(\"output.npy\", arr)"
+   ]
+  },
+  {
+   "id": "c0908",
+   "label": "Issue 675 review: case-insensitive output filename overwrites output.npy",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import numpy as np",
+    "unrelated = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
+    "np.save(\"OUTPUT.NPY\", unrelated)"
+   ]
+  },
+  {
+   "id": "c0909",
+   "label": "Issue 675 review: conditional NumPy alias binding is ambiguous",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "np_alias = np if True else None",
+    "np_alias.save(os.environ[\"DLENS_OUTPUT\"], image)"
+   ]
+  },
+  {
+   "id": "c0910",
+   "label": "Issue 675 review: NumPy module returned from helper cannot be tracked for saving",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "def get_numpy():",
+    "    return np",
+    "get_numpy().save(os.environ[\"DLENS_OUTPUT\"], image)"
+   ]
+  },
+  {
+   "id": "c0911",
+   "label": "Issue 675 review: NumPy module used as a loop value cannot bypass save tracking",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "for module in [np]:",
+    "    module.save(os.environ[\"DLENS_OUTPUT\"], image)"
+   ]
   }
  ]
 }
