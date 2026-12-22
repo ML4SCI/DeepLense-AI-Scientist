@@ -24,6 +24,7 @@ from dlens.tools._calibration import (
     compute_reliability_diagram,
     fit_temperature_scaling,
     load_probabilities_artifact,
+    validate_probabilities_and_labels,
     validate_probabilities_payload,
 )
 
@@ -83,6 +84,47 @@ def _artifact_payload(
             f"{names[int(labels[i])]}_{i:03d}.npy" for i in range(n_samples)
         ]
     return payload
+
+
+@pytest.mark.parametrize(
+    "probs",
+    [
+        np.array([[0.7 + 0.3j, 0.3 - 0.3j]], dtype=np.complex128),
+        np.array([[0.7 + 0.3j, 0.3 - 0.3j]], dtype=np.complex64),
+        np.array([[0.7, 0.3]], dtype=np.complex128),
+        np.array([["0.7", "0.3"]]),
+        np.array([[b"0.7", b"0.3"]]),
+        np.array([["0.7", "0.3"]], dtype=object),
+        np.array([[True, False]]),
+    ],
+    ids=["complex128", "complex64", "zero-imaginary", "str", "bytes", "object", "bool"],
+)
+def test_probability_arrays_reject_non_real_dtypes(probs):
+    # Casting first would turn each of these rows into a valid distribution.
+    with pytest.raises(ValueError, match="probabilities"):
+        validate_probabilities_and_labels(probs, [0])
+
+
+def test_probability_list_rejects_numpy_complex_scalars():
+    probs = [[np.complex128(0.7 + 0.3j), np.complex128(0.3 - 0.3j)]]
+    with pytest.raises(ValueError, match="non-numeric probability"):
+        validate_probabilities_and_labels(probs, [0])
+
+
+@pytest.mark.parametrize(
+    "probs",
+    [
+        np.array([[0.7, 0.3]], dtype=np.float32),
+        np.array([[0.7, 0.3]], dtype=np.float64),
+        np.array([[1, 0]], dtype=np.int64),
+    ],
+    ids=["float32", "float64", "integer-one-hot"],
+)
+def test_probability_arrays_preserve_real_values(probs):
+    validated, labels = validate_probabilities_and_labels(probs, [0])
+    assert validated.dtype == np.float64
+    np.testing.assert_array_equal(validated, probs)
+    np.testing.assert_array_equal(labels, [0])
 
 
 def test_reliability_diagram_and_ece_exact_boundaries_and_empty_bins():
