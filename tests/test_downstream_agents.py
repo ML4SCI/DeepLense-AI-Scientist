@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
 import numpy as np
 import pytest
@@ -695,6 +696,37 @@ def test_analysis_agent_offline():
     assert agent.last_result.accuracy == res.output.result.accuracy
 
 
+
+
+@pytest.mark.parametrize("declared_count", [0, 100])
+def test_compute_analysis_rejects_inconsistent_sample_count(declared_count: int):
+    infer = InferResult(
+        run_id="count-mismatch",
+        num_samples=declared_count,
+        num_classes=2,
+        predictions=[0, 1],
+        true_labels=[0, 1],
+    )
+
+    with pytest.raises(ValueError, match=r"InferResult\.num_samples .*InferResult\.predictions length"):
+        compute_analysis(infer, ["a", "b"])
+
+
+@pytest.mark.parametrize("declared_count", [0, 100])
+def test_analysis_agent_rejects_inconsistent_count_before_model_call(declared_count: int):
+    infer = InferResult(
+        run_id="count-mismatch",
+        num_samples=declared_count,
+        num_classes=2,
+        predictions=[0, 1],
+        true_labels=[0, 1],
+    )
+    agent = AnalysisAgent(model=make_scripted_analysis_model())
+
+    with patch.object(agent, "arun", new_callable=AsyncMock) as model_run:
+        with pytest.raises(ValueError, match=r"InferResult\.num_samples .*InferResult\.predictions length"):
+            asyncio.run(agent.analyze(infer, ["a", "b"]))
+        model_run.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
