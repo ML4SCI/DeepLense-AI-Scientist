@@ -170,7 +170,7 @@ class CentroidTrainBackend:
             backend=self.name,
             num_classes=k,
             metrics={"train_accuracy": acc},
-            epochs_run=config.epochs,
+            epochs_run=1,
             provenance=make_provenance(
                 backend=self.name,
                 device="cpu",
