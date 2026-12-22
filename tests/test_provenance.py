@@ -6,6 +6,7 @@ import subprocess
 from pathlib import Path
 
 import numpy as np
+import pytest
 from dlens.schemas._downstream import DatasetRef
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.tools import _provenance
@@ -344,3 +345,27 @@ def test_centroid_result_provenance_survives_caller_mutation(tmp_path):
 
     _assert_original_inputs_recorded(result.provenance)
     assert result.model_dump(mode="json") == snapshot
+
+
+def test_provenance_records_augment_mode_and_loads_legacy_payload():
+    from pydantic import ValidationError
+
+    from dlens.schemas._downstream import ProvenanceRecord
+
+    arch, config = _inputs()
+    record = _provenance.make_provenance(
+        backend="torch",
+        device="cpu",
+        seed=0,
+        augment_mode="sample",
+        architecture=arch,
+        training_config=config,
+    )
+    assert record.augment_mode == "sample"
+
+    legacy_payload = record.model_dump(mode="json")
+    del legacy_payload["augment_mode"]
+    assert ProvenanceRecord.model_validate(legacy_payload).augment_mode == "batch"
+
+    with pytest.raises(ValidationError):
+        ProvenanceRecord.model_validate({**legacy_payload, "augment_mode": "per_image"})

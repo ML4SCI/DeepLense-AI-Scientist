@@ -9,7 +9,7 @@ the next stage's input) and that populate the train/infer/analysis slots of an
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator
 from pydantic.json_schema import SkipJsonSchema
@@ -83,6 +83,13 @@ class ProvenanceRecord(BaseModel):
     rng_isolation: bool = Field(
         default=False,
         description="Whether RNG streams were isolated across training components.",
+    )
+    augment_mode: Literal["batch", "sample"] = Field(
+        default="batch",
+        description=(
+            "How augmentation draws its flips and rotations when augment is on: "
+            "'batch' uses one transform for the whole batch, 'sample' one per image."
+        ),
     )
     backend: str = Field(description="Training backend used.")
     architecture: ArchitectureSpec = Field(description="Architecture configuration.")

@@ -32,6 +32,7 @@ from dlens.tools._training import TrainingDivergedError
 
 _BLOCKS_BY_NAME = {"resnet18": (2, 2, 2, 2), "resnet34": (3, 4, 6, 3)}
 _RNG_STREAMS = ("initialization", "data_order", "augmentation", "dropout")
+_AUGMENT_MODES = ("batch", "sample")
 _SEED_MASK_63 = (1 << 63) - 1
 
 
@@ -327,7 +328,12 @@ class TorchTrainBackend:
         device: str | None = None,
         seed: int = 0,
         rng_isolation: bool = False,
+        augment_mode: str = "batch",
     ) -> None:
+        if augment_mode not in _AUGMENT_MODES:
+            raise ValueError(
+                f"augment_mode must be one of {_AUGMENT_MODES}, got {augment_mode!r}"
+            )
         self._output_root = output_root
         self._device_override = device
         # Training seed. Default 0 reproduces the original single-seed runs (incl.
@@ -336,6 +342,18 @@ class TorchTrainBackend:
         # measurement.
         self._seed = seed
         self._rng_isolation = bool(rng_isolation)
+        self._augment_mode = augment_mode
+
+    @property
+    def augment_mode(self) -> str:
+        """How ``config.augment`` draws its flips and 90-degree rotations.
+
+        ``"batch"`` (default, used by every published run) draws one transform and
+        applies it to the whole batch. ``"sample"`` draws one per image, as the SR
+        dataset does. For non-square images, ``"sample"`` rotates only by 0 or 180
+        degrees so every image in the batch keeps the same shape.
+        """
+        return self._augment_mode
 
     @property
     def seed(self) -> int:
@@ -503,6 +521,28 @@ class TorchTrainBackend:
                 xb = torch.flip(xb, dims=[2])
             return torch.rot90(xb, k=int(torch.randint(0, 4, (1,), **aug_kwargs)), dims=[2, 3])
 
+        def _augment_per_image(xb):
+            # Same flips and rotations as _augment, drawn independently for each image.
+            aug_kwargs = {"generator": aug_generator} if aug_generator is not None else {}
+            n = xb.shape[0]
+            hflip = torch.randint(0, 2, (n,), **aug_kwargs).bool().view(-1, 1, 1, 1).to(xb.device)
+            vflip = torch.randint(0, 2, (n,), **aug_kwargs).bool().view(-1, 1, 1, 1).to(xb.device)
+            if xb.shape[-2] == xb.shape[-1]:
+                turns = torch.randint(0, 4, (n,), **aug_kwargs)
+            else:
+                # A 90-degree turn would change a non-square image's shape.
+                turns = torch.randint(0, 2, (n,), **aug_kwargs) * 2
+            xb = torch.where(hflip, torch.flip(xb, dims=[3]), xb)
+            xb = torch.where(vflip, torch.flip(xb, dims=[2]), xb)
+            out = xb.clone()
+            for k in (1, 2, 3):
+                idx = torch.nonzero(turns == k).flatten().to(xb.device)
+                if len(idx):
+                    out[idx] = torch.rot90(xb[idx], k=k, dims=[2, 3])
+            return out
+
+        augment = _augment_per_image if self._augment_mode == "sample" else _augment
+
         def _eval_acc(xs: np.ndarray, ys: np.ndarray) -> float:
             was_training = model.training
             model.eval()
@@ -527,7 +567,7 @@ class TorchTrainBackend:
             for xb, yb in loader:
                 xb, yb = xb.to(device), yb.to(device)
                 if config.augment:
-                    xb = _augment(xb)
+                    xb = augment(xb)
                 opt.zero_grad()
                 logits = model(xb)
                 loss = loss_fn(logits, yb)
@@ -590,6 +630,7 @@ class TorchTrainBackend:
             device=str(device),
             seed=self._seed,
             rng_isolation=self._rng_isolation,
+            augment_mode=self._augment_mode,
             architecture=architecture,
             training_config=config,
         )
