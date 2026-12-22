@@ -3426,3 +3426,192 @@ def test_ordinary_imports_and_single_with_definition_still_pass():
 )
 def test_scoping_edge_cases_report_unresolved(snippet):
     assert not compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS).passed
+
+
+_REBIND_LENS = "old = kwargs_lens\nkwargs_lens = None\n"
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        # Python evaluates a default once, when the def or lambda runs. Rebinding the name
+        # in the default before the call doesn't change which object the parameter holds.
+        "def f(d=kwargs_lens[0]):\n    d['theta_E'] = 9.9\n" + _REBIND_LENS + "f()\nkwargs_lens = old",
+        "first = kwargs_lens[0]\ndef f(d=first):\n    d['theta_E'] = 9.9\nfirst = {}\nf()",
+        "def f(d=kwargs_lens[0]):\n    d['theta_E'] = 9.9\n" + _REBIND_LENS
+        + "fs = [f]\nfs[0]()\nkwargs_lens = old",
+        "first = kwargs_lens[0]\ndef f(d=first):\n    d['theta_E'] = 9.9\nfirst = {}\nh = f\nh()",
+        # Lambda versions of the two escaped calls.
+        "f = lambda d=kwargs_lens[0]: d.update(theta_E=9.9)\n" + _REBIND_LENS
+        + "fs = [f]\nfs[0]()\nkwargs_lens = old",
+        "first = kwargs_lens[0]\nf = lambda d=first: d.update(theta_E=9.9)\nfirst = {}\nh = f\nh()",
+        # A default that doesn't resolve to a known value still holds the objects it was
+        # built from: a loop rebinding, or a conditional default with or without one.
+        "first = kwargs_lens[0]\ndef f(d=first):\n    d['theta_E'] = 9.9\nfor first in [{}]:\n    pass\nf()",
+        "first = kwargs_lens[0] if len(sys.argv) > 0 else {}\ndef f(d=first):\n    d['theta_E'] = 9.9\nf()",
+        "def f(d=kwargs_lens[0] if len(sys.argv) > 0 else {}):\n    d['theta_E'] = 9.9\nf()",
+        # A def again in an `if` may not run, so the call may reach the first f.
+        "d = kwargs_lens[0]\ndef f(x=d):\n    x['theta_E'] = 9.9\nif len(sys.argv) > 5:\n    d = {}\n"
+        "    def f(x=d):\n        x['theta_E'] = 9.9\nfs = [f]\nfs[0]()",
+        # The same in a loop that may not run, and with the name set to None first.
+        "d = kwargs_lens[0]\ndef f(x=d):\n    x['theta_E'] = 9.9\nfor _ in range(len(sys.argv) - 2):\n    d = {}\n"
+        "    def f(x=d):\n        x['theta_E'] = 9.9\nfs = [f]\nfs[0]()",
+        "d = kwargs_lens[0]\ndef f(x=d):\n    x['theta_E'] = 9.9\nif len(sys.argv) > 5:\n    f = None\n    d = {}\n"
+        "    def f(x=d):\n        x['theta_E'] = 9.9\nfs = [f]\nfs[0]()",
+        # The default only holds kwargs_lens[0] on the loop's fourth pass.
+        "a = {}\nb = {}\nc = {}\nfs = []\nfor i in range(4):\n    fs.append(lambda x=c: x.update(theta_E=9.9))\n"
+        "    c = b\n    b = a\n    a = kwargs_lens[0]\nfs[-1]()",
+        # int('x') raises, so the `finally` runs the def or lambda before the name is rebound.
+        "d = kwargs_lens[0]\ntry:\n    try:\n        int('x')\n        d = {}\n    finally:\n"
+        "        def f(x=d):\n            x['theta_E'] = 9.9\nexcept ValueError:\n    pass\nfs = [f]\nfs[0]()",
+        "c = kwargs_lens[0]\nfs = []\ntry:\n    try:\n        int('x')\n        c = {}\n    finally:\n"
+        "        fs.append(lambda x=c: x.update(theta_E=9.9))\nexcept ValueError:\n    pass\nfs[0]()",
+        # A generator's body runs at next(), so the default is taken there, not at gen().
+        "c = {}\nfs = []\ndef gen():\n    fs.append(lambda x=c: x.update(theta_E=9.9))\n    yield\n"
+        "g = gen()\nc = kwargs_lens[0]\nnext(g)\nc = {}\nfs[0]()",
+        "c = {}\nfs = []\ndef gen():\n    def f(x=c):\n        x['theta_E'] = 9.9\n    fs.append(f)\n    yield\n"
+        "g = gen()\nc = kwargs_lens[0]\nnext(g)\nc = {}\nfs[0]()",
+    ],
+)
+def test_edit_through_default_bound_before_its_name_is_rebound_is_unresolved(snippet):
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+    assert not comp.passed
+    assert any(f.startswith("kwargs_lens") for f in comp.unresolved), comp.unresolved
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        # Read-only uses of a default whose name is rebound before the call.
+        "def f(d=kwargs_lens[0]):\n    return d['theta_E'] * 2\n" + _REBIND_LENS + "x = f()\nkwargs_lens = old",
+        "first = kwargs_lens[0]\nf = lambda d=first: d.get('theta_E')\nfirst = {}\nx = f()",
+        # A constant default, with its spelling reused before the call.
+        "def f(s=2.0):\n    return s * 3\ns = 5.0\nx = f()",
+        # The default held a plain dict when the def ran; pointing the name at kwargs_lens[0]
+        # afterwards doesn't make the call edit it.
+        "x = {}\ndef f(d=x):\n    d['theta_E'] = 9.9\nx = kwargs_lens[0]\nf()",
+        "x = {}\nf = lambda d=x: d.update(theta_E=9.9)\nx = kwargs_lens[0]\nfs = [f]\nfs[0]()",
+    ],
+)
+def test_read_only_default_bound_before_its_name_is_rebound_still_passes(snippet):
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+    assert comp.passed, comp.messages
+
+
+def _render_with_default(before: str, default: str, after: str) -> str:
+    """A render inside a function whose theta_E comes from a parameter default."""
+    kl = "[{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+    return _with_render(
+        f"{before}def render(t={default}):\n"
+        f"    return image_model.image(kwargs_lens={kl}, kwargs_source=kwargs_source)\n"
+        f"{after}image = render()"
+    )
+
+
+def _render_redefined(opener: str, first: str, closer: str, default: str = "th") -> str:
+    """A render whose function is defined again inside a block that may not run."""
+    kl = "[{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+    body = f"    return image_model.image(kwargs_lens={kl}, kwargs_source=kwargs_source)\n"
+    return _with_render(
+        f"th = 2.5\ndef render(t={default}):\n{body}"
+        f"{opener}\n    {first}th = 1.0\n    def render(t={default}):\n    {body}"
+        f"{closer}image = render()"
+    )
+
+
+def _render_def(name: str = "render", default: str = "th", indent: str = "") -> str:
+    """The source of a function that renders with theta_E from its default."""
+    kl = "[{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+    return (
+        f"{indent}def {name}(t={default}):\n"
+        f"{indent}    return image_model.image(kwargs_lens={kl}, kwargs_source=kwargs_source)\n"
+    )
+
+
+def _render_in_finally(stmt: str, exc: str) -> str:
+    """A render whose function is defined in a `finally` that ``stmt`` may reach before th = 1.0."""
+    return _with_render(
+        f"th = 2.5\ntry:\n    try:\n        {stmt}\n        th = 1.0\n    finally:\n"
+        + _render_def(indent=" " * 8) + f"except {exc}:\n    pass\nimage = render()"
+    )
+
+
+@pytest.mark.parametrize(
+    "program",
+    [
+        # A scalar default keeps the value it had when the def ran (2.5), not the one at the call.
+        _render_with_default("th = 2.5\n", "th", "th = 1.0\n"),
+        # A default that isn't known when the def runs isn't read again at the call.
+        _render_with_default("for th in [2.5]:\n    pass\n", "th", "th = 1.0\n"),
+        # A def again in a block that may not run: the call may reach the first render (2.5).
+        _render_redefined("if len(sys.argv) > 5:", "", ""),
+        _render_redefined("try:", "int('x')\n    ", "except ValueError:\n    pass\n"),
+        _render_redefined("try:", "import some_optional_module\n    ", "except ImportError:\n    pass\n"),
+        _render_redefined("for _ in range(len(sys.argv) - 2):", "", ""),
+        _with_render(
+            "th = 2.5\n" + _render_def() + "for i in range(3):\n    if i > 5:\n        th = 1.0\n"
+            + _render_def(indent=" " * 8) + "image = render()"
+        ),
+        # The name is bound to something else before the def in the block.
+        _render_redefined("if len(sys.argv) > 5:", "render = None\n    ", ""),
+        _with_render(
+            "th = 2.5\n" + _render_def("_first") + "render = _first\nif len(sys.argv) > 5:\n    th = 1.0\n"
+            + _render_def(indent="    ") + "image = render()"
+        ),
+        # The default only becomes 2.5 on the loop's fourth pass.
+        _with_render(
+            "a = 1.0\nb = 1.0\nc = 1.0\nfor i in range(4):\n" + _render_def(default="c", indent="    ")
+            + "    c = b\n    b = a\n    a = 2.5\nimage = render()"
+        ),
+        # A second def's default isn't read again at the call either.
+        _with_render(
+            "def render(t=0.0):\n    return None\nth = 2.5\n" + _render_def() + "th = 1.0\nimage = render()"
+        ),
+        # The first statement raises, so the `finally` runs the def while th is still 2.5.
+        _render_in_finally("int('x')", "ValueError"),
+        _render_in_finally("x = {}['k']", "KeyError"),
+    ],
+    ids=[
+        "rebound-scalar", "loop-variable", "redefined-in-if", "redefined-in-try", "redefined-in-try-import",
+        "redefined-in-for", "redefined-in-if-in-for", "none-then-redefined", "alias-then-redefined",
+        "loop-rotation", "redefined-then-rebound", "finally-int", "finally-key",
+    ],
+)
+def test_scalar_default_uses_its_value_when_the_def_ran(program):
+    comp = compare_code_to_params(program, _PARAMS)
+    assert not comp.passed
+    assert any(f.startswith("kwargs_lens[0]") for f in comp.unresolved + [d.field for d in comp.diverged])
+
+
+def test_function_defined_twice_with_constant_defaults_passes():
+    # Either render the call reaches uses the validated value.
+    comp = compare_code_to_params(_render_redefined("if len(sys.argv) > 5:", "", "", default="1.0"), _PARAMS)
+    assert comp.passed, comp.messages
+
+
+def test_default_that_reads_a_name_in_a_main_guard_passes():
+    comp = compare_code_to_params(
+        _with_render(
+            'if __name__ == "__main__":\n    th = 1.0\n' + _render_def(indent="    ") + "    image = render()"
+        ),
+        _PARAMS,
+    )
+    assert comp.passed, comp.messages
+
+
+def test_default_in_a_finally_after_a_try_that_rebinds_nothing_it_reads_passes():
+    # The `finally` is walked once, so the default keeps the 1.0 it had when the def ran.
+    comp = compare_code_to_params(
+        _with_render(
+            "th = 1.0\ntry:\n    y = 1\nfinally:\n" + _render_def(indent="    ") + "th = 2.5\nimage = render()"
+        ),
+        _PARAMS,
+    )
+    assert comp.passed, comp.messages
+
+
+def test_scalar_default_with_the_validated_value_when_the_def_ran_passes():
+    # The reverse: the default is 1.0 when the def runs, so the render uses the validated
+    # value even though the name is 2.5 at the call.
+    comp = compare_code_to_params(_render_with_default("th = 1.0\n", "th", "th = 2.5\n"), _PARAMS)
+    assert comp.passed, comp.messages

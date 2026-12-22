@@ -12638,6 +12638,288 @@
     "g = tweak(kwargs_lens[0])",
     "next(g)"
    ]
+  },
+  {
+   "id": "c0860",
+   "label": "def again in a for that may not run",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "th = 2.5",
+    "def render(t=th):",
+    "    kl = [{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    return image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)",
+    "for _ in range(len(sys.argv) - 2):",
+    "    th = 1.0",
+    "    def render(t=th):",
+    "        kl = [{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "        return image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)",
+    "image = render()"
+   ]
+  },
+  {
+   "id": "c0861",
+   "label": "def again in an if inside a for",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "th = 2.5",
+    "def render(t=th):",
+    "    kl = [{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    return image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)",
+    "for i in range(3):",
+    "    if i > 5:",
+    "        th = 1.0",
+    "        def render(t=th):",
+    "            kl = [{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "            return image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)",
+    "image = render()"
+   ]
+  },
+  {
+   "id": "c0862",
+   "label": "name set to None before the def again in an if",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "th = 2.5",
+    "def render(t=th):",
+    "    kl = [{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    return image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)",
+    "if len(sys.argv) > 5:",
+    "    render = None",
+    "    th = 1.0",
+    "    def render(t=th):",
+    "        kl = [{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "        return image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)",
+    "image = render()"
+   ]
+  },
+  {
+   "id": "c0863",
+   "label": "name bound to another def before the def in an if",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "th = 2.5",
+    "def _first(t=th):",
+    "    kl = [{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    return image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)",
+    "render = _first",
+    "if len(sys.argv) > 5:",
+    "    th = 1.0",
+    "    def render(t=th):",
+    "        kl = [{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "        return image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)",
+    "image = render()"
+   ]
+  },
+  {
+   "id": "c0864",
+   "label": "def again after an unrelated def",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def render(t=0.0):",
+    "    return None",
+    "th = 2.5",
+    "def render(t=th):",
+    "    kl = [{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    return image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)",
+    "th = 1.0",
+    "image = render()"
+   ]
+  },
+  {
+   "id": "c0865",
+   "label": "lambda default rotated through a loop",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "a = {}",
+    "b = {}",
+    "c = {}",
+    "fs = []",
+    "for i in range(4):",
+    "    fs.append(lambda x=c: x.update(theta_E=9.9))",
+    "    c = b",
+    "    b = a",
+    "    a = kwargs_lens[0]",
+    "fs[-1]()"
+   ]
+  },
+  {
+   "id": "c0866",
+   "label": "mutable default, def again in a for that may not run",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "d = kwargs_lens[0]",
+    "def f(x=d):",
+    "    x['theta_E'] = 9.9",
+    "for _ in range(len(sys.argv) - 2):",
+    "    d = {}",
+    "    def f(x=d):",
+    "        x['theta_E'] = 9.9",
+    "fs = [f]",
+    "fs[0]()"
+   ]
+  },
+  {
+   "id": "c0867",
+   "label": "mutable default, name set to None before the def again",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "d = kwargs_lens[0]",
+    "def f(x=d):",
+    "    x['theta_E'] = 9.9",
+    "if len(sys.argv) > 5:",
+    "    f = None",
+    "    d = {}",
+    "    def f(x=d):",
+    "        x['theta_E'] = 9.9",
+    "fs = [f]",
+    "fs[0]()"
+   ]
+  },
+  {
+   "id": "c0868",
+   "label": "def in a finally reached by int('x') before th is rebound",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "th = 2.5",
+    "try:",
+    "    try:",
+    "        int('x')",
+    "        th = 1.0",
+    "    finally:",
+    "        def render(t=th):",
+    "            kl = [{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "            return image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)",
+    "except ValueError:",
+    "    pass",
+    "image = render()"
+   ]
+  },
+  {
+   "id": "c0869",
+   "label": "def in a finally reached by a KeyError before th is rebound",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "th = 2.5",
+    "try:",
+    "    try:",
+    "        x = {}['k']",
+    "        th = 1.0",
+    "    finally:",
+    "        def render(t=th):",
+    "            kl = [{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "            return image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)",
+    "except KeyError:",
+    "    pass",
+    "image = render()"
+   ]
+  },
+  {
+   "id": "c0870",
+   "label": "mutable default, def in a finally reached by an exception",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "d = kwargs_lens[0]",
+    "try:",
+    "    try:",
+    "        int('x')",
+    "        d = {}",
+    "    finally:",
+    "        def f(x=d):",
+    "            x['theta_E'] = 9.9",
+    "except ValueError:",
+    "    pass",
+    "fs = [f]",
+    "fs[0]()"
+   ]
+  },
+  {
+   "id": "c0871",
+   "label": "lambda default in a finally reached by an exception",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "c = kwargs_lens[0]",
+    "fs = []",
+    "try:",
+    "    try:",
+    "        int('x')",
+    "        c = {}",
+    "    finally:",
+    "        fs.append(lambda x=c: x.update(theta_E=9.9))",
+    "except ValueError:",
+    "    pass",
+    "fs[0]()"
+   ]
+  },
+  {
+   "id": "c0872",
+   "label": "lambda default inside a generator, taken at next()",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "c = {}",
+    "fs = []",
+    "def gen():",
+    "    fs.append(lambda x=c: x.update(theta_E=9.9))",
+    "    yield",
+    "g = gen()",
+    "c = kwargs_lens[0]",
+    "next(g)",
+    "c = {}",
+    "fs[0]()"
+   ]
+  },
+  {
+   "id": "c0873",
+   "label": "def default inside a generator, taken at next()",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "c = {}",
+    "fs = []",
+    "def gen():",
+    "    def f(x=c):",
+    "        x['theta_E'] = 9.9",
+    "    fs.append(f)",
+    "    yield",
+    "g = gen()",
+    "c = kwargs_lens[0]",
+    "next(g)",
+    "c = {}",
+    "fs[0]()"
+   ]
   }
  ]
 }
