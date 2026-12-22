@@ -9,7 +9,8 @@ import pytest
 
 from dlens.agents._random_planner import RandomSearchPlannerStrategy
 from dlens.agents._scripted_planner import make_scripted_planner_model
-from dlens.schemas._downstream import InferResult
+from dlens.agents._tree_planner import TreeSearchPlannerStrategy
+from dlens.schemas._downstream import AnalysisResult, InferResult
 from dlens.schemas._experiment import ExperimentRun, ExperimentState
 from dlens.schemas._model_design import TrainingConfig
 from dlens.tools._training import MockTrainBackend
@@ -22,17 +23,21 @@ def _run(out, *args):
 
 
 @pytest.mark.parametrize("budget,completed", [(1, 1), (2, 2), (6, 3)])
-def test_mock_uses_same_budget_and_stop_guards(tmp_path, monkeypatch, budget, completed):
+@pytest.mark.parametrize("include_tree", [False, True])
+def test_mock_uses_same_budget_and_stop_guards(
+    tmp_path, monkeypatch, budget, completed, include_tree
+):
     def unexpected(*args, **kwargs):
         pytest.fail("Mock comparison attempted to use real resources")
 
     for name in ("build_llm", "build_dataset_ref", "TorchTrainBackend", "TorchInferBackend"):
         monkeypatch.setattr(cli, name, unexpected)
-    report = _run(tmp_path / "out", "--mock", "--seeds", "9", "--max-runs", str(budget))
+    flags = ["--include-tree"] if include_tree else []
+    report = _run(tmp_path / "out", "--mock", "--seeds", "9", "--max-runs", str(budget), *flags)
     assert report["mode"] == "mock" and report["react_model"] == "scripted"
     assert report["max_runs"] == budget
     (group,) = report["runs"]
-    assert set(group) == {"random", "react"}
+    assert set(group) == ({"random", "react", "tree"} if include_tree else {"random", "react"})
     assert group["random"]["stop_reason"] == group["react"]["stop_reason"]
     for row in group.values():
         assert row["training_runs"] == len(row["trajectory"]) == completed
@@ -48,6 +53,17 @@ def test_mock_uses_same_budget_and_stop_guards(tmp_path, monkeypatch, budget, co
         assert report["summary"]["arms"][row["arm"]]["test_accuracy"]["ci95"] is None
     if budget > 1:
         assert group["random"]["trajectory"][0]["decision"]["source"] == "random_search"
+    if include_tree:
+        tree = group["tree"]
+        assert tree["stop_reason"] == group["random"]["stop_reason"]
+        assert sum(node["evaluated"] for node in tree["tree"]) == completed
+        assert tree["tree"][0]["depth"] == 0
+        assert (tree["tree_branching"], tree["tree_max_depth"]) == (3, 3)
+        if budget > 1:
+            assert tree["trajectory"][0]["decision"]["source"] == "tree_search"
+    else:
+        assert not (tmp_path / "out" / "tree").exists()
+        assert set(report["summary"]["paired_minus_random"]) == {"react"}
 
 
 @pytest.fixture
@@ -78,7 +94,8 @@ def test_model_setup_failure_leaves_output_path_available(data_root, monkeypatch
     assert not out.exists()
 
 
-def test_failure_preserves_previous_seeds_and_completed_arm(tmp_path, monkeypatch):
+@pytest.mark.parametrize("include_tree", [False, True])
+def test_failure_preserves_previous_seeds_and_completed_arm(tmp_path, monkeypatch, include_tree):
     original = cli._run_arm
 
     async def fail_late(**kwargs):
@@ -88,9 +105,13 @@ def test_failure_preserves_previous_seeds_and_completed_arm(tmp_path, monkeypatc
 
     monkeypatch.setattr(cli, "_run_arm", fail_late)
     out = tmp_path / "out"
+    flags = ["--include-tree"] if include_tree else []
     with pytest.raises(RuntimeError, match="Interrupted comparison"):
-        _run(out, "--mock", "--seeds", "7,1", "--max-runs", "1")
-    for arm, seed in [("react", 7), ("random", 7), ("react", 1)]:
+        _run(out, "--mock", "--seeds", "7,1", "--max-runs", "1", *flags)
+    finished = [("react", 7), ("random", 7), ("react", 1)]
+    if include_tree:
+        finished.append(("tree", 7))
+    for arm, seed in finished:
         row = json.loads((out / arm / f"seed_{seed}.json").read_text(encoding="utf-8"))
         assert (row["arm"], row["seed"]) == (arm, seed)
     assert not (out / "random" / "seed_1.json").exists()
@@ -107,7 +128,10 @@ def test_invalid_summary_leaves_no_partial_report(tmp_path, monkeypatch):
     assert not list(out.rglob("*.tmp"))
 
 
-def test_real_path_pairs_seeds_and_tests_only_selected_checkpoint(data_root, monkeypatch):
+@pytest.mark.parametrize("include_tree", [False, True])
+def test_real_path_pairs_seeds_and_tests_only_selected_checkpoint(
+    data_root, monkeypatch, include_tree
+):
     trained = []
     tested = []
 
@@ -140,9 +164,12 @@ def test_real_path_pairs_seeds_and_tests_only_selected_checkpoint(data_root, mon
                         "seed_4": 2,
                     }[path.parent.name]
                 )
+                if path.parts[-3] == "tree":
+                    correct += 1
             else:
                 assert Path(dataset.root).name == "val"
-                correct = [0, 2, 1][int(path.name)]
+                trajectory = [0, 3] if path.parts[-3] == "tree" else [0, 2, 1]
+                correct = trajectory[int(path.name)]
             return InferResult(
                 run_id="stub",
                 num_samples=4,
@@ -159,6 +186,9 @@ def test_real_path_pairs_seeds_and_tests_only_selected_checkpoint(data_root, mon
     monkeypatch.setattr(cli, "TorchTrainBackend", Train)
     monkeypatch.setattr(cli, "TorchInferBackend", Infer)
     out = data_root / "results"
+    flags = (
+        ["--include-tree", "--tree-branching", "1", "--tree-max-depth", "1"] if include_tree else []
+    )
     report = _run(
         out,
         "--data-root",
@@ -175,11 +205,12 @@ def test_real_path_pairs_seeds_and_tests_only_selected_checkpoint(data_root, mon
         "3",
         "--seeds",
         "7,1,4",
+        *flags,
     )
     assert report["seeds"] == [7, 1, 4]
     assert len(report["runs"]) == 3
-    assert len(trained) == 12
-    assert len(tested) == 6
+    assert len(trained) == (18 if include_tree else 12)
+    assert len(tested) == (9 if include_tree else 6)
     for i, group in enumerate(report["runs"]):
         seed = report["seeds"][i]
         react, random = group["react"], group["random"]
@@ -195,8 +226,18 @@ def test_real_path_pairs_seeds_and_tests_only_selected_checkpoint(data_root, mon
         assert out / "react" / f"seed_{seed}" / "0" in tested
         assert out / "random" / f"seed_{seed}" / "1" in tested
         calls = [r for r in trained if r[0] == seed]
-        assert len(calls) == 4
+        assert len(calls) == (6 if include_tree else 4)
         assert calls[0][2:] == calls[1][2:]
+        if include_tree:
+            tree = group["tree"]
+            assert tree["seed"] == seed
+            assert tree["training_runs"] == 2
+            assert tree["epochs_run"] == 2
+            assert tree["best_iteration"] == 1
+            assert tree["best_val_accuracy"] == 0.75
+            assert "Tree search exhausted" in tree["stop_reason"]
+            assert out / "tree" / f"seed_{seed}" / "1" in tested
+            assert calls[0][2:] == calls[4][2:]
     summary = report["summary"]
     assert summary["arms"]["random"]["best_val_accuracy"]["n"] == 3
     diff = summary["paired_minus_random"]["react"]
@@ -206,6 +247,13 @@ def test_real_path_pairs_seeds_and_tests_only_selected_checkpoint(data_root, mon
     assert diff["test_accuracy"]["values"] == [-0.25, 0.25, 0.0]
     lo, hi = diff["test_accuracy"]["ci95"]
     assert lo < 0 < hi
+    if include_tree:
+        assert summary["arms"]["tree"]["training_runs"]["values"] == [2.0] * 3
+        diff = summary["paired_minus_random"]["tree"]
+        assert diff["matched_runs"] == [2, 2, 2]
+        assert diff["matched_best_val_accuracy"]["values"] == [0.25] * 3
+        assert diff["best_val_accuracy"]["values"] == [0.25] * 3
+        assert diff["test_accuracy"]["ci95"] == [0.25, 0.25]
 
 
 def test_random_proposals_replay_from_each_training_seed(tmp_path):
@@ -224,6 +272,47 @@ def test_random_proposals_replay_from_each_training_seed(tmp_path):
             )
             expected = asyncio.run(strategy.decide(state))
             assert step["decision"]["updated_params"] == expected.updated_params
+
+
+@pytest.mark.parametrize("branching,depth", [(2, 2), (1, 1), (3, 1)])
+def test_tree_trace_replays_each_seed_and_setting(tmp_path, branching, depth):
+    report = _run(
+        tmp_path / "out",
+        "--mock",
+        "--include-tree",
+        "--seeds",
+        "7,1",
+        "--max-runs",
+        "3",
+        "--tree-branching",
+        str(branching),
+        "--tree-max-depth",
+        str(depth),
+    )
+    for seed, group in zip((7, 1), report["runs"], strict=True):
+        tree = group["tree"]
+        assert (tree["tree_branching"], tree["tree_max_depth"]) == (branching, depth)
+        strategy = TreeSearchPlannerStrategy(seed=seed, branching=branching, max_depth=depth)
+        state = ExperimentState(hypothesis="Replay")
+        for step in tree["trajectory"]:
+            state.runs.append(
+                ExperimentRun(
+                    iteration=step["iteration"],
+                    training_config=TrainingConfig(**step["training_config"]),
+                    analysis_result=AnalysisResult(
+                        accuracy=step["val_accuracy"],
+                        confusion_matrix=[[1]],
+                        per_class={},
+                        summary="replay",
+                    ),
+                )
+            )
+            if step["decision"]["source"] == "tree_search":
+                expected = asyncio.run(strategy.decide(state))
+                assert step["decision"] == expected.model_dump(mode="json")
+        strategy.finalize(state)
+        assert tree["tree"] == strategy.trace()
+        assert sum(n["evaluated"] for n in tree["tree"]) == tree["training_runs"]
 
 
 @pytest.mark.parametrize("params", [{"name": "resnet18"}, {"training": {"optimizer": "sgd"}}])
@@ -254,6 +343,21 @@ def test_out_of_scope_decision_is_recorded_without_retraining(tmp_path, monkeypa
 def test_reject_invalid_protocol_before_running(tmp_path, flag, value):
     with pytest.raises(SystemExit, match="2"):
         _run(tmp_path / "out", "--mock", flag, value)
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize(
+    "flags",
+    [
+        ["--tree-branching", "2"],
+        ["--tree-max-depth", "2"],
+        ["--include-tree", "--tree-branching", "0"],
+        ["--include-tree", "--tree-max-depth", "-1"],
+    ],
+)
+def test_reject_invalid_tree_options_before_running(tmp_path, flags):
+    with pytest.raises(SystemExit, match="2"):
+        _run(tmp_path / "out", "--mock", *flags)
     assert not (tmp_path / "out").exists()
 
 

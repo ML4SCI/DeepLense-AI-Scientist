@@ -113,15 +113,16 @@ class TreeSearchPlannerStrategy:
 
         A loop stop guard ends the run after training, before the strategy is
         called, so the final node would otherwise stay unscored in ``trace()``.
+        If the loop ends at the baseline, record the root without expanding it.
         If the last run is not the node the tree proposed (the loop stopped
         before training it), the node is left unevaluated.
         """
-        if self._pending is None or not state.runs:
+        if not state.runs or (self._pending is None and self._nodes):
             return
         last = state.runs[-1]
         if last.training_config is None or last.analysis_result is None:
             return
-        if self._nodes[self._pending].config != last.training_config:
+        if self._pending is not None and self._nodes[self._pending].config != last.training_config:
             return
         self._record(last.training_config, float(last.analysis_result.accuracy))
 
