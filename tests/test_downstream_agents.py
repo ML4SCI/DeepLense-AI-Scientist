@@ -8,6 +8,8 @@ ExperimentRun from the stage outputs.
 from __future__ import annotations
 
 import asyncio
+import glob
+from fnmatch import fnmatchcase
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -436,6 +438,43 @@ def test_loaders_assign_each_file_to_longest_class_prefix(
     assert images.shape == ((len(filenames), 4) if loader is load_dataset
                             else (len(filenames), 1, 2, 2))
     assert images.dtype == (np.float64 if loader is load_dataset else np.float32)
+
+
+@pytest.fixture
+def case_insensitive_dataset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    def case_insensitive_glob(pattern: str) -> list[str]:
+        return [
+            str(path)
+            for path in tmp_path.iterdir()
+            if fnmatchcase(path.name.lower(), Path(pattern).name.lower())
+        ]
+
+    monkeypatch.setattr(glob, "glob", case_insensitive_glob)
+    np.save(tmp_path / "no_sub_0.npy", np.zeros((2, 2)))
+    np.save(tmp_path / "cdm_0.npy", np.ones((2, 2)))
+    return tmp_path
+
+
+def test_build_dataset_ref_requires_exact_class_prefix(case_insensitive_dataset: Path):
+    root = str(case_insensitive_dataset)
+    with pytest.raises(ValueError, match=r"No \.npy samples found.*for class\(es\) \['CDM'\]"):
+        build_dataset_ref(root, ["no_sub", "CDM"])
+
+    assert build_dataset_ref(root, ["no_sub", "cdm"]).num_samples == 2
+
+
+@pytest.mark.parametrize("loader", [load_dataset, _load_images])
+def test_loader_requires_exact_class_prefix(case_insensitive_dataset: Path, loader):
+    ref = DatasetRef(root=str(case_insensitive_dataset), class_names=["no_sub", "CDM"],
+                     image_shape=(2, 2))
+    images, labels = loader(ref)
+    assert labels.tolist() == [0]
+    np.testing.assert_array_equal(images.reshape(-1, 2, 2), np.zeros((1, 2, 2)))
+
+    ref = build_dataset_ref(ref.root, ["no_sub", "cdm"])
+    images, labels = loader(ref)
+    assert labels.tolist() == [0, 1]
+    np.testing.assert_array_equal(images.reshape(-1, 2, 2), [np.zeros((2, 2)), np.ones((2, 2))])
 
 
 @pytest.mark.parametrize("loader", [load_dataset, _load_images])
