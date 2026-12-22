@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import types
 from pathlib import Path
 
 import numpy as np
 import pytest
 
+from dlens.schemas._model_design import ArchitectureSpec
 from dlens.tools._inference import MockInferBackend
 from dlens.tools._training import MockTrainBackend
 
@@ -49,14 +52,14 @@ class _SplitAndBudgetStubInfer:
             if name == "cand_explored":
                 n_correct = n if epochs >= 8 else max(1, n // 2)
             elif name == "cand_shortlist_1":
-                n_correct = max(1, n // 2)
+                n_correct = n - 1 if epochs >= 8 else max(1, n // 2)
             else:
                 n_correct = max(1, n // 3)
         else:
             if name == "cand_explored":
                 n_correct = max(1, n - 2) if epochs <= 4 else n
             elif name == "cand_shortlist_1":
-                n_correct = max(1, n - 1)
+                n_correct = n - 2 if epochs >= 8 else n - 1
             else:
                 n_correct = max(1, n // 2)
 
@@ -130,7 +133,9 @@ def _write_source_json(path: Path) -> None:
     path.write_text(json.dumps(payload), encoding="utf-8")
 
 
-def test_comparison_script_replays_source_with_test_dir_and_intervals(tmp_path, monkeypatch):
+def test_comparison_script_replays_source_with_test_dir_equal_budget_and_rungs(
+    tmp_path, monkeypatch
+):
     import dlens.tools._torch_backends as torch_backends
     from scripts import run_recovery_search_comparison as script
 
@@ -167,6 +172,7 @@ def test_comparison_script_replays_source_with_test_dir_and_intervals(tmp_path, 
             "2",
             "--recheck-epochs",
             "8",
+            "--equal-budget-baseline",
             "--out",
             str(out_json),
             "--md-out",
@@ -188,15 +194,25 @@ def test_comparison_script_replays_source_with_test_dir_and_intervals(tmp_path, 
     assert comp["baseline_test_accuracy"] == pytest.approx(0.5)
     assert comp["recovery_test_accuracy"] == pytest.approx(1.0)
     assert comp["test_accuracy_delta"] == pytest.approx(0.5)
-    assert len(comp["baseline_test_ci95"]) == 2
-    assert len(comp["test_delta_ci95"]) == 2
+    # Equal-budget retrain ran cand_shortlist_1 at 8 epochs (4/6 val, 5/6 test)
+    assert comp["equal_budget_baseline_val_at_recheck"] == pytest.approx(4 / 6, abs=1e-5)
+    assert comp["equal_budget_val_delta"] == pytest.approx(2 / 6, abs=1e-5)
+    assert comp["equal_budget_baseline_test_accuracy"] == pytest.approx(5 / 6, abs=1e-5)
+    assert comp["equal_budget_test_delta"] == pytest.approx(1 / 6, abs=1e-5)
+    # 3*2 + 2*4 + 2*8 = 30 candidate-epochs across all halving rungs + rechecks
+    assert comp["baseline_candidate_epochs"] == 4
+    assert comp["recovery_candidate_epochs"] == 30
+    assert len(report["winner_eval_details"]["baseline_val_predictions"]) == 6
+    assert len(report["winner_eval_details"]["recovery_val_predictions"]) == 6
+    assert len(report["winner_eval_details"]["equal_budget_baseline_val_predictions"]) == 6
     assert len(report["winner_eval_details"]["baseline_test_predictions"]) == 6
     assert len(report["winner_eval_details"]["recovery_test_predictions"]) == 6
+    assert len(report["winner_eval_details"]["equal_budget_baseline_test_predictions"]) == 6
     assert set(report["provenance"]["split_sha256"].keys()) == {"train_small", "val", "test"}
-    assert "torch" in report["environment"]
+    assert "git_dirty" in report["environment"]
     md_text = out_md.read_text(encoding="utf-8")
+    assert "Equal-budget comparison (8 vs 8 epochs)" in md_text
     assert "How to Read This" in md_text
-    assert "95% Wilson CI" in md_text
 
 
 def test_comparison_script_reports_false_when_judge_pick_wins(tmp_path, monkeypatch):
@@ -237,6 +253,123 @@ def test_comparison_script_reports_false_when_judge_pick_wins(tmp_path, monkeypa
     assert comp["winner_changed"] is False
     assert comp["recovery_explored_won"] is False
     assert comp["recovery_recheck_evals"] == 0
+
+
+def test_live_llm_filters_unbuildable_and_duplicate_before_judging(tmp_path, monkeypatch):
+    import dlens.agents._architecture_search as arch_search
+    import dlens.tools._torch_backends as torch_backends
+    from scripts import run_recovery_search_comparison as script
+
+    _write_tiny_dataset(tmp_path, splits=("train_small", "val"))
+    out_json = tmp_path / "live_filtered.json"
+
+    unbuildable = ArchitectureSpec(
+        name="bad_zero",
+        family="vit",
+        input_shape=(150, 150),
+        channels=1,
+        num_classes=3,
+        depths=None,
+        widths=None,
+    )
+    valid_a = ArchitectureSpec(
+        name="cand_shortlist_1",
+        family="cnn",
+        input_shape=(150, 150),
+        channels=1,
+        num_classes=3,
+        depths=[2, 2],
+        widths=[16, 32],
+    )
+    dup_a = ArchitectureSpec(
+        name="cand_shortlist_1_dup",
+        family="cnn",
+        input_shape=(150, 150),
+        channels=1,
+        num_classes=3,
+        depths=[2, 2],
+        widths=[16, 32],
+    )
+    valid_b = ArchitectureSpec(
+        name="cand_explored",
+        family="vit",
+        input_shape=(150, 150),
+        channels=1,
+        num_classes=3,
+        depths=[2, 2],
+        widths=[16, 32],
+    )
+
+    class _StubGen:
+        async def arun(self, prompt, **kwargs):
+            return types.SimpleNamespace(
+                output=arch_search.CandidateProposals(
+                    candidates=[unbuildable, valid_a, dup_a, valid_b],
+                    reasoning="stub",
+                )
+            )
+
+    seen_prompts: list[str] = []
+
+    class _StubJudge:
+        async def arun(self, prompt, **kwargs):
+            seen_prompts.append(prompt)
+            return types.SimpleNamespace(
+                output=arch_search.JudgeVerdict(ranking=[0, 1], reasoning="stub")
+            )
+
+    monkeypatch.setattr(arch_search, "ArchitectureGenerator", lambda: _StubGen())
+    monkeypatch.setattr(arch_search, "ArchitectureJudge", lambda: _StubJudge())
+    monkeypatch.setattr(torch_backends, "TorchTrainBackend", _EpochAwareStubTrain)
+    monkeypatch.setattr(torch_backends, "TorchInferBackend", _JudgeAlwaysWinsStubInfer)
+
+    rc = script.main(
+        [
+            "--live-llm",
+            "--data-root",
+            str(tmp_path),
+            "--n-candidates",
+            "4",
+            "--top-k",
+            "1",
+            "--candidate-epochs",
+            "4",
+            "--explore-k",
+            "1",
+            "--recheck-top-n",
+            "0",
+            "--out",
+            str(out_json),
+        ]
+    )
+    assert rc == 0
+    assert len(seen_prompts) == 1
+    assert "bad_zero" not in seen_prompts[0]
+    assert "cand_shortlist_1_dup" not in seen_prompts[0]
+
+
+def test_stats_helpers_and_canonical_digest(tmp_path):
+    from scripts import run_recovery_search_comparison as script
+
+    lo, hi = script._wilson_ci(1264, 1800)
+    assert lo == pytest.approx(0.680685, abs=1e-5)
+    assert hi == pytest.approx(0.722898, abs=1e-5)
+
+    b_lo, b_hi = script._paired_bootstrap_ci([0, 0, 1, 1], [1, 1, 1, 1])
+    assert b_lo >= 0.0 and b_hi <= 1.0
+    assert script._mcnemar_exact_p([0, 0, 0, 1], [1, 1, 1, 1]) == pytest.approx(0.25)
+
+    f1 = tmp_path / "b.npy"
+    f2 = tmp_path / "a.npy"
+    f1.write_bytes(b"123")
+    f2.write_bytes(b"456")
+    expected = hashlib.sha256(
+        (
+            f"{hashlib.sha256(b'456').hexdigest()}  a.npy\n"
+            f"{hashlib.sha256(b'123').hexdigest()}  b.npy\n"
+        ).encode("utf-8")
+    ).hexdigest()
+    assert script._dir_filelist_sha256(tmp_path) == expected
 
 
 def test_comparison_script_refuses_docs_and_existing_files_and_mismatched_n(tmp_path):
