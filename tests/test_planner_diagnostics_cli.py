@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -215,10 +216,12 @@ class _FakeTorchInferBackend:
 
 
 @pytest.mark.parametrize("enable_diag", [False, True])
+@pytest.mark.parametrize("enable_manifest", [False, True])
 def test_run_experiment_loop_cli_flag_strategy_and_trajectory_metadata(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     enable_diag: bool,
+    enable_manifest: bool,
 ):
     captured_prompts: list[tuple[str, str]] = []
     created_planners: list[ExperimentPlanner] = []
@@ -279,6 +282,8 @@ def test_run_experiment_loop_cli_flag_strategy_and_trajectory_metadata(
     ]
     if enable_diag:
         argv.append("--planner-diagnostics")
+    if enable_manifest:
+        argv.append("--write-run-manifest")
     monkeypatch.setattr(sys, "argv", argv)
 
     rc = asyncio.run(run_experiment_loop.main())
@@ -310,6 +315,20 @@ def test_run_experiment_loop_cli_flag_strategy_and_trajectory_metadata(
     assert "[loop guard]" in traj["runs"][1]["planner_decision"]["rationale"]
     for run in traj["runs"]:
         assert "include_diagnostics" not in run
+
+    manifest_path = tmp_path / "traj.run_manifest.json"
+    assert manifest_path.exists() is enable_manifest
+
+    if enable_manifest:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        trajectory_record = next(
+            record for record in manifest["stage_records"]
+            if record["stage"] == "trajectory"
+        )
+        assert Path(trajectory_record["path"]) == Path("traj.json")
+        assert trajectory_record["sha256"] == hashlib.sha256(
+            out_json.read_bytes()
+        ).hexdigest()
 
 
 @pytest.mark.parametrize("enable_shadow", [False, True])
@@ -473,3 +492,27 @@ def test_run_experiment_loop_shadow_planner_with_random_strategy(
     for run in traj["runs"]:
         for key in ("shadow_planner_decision", "shadow_guard_kind", "shadow_planner_error"):
             assert key not in run
+
+
+
+@pytest.mark.parametrize("manifest_arg", ["--train-manifest", "--val-manifest"])
+def test_run_experiment_loop_requires_run_manifest_flag(
+    monkeypatch: pytest.MonkeyPatch,
+    manifest_arg: str,
+):
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run_experiment_loop.py",
+            "--data-root",
+            ".",
+            manifest_arg,
+            "dataset_manifest.json",
+        ],
+    )
+
+    with pytest.raises(SystemExit) as exc_info:
+        asyncio.run(run_experiment_loop.main())
+
+    assert exc_info.value.code == 2
