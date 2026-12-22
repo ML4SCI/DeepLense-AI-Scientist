@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import math
 import json
 import subprocess
 from types import SimpleNamespace
@@ -206,3 +207,50 @@ def test_execute_simulation_integration_with_mocked_deeplense_docker(tmp_path):
     assert (run_dir / "seed.json").is_file()
     assert np.array_equal(np.load(run_dir / out.filenames[0]), stack[0])
     assert np.array_equal(np.load(run_dir / out.filenames[1]), stack[1])
+
+
+@pytest.mark.parametrize(
+    ("model", "z_source"),
+    [
+        (SimModelConfig.MODEL_II, 1.5),
+        (SimModelConfig.MODEL_III, 1.5),
+        (SimModelConfig.MODEL_II, math.nextafter(1.0, 2.0)),
+    ],
+)
+def test_docker_backend_rejects_z_source_above_1_before_sandbox(model, z_source):
+    calls = []
+
+    class StubSandbox:
+        def run_script(self, script, *, input_json, timeout):
+            calls.append(script)
+            return SimpleNamespace(ok=False, output=None, stdout="", stderr="", error="x")
+
+    cfg = _cfg(model_config_name=model, z_source=z_source, num_images=1)
+    with pytest.raises(ValueError, match="z_source <= 1.0"):
+        DeepLensDockerBackend(sandbox=StubSandbox()).generate(cfg)
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    ("model", "z_source", "size"),
+    [
+        (SimModelConfig.MODEL_I, 1.5, 150),
+        (SimModelConfig.MODEL_II, 1.0, 64),
+        (SimModelConfig.MODEL_III, 1.0, 64),
+    ],
+)
+def test_docker_backend_valid_z_source_reaches_sandbox(model, z_source, size):
+    calls = []
+    stack = np.zeros((1, size, size))
+
+    class StubSandbox:
+        def run_script(self, script, *, input_json, timeout):
+            calls.append(json.loads(input_json))
+            return SimpleNamespace(
+                ok=True, output=_npy_bytes(stack), stdout="", stderr="", error=None
+            )
+
+    cfg = _cfg(model_config_name=model, z_source=z_source, num_images=1)
+    images = DeepLensDockerBackend(sandbox=StubSandbox()).generate(cfg)
+    assert len(calls) == 1
+    assert images[0].shape == (size, size)

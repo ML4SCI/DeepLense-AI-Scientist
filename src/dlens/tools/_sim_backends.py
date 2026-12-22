@@ -131,6 +131,25 @@ def deeplense_available() -> bool:
     return importlib.util.find_spec("deeplense") is not None
 
 
+def _validate_source_redshift(config: SimConfig) -> None:
+    """Reject Model_II/III sources behind z=1.0 before rendering (#558).
+
+    simple_sim_2() fixes the lens model's source redshift at 1.0, and
+    lenstronomy rejects any source behind it. Shared by the in-process and
+    Docker backends so both fail the same way (#740); keep the message in
+    sync with sandbox/render_deeplense.py.
+    """
+    if (
+        config.model_config_name in (SimModelConfig.MODEL_II, SimModelConfig.MODEL_III)
+        and config.z_source > 1.0
+    ):
+        raise ValueError(
+            f"{config.model_config_name.value} supports z_source <= 1.0 only "
+            "(DeepLenseSim's simple_sim_2 fixes the lens model's source redshift "
+            f"at 1.0); got z_source={config.z_source}"
+        )
+
+
 class DeepLensBackend:
     """Wraps DeepLenseSim's ``DeepLens`` class (verified call sequence per image):
 
@@ -152,17 +171,7 @@ class DeepLensBackend:
     name = "deeplense"
 
     def generate(self, config: SimConfig, *, seed: int | None = None) -> list[np.ndarray]:
-        # simple_sim_2() (Model_II/III) fixes the lens model's source redshift at
-        # 1.0, and lenstronomy rejects any source behind it. Fail before rendering.
-        if (
-            config.model_config_name in (SimModelConfig.MODEL_II, SimModelConfig.MODEL_III)
-            and config.z_source > 1.0
-        ):
-            raise ValueError(
-                f"{config.model_config_name.value} supports z_source <= 1.0 only "
-                "(DeepLenseSim's simple_sim_2 fixes the lens model's source redshift "
-                f"at 1.0); got z_source={config.z_source}"
-            )
+        _validate_source_redshift(config)
 
         from deeplense.lens import DeepLens  # lazy: heavy scientific deps
 
@@ -327,6 +336,8 @@ class DeepLensDockerBackend:
             isinstance(seed, bool) or not isinstance(seed, int) or seed < 0
         ):
             raise ValueError(f"seed must be a non-negative integer, got {seed!r}")
+
+        _validate_source_redshift(config)
 
         n_px = _SHAPE_BY_MODEL[config.model_config_name]
         estimated_bytes = (
