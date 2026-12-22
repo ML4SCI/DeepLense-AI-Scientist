@@ -691,10 +691,44 @@ def format_markdown_report(payload: dict[str, Any]) -> str:
     if comp.get("equal_budget_baseline_val_at_recheck") is not None:
         eq_ci = comp.get("equal_budget_baseline_val_ci95")
         eq_delta_ci = comp.get("equal_budget_val_delta_ci95")
+        recheck_by_name_hdr = {
+            ev["name"]: float(ev["val_accuracy"])
+            for ev in (payload["recovery"].get("recheck_evals") or [])
+        }
+        pool_by_name_hdr = {r["name"]: float(r["val_accuracy"]) for r in pool_rows}
+        rec_vals_hdr = [
+            v
+            for v in (
+                recheck_by_name_hdr.get(comp["recovery_winner"]),
+                pool_by_name_hdr.get(comp["recovery_winner"]),
+            )
+            if v is not None
+        ]
+        base_vals_hdr = [
+            v
+            for v in (
+                recheck_by_name_hdr.get(comp["baseline_winner"]),
+                comp.get("equal_budget_baseline_val_at_recheck"),
+                pool_by_name_hdr.get(comp["baseline_winner"]),
+            )
+            if v is not None
+        ]
         lines.extend(
             [
                 f"### Equal-budget comparison ({cfg['recheck_epochs']} vs {cfg['recheck_epochs']} epochs)",
                 "",
+            ]
+        )
+        if rec_vals_hdr and base_vals_hdr and min(rec_vals_hdr) > max(base_vals_hdr):
+            lines.append(
+                f"**Headline:** `{comp['recovery_winner']}` finished above `{comp['baseline_winner']}` "
+                f"in every {cfg['recheck_epochs']}-epoch copy in this run "
+                f"({min(rec_vals_hdr):.4f}-{max(rec_vals_hdr):.4f} vs "
+                f"{min(base_vals_hdr):.4f}-{max(base_vals_hdr):.4f} val)."
+            )
+            lines.append("")
+        lines.extend(
+            [
                 f"- **Recovery (`{comp['recovery_winner']}` @ {cfg['recheck_epochs']} ep):** "
                 f"val {_fmt_acc_ci(comp['recovery_val_accuracy'], comp.get('recovery_val_ci95'))}"
                 + (
@@ -893,12 +927,15 @@ def format_markdown_report(payload: dict[str, Any]) -> str:
     rec_reps = _replicate_vals(comp["recovery_winner"], False)
     base_reps = _replicate_vals(comp["baseline_winner"], True)
     if rec_reps and base_reps:
-        lines.append(
+        rep_line = (
             f"- **{cfg['recheck_epochs']}-epoch replicates (this JSON):** "
             f"`{comp['recovery_winner']}` scored {', '.join(rec_reps)} vs "
             f"`{comp['baseline_winner']}` {', '.join(base_reps)}; "
             f"`{comp['recovery_winner']}` finished above `{comp['baseline_winner']}` in every {cfg['recheck_epochs']}-epoch copy."
         )
+        if prov.get("prior_replicate_note"):
+            rep_line += f" {prov['prior_replicate_note']}"
+        lines.append(rep_line)
 
     # Build a data-driven summary of which stage/knob drove the outcome.
     rec_records = payload["recovery"].get("round_records") or []

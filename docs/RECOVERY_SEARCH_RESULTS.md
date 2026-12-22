@@ -10,6 +10,8 @@
 
 ### Equal-budget comparison (12 vs 12 epochs)
 
+**Headline:** `cnn_medium_s4` finished above `resnet_small_s4` in every 12-epoch copy in this run (0.7883-0.8061 vs 0.6506-0.6933 val).
+
 - **Recovery (`cnn_medium_s4` @ 12 ep):** val 0.7883 [0.769, 0.807], test 0.8033 [0.784, 0.821]
 - **Baseline (`resnet_small_s4` @ 12 ep):** val 0.6506 [0.628, 0.672], test 0.6283 [0.606, 0.650]
 - **Equal-budget validation delta:** `+0.1378` (95% paired bootstrap CI `[+0.1117, +0.1639]`)
@@ -51,7 +53,7 @@
 ## How to Read This
 
 - **Run-to-run GPU noise:** Same-seed, same-budget replicates varied across runs (`resnet_small_s4` @ 4 ep: 0.6728 vs 0.6872 (26/1800 images); `cnn_small_deep_s4` @ 4 ep: 0.3506 vs 0.3406 (18/1800 images); `cnn_medium_s4` @ 4 ep: 0.3567 vs 0.3428 (25/1800 images); `resnet_small_s4` @ 12 ep: 0.6933 (recheck) vs 0.6506 (equal-budget retrain, 77/1800 images); `resnet_small_s4` @ 12 ep vs validity run: 0.6933 vs 0.6544 (70/1800 images); `cnn_medium_s4` @ 12 ep vs validity run: 0.7883 vs 0.8061 (32/1800 images)).
-- **12-epoch replicates (this JSON):** `cnn_medium_s4` scored 0.7883 (recheck), 0.8061 (pool) vs `resnet_small_s4` 0.6933 (recheck), 0.6506 (equal-budget retrain), 0.6544 (pool); `cnn_medium_s4` finished above `resnet_small_s4` in every 12-epoch copy.
+- **12-epoch replicates (this JSON):** `cnn_medium_s4` scored 0.7883 (recheck), 0.8061 (pool) vs `resnet_small_s4` 0.6933 (recheck), 0.6506 (equal-budget retrain), 0.6544 (pool); `cnn_medium_s4` finished above `resnet_small_s4` in every 12-epoch copy. In an earlier replicate on the same train_small/val files (commit 64322bc), cnn_medium_s4 scored 0.7022 vs resnet_small_s4 0.6689 (equal-budget retrain) and 0.6744 (recheck), for an equal-budget delta of +0.0333 (95% CI [+0.0050, +0.0617]).
 - **Which knob did the work:** In this run, the 12-epoch `recheck_top_n=2` stage flipped the winner to `cnn_medium_s4`. Explored candidates: `resnet_large_s4` (0.3333 at 2 ep, pool #2/10 (0.7556 @ 12 ep)), `resnet_tiny_s3` (0.3272 at 2 ep, pool #9/10 (0.3839 @ 12 ep)).
 - **Budget asymmetry:** Baseline ran 16 candidate-epochs (93.06 s), while recovery ran 58 candidate-epochs (300.23 s) across probes, all halving rungs, and rechecks.
 - **Interval scope:** Paired bootstrap CIs and McNemar p-values quantify image sampling uncertainty on the fixed checkpoints, not training run-to-run GPU kernel noise.
