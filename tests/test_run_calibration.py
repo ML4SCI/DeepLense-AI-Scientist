@@ -367,3 +367,14 @@ def test_run_calibration_rejects_negative_seed(tmp_path: Path, capsys, extra_arg
     assert exc_info.value.code == 2
     assert "--seed must be >= 0" in capsys.readouterr().err
     assert not out_path.exists()
+
+
+def test_run_calibration_rejects_predictions_that_contradict_probabilities(tmp_path: Path):
+    prob_path = _write_probabilities_artifact(tmp_path / "p_probabilities.json")
+    payload = json.loads(prob_path.read_text(encoding="utf-8"))
+    payload["predictions"][0] = (payload["predictions"][0] + 1) % 3
+    prob_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="below the row maximum"):
+        run_calibration.main(["--probabilities-json", str(prob_path)])
+    assert not (tmp_path / "p_calibration.json").exists()
