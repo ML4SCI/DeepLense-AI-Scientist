@@ -1254,6 +1254,16 @@ def test_loop_still_trains_when_family_switch_keeps_valid_preset():
     assert len(state.runs) >= 2
 
 
+def test_loop_keeps_training_a_custom_named_start_that_switches_family():
+    # my_baseline already used build_model's fallback, so this is not a new fallback.
+    state, train = _run_design_change(_arch("my_baseline"), {"family": "cnn"})
+    assert [(a.family, a.name) for a in train.calls[:2]] == [
+        (ArchFamily.RESNET, "my_baseline"),
+        (ArchFamily.CNN, "my_baseline"),
+    ]
+    assert len(state.runs) >= 2
+
+
 @pytest.mark.parametrize("name", ["resnet18", "ResNet18"])
 def test_loop_still_trains_when_the_new_name_is_a_preset(name):
     # build_model lowercases the name, so the guard has to as well.

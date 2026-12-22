@@ -356,8 +356,9 @@ class ExperimentLoop:
                 )
                 break
 
-            # A new `name` that is not a preset would train resnet18's blocks
-            # (build_model's fallback) but record them under the requested name.
+            # A new `name` that is not a preset — or a `family` change that
+            # newly enters `build_model`'s preset fallback — would train
+            # resnet18's blocks and record them under the requested name.
             if _is_unknown_preset(arch) and (
                 arch.name != prev_arch.name or not _is_unknown_preset(prev_arch)
             ):
