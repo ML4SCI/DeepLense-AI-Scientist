@@ -79,6 +79,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator
 
 from dlens.schemas._lens_params import CodeParamComparison, FieldComparison, LensParameterSet
+from dlens.tools._param_validator import PROFILE_PARAMS, REQUIRED_PARAMS
 
 UNRESOLVED = "<unresolved>"
 
@@ -3828,13 +3829,25 @@ def _numbers_match(expected: float, actual: Any) -> bool:
     except OverflowError:
         return False
 
+
+def _optional_zero_keys(profile: str | None) -> frozenset[str]:
+    """Optional profile kwargs that default to 0.0 in lenstronomy."""
+    if not profile or profile not in PROFILE_PARAMS:
+        return frozenset()
+    return frozenset(PROFILE_PARAMS[profile]) - frozenset(REQUIRED_PARAMS.get(profile, ()))
+
+
 def compare_code_to_params(code: str, params: LensParameterSet) -> CodeParamComparison:
     """Diff the script's lenstronomy inputs against the validated parameter set.
 
-    Only the validated set's own fields are checked (extra keys the script adds
-    are fine). ``passed`` requires every checked field to match — diverged,
-    missing, and unresolved all block, so a script that computes values at
-    runtime cannot silently pass.
+    Extra keys in ``kwargs_lens[i]`` or ``kwargs_source[i]`` that were omitted
+    from the validated set are also checked: known optional coordinates
+    (``PROFILE_PARAMS[p]`` minus ``REQUIRED_PARAMS[p]``) equal to ``0.0`` pass
+    without being added to ``matched``, non-zero literals are ``diverged``,
+    runtime values are ``unresolved``, and any other extra key is
+    ``unresolved``. ``passed`` requires every checked field to match —
+    diverged, missing, and unresolved all block, so a script that computes
+    values at runtime cannot silently pass.
     """
     try:
         found = extract_lenstronomy_inputs(code)
@@ -3848,6 +3861,8 @@ def compare_code_to_params(code: str, params: LensParameterSet) -> CodeParamComp
     diverged: list[FieldComparison] = []
     missing: list[str] = []
     unresolved: list[str] = []
+    omitted_default_fields: set[str] = set()
+    extra_unknown_fields: set[str] = set()
 
     def record(field: str, expected: Any, actual: Any) -> None:
         if actual is _MISSING:
@@ -3869,9 +3884,9 @@ def compare_code_to_params(code: str, params: LensParameterSet) -> CodeParamComp
     record("lens_model_list", params.lens_model_list, found.lens_model_list)
     record("source_model_list", params.source_model_list, found.source_model_list)
 
-    for label, expected_kwargs, actual_kwargs in (
-        ("kwargs_lens", params.kwargs_lens, found.kwargs_lens),
-        ("kwargs_source", params.kwargs_source, found.kwargs_source),
+    for label, model_list, expected_kwargs, actual_kwargs in (
+        ("kwargs_lens", params.lens_model_list, params.kwargs_lens, found.kwargs_lens),
+        ("kwargs_source", params.source_model_list, params.kwargs_source, found.kwargs_source),
     ):
         if actual_kwargs is _MISSING:
             missing.append(label)
@@ -3892,6 +3907,21 @@ def compare_code_to_params(code: str, params: LensParameterSet) -> CodeParamComp
             for key, exp_val in exp_dict.items():
                 field = f"{label}[{i}].{key}"
                 record(field, exp_val, actual_kwargs[i].get(key, _MISSING))
+            profile = model_list[i] if i < len(model_list) else None
+            optional_keys = _optional_zero_keys(profile)
+            for key in sorted((k for k in actual_kwargs[i] if k not in exp_dict), key=str):
+                field = f"{label}[{i}].{key}"
+                actual_val = actual_kwargs[i][key]
+                if key in optional_keys:
+                    if actual_val == UNRESOLVED:
+                        unresolved.append(field)
+                    elif not _numbers_match(0.0, actual_val):
+                        omitted_default_fields.add(field)
+                        diverged.append(FieldComparison(field=field, expected=0.0, actual=actual_val))
+                else:
+                    if actual_val != UNRESOLVED:
+                        extra_unknown_fields.add(field)
+                    unresolved.append(field)
 
     data = params.kwargs_data
     record("numPix", data.numPix, found.numPix)
@@ -3920,20 +3950,32 @@ def compare_code_to_params(code: str, params: LensParameterSet) -> CodeParamComp
 
     messages: list[str] = []
     for d in diverged:
-        messages.append(
-            f"{d.field}: script uses {d.actual!r} but the validated value is "
-            f"{d.expected!r} — use the validated value exactly."
-        )
+        if d.field in omitted_default_fields:
+            messages.append(
+                f"{d.field}: script uses {d.actual!r} but the validated set leaves it at "
+                f"lenstronomy's {d.expected!r} default — omit it or use {d.expected!r}."
+            )
+        else:
+            messages.append(
+                f"{d.field}: script uses {d.actual!r} but the validated value is "
+                f"{d.expected!r} — use the validated value exactly."
+            )
     for f in missing:
         messages.append(
             f"{f}: not found in the script — write it explicitly (raw lenstronomy "
             "with the validated values, not a wrapper that hides them)."
         )
     for f in unresolved:
-        messages.append(
-            f"{f}: value is computed at runtime and cannot be verified — write the "
-            "validated value as a literal."
-        )
+        if f in extra_unknown_fields:
+            messages.append(
+                f"{f}: extra key not in the validated set cannot be verified — "
+                "remove it or use only the validated profile parameters."
+            )
+        else:
+            messages.append(
+                f"{f}: value is computed at runtime and cannot be verified — write the "
+                "validated value as a literal."
+            )
     extra_messages: list[str] = []
     for name, actual in found.extra_render_kwargs.items():
         if actual == UNRESOLVED:

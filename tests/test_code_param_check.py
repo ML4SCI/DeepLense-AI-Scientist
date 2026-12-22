@@ -3313,6 +3313,8 @@ def test_global_write_in_a_generator_that_is_never_advanced_is_unresolved():
 def test_plain_helper_still_runs_at_the_call(replacement):
     comp = compare_code_to_params(_with_render(replacement), _PARAMS)
     assert comp.passed, (replacement, comp.messages)
+
+
 def test_imported_name_counts_as_bound_before_with_block():
     prog = _IMAGE_MODEL_PROGRAM.replace(
         "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
@@ -3675,3 +3677,106 @@ def test_scalar_default_with_the_validated_value_when_the_def_ran_passes():
     # value even though the name is 2.5 at the call.
     comp = compare_code_to_params(_render_with_default("th = 1.0\n", "th", "th = 2.5\n"), _PARAMS)
     assert comp.passed, comp.messages
+
+
+def test_omitted_optional_profile_keys_check_against_zero_default():
+    omitted = copy.deepcopy(GOOD_PARAMS)
+    omitted["kwargs_lens"][0].pop("center_x")
+    omitted["kwargs_lens"][0].pop("center_y")
+    params = LensParameterSet.model_validate(omitted)
+
+    omitted_in_code = compare_code_to_params(
+        _IMAGE_MODEL_PROGRAM.replace(", 'center_x': 0.0, 'center_y': 0.0", ""),
+        params,
+    )
+    assert omitted_in_code.passed, omitted_in_code.messages
+
+    baseline = compare_code_to_params(_IMAGE_MODEL_PROGRAM, params)
+    assert baseline.passed, baseline.messages
+    assert baseline.matched == omitted_in_code.matched
+    assert "kwargs_lens[0].center_x" not in baseline.matched
+    assert "kwargs_lens[0].center_y" not in baseline.matched
+
+    for shifted_coords, expected in (
+        ("'center_x': 0.3, 'center_y': 0.0", {"kwargs_lens[0].center_x": 0.3}),
+        ("'center_x': 50.0, 'center_y': 50.0", {"kwargs_lens[0].center_x": 50.0, "kwargs_lens[0].center_y": 50.0}),
+    ):
+        shifted = _IMAGE_MODEL_PROGRAM.replace("'center_x': 0.0, 'center_y': 0.0", shifted_coords)
+        comp_shifted = compare_code_to_params(shifted, params)
+        assert not comp_shifted.passed
+        assert _diverged(comp_shifted) == expected
+        assert any("default" in m for m in comp_shifted.messages)
+
+
+def test_omitted_source_coordinates_reject_nonzero_shift():
+    omitted = copy.deepcopy(GOOD_PARAMS)
+    omitted["kwargs_source"][0].pop("center_x")
+    omitted["kwargs_source"][0].pop("center_y")
+    params = LensParameterSet.model_validate(omitted)
+
+    zero_src = _IMAGE_MODEL_PROGRAM.replace("'center_x': 0.05, 'center_y': 0.05", "'center_x': 0.0, 'center_y': 0.0")
+    comp_zero = compare_code_to_params(zero_src, params)
+    assert comp_zero.passed, comp_zero.messages
+    assert "kwargs_source[0].center_x" not in comp_zero.matched
+    assert "kwargs_source[0].center_y" not in comp_zero.matched
+
+    shifted = _IMAGE_MODEL_PROGRAM.replace(
+        "'center_x': 0.05, 'center_y': 0.05", "'center_x': 0.4, 'center_y': -50.0"
+    )
+    comp = compare_code_to_params(shifted, params)
+    assert not comp.passed
+    assert _diverged(comp) == {
+        "kwargs_source[0].center_x": 0.4,
+        "kwargs_source[0].center_y": -50.0,
+    }
+
+
+def test_omitted_shear_origin_checks_against_zero_default():
+    omitted = copy.deepcopy(GOOD_PARAMS)
+    omitted["lens_model_list"] = ["SIE", "SHEAR"]
+    omitted["kwargs_lens"].append({"gamma1": 0.05, "gamma2": 0.0})
+    params = LensParameterSet.model_validate(omitted)
+
+    base = _IMAGE_MODEL_PROGRAM.replace(
+        "lens_model_list = ['SIE']",
+        "lens_model_list = ['SIE', 'SHEAR']",
+    )
+    zero_origin = base.replace(
+        "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+        "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}, "
+        "{'gamma1': 0.05, 'gamma2': 0.0, 'ra_0': 0.0, 'dec_0': 0.0}]",
+    )
+    comp_zero = compare_code_to_params(zero_origin, params)
+    assert comp_zero.passed, comp_zero.messages
+    assert "kwargs_lens[1].ra_0" not in comp_zero.matched
+    assert "kwargs_lens[1].dec_0" not in comp_zero.matched
+
+    shifted_origin = zero_origin.replace("'ra_0': 0.0, 'dec_0': 0.0", "'ra_0': 25.0, 'dec_0': 25.0")
+    comp = compare_code_to_params(shifted_origin, params)
+    assert not comp.passed
+    assert _diverged(comp) == {
+        "kwargs_lens[1].ra_0": 25.0,
+        "kwargs_lens[1].dec_0": 25.0,
+    }
+
+
+def test_omitted_optional_and_unexpected_extra_keys_report_unresolved():
+    omitted = copy.deepcopy(GOOD_PARAMS)
+    omitted["kwargs_lens"][0].pop("center_x")
+    params = LensParameterSet.model_validate(omitted)
+
+    runtime_opt = _IMAGE_MODEL_PROGRAM.replace("'center_x': 0.0,", "'center_x': compute_shift(),")
+    comp_unres = compare_code_to_params(runtime_opt, params)
+    assert not comp_unres.passed
+    assert "kwargs_lens[0].center_x" in comp_unres.unresolved
+    assert comp_unres.diverged == []
+
+    for anchor, snippet, expected_field in (
+        ("'center_y': 0.05}]", "'center_y': 0.05, 'max_R_frac': 0.5}]", "kwargs_source[0].max_R_frac"),
+        ("'center_y': 0.0}]", "'center_y': 0.0, 'foo': 1.0}]", "kwargs_lens[0].foo"),
+        ("'center_y': 0.0}]", "'center_y': 0.0, 'foo': compute_shift()}]", "kwargs_lens[0].foo"),
+    ):
+        comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM.replace(anchor, snippet), params)
+        assert not comp.passed
+        assert expected_field in comp.unresolved
+        assert comp.diverged == []
