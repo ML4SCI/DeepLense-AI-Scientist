@@ -16,6 +16,7 @@ This file provides:
 
 from __future__ import annotations
 
+import math 
 import os
 import re
 import logging
@@ -30,6 +31,19 @@ from urllib3.util.retry import Retry
 
 # Logging
 logger = logging.getLogger(__name__)
+
+
+def _validate_timeout_s(value: Any, *, field_name: str = "timeout_s") -> None:
+    """Validate that timeout_s is a positive, finite int or float and not a bool."""
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or (isinstance(value, float) and not math.isfinite(value))
+        or value <= 0
+    ):
+        raise ValueError(
+            f"{field_name} must be a positive finite number, got {value!r}"
+        )
 
 
 # Configuration for the REST client.
@@ -48,6 +62,8 @@ class RestClientConfig:
     retry_methods: tuple[str, ...] = ("GET",)
     user_agent: str = "mcp-rest-client/1.0"
 
+    def __post_init__(self) -> None:
+        _validate_timeout_s(self.timeout_s, field_name="timeout_s")
 
 REDACTED = "***"
 
@@ -188,8 +204,10 @@ class RestClient:
                 err,
                 body_snippet,
             )
-        elif isinstance(e, ValueError):
+        elif isinstance(e, requests.exceptions.JSONDecodeError):
             logger.error("Invalid JSON response | %s %s | err=%s", method, url, err)
+        elif isinstance(e, ValueError):
+            logger.error("Invalid request | %s %s | err=%s", method, url, err)
         elif isinstance(e, requests.RequestException):
             logger.error("Request exception | %s %s | err=%s", method, url, err)
         else:
@@ -201,14 +219,18 @@ class RestClient:
         url: str,
         params: Mapping[str, Any] | None = None,
         *,
-        timeout_s: Optional[int] = None,
+        timeout_s: Optional[float] = None,
     ) -> Optional[Dict[str, Any]]:
         """
         Perform a GET request and parse JSON.
 
         Returns:
             dict JSON on success, else None.
+        Raises:
+            ValueError: If timeout_s is not a positive, finite number or is a bool.
         """
+        if timeout_s is not None:
+            _validate_timeout_s(timeout_s, field_name="timeout_s")
         effective_timeout = (
             timeout_s if timeout_s is not None else self.config.timeout_s
         )
@@ -229,14 +251,18 @@ class RestClient:
         json_body: Dict[str, Any] | None = None,
         *,
         headers: Dict[str, str] | None = None,
-        timeout_s: Optional[int] = None,
+        timeout_s: Optional[float] = None,
     ) -> Optional[Dict[str, Any]]:
         """
         Perform a POST request with a JSON body and parse the JSON response.
 
         Returns:
             dict JSON on success, else None.
+        Raises:
+            ValueError: If timeout_s is not a positive, finite number or is a bool.
         """
+        if timeout_s is not None:
+            _validate_timeout_s(timeout_s, field_name="timeout_s")
         effective_timeout = (
             timeout_s if timeout_s is not None else self.config.timeout_s
         )

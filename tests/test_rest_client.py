@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import FrozenInstanceError
+import math 
 from unittest.mock import MagicMock
 
 import pytest
@@ -189,4 +190,91 @@ class TestConvenienceWrappers:
             json_body={"name": "sim"},
             headers={"X-Test": "1"},
             timeout_s=9,
+        )
+
+        
+class TestRestClientTimeoutValidationAndErrors:
+    @pytest.mark.parametrize("bad_timeout", [-1, -5, 0, math.nan, math.inf, True])
+    def test_config_rejects_invalid_timeout_s(self, bad_timeout: object) -> None:
+        with pytest.raises(ValueError):
+            RestClientConfig(timeout_s=bad_timeout)  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize("valid_timeout", [1, 0.5, 10])
+    def test_config_accepts_positive_finite_timeout_s(
+        self, valid_timeout: int | float
+    ) -> None:
+        cfg = RestClientConfig(timeout_s=valid_timeout)
+        assert cfg.timeout_s == valid_timeout
+
+    @pytest.mark.parametrize("bad_timeout", [-1, -5, 0, math.nan, math.inf, True])
+    def test_get_json_rejects_invalid_timeout_override_without_calling_session(
+        self, bad_timeout: object
+    ) -> None:
+        client = RestClient(RestClientConfig(timeout_s=10))
+        mock_get = MagicMock()
+        client.session.get = mock_get  # type: ignore[method-assign]
+
+        with pytest.raises(ValueError):
+            client.get_json("https://api.example.com/items", timeout_s=bad_timeout)  # type: ignore[arg-type]
+        mock_get.assert_not_called()
+
+    @pytest.mark.parametrize("bad_timeout", [-1, -5, 0, math.nan, math.inf, True])
+    def test_post_json_rejects_invalid_timeout_override_without_calling_session(
+        self, bad_timeout: object
+    ) -> None:
+        client = RestClient(RestClientConfig(timeout_s=10))
+        mock_post = MagicMock()
+        client.session.post = mock_post  # type: ignore[method-assign]
+
+        with pytest.raises(ValueError):
+            client.post_json(
+                "https://api.example.com/jobs",
+                json_body={"a": 1},
+                timeout_s=bad_timeout,  # type: ignore[arg-type]
+            )
+        mock_post.assert_not_called()
+
+    def test_get_json_float_timeout_and_none_fallback(self) -> None:
+        client = RestClient(RestClientConfig(timeout_s=15))
+        mock_get = MagicMock(return_value=_mock_ok_response({"ok": True}))
+        client.session.get = mock_get  # type: ignore[method-assign]
+
+        assert client.get_json("https://api.example.com/items", timeout_s=0.5) == {
+            "ok": True
+        }
+        assert mock_get.call_args.kwargs["timeout"] == 0.5
+
+        assert client.get_json("https://api.example.com/items", timeout_s=None) == {
+            "ok": True
+        }
+        assert mock_get.call_args.kwargs["timeout"] == 15
+
+    def test_missing_schema_logs_invalid_request_not_invalid_json(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        client = RestClient()
+        with caplog.at_level("ERROR", logger="dlens.tools._rest_client"):
+            result = client.get_json("not-a-url")
+
+        assert result is None
+        messages = [rec.getMessage() for rec in caplog.records]
+        assert any("Invalid request" in msg for msg in messages)
+        assert not any("Invalid JSON response" in msg for msg in messages)
+
+    def test_json_decode_error_logs_invalid_json_response(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        resp = _mock_ok_response()
+        resp.json.side_effect = requests.exceptions.JSONDecodeError(
+            "Expecting value", "not json", 0
+        )
+        client = RestClient()
+        client.session.get = MagicMock(return_value=resp)  # type: ignore[method-assign]
+
+        with caplog.at_level("ERROR", logger="dlens.tools._rest_client"):
+            result = client.get_json("https://api.example.com/malformed")
+
+        assert result is None
+        assert any(
+            "Invalid JSON response" in rec.getMessage() for rec in caplog.records
         )
