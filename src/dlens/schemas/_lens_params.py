@@ -33,6 +33,9 @@ class InstrumentBlock(BaseModel):
     exposure_time=None, background_rms=None, ...)`` — camelCase in this version.
     """
 
+    # Reject unknown keys so a typo like ``exposure`` fails instead of being dropped.
+    model_config = ConfigDict(extra="forbid")
+
     # Field names intentionally match 1.9.2's camelCase arguments.
     numPix: int = Field(description="Pixels per axis of the simulated image.")
     deltaPix: float = Field(description="Pixel scale in arcsec/pixel.")
@@ -50,6 +53,9 @@ class PSFBlock(BaseModel):
     1.9.2 has NO 'sigma' argument (a common version-blend); Gaussian PSFs take
     ``fwhm``. ``pixel_size`` should equal the grid's ``deltaPix``.
     """
+
+    # Reject unknown keys; ``sigma`` is a common version-blend for ``fwhm``.
+    model_config = ConfigDict(extra="forbid")
 
     psf_type: str = Field(default="GAUSSIAN", description="'GAUSSIAN' | 'PIXEL' | 'NONE'.")
     fwhm: Optional[float] = Field(
@@ -70,7 +76,10 @@ class LensParameterSet(BaseModel):
     inputs, not ImageModel kwargs).
     """
 
-    model_config = ConfigDict(protected_namespaces=())
+    # ``extra="forbid"`` makes a misspelled field (e.g. ``axion_mass_ev``) an
+    # error instead of a silent drop. The per-profile dicts in ``kwargs_lens``
+    # and ``kwargs_source`` stay plain dicts; their keys are the validator's job.
+    model_config = ConfigDict(protected_namespaces=(), extra="forbid")
 
     z_lens: float = Field(description="Lens (deflector) redshift.")
     z_source: float = Field(description="Source galaxy redshift (must exceed z_lens).")
