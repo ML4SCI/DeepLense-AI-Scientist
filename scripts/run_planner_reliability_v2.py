@@ -104,17 +104,28 @@ def _per_class_from_confusion(
 
 
 def _summary_from_metrics(
-    val_acc: float, auc: float | None, per_class: dict[str, dict[str, float]]
+    val_acc: float,
+    auc: float | None,
+    confusion: list[list[int]],
+    class_names: list[str],
 ) -> str:
-    # Matches tools/_analysis.py: a class with no samples can't be the weakest.
-    evaluated = [(name, m) for name, m in per_class.items() if m["support"] > 0]
-    worst = min(evaluated, key=lambda kv: kv[1]["recall"])[0] if evaluated else "-"
+    unrounded_recalls: dict[str, float] = {}
+    for c, name in enumerate(class_names):
+        support = sum(confusion[c])
+        if support > 0:
+            unrounded_recalls[name] = confusion[c][c] / support
+
+    worst = (
+        min(unrounded_recalls, key=unrounded_recalls.__getitem__)
+        if unrounded_recalls
+        else "-"
+    )
+
     return (
         f"accuracy={val_acc:.3f}"
         + (f", macro_auc={auc:.3f}" if auc is not None else "")
         + f"; weakest recall on class '{worst}'."
     )
-
 
 def _prepare_verbatim_state(state: dict, *, through_iteration: int) -> dict:
     """Keep the verbatim recorded trajectory through ``through_iteration`` and
@@ -168,7 +179,9 @@ def _set_metrics(
         per_class if per_class else _per_class_from_confusion(confusion, class_names)
     )
     r["analysis_result"]["per_class"] = resolved_per_class
-    r["analysis_result"]["summary"] = _summary_from_metrics(val_acc, auc, resolved_per_class)
+    r["analysis_result"]["summary"] = _summary_from_metrics(
+        val_acc, auc, confusion, class_names
+    )
     return st
 
 
