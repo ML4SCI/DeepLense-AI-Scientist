@@ -30,6 +30,13 @@ class DatasetRef(BaseModel):
     image_shape: tuple[int, int] = Field(description="(H, W) of each image.")
     num_samples: Optional[int] = Field(default=None, description="Total samples, if known.")
 
+    @field_validator("image_shape")
+    @classmethod
+    def validate_image_shape(cls, image_shape: tuple[int, int]) -> tuple[int, int]:
+        if any(side < 1 for side in image_shape):
+            raise ValueError(f"image_shape sides must be >= 1; got {image_shape}")
+        return image_shape
+
     @field_validator("class_names")
     @classmethod
     def validate_unique_class_names(cls, class_names: list[str]) -> list[str]:

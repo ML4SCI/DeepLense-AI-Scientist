@@ -31,6 +31,7 @@ from dlens.tools._torch_backends import _load_images
 from dlens.tools._training import (
     CentroidTrainBackend,
     MockTrainBackend,
+    build_dataset_ref,
     get_train_backend,
     load_dataset,
 )
@@ -141,6 +142,129 @@ def test_load_dataset_does_not_read_a_sibling_matching_the_root_as_a_pattern(tmp
     x, _ = load_dataset(DatasetRef(root=str(wanted), class_names=["a"], image_shape=(4, 4)))
     assert x.shape[0] == 1
     assert np.all(x == 1.0)
+
+
+@pytest.mark.parametrize("image_shape", [(0, 0), (0, 5), (-3, 5)])
+def test_dataset_ref_rejects_image_shape_with_non_positive_side(image_shape):
+    with pytest.raises(ValidationError) as raised:
+        DatasetRef(root="data", class_names=["no_sub", "cdm"], image_shape=image_shape)
+    assert raised.value.errors()[0]["loc"] == ("image_shape",)
+
+
+@pytest.mark.parametrize("image_shape", [(1, 1), (150, 150)])
+def test_dataset_ref_accepts_positive_image_shape(image_shape):
+    ref = DatasetRef(root="data", class_names=["no_sub", "cdm"], image_shape=image_shape)
+    assert ref.image_shape == image_shape
+
+
+@pytest.mark.parametrize("shape", [(0, 0), (0, 5), (5, 0)])
+def test_build_dataset_ref_rejects_empty_image_files_naming_the_first_file(
+    tmp_path: Path, shape: tuple[int, int]
+):
+    for class_name in ("no_sub", "cdm"):
+        for i in range(3):
+            np.save(tmp_path / f"{class_name}_{i}.npy", np.zeros(shape))
+
+    first_file = tmp_path / "no_sub_0.npy"
+    with pytest.raises(ValueError) as raised:
+        build_dataset_ref(str(tmp_path), ["no_sub", "cdm"])
+
+    assert str(raised.value) == f"{first_file}: image has zero size (shape {shape})"
+
+
+@pytest.mark.parametrize("shape", [(64,), (1, 8, 8)])
+def test_build_dataset_ref_rejects_non_2d_image_files_naming_the_first_file(
+    tmp_path: Path, shape: tuple[int, ...]
+):
+    for class_name in ("no_sub", "cdm"):
+        for i in range(3):
+            np.save(tmp_path / f"{class_name}_{i}.npy", np.zeros(shape))
+
+    first_file = tmp_path / "no_sub_0.npy"
+    with pytest.raises(ValueError) as raised:
+        build_dataset_ref(str(tmp_path), ["no_sub", "cdm"])
+
+    assert str(raised.value) == f"{first_file}: expected a 2-D image, got shape {shape}"
+
+
+def test_build_dataset_ref_rejects_empty_object_array_file(tmp_path: Path):
+    np.save(tmp_path / "no_sub_0.npy", np.array([], dtype=object), allow_pickle=True)
+    np.save(tmp_path / "cdm_0.npy", np.zeros((2, 2)))
+
+    first_file = tmp_path / "no_sub_0.npy"
+    with pytest.raises(ValueError) as raised:
+        build_dataset_ref(str(tmp_path), ["no_sub", "cdm"])
+
+    assert str(raised.value) == f"{first_file}: image has zero size (shape (0,))"
+
+
+def test_build_dataset_ref_rejects_axion_file_with_empty_image(tmp_path: Path):
+    packed = np.empty(2, dtype=object)
+    packed[:] = [np.zeros((0, 5)), 1e-23]
+    np.save(tmp_path / "axion_0.npy", packed, allow_pickle=True)
+
+    first_file = tmp_path / "axion_0.npy"
+    with pytest.raises(ValueError) as raised:
+        build_dataset_ref(str(tmp_path), ["axion"])
+
+    assert str(raised.value) == f"{first_file}: image has zero size (shape (0, 5))"
+
+
+def test_build_dataset_ref_returns_expected_ref_for_normal_images(tmp_path: Path):
+    for class_name in ("no_sub", "cdm"):
+        for i in range(2):
+            np.save(tmp_path / f"{class_name}_{i}.npy", np.zeros((8, 8)))
+
+    ref = build_dataset_ref(str(tmp_path), ["no_sub", "cdm"])
+
+    assert ref == DatasetRef(
+        root=str(tmp_path),
+        class_names=["no_sub", "cdm"],
+        image_shape=(8, 8),
+        num_samples=4,
+    )
+
+
+def test_dataset_ref_json_schema_is_unchanged():
+    assert DatasetRef.model_json_schema() == {
+        "description": (
+            "A reference to an on-disk classification dataset.\n\n"
+            "Files are ``<class>_*.npy`` arrays under ``root`` (one label per class name),\n"
+            "matching the layout produced by the Simulation Agent. Both classification\n"
+            "loaders reject images whose dimensions differ from ``image_shape``."
+        ),
+        "properties": {
+            "root": {
+                "description": "Directory containing <class>_*.npy image arrays.",
+                "title": "Root",
+                "type": "string",
+            },
+            "class_names": {
+                "description": "Class names, in label order.",
+                "items": {"type": "string"},
+                "minItems": 1,
+                "title": "Class Names",
+                "type": "array",
+            },
+            "image_shape": {
+                "description": "(H, W) of each image.",
+                "maxItems": 2,
+                "minItems": 2,
+                "prefixItems": [{"type": "integer"}, {"type": "integer"}],
+                "title": "Image Shape",
+                "type": "array",
+            },
+            "num_samples": {
+                "anyOf": [{"type": "integer"}, {"type": "null"}],
+                "default": None,
+                "description": "Total samples, if known.",
+                "title": "Num Samples",
+            },
+        },
+        "required": ["root", "class_names", "image_shape"],
+        "title": "DatasetRef",
+        "type": "object",
+    }
 
 
 @pytest.mark.parametrize("sample_count", [{}, {"num_samples": 10}], ids=["unknown-count", "known-count"])
