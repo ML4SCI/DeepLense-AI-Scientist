@@ -3824,6 +3824,11 @@ def _numbers_match(expected: float, actual: Any) -> bool:
     if not isinstance(actual, (int, float)) or isinstance(actual, bool):
         return False
     try:
+        # Relative to max(1.0, |expected|), which has two effects: a parameter below 1
+        # keeps an absolute tolerance of 1e-6, so a literal written to six decimals
+        # still matches; and an expected value below 1e-6 is compared absolutely, so
+        # 5e-7 matches 0.0. The same floor is what lets a constant-folded zero such as
+        # 0.3 - 0.1 - 0.2 match 0.0, which the omitted-default path in #730 relies on.
         return abs(float(actual) - float(expected)) <= _REL_TOL * max(1.0, abs(float(expected)))
     except OverflowError:
         return False
