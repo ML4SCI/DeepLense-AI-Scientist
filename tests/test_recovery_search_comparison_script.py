@@ -199,6 +199,16 @@ def test_comparison_script_replays_source_with_test_dir_equal_budget_and_rungs(
     assert comp["equal_budget_val_delta"] == pytest.approx(2 / 6, abs=1e-5)
     assert comp["equal_budget_baseline_test_accuracy"] == pytest.approx(5 / 6, abs=1e-5)
     assert comp["equal_budget_test_delta"] == pytest.approx(1 / 6, abs=1e-5)
+    # All 4 paired bootstrap CIs must bound their deltas in the positive direction
+    for delta_key, ci_key in (
+        ("val_accuracy_delta", "val_delta_ci95"),
+        ("test_accuracy_delta", "test_delta_ci95"),
+        ("equal_budget_val_delta", "equal_budget_val_delta_ci95"),
+        ("equal_budget_test_delta", "equal_budget_test_delta_ci95"),
+    ):
+        lo, hi = comp[ci_key]
+        assert lo <= comp[delta_key] <= hi
+        assert lo >= 0.0 and hi > 0.0
     # 3*2 + 2*4 + 2*8 = 30 candidate-epochs across all halving rungs + rechecks
     assert comp["baseline_candidate_epochs"] == 4
     assert comp["recovery_candidate_epochs"] == 30
@@ -357,6 +367,9 @@ def test_stats_helpers_and_canonical_digest(tmp_path):
 
     b_lo, b_hi = script._paired_bootstrap_ci([0, 0, 1, 1], [1, 1, 1, 1])
     assert b_lo >= 0.0 and b_hi <= 1.0
+    # 95% vs 90% distinction on 100 samples (half +1, half -1 -> sd=0.1, 95% ~ +-0.196 vs 90% ~ +-0.1645)
+    sym_lo, sym_hi = script._paired_bootstrap_ci([0] * 50 + [1] * 50, [1] * 50 + [0] * 50)
+    assert sym_lo < -0.175 and sym_hi > 0.175
     assert script._mcnemar_exact_p([0, 0, 0, 1], [1, 1, 1, 1]) == pytest.approx(0.25)
 
     f1 = tmp_path / "b.npy"
@@ -428,5 +441,124 @@ def test_comparison_script_refuses_docs_and_existing_files_and_mismatched_n(tmp_
                 "6",
                 "--out",
                 str(tmp_path / "mismatch.json"),
+            ]
+        )
+
+
+def test_pool_validity_regret_and_provenance_checks(tmp_path, monkeypatch):
+    import dlens.tools._torch_backends as torch_backends
+    from scripts import run_recovery_search_comparison as script
+
+    _write_tiny_dataset(tmp_path, splits=("train_small", "val"))
+    source = tmp_path / "source.json"
+    _write_source_json(source)
+
+    e4_json = tmp_path / "e4.json"
+    e3b_json = tmp_path / "e3b.json"
+    e4_json.write_text(
+        json.dumps(
+            {
+                "mode": "e4",
+                "source": str(source),
+                "epochs": 8,
+                "seed": 0,
+                "train_dir": "train_small",
+                "val_dir": "val",
+                "n_train": 6,
+                "n_val": 6,
+                "results": [
+                    {"name": "cand_shortlist_1", "family": "cnn", "judge_rank": 1, "val_accuracy": 0.70},
+                    {"name": "cand_shortlist_2", "family": "resnet", "judge_rank": 2, "val_accuracy": 0.55},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    e3b_json.write_text(
+        json.dumps(
+            {
+                "mode": "e3b",
+                "source": str(source),
+                "epochs": 8,
+                "seed": 0,
+                "train_dir": "train_small",
+                "val_dir": "val",
+                "n_train": 6,
+                "n_val": 6,
+                "results": [
+                    {"name": "cand_explored", "family": "vit", "judge_rank": 3, "val_accuracy": 0.95},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(torch_backends, "TorchTrainBackend", _EpochAwareStubTrain)
+    monkeypatch.setattr(torch_backends, "TorchInferBackend", _SplitAndBudgetStubInfer)
+
+    out_json = tmp_path / "with_pool.json"
+    out_md = tmp_path / "with_pool.md"
+    rc = script.main(
+        [
+            "--source",
+            str(source),
+            "--data-root",
+            str(tmp_path),
+            "--top-k",
+            "1",
+            "--candidate-epochs",
+            "4",
+            "--explore-k",
+            "2",
+            "--halving-rungs",
+            "2,4",
+            "--recheck-top-n",
+            "2",
+            "--recheck-epochs",
+            "8",
+            "--equal-budget-baseline",
+            "--e4-json",
+            str(e4_json),
+            "--e3b-json",
+            str(e3b_json),
+            "--out",
+            str(out_json),
+            "--md-out",
+            str(out_md),
+        ]
+    )
+    assert rc == 0
+    report = json.loads(out_json.read_text(encoding="utf-8"))
+    comp = report["comparison"]
+    assert comp["pool_best_name"] == "cand_explored"
+    assert comp["recovery_regret"] == pytest.approx(0.0)
+    assert comp["baseline_equal_budget_regret"] == pytest.approx(0.25)
+    assert report["pool_provenance"]["e4"]["epochs"] == 8
+    assert report["pool_provenance"]["e3b"]["n_val"] == 6
+    md_text = out_md.read_text(encoding="utf-8")
+    assert "Full 3-Candidate Pool at 8 Epochs" in md_text
+    assert "8-epoch replicates" in md_text
+
+    # Mismatched epochs in validity JSON must fail cleanly
+    bad_e4 = tmp_path / "bad_e4.json"
+    bad_e4.write_text(
+        e4_json.read_text(encoding="utf-8").replace('"epochs": 8', '"epochs": 10'),
+        encoding="utf-8",
+    )
+    with pytest.raises(SystemExit):
+        script.main(
+            [
+                "--source",
+                str(source),
+                "--data-root",
+                str(tmp_path),
+                "--recheck-top-n",
+                "2",
+                "--recheck-epochs",
+                "8",
+                "--e4-json",
+                str(bad_e4),
+                "--out",
+                str(tmp_path / "bad_pool.json"),
             ]
         )

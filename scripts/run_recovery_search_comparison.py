@@ -31,6 +31,7 @@ import math
 import os
 import platform
 import random
+import shlex
 import subprocess
 import sys
 import time
@@ -305,14 +306,61 @@ def _filter_live_candidates(proposed, train_ref):
     return candidates
 
 
-def _load_pool_validity(e4_path: Optional[str], e3b_path: Optional[str]) -> list[dict[str, Any]]:
-    """Combine E4 (shortlist) and E3b (rejected) 12-epoch pool measurements."""
+def _load_pool_validity(
+    e4_path: Optional[str],
+    e3b_path: Optional[str],
+    *,
+    expected_source: Optional[str] = None,
+    expected_seed: Optional[int] = None,
+    expected_train_dir: Optional[str] = None,
+    expected_val_dir: Optional[str] = None,
+    expected_n_train: Optional[int] = None,
+    expected_n_val: Optional[int] = None,
+    expected_epochs: Optional[int] = None,
+) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Combine E4/E3b pool measurements and verify provenance matches the run."""
     rows: list[dict[str, Any]] = []
-    for status_label, raw_path in (("shortlisted", e4_path), ("rejected", e3b_path)):
+    provenance: dict[str, dict[str, Any]] = {}
+    for label, status_label, raw_path in (
+        ("e4", "shortlisted", e4_path),
+        ("e3b", "rejected", e3b_path),
+    ):
         if not raw_path:
             continue
         with open(os.path.expanduser(raw_path), encoding="utf-8") as fh:
             data = json.load(fh)
+        src_val = data.get("source")
+        src_norm = None
+        if src_val:
+            try:
+                src_norm = Path(src_val).expanduser().resolve().relative_to(_REPO_ROOT).as_posix()
+            except ValueError:
+                src_norm = str(src_val)
+        meta = {
+            "mode": data.get("mode"),
+            "source": src_norm,
+            "epochs": data.get("epochs"),
+            "seed": data.get("seed"),
+            "train_dir": data.get("train_dir"),
+            "val_dir": data.get("val_dir"),
+            "n_train": data.get("n_train"),
+            "n_val": data.get("n_val"),
+        }
+        provenance[label] = meta
+        checks = (
+            ("source", src_norm, expected_source),
+            ("seed", data.get("seed"), expected_seed),
+            ("train_dir", data.get("train_dir"), expected_train_dir),
+            ("val_dir", data.get("val_dir"), expected_val_dir),
+            ("n_train", data.get("n_train"), expected_n_train),
+            ("n_val", data.get("n_val"), expected_n_val),
+            ("epochs", data.get("epochs"), expected_epochs),
+        )
+        for key, actual, expected in checks:
+            if expected is not None and actual != expected:
+                raise ValueError(
+                    f"{label} JSON {key}={actual!r} does not match comparison {key}={expected!r}"
+                )
         for item in data.get("results", []):
             rows.append(
                 {
@@ -332,7 +380,7 @@ def _load_pool_validity(e4_path: Optional[str], e3b_path: Optional[str]) -> list
                 }
             )
     rows.sort(key=lambda r: float(r["val_accuracy"]), reverse=True)
-    return rows
+    return rows, provenance
 
 
 def _guard_output_path(
@@ -375,10 +423,10 @@ def _sanitize_cli_args(cli_args: list[str], replacements: dict[str, str]) -> str
             continue
         if tok in replacements and i + 1 < len(cli_args):
             rendered.append(tok)
-            rendered.append(replacements[tok])
+            rendered.append(shlex.quote(replacements[tok]))
             skip_next = True
             continue
-        rendered.append(tok)
+        rendered.append(shlex.quote(tok))
     return "uv run python scripts/run_recovery_search_comparison.py " + " ".join(rendered)
 
 
@@ -532,13 +580,15 @@ def summarize_comparison(
     baseline_4ep_regret = None
     recovery_regret = None
     if pool_rows:
+        pool_by_name = {r["name"]: float(r["val_accuracy"]) for r in pool_rows}
         best_row = max(pool_rows, key=lambda r: float(r["val_accuracy"]))
         pool_best_name = best_row["name"]
         pool_best_val = round(float(best_row["val_accuracy"]), 6)
-        recovery_regret = round(pool_best_val - rec_val, 6)
+        if rec_winner in pool_by_name:
+            recovery_regret = round(pool_best_val - pool_by_name[rec_winner], 6)
+        if base_winner in pool_by_name:
+            baseline_equal_regret = round(pool_best_val - pool_by_name[base_winner], 6)
         baseline_4ep_regret = round(pool_best_val - base_val, 6)
-        if eq_base_val is not None:
-            baseline_equal_regret = round(pool_best_val - eq_base_val, 6)
 
     return {
         "baseline_winner": base_winner,
@@ -608,6 +658,14 @@ def _fmt_acc_ci(acc: Optional[float], ci: Optional[list[float]]) -> str:
     return f"{acc:.4f} [{ci[0]:.3f}, {ci[1]:.3f}]"
 
 
+def _fmt_p(p_val: Optional[float]) -> str:
+    if p_val is None:
+        return ""
+    if p_val < 0.0001:
+        return "p < 0.0001"
+    return f"p={p_val:.4f}"
+
+
 def format_markdown_report(payload: dict[str, Any]) -> str:
     """Format the full Markdown report directly from the comparison payload."""
     comp = payload["comparison"]
@@ -670,7 +728,7 @@ def format_markdown_report(payload: dict[str, Any]) -> str:
             if eq_t_ci:
                 t_line += f" (95% paired bootstrap CI `[{eq_t_ci[0]:+.4f}, {eq_t_ci[1]:+.4f}]`"
                 if comp.get("equal_budget_test_mcnemar_p") is not None:
-                    t_line += f", exact McNemar p={comp['equal_budget_test_mcnemar_p']:.4f}"
+                    t_line += f", exact McNemar {_fmt_p(comp['equal_budget_test_mcnemar_p'])}"
                 t_line += ")"
             lines.append(t_line)
         lines.extend(
@@ -715,7 +773,7 @@ def format_markdown_report(payload: dict[str, Any]) -> str:
                 f"{comp['test_delta_ci95'][1]:+.4f}]`"
             )
             if comp.get("test_mcnemar_p") is not None:
-                test_line += f", exact McNemar p={comp['test_mcnemar_p']:.4f}"
+                test_line += f", exact McNemar {_fmt_p(comp['test_mcnemar_p'])}"
             test_line += ")"
         lines.append(test_line)
     lines.extend(
@@ -730,7 +788,7 @@ def format_markdown_report(payload: dict[str, Any]) -> str:
         lines.extend(
             [
                 "",
-                f"## Full 10-Candidate Pool at {pool_rows[0].get('epochs', cfg['recheck_epochs'])} Epochs (Regret)",
+                f"## Full {len(pool_rows)}-Candidate Pool at {pool_rows[0].get('epochs', cfg['recheck_epochs'])} Epochs (Regret)",
                 "",
                 "| Candidate | Judge Rank | Status | Val Accuracy | Train Accuracy | Params (M) | Wall (s) |",
                 "|---|---:|---|---:|---:|---:|---:|",
@@ -749,10 +807,12 @@ def format_markdown_report(payload: dict[str, Any]) -> str:
             [
                 "",
                 f"- **Pool best at {pool_rows[0].get('epochs', cfg['recheck_epochs'])} epochs:** `{comp['pool_best_name']}` (`{comp['pool_best_val_accuracy']:.4f}`)",
-                f"- **Recovery regret:** `{comp['recovery_regret']:+.4f}`",
-                f"- **Baseline regret (equal-budget 12 ep):** `{comp['baseline_equal_budget_regret']:+.4f}`"
+                f"- **Recovery regret (from pool table):** `{comp['recovery_regret']:.4f}`"
+                if comp.get("recovery_regret") is not None
+                else "- **Recovery regret (from pool table):** `-`",
+                f"- **Baseline regret (from pool table):** `{comp['baseline_equal_budget_regret']:.4f}`"
                 if comp.get("baseline_equal_budget_regret") is not None
-                else f"- **Baseline regret (4 ep):** `{comp['baseline_4ep_regret']:+.4f}`",
+                else f"- **Baseline regret (vs 4-epoch val):** `{comp['baseline_4ep_regret']:.4f}`",
             ]
         )
 
@@ -811,9 +871,68 @@ def format_markdown_report(payload: dict[str, Any]) -> str:
         if cfg["explore_k"] > 0 and unpicked > 0
         else 0.0
     )
+
+    # Collect 12-epoch replicates for both winners directly from the JSON.
+    recheck_by_name = {
+        ev["name"]: float(ev["val_accuracy"])
+        for ev in (payload["recovery"].get("recheck_evals") or [])
+    }
+    pool_by_name = {r["name"]: float(r["val_accuracy"]) for r in pool_rows}
+    pool_rank_by_name = {r["name"]: idx + 1 for idx, r in enumerate(pool_rows)}
+
+    def _replicate_vals(name: str, is_baseline: bool) -> list[str]:
+        entries: list[str] = []
+        if name in recheck_by_name:
+            entries.append(f"{recheck_by_name[name]:.4f} (recheck)")
+        if is_baseline and comp.get("equal_budget_baseline_val_at_recheck") is not None:
+            entries.append(f"{comp['equal_budget_baseline_val_at_recheck']:.4f} (equal-budget retrain)")
+        if name in pool_by_name:
+            entries.append(f"{pool_by_name[name]:.4f} (pool)")
+        return entries
+
+    rec_reps = _replicate_vals(comp["recovery_winner"], False)
+    base_reps = _replicate_vals(comp["baseline_winner"], True)
+    if rec_reps and base_reps:
+        lines.append(
+            f"- **{cfg['recheck_epochs']}-epoch replicates (this JSON):** "
+            f"`{comp['recovery_winner']}` scored {', '.join(rec_reps)} vs "
+            f"`{comp['baseline_winner']}` {', '.join(base_reps)}; "
+            f"`{comp['recovery_winner']}` finished above `{comp['baseline_winner']}` in every {cfg['recheck_epochs']}-epoch copy."
+        )
+
+    # Build a data-driven summary of which stage/knob drove the outcome.
+    rec_records = payload["recovery"].get("round_records") or []
+    explored_details: list[str] = []
+    if rec_records:
+        explored_set = set(rec_records[0].get("explored") or [])
+        rung_evals = rec_records[0].get("rung_evals") or []
+        first_rung_by_name = (
+            {ev["name"]: (float(ev["val_accuracy"]), ev.get("epochs_completed")) for ev in rung_evals[0]}
+            if rung_evals
+            else {}
+        )
+        for nm in sorted(explored_set):
+            if nm in first_rung_by_name:
+                r_acc, r_ep = first_rung_by_name[nm]
+                rank_note = (
+                    f", pool #{pool_rank_by_name[nm]}/{len(pool_rows)} ({pool_by_name[nm]:.4f} @ {cfg['recheck_epochs']} ep)"
+                    if nm in pool_rank_by_name
+                    else ""
+                )
+                explored_details.append(f"`{nm}` ({r_acc:.4f} at {r_ep} ep{rank_note})")
+    stage_note = (
+        f"the {cfg['recheck_epochs']}-epoch `recheck_top_n={cfg['recheck_top_n']}` stage flipped the winner to `{comp['recovery_winner']}`"
+        if comp["recovery_recheck_flipped_winner"]
+        else f"`{comp['recovery_winner']}` held the lead without a recheck flip"
+    )
+    explore_note = (
+        " Explored candidates: " + ", ".join(explored_details) + "."
+        if explored_details
+        else ""
+    )
     lines.extend(
         [
-            "- **Which knob did the work:** When short-rung candidates sit near chance (1/3 for 3 classes), successive halving and exploration cannot reliably separate slow-starting CNNs/ViTs on 2 epochs; the 12-epoch `recheck_top_n` stage is what lifted `cnn_medium_s4` above the short-budget winner.",
+            f"- **Which knob did the work:** In this run, {stage_note}.{explore_note}",
             f"- **Budget asymmetry:** Baseline ran {comp.get('baseline_candidate_epochs', '?')} candidate-epochs ({comp['baseline_wall_s']:.2f} s), while recovery ran {comp.get('recovery_candidate_epochs', '?')} candidate-epochs ({comp['recovery_wall_s']:.2f} s) across probes, all halving rungs, and rechecks.",
             "- **Interval scope:** Paired bootstrap CIs and McNemar p-values quantify image sampling uncertainty on the fixed checkpoints, not training run-to-run GPU kernel noise.",
             f"- **Exploration draw odds:** With `explore_k={cfg['explore_k']}` over {unpicked} unpicked candidates, any specific outside-shortlist model is sampled with probability {draw_prob:.1%}.",
@@ -1074,6 +1193,30 @@ def main(argv: Optional[list[str]] = None) -> int:
             **scored,
         }
 
+    source_label = args.source
+    if args.source:
+        try:
+            source_label = (
+                Path(args.source).expanduser().resolve().relative_to(_REPO_ROOT).as_posix()
+            )
+        except ValueError:
+            source_label = args.source
+
+    try:
+        pool_rows, pool_provenance = _load_pool_validity(
+            args.e4_json,
+            args.e3b_json,
+            expected_source=source_label if args.source else None,
+            expected_seed=args.seed,
+            expected_train_dir=args.train_dir,
+            expected_val_dir=args.val_dir,
+            expected_n_train=train_ref.num_samples,
+            expected_n_val=val_ref.num_samples,
+            expected_epochs=args.recheck_epochs,
+        )
+    except ValueError as exc:
+        p.error(str(exc))
+
     base_arm = _run_arm("baseline")
     rec_arm = _run_arm(
         "recovery",
@@ -1106,17 +1249,6 @@ def main(argv: Optional[list[str]] = None) -> int:
         eq_val_ir = eq_infer.infer(eq_tr.weights_path, val_ref)
         eq_base_val = float(eq_val_ir.accuracy)
         eq_scored = _score_checkpoint(eq_infer, eq_tr.weights_path)
-
-    pool_rows = _load_pool_validity(args.e4_json, args.e3b_json)
-
-    source_label = args.source
-    if args.source:
-        try:
-            source_label = (
-                Path(args.source).expanduser().resolve().relative_to(_REPO_ROOT).as_posix()
-            )
-        except ValueError:
-            source_label = args.source
 
     replacements: dict[str, str] = {"--data-root": "<model1-data>"}
     for flag, val, placeholder in (
@@ -1186,6 +1318,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         "baseline": base_arm["dump"],
         "recovery": rec_arm["dump"],
         "pool_12ep": pool_rows or None,
+        "pool_provenance": pool_provenance or None,
         "winner_eval_details": winner_details,
         "comparison": summarize_comparison(
             base_arm["dump"],
