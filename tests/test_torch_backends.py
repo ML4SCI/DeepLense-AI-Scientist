@@ -1429,6 +1429,22 @@ def test_checkpoint_without_rng_isolation_field_remains_loadable(tmp_path: Path)
     assert TorchInferBackend(device="cpu").infer(str(legacy_ckpt_path), ds).num_samples == ds.num_samples
 
 
+def test_checkpoint_and_result_provenance_agree_after_caller_mutation(tmp_path: Path):
+    ds = _tiny_dataset(tmp_path, n_per=4)
+    arch, cfg = _cnn(), _cfg(epochs=1)
+    original_arch, original_cfg = arch.model_dump(mode="json"), cfg.model_dump(mode="json")
+
+    tr = TorchTrainBackend(output_root=str(tmp_path / "m"), device="cpu", seed=0).train(ds, arch, cfg)
+    cfg.epochs = 77
+    arch.widths[1] = 512
+    arch.depths[0] = 3
+
+    saved = torch.load(tr.weights_path, map_location="cpu", weights_only=True)["provenance"]
+    assert saved["architecture"] == original_arch
+    assert saved["training_config"] == original_cfg
+    assert tr.provenance.model_dump(mode="json") == saved
+
+
 def test_torch_train_respects_epoch_deadline(tmp_path: Path, monkeypatch):
     from types import SimpleNamespace
 
