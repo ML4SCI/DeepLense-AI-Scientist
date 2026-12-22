@@ -113,6 +113,21 @@ def test_describe_is_key_safe(monkeypatch):
             ("secret", "[::1/v1"),
         ),
         (
+            "alice:s3cret@llm.example.org/v1",
+            "<invalid-url>",
+            ("alice", "cret"),
+        ),
+        (
+            "https://alice:s3/cret@llm.example.org/v1",
+            "<invalid-url>",
+            ("alice", "cret"),
+        ),
+        (
+            "https://alice:s3?cret@llm.example.org/v1",
+            "<invalid-url>",
+            ("alice", "cret"),
+        ),
+        (
             "https://LLM.Example.org:8443/v1",
             "https://LLM.Example.org:8443/v1",
             (),

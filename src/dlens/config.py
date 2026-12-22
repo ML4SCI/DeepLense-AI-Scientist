@@ -135,6 +135,9 @@ def _redact_base_url(url: str | None) -> str:
         return "<invalid-url>"
 
     _, at, hostport = parsed.netloc.rpartition("@")
+    if not at and "@" in url:
+        # No "https://", or an unencoded "/", "?" or "#" in the password: don't guess.
+        return "<invalid-url>"
     netloc = f"***@{hostport}" if at else hostport
     return urlunsplit(
         (
