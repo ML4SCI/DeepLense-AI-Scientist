@@ -22,6 +22,7 @@ from pydantic_ai import Agent, RunContext
 
 from dlens.schemas._downstream import DatasetRef, TrainResult
 from dlens.schemas._model_design import ArchitectureSpec, TrainingConfig
+from dlens.tools._hashing import sha256_file
 from dlens.tools._npy import load_npy
 from dlens.tools._provenance import make_provenance
 
@@ -162,11 +163,13 @@ class CentroidTrainBackend:
             mean=mu,
             std=sd,
             class_names=np.array(dataset.class_names),
+            image_shape=np.array(dataset.image_shape),
         )
 
         return TrainResult(
             run_id=run_id,
             weights_path=weights_path,
+            weights_sha256=sha256_file(weights_path),
             backend=self.name,
             num_classes=k,
             metrics={"train_accuracy": acc},
@@ -249,4 +252,5 @@ def register_train_tool(agent: Agent) -> None:
             ctx.deps.dataset, ctx.deps.architecture, ctx.deps.training_config
         )
         ctx.deps.last_result = result
-        return result.model_dump(mode="json")
+        # The digest stays on deps; leaving it out keeps the agent's tool output unchanged.
+        return result.model_dump(mode="json", exclude={"weights_sha256"})

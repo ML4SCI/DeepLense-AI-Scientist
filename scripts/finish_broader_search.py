@@ -185,18 +185,30 @@ async def main() -> int:
     winner = _spec(*INCUMBENT[:4], train_ref.image_shape, len(classes))
     winner_val = INCUMBENT[4]
     r3_path = args.round3_json
-    if r3_path and os.path.exists(r3_path):
-        r3 = json.load(open(r3_path))
-        best = max(r3["results"], key=lambda r: r["val_accuracy"])
+    if r3_path:
+        if not os.path.exists(r3_path):
+            raise SystemExit(f"--round3-json {r3_path} does not exist; refusing to "
+                             "guess the winner")
+        with open(r3_path) as fh:
+            r3 = json.load(fh)
+        if not isinstance(r3, dict) or r3.get("stage", "round3") != "round3":
+            raise SystemExit(f"--round3-json {r3_path}: expected round3 output")
+        if "round3_winner" not in r3:
+            raise SystemExit(f"--round3-json {r3_path}: incomplete search (missing round3_winner)")
+        results = r3.get("results")
+        if not isinstance(results, list) or not results:
+            raise SystemExit(f"--round3-json {r3_path}: missing or empty results")
+        candidates = {candidate[0]: candidate for candidate in ROUND3}
+        for row in results:
+            name = row.get("name") if isinstance(row, dict) else None
+            if not isinstance(name, str) or name not in candidates:
+                raise SystemExit(f"--round3-json {r3_path}: unknown architecture {name!r}")
+        best = max(results, key=lambda r: r["val_accuracy"])
         if best["val_accuracy"] > winner_val:
-            winner = _spec(best["name"], best["family"],
-                           next(c[2] for c in ROUND3 if c[0] == best["name"]),
-                           next(c[3] for c in ROUND3 if c[0] == best["name"]),
+            _, _, depths, widths = candidates[best["name"]]
+            winner = _spec(best["name"], best["family"], depths, widths,
                            train_ref.image_shape, len(classes))
             winner_val = best["val_accuracy"]
-    if args.round3_json and not os.path.exists(args.round3_json):
-        raise SystemExit(f"--round3-json {args.round3_json} does not exist; refusing to "
-                         "guess the winner")
     print(f"=== TUNING {winner.name} (search val {winner_val:.4f}) seed={args.seed} ===",
           flush=True)
 

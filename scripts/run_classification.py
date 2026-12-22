@@ -47,6 +47,7 @@ from dlens.schemas._model_design import (
 from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
 from dlens.tools._training import _iter_class_files
 from dlens.tools._training import build_dataset_ref as _ref
+from dlens.tools._training import require_distinct_dirs
 
 RULE = "-" * 68
 _PROB_SUM_TOL = 1e-3
@@ -275,6 +276,10 @@ async def main() -> int:
         help="Save per-sample inference probabilities to a separate JSON file.",
     )
     args = p.parse_args()
+    train_path = os.path.join(args.data_root, "train")
+    val_path = os.path.join(args.data_root, "val")
+    require_distinct_dirs(p, "train/", train_path, "val/", val_path)
+
     classes = [c.strip() for c in args.classes.split(",")]
     if not all(classes) or len(set(classes)) != len(classes):
         p.error("--classes must contain unique, nonempty class names")
@@ -282,8 +287,8 @@ async def main() -> int:
     out = args.out_json or os.path.join(args.data_root, "pipeline_results.json")
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
 
-    train_ref = _ref(os.path.join(args.data_root, "train"), classes)
-    val_ref = _ref(os.path.join(args.data_root, "val"), classes)
+    train_ref = _ref(train_path, classes)
+    val_ref = _ref(val_path, classes)
     llm = OpenAIModel(model_name=args.model)
 
     print(RULE)

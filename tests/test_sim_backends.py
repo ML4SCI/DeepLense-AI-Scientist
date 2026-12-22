@@ -3,14 +3,22 @@
 from __future__ import annotations
 
 import json
+import math
+import sys
+import types
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 from dlens.schemas import SimConfig, SimModelConfig, SubstructureType
-from dlens.tools._sim_backends import MockBackend, deeplense_available, get_backend
-from dlens.tools._sim_runner import execute_simulation
+from dlens.tools._sim_backends import (
+    DeepLensBackend,
+    MockBackend,
+    deeplense_available,
+    get_backend,
+)
+from dlens.tools._sim_runner import execute_simulation, validate_images
 
 
 def _cfg(**kw):
@@ -107,6 +115,26 @@ def test_runner_removes_run_directory_when_backend_fails(tmp_path: Path):
     assert list(tmp_path.iterdir()) == []
 
 
+@pytest.mark.parametrize("seed", [None, 7])
+@pytest.mark.parametrize("returned", [2, 9])
+def test_runner_rejects_wrong_image_count_and_removes_run_directory(
+    tmp_path: Path, returned, seed
+):
+    class WrongCountBackend:
+        name = "wrong-count"
+
+        def generate(self, config, seed=None):
+            return [np.full((4, 4), i + 1.0, dtype=np.float32) for i in range(returned)]
+
+    with pytest.raises(
+        ValueError, match=f"^Backend returned {returned} image\\(s\\); expected 5\\.$"
+    ):
+        execute_simulation(_cfg(num_images=5), backend=WrongCountBackend(),
+                           output_root=tmp_path, make_preview=False, seed=seed)
+
+    assert list(tmp_path.iterdir()) == []
+    
+
 def test_runner_removes_run_directory_when_backend_returns_no_images(tmp_path: Path):
     class EmptyBackend:
         name = "empty"
@@ -146,6 +174,31 @@ def _images_with_nan_pixel():
             "image 0 with 3 dimensions",
             id="3d-images",
         ),
+        pytest.param(
+            [np.ones((4, 4), dtype=np.float32), np.ones((4, 4), dtype=np.complex64)],
+            "image 1 .*unsupported dtype complex64",
+            id="complex64-image",
+        ),
+        pytest.param(
+            [np.ones((4, 4), dtype=np.float32), np.ones((4, 4), dtype=np.complex128)],
+            "image 1 .*unsupported dtype complex128",
+            id="complex128-image",
+        ),
+        pytest.param(
+            [np.ones((4, 4), dtype=np.float32), np.empty((0, 4), dtype=np.float32)],
+            "image 1 .*empty shape \\(0, 4\\)",
+            id="empty-rows",
+        ),
+        pytest.param(
+            [np.ones((4, 4), dtype=np.float32), np.empty((3, 0), dtype=np.float32)],
+            "image 1 .*empty shape \\(3, 0\\)",
+            id="empty-cols",
+        ),
+        pytest.param(
+            [np.empty((0, 4), dtype=np.float32)] * 2,
+            "image 0 .*empty shape \\(0, 4\\)",
+            id="all-empty",
+        ),
     ],
 )
 def test_runner_rejects_invalid_images_and_removes_run_directory(
@@ -162,6 +215,12 @@ def test_runner_rejects_invalid_images_and_removes_run_directory(
                            output_root=tmp_path, make_preview=False)
 
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.uint8, np.int16])
+def test_validate_images_accepts_real_numeric_dtypes(dtype):
+    images = [np.ones((4, 6), dtype=dtype), np.zeros((4, 6), dtype=dtype)]
+    assert validate_images(images) == (4, 6)
 
 
 def test_mock_center_jitter_is_independent_in_x_and_y():
@@ -259,3 +318,84 @@ def test_failed_preview_leaves_no_open_pyplot_figures(tmp_path: Path, svg_backen
     # The run itself still succeeds; only the preview is skipped.
     assert (Path(out.output_dir) / "metadata.json").is_file()
     assert not (Path(out.output_dir) / "preview.png").exists()
+
+
+# --- DeepLensBackend source-redshift limit (#558) ----------------------------
+
+
+class _SpyDeepLens:
+    """Fake ``deeplense.lens.DeepLens`` that records each call made on it."""
+
+    calls: list = []
+
+    def __init__(self, **kwargs):
+        self.calls.append(("DeepLens", kwargs))
+
+    def __getattr__(self, name):
+        def method(*args):
+            self.calls.append((name, args))
+            if name in ("simple_sim", "simple_sim_2"):
+                self.image_real = np.zeros((2, 2))
+
+        return method
+
+
+@pytest.fixture
+def spy_deeplense(monkeypatch):
+    """Install the spy as ``deeplense.lens``, plus a stub HST band for Model_III."""
+    monkeypatch.setattr(_SpyDeepLens, "calls", [])
+    lens = types.ModuleType("deeplense.lens")
+    lens.DeepLens = _SpyDeepLens
+    hst = types.ModuleType("lenstronomy.SimulationAPI.ObservationConfig.HST")
+    hst.HST = lambda **kw: types.SimpleNamespace(kwargs_single_band=lambda: kw)
+    for mod in (lens, hst):
+        monkeypatch.setitem(sys.modules, mod.__name__, mod)
+    return _SpyDeepLens.calls
+
+
+@pytest.mark.parametrize("seed", [None, 7])
+@pytest.mark.parametrize(
+    ("model", "z_source"),
+    [
+        (SimModelConfig.MODEL_II, 1.5),
+        (SimModelConfig.MODEL_III, 1.5),
+        (SimModelConfig.MODEL_II, math.nextafter(1.0, 2.0)),
+    ],
+)
+def test_deeplens_rejects_z_source_above_1_for_model_ii_and_iii(
+    spy_deeplense, model, z_source, seed
+):
+    cfg = _cfg(model_config_name=model, z_source=z_source)
+    with pytest.raises(ValueError) as exc_info:
+        DeepLensBackend().generate(cfg, seed=seed)
+    message = str(exc_info.value)
+    assert model.value in message
+    assert f"z_source={z_source}" in message
+    assert "z_source <= 1.0" in message
+    assert spy_deeplense == []  # rejected before the simulator is constructed
+    assert cfg.z_source == z_source  # not clamped
+
+
+@pytest.mark.parametrize(
+    ("model", "z_source", "model_calls"),
+    [
+        (SimModelConfig.MODEL_I, 1.5, ["make_source_light", "simple_sim"]),
+        (SimModelConfig.MODEL_II, 0.8, ["set_instrument", "make_source_light_mag", "simple_sim_2"]),
+        (SimModelConfig.MODEL_II, 1.0, ["set_instrument", "make_source_light_mag", "simple_sim_2"]),
+        (SimModelConfig.MODEL_III, 1.0, ["make_source_light_mag", "simple_sim_2"]),
+    ],
+)
+def test_deeplens_still_renders_supported_source_redshifts(
+    spy_deeplense, model, z_source, model_calls
+):
+    cfg = _cfg(model_config_name=model, z_source=z_source, num_images=2)
+    images = DeepLensBackend().generate(cfg)
+    per_image = ["DeepLens", "make_single_halo", "make_old_cdm", *model_calls]
+    assert [name for name, _ in spy_deeplense] == per_image * 2
+    assert spy_deeplense[0][1]["z_gal"] == z_source
+    assert len(images) == 2
+
+
+def test_mock_backend_has_no_source_redshift_limit():
+    cfg = _cfg(model_config_name=SimModelConfig.MODEL_II, z_source=1.5)
+    assert [im.shape for im in MockBackend(seed=0).generate(cfg)] == [(64, 64)] * 3

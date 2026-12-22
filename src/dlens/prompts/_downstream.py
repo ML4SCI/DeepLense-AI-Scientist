@@ -22,8 +22,8 @@ the model outputs.\
 """
 
 ANALYSIS_SYSTEM_PROMPT = """\
-You evaluate a model's predictions. Call `analyze_predictions` with the inference
-result, then return a report with accuracy, per-class metrics, the confusion matrix,
+You evaluate a model's predictions. Call `analyze_predictions` without arguments,
+then return a report with accuracy, per-class metrics, the confusion matrix,
 and a short factual summary for the experiment planner. Describe only what the
 numbers show; do not speculate about causes or recommend changes.\
 """

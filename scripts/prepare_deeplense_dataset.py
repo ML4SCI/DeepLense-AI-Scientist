@@ -15,7 +15,6 @@ import argparse
 import glob
 import os
 import random
-import sys
 from fractions import Fraction
 from pathlib import Path
 
@@ -45,6 +44,8 @@ def main() -> None:
     links = []
     membership = {}
     counts = []
+    planned = []
+    invalid = []
 
     for cls in classes:
         cls_prefix = os.path.normcase(f"{cls}_")
@@ -61,10 +62,21 @@ def main() -> None:
             if not os.path.normcase(os.path.basename(fp)).startswith(longer_prefixes)
         )
         if not files:
-            raise SystemExit(f"No files for class {cls!r} under {args.src}")
+            invalid.append(f"No files for class {cls!r} under {args.src}")
+            continue
         rng.shuffle(files)
         # Exact decimal maths: 100 * 0.29 is 28.999999999999996 as a float.
         n_val = int(len(files) * Fraction(str(args.val_frac)))
+        n_train = len(files) - n_val
+        planned.append((cls, files, n_val))
+        counts.append((cls, n_train, n_val))
+        if n_train == 0 or n_val == 0:
+            invalid.append(f"{cls!r}: {n_train} train / {n_val} val")
+
+    if invalid:
+        p.error("cannot create train/validation split: " + "; ".join(invalid))
+
+    for cls, files, n_val in planned:
         for split, chunk in (("val", files[:n_val]), ("train", files[n_val:])):
             for i, fp in enumerate(chunk):
                 stat = os.stat(fp)
@@ -72,7 +84,6 @@ def main() -> None:
                 if membership.setdefault(identity, split) != split:
                     p.error(f"{fp} would appear in both train and val")
                 links.append((fp, out / split / f"{cls}_{i:05d}.npy"))
-        counts.append((cls, len(files) - n_val, n_val))
 
     if not args.dry_run:
         # Reserve the directory before creating either split, including on concurrent runs.
@@ -87,9 +98,6 @@ def main() -> None:
 
     for cls, train, val in counts:
         print(f"{cls}: {train} train / {val} val")
-        if train == 0 or val == 0:
-            empty_split = "training" if train == 0 else "validation"
-            print(f"warning: class {cls!r} has 0 {empty_split} images", file=sys.stderr)
 
     if args.dry_run:
         out_status = "already exists" if os.path.lexists(out) else "does not exist"

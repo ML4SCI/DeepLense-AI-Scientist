@@ -1016,3 +1016,53 @@ def test_centroid_infer_checks_class_order(tmp_path: Path):
     old = np.load(trained.weights_path)
     np.savez(legacy_path, centroids=old["centroids"], mean=old["mean"], std=old["std"])
     assert infer.infer(legacy_path, train_ref).num_samples == 18
+
+
+def test_centroid_infer_checks_image_shape(tmp_path: Path):
+    rng = np.random.default_rng(0)
+
+    def _make_dataset(name: str, shape: tuple[int, int]) -> DatasetRef:
+        data_dir = tmp_path / name
+        data_dir.mkdir()
+        for c, cls in enumerate(["no_sub", "cdm"]):
+            for i in range(3):
+                img = rng.normal(size=shape) * 0.1 + (c * 5.0)
+                np.save(data_dir / f"{cls}_{i:04d}.npy", img)
+        return DatasetRef(root=str(data_dir), class_names=["no_sub", "cdm"], image_shape=shape)
+
+    train_ref = _make_dataset("train_8x8", (8, 8))
+    val_match = _make_dataset("val_8x8", (8, 8))
+    val_diff_pixels = _make_dataset("val_6x6", (6, 6))
+    val_same_pixels = _make_dataset("val_4x16", (4, 16))
+
+    arch = ArchitectureSpec(
+        name="centroid_shape_test", family=ArchFamily.CNN, input_shape=(8, 8),
+        num_classes=2, depths=[1, 1], widths=[8, 8],
+    )
+    cfg = TrainingConfig(loss="cross_entropy", epochs=1, batch_size=6)
+    trained = get_train_backend("centroid", output_root=str(tmp_path / "models")).train(train_ref, arch, cfg)
+    infer = get_infer_backend("centroid")
+
+    # Matching shape produces the expected predictions.
+    matched = infer.infer(trained.weights_path, val_match)
+    assert matched.num_samples == 6
+    assert matched.predictions == [0, 0, 0, 1, 1, 1]
+
+    # Different pixel count raises ValueError naming both shapes.
+    with pytest.raises(ValueError, match=r"\(6, 6\).*\(8, 8\)"):
+        infer.infer(trained.weights_path, val_diff_pixels)
+
+    # Same pixel count (64) in another shape also raises ValueError naming both shapes.
+    with pytest.raises(ValueError, match=r"\(4, 16\).*\(8, 8\)"):
+        infer.infer(trained.weights_path, val_same_pixels)
+
+    # Legacy checkpoint without image_shape works on matching size and rejects different size.
+    legacy_path = str(tmp_path / "legacy_no_shape.npz")
+    with np.load(trained.weights_path) as old:
+        np.savez(legacy_path, centroids=old["centroids"], mean=old["mean"], std=old["std"])
+
+    legacy_matched = infer.infer(legacy_path, val_match)
+    assert legacy_matched.predictions == matched.predictions
+
+    with pytest.raises(ValueError, match=r"\(6, 6\).*64"):
+        infer.infer(legacy_path, val_diff_pixels)

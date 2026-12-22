@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Optional
 
 from pydantic import BaseModel, Field, field_validator
+from pydantic.json_schema import SkipJsonSchema
 
 from dlens.schemas._model_design import ArchitectureSpec, TrainingConfig
 
@@ -94,6 +95,15 @@ class TrainResult(BaseModel):
     epochs_run: int = Field(default=1, description="Number of epochs/passes run.")
     provenance: Optional[ProvenanceRecord] = Field(
         default=None, description="Reproducibility metadata captured for this result."
+    )
+    # Hidden from the JSON schema so the train agent's output schema stays the same.
+    weights_sha256: SkipJsonSchema[Optional[str]] = Field(
+        default=None,
+        description=(
+            "Lowercase-hex SHA-256 of the file at weights_path, recorded when it was "
+            "saved. None when no file was written or the result predates the field; "
+            "then nothing is checked."
+        ),
     )
 
 

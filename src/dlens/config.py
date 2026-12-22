@@ -92,7 +92,11 @@ class ModelSettings:
         if self.provider == "vllm":
             return VLLMModel(model_name=self.model, port=self.port or _DEFAULT_PORT["vllm"])
         if self.provider == "llamacpp":
-            return LlamaCppModel(model_name=self.model, port=self.port or _DEFAULT_PORT["llamacpp"])
+            return LlamaCppModel(
+                model_name=self.model,
+                port=self.port or _DEFAULT_PORT["llamacpp"],
+                api_key=self.api_key,
+            )
         if self.provider == "openai":
             if self.api_key:
                 return OpenAIChatModel(self.model, provider=OpenAIProvider(api_key=self.api_key))
@@ -138,6 +142,12 @@ def build_model_from_env() -> Model:
 
 DEFAULT_LLM = "gpt-5.6-luna"
 
+# Open-weight providers an AI-Scientist agent can opt into (issue #494, milestone 2).
+# Each one serves a model the user runs or controls, and reuses the wrappers above:
+# Ollama, vLLM, llama.cpp, or any OpenAI-compatible gateway. The hosted OpenAI path
+# stays the default and needs no provider.
+OPEN_WEIGHT_PROVIDERS = ("ollama", "vllm", "llamacpp", "openai_compatible")
+
 
 def _llm_model_id(model_id: str | None = None) -> str:
     """Resolve the hosted LLM id: the argument, then DLENS_LLM, then the default.
@@ -149,16 +159,52 @@ def _llm_model_id(model_id: str | None = None) -> str:
     return (model_id or "").strip() or _env("DLENS_LLM") or DEFAULT_LLM
 
 
-def build_llm(model_id: str | None = None) -> Model:
-    """Build the hosted LLM for AI-Scientist reasoning (reads OPENAI_API_KEY).
+def build_llm(
+    model_id: str | None = None,
+    *,
+    provider: str | None = None,
+    port: str | None = None,
+    base_url: str | None = None,
+    api_key: str | None = None,
+) -> Model:
+    """Build the LLM for AI-Scientist reasoning.
 
-    gpt-5.6* models REQUIRE the OpenAI Responses API: they reject function tools
-    on chat completions when reasoning is enabled (HTTP 400), which breaks
-    pydantic-ai structured output. Other ids use chat completions.
+    Without ``provider`` this is the hosted path and behaves exactly as before
+    (reads OPENAI_API_KEY). gpt-5.6* models REQUIRE the OpenAI Responses API: they
+    reject function tools on chat completions when reasoning is enabled (HTTP
+    400), which breaks pydantic-ai structured output. Other ids use chat
+    completions.
+
+    With ``provider`` it builds an open-weight model from the wrappers
+    ``build_model_from_env`` already uses, so one agent (the experiment planner)
+    can run on a model served locally or on a gateway while the rest of the
+    pipeline stays hosted. ``model_id`` then defaults to that provider's tag
+    (``qwen3:8b``) and never to ``DLENS_LLM``, which names a hosted model.
+    ``port``, ``base_url`` and ``api_key`` fall back to ``DLENS_MODEL_PORT``,
+    ``DLENS_MODEL_BASE_URL`` and ``DLENS_MODEL_API_KEY``, and the key otherwise
+    becomes the ``"local"`` placeholder. ``OPENAI_API_KEY`` is deliberately not
+    used here: it belongs to the hosted model, and every provider on this path
+    (including llama.cpp, whose OpenAI client would otherwise read it from the
+    environment) must not hand that key to another service.
     """
-    mid = _llm_model_id(model_id)
-    if mid.startswith("gpt-5.6"):
-        from pydantic_ai.models.openai import OpenAIResponsesModel
+    name = (provider or "").strip().lower()
+    if not name:
+        mid = _llm_model_id(model_id)
+        if mid.startswith("gpt-5.6"):
+            from pydantic_ai.models.openai import OpenAIResponsesModel
 
-        return OpenAIResponsesModel(mid)
-    return OpenAIChatModel(mid)
+            return OpenAIResponsesModel(mid)
+        return OpenAIChatModel(mid)
+    if name not in OPEN_WEIGHT_PROVIDERS:
+        raise ValueError(
+            f"Unknown open-weight provider {provider!r} "
+            f"(expected {' | '.join(OPEN_WEIGHT_PROVIDERS)}). "
+            "The hosted default takes no provider; use DLENS_LLM for that path."
+        )
+    return ModelSettings(
+        provider=name,
+        model=(model_id or "").strip() or _DEFAULT_MODEL_BY_PROVIDER[name],
+        port=(port or "").strip() or _env("DLENS_MODEL_PORT"),
+        base_url=(base_url or "").strip() or _env("DLENS_MODEL_BASE_URL"),
+        api_key=(api_key or "").strip() or _env("DLENS_MODEL_API_KEY") or "local",
+    ).build()

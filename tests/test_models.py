@@ -7,7 +7,12 @@ import types
 
 import pytest
 
-from dlens.agents._models import LiteLLMModel, OutlinesLlamaCppModel, VLLMModel
+from dlens.agents._models import (
+    LiteLLMModel,
+    LlamaCppModel,
+    OutlinesLlamaCppModel,
+    VLLMModel,
+)
 
 
 def test_vllm_model_uses_local_default_configuration():
@@ -22,6 +27,13 @@ def test_vllm_model_accepts_custom_model_and_port():
 
     assert model.model_name == "Qwen/Qwen3-8B"
     assert str(model.provider.base_url) == "http://localhost:9001/v1/"
+
+
+def test_llamacpp_model_passes_an_explicit_api_key():
+    model = LlamaCppModel(model_name="gpt-oss:20b", port="8090", api_key="gw-key")
+
+    assert str(model.provider.base_url) == "http://localhost:8090/v1/"
+    assert model.client.api_key == "gw-key"
 
 
 def test_litellm_model_uses_local_default_configuration():

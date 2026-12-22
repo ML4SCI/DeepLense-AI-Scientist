@@ -61,10 +61,13 @@ def test_fresh_split_and_rejected_rerun(tmp_path, frac, seed):
 
 
 def test_existing_partial_split(tmp_path):
-    (tmp_path / "no_sub_0.npy").touch()
+    for i in range(5):
+        (tmp_path / f"no_sub_{i}.npy").touch()
     out = tmp_path / "out"
     (out / "train").mkdir(parents=True)
-    assert run(tmp_path, out).returncode != 0
+    result = run(tmp_path, out)
+    assert result.returncode != 0
+    assert "fresh output directory" in result.stderr
     assert list(out.rglob("*")) == [out / "train"]
 
 
@@ -103,7 +106,8 @@ def test_dry_run_counts_match_real_split_without_creating_output(tmp_path):
 
 
 def test_dry_run_reports_existing_output_without_changing_it(tmp_path):
-    (tmp_path / "no_sub_0.npy").touch()
+    for i in range(5):
+        (tmp_path / f"no_sub_{i}.npy").touch()
     out = tmp_path / "out"
     out.mkdir()
     marker = out / "existing.txt"
@@ -112,30 +116,89 @@ def test_dry_run_reports_existing_output_without_changing_it(tmp_path):
     preview = run(tmp_path, out, dry_run=True)
 
     assert preview.returncode == 0, preview.stderr
-    assert "no_sub: 1 train / 0 val" in preview.stdout
+    assert "no_sub: 4 train / 1 val" in preview.stdout
     assert "already exists" in preview.stdout
     assert list(out.iterdir()) == [marker]
     assert marker.read_text(encoding="utf-8") == "keep me"
 
 
 @pytest.mark.parametrize("dry_run", [False, True])
-@pytest.mark.parametrize(("frac", "empty_split"), [("0.05", "validation"), ("1.0", "training")])
-def test_warns_when_class_has_no_images_in_a_split(tmp_path, dry_run, frac, empty_split):
-    for i in range(10):
-        (tmp_path / f"no_sub_{i}.npy").touch()
-    out = tmp_path / "out"
+@pytest.mark.parametrize(
+    ("counts", "frac", "invalid"),
+    [
+        (
+            {"no_sub": 20, "cdm": 3},
+            "0.2",
+            ["'cdm': 3 train / 0 val"],
+        ),
+        (
+            {"no_sub": 1, "cdm": 10},
+            "0.2",
+            ["'no_sub': 1 train / 0 val"],
+        ),
+        (
+            {"no_sub": 10, "cdm": 8},
+            "0",
+            [
+                "'no_sub': 10 train / 0 val",
+                "'cdm': 8 train / 0 val",
+            ],
+        ),
+        (
+            {"no_sub": 10, "cdm": 8},
+            "1",
+            [
+                "'no_sub': 0 train / 10 val",
+                "'cdm': 0 train / 8 val",
+            ],
+        ),
+    ],
+    ids=[
+        "small-class",
+        "one-file-class",
+        "zero-val-frac",
+        "one-val-frac",
+    ],
+)
+def test_rejects_empty_train_or_validation_split(
+    tmp_path, dry_run, counts, frac, invalid
+):
+    for cls, count in counts.items():
+        for i in range(count):
+            (tmp_path / f"{cls}_{i}.npy").touch()
 
-    result = run(tmp_path, out, frac, dry_run=dry_run)
+    out = tmp_path / "new-parent" / "out"
+    result = run(
+        tmp_path,
+        out,
+        frac,
+        classes=",".join(counts),
+        dry_run=dry_run,
+    )
 
-    assert result.returncode == 0, result.stderr
-    assert f"warning: class 'no_sub' has 0 {empty_split} images" in result.stderr
-    assert out.exists() == (not dry_run)
+    assert result.returncode == 2
+    for message in invalid:
+        assert message in result.stderr
+    assert not out.parent.exists()
+
+
+def test_reports_missing_and_empty_split_classes_together(tmp_path):
+    for i in range(3):
+        (tmp_path / f"cdm_{i}.npy").touch()
+
+    out = tmp_path / "new-parent" / "out"
+    result = run(tmp_path, out, classes="no_sub,cdm")
+
+    assert result.returncode == 2
+    assert "No files for class 'no_sub'" in result.stderr
+    assert "'cdm': 3 train / 0 val" in result.stderr
+    assert not out.parent.exists()
 
 
 @pytest.mark.parametrize(
     ("classes_arg", "files_by_class", "val_frac"),
     [
-        ("a,a_b", {"a": ["a_0.npy", "a_1.npy"], "a_b": ["a_b_0.npy", "a_b_1.npy"]}, "0.0"),
+        ("a,a_b", {"a": ["a_0.npy", "a_1.npy"], "a_b": ["a_b_0.npy", "a_b_1.npy"]}, "0.5"),
         ("a_b,a", {"a": ["a_0.npy", "a_1.npy"], "a_b": ["a_b_0.npy", "a_b_1.npy"]}, "0.5"),
         (
             "a,a_b,a_b_c",
@@ -149,9 +212,13 @@ def test_warns_when_class_has_no_images_in_a_split(tmp_path, dry_run, frac, empt
         (
             "a,a_b",
             {"a": ["a_image.npy", "a_extra.npy"], "a_b": ["a_b_sim.npy", "a_b_extra.npy"]},
-            "0.0",
+            "0.5",
         ),
-        ("A,a_b", {"A": ["A_0.npy", "A_1.npy"], "a_b": ["a_b_0.npy", "a_b_1.npy"]}, "0.0"),
+        (
+            "A,a_b",
+            {"A": ["A_0.npy", "A_1.npy"], "a_b": ["a_b_0.npy", "a_b_1.npy"]},
+            "0.5",
+        ),
     ],
     ids=["prefix-order", "reversed-order", "three-prefixes", "nonnumeric-suffix", "case-norm"],
 )
@@ -208,25 +275,14 @@ def test_prefix_only_match_does_not_satisfy_shorter_class(tmp_path):
     src = tmp_path / "raw"
     src.mkdir()
     (src / "a_b_0.npy").touch()
+    (src / "a_b_1.npy").touch()
     out = tmp_path / "out"
     result = subprocess.run(
-        [
-            sys.executable,
-            SCRIPT,
-            "--src",
-            src,
-            "--out",
-            out,
-            "--classes",
-            "a,a_b",
-            "--val-frac",
-            "0.0",
-        ],
-        check=False,
-        capture_output=True,
-        text=True,
+        [sys.executable, SCRIPT, "--src", src, "--out", out,
+         "--classes", "a,a_b", "--val-frac", "0.5"],
+        check=False, capture_output=True, text=True,
     )
-    assert result.returncode != 0
+    assert result.returncode == 2
     assert "No files for class 'a'" in result.stderr
     assert not out.exists()
 
@@ -260,16 +316,21 @@ def test_src_with_glob_metacharacters_does_not_read_sibling(
     sibling_src = tmp_path / sibling_name
     literal_src.mkdir()
     sibling_src.mkdir()
-    lit_file = literal_src / "no_sub_0.npy"
-    lit_file.write_bytes(b"literal")
+    lit_files = []
+    for i in range(2):
+        lit_file = literal_src / f"no_sub_{i}.npy"
+        lit_file.write_bytes(b"literal")
+        lit_files.append(lit_file)
     (sibling_src / "no_sub_0.npy").write_bytes(b"sibling")
 
     out = tmp_path / "out"
-    result = run(literal_src, out, frac="0.0")
+    result = run(literal_src, out, frac="0.5")
     assert result.returncode == 0, result.stderr
-    linked = list((out / "train").glob("*.npy"))
-    assert len(linked) == 1
-    assert lit_file.samefile(linked[0])
+    linked = list(out.rglob("*.npy"))
+    assert len(linked) == 2
+    assert {(link.stat().st_dev, link.stat().st_ino) for link in linked} == {
+        (lit_file.stat().st_dev, lit_file.stat().st_ino) for lit_file in lit_files
+    }
 
 
 def test_overlap_with_validation_keeps_source_labels_separate(tmp_path):
@@ -322,25 +383,31 @@ def test_genuine_alias_across_classes_and_splits_is_rejected(tmp_path):
 def test_literal_class_name_does_not_read_glob_sibling(tmp_path):
     src = tmp_path / "raw"
     src.mkdir()
-    literal = src / "a[1]_image.npy"
-    literal.touch()
+    literals = [src / "a[1]_image.npy", src / "a[1]_extra.npy"]
+    for literal in literals:
+        literal.touch()
     (src / "a1_image.npy").touch()
+    (src / "a1_extra.npy").touch()
     out = tmp_path / "out"
     result = subprocess.run(
         [sys.executable, SCRIPT, "--src", src, "--out", out,
-         "--classes", "a[1]", "--val-frac", "0", "--seed", "0"],
+         "--classes", "a[1]", "--val-frac", "0.5", "--seed", "0"],
         check=False, capture_output=True, text=True,
     )
     assert result.returncode == 0, result.stderr
-    assert literal.samefile(out / "train" / "a[1]_00000.npy")
-    assert len(list(out.rglob("*.npy"))) == 1
+    linked = list(out.rglob("*.npy"))
+    assert len(linked) == 2
+    assert {(link.stat().st_dev, link.stat().st_ino) for link in linked} == {
+        (literal.stat().st_dev, literal.stat().st_ino) for literal in literals
+    }
 
 
 def test_classes_with_spaces_after_commas(tmp_path):
     src = tmp_path / "raw"
     src.mkdir()
-    (src / "no_sub_0.npy").touch()
-    (src / "cdm_0.npy").touch()
+    for cls in ("no_sub", "cdm"):
+        for i in range(2):
+            (src / f"{cls}_{i}.npy").touch()
     out = tmp_path / "out"
     result = subprocess.run(
         [
@@ -353,7 +420,7 @@ def test_classes_with_spaces_after_commas(tmp_path):
             "--classes",
             "no_sub, cdm",
             "--val-frac",
-            "0.0",
+            "0.5",
         ],
         check=False,
         capture_output=True,
@@ -361,6 +428,10 @@ def test_classes_with_spaces_after_commas(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     assert sorted(p.name for p in (out / "train").iterdir()) == [
+        "cdm_00000.npy",
+        "no_sub_00000.npy",
+    ]
+    assert sorted(p.name for p in (out / "val").iterdir()) == [
         "cdm_00000.npy",
         "no_sub_00000.npy",
     ]

@@ -29,9 +29,14 @@ docker run --rm --network=none --memory=2g --cpus=1 --pids-limit=256 \
 The generated script saves its final image to `$DLENS_OUTPUT`; the agent reads it back
 and validates it (runs cleanly, produces a finite, non-trivial 2-D array).
 
-`smoke_test.py` renders a fixed SIE/Sersic lens and prints its shape, dtype, SHA-256
-and sum. The baseline and pinned images both produced SHA-256
-`f8cdd17c901e45c38e88e9f3d7de56d9c5bab9ee35a6f66817452315e9d49dc0` for this render.
+`smoke_test.py` renders a fixed SIE/Sersic lens and checks that the result is a
+non-empty, finite 64×64 array. It also checks that the image sum matches the
+recorded value `161.80520726185625` within `rtol=1e-6`, and prints the shape,
+dtype, sum, SHA-256 and the match results. The baseline and pinned images produced
+SHA-256 `f8cdd17c901e45c38e88e9f3d7de56d9c5bab9ee35a6f66817452315e9d49dc0` during
+the initial comparison. CI reports the hash for drift diagnostics but does not
+require byte-for-byte equality: the same pinned numerical stack can produce
+different raw floating-point bytes across CPU/runtime environments.
 
 The `deeplense-docker` simulation backend runs `/opt/dlens/render_deeplense.py`
 inside this image; rebuild the image after pulling #425 Milestone 1 so that
@@ -39,12 +44,21 @@ script is present.
 
 ## Configuration and provenance
 
-`DockerSandbox` accepts `image`, `memory`, `cpus` and `pids_limit` constructor
-arguments. Each can also be set with `DLENS_SANDBOX_IMAGE`,
-`DLENS_SANDBOX_MEMORY`, `DLENS_SANDBOX_CPUS` and
-`DLENS_SANDBOX_PIDS_LIMIT`. An explicit constructor value takes precedence over
-the corresponding environment variable; otherwise the existing defaults remain
-`dlens-lenstronomy:latest`, `2g`, `1` CPU and `256` processes.
+`DockerSandbox` accepts `image`, `memory`, `cpus`, `pids_limit` and `hardening`
+constructor arguments. The first four can also be set with `DLENS_SANDBOX_IMAGE`,
+`DLENS_SANDBOX_MEMORY`, `DLENS_SANDBOX_CPUS` and `DLENS_SANDBOX_PIDS_LIMIT`.
+An explicit constructor value takes precedence over the corresponding environment
+variable; otherwise the existing defaults remain `dlens-lenstronomy:latest`,
+`2g`, `1` CPU, `256` processes and hardening off.
+
+Hardening is opt-in. Pass `hardening=True` to `DockerSandbox` or
+`get_sandbox("docker", hardening=True)`. When enabled, the run adds `--read-only`,
+tmpfs mounts for `/tmp` and `/home/sandbox` (for astropy, colossus and matplotlib
+caches; `/home/sandbox` is owned by the image's `sandbox` user, uid/gid 10001),
+`--cap-drop=ALL`, `--security-opt=no-new-privileges`, and
+`--memory-swap` set to the same value as `--memory` so the container cannot use
+swap. The `/work` bind mount stays writable for `output.npy`. With hardening off,
+the Docker command and limits are unchanged.
 
 Each Docker-backed `ExecResult` includes an optional `provenance` record. The
 sandbox resolves the configured image to its immutable image ID before starting

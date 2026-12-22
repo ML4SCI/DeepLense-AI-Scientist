@@ -13,12 +13,14 @@ SRC (a ``src`` directory; by default the installed package) and saves one
 verdict per case: "pass", "not_pass" or "crash".
 
 ``compare`` fails (exit 1) when a case that must not pass, and that BASE does
-not pass, passes in HEAD: a new false pass. It also reports fixed false passes,
-new false failures and new crashes, which don't fail the comparison. With
-``--base-corpus`` (the base branch's cases.json) it also fails when a base case
-was removed or changed, or the shared program, params or anchor changed, so
-that a change can't hide a new false pass by editing the corpus. Existing
-cases can only be added to.
+not pass, passes in HEAD: a new false pass. It also fails when a corpus case is
+missing from either run, since a case that wasn't checked can't be compared.
+It reports fixed false passes, new false failures and new crashes, which don't
+fail the comparison. With ``--base-corpus`` (the base branch's cases.json) it
+also fails when a base case was removed or changed, or the shared program,
+params or anchor changed, so that a change can't hide a new false pass by
+editing the corpus, and when that file doesn't exist. Existing cases can only
+be added to.
 """
 
 from __future__ import annotations
@@ -176,7 +178,8 @@ def main(argv: list[str] | None = None) -> int:
     cmp_p = sub.add_parser("compare", help="fail on a new false pass between two runs")
     cmp_p.add_argument("base")
     cmp_p.add_argument("head")
-    cmp_p.add_argument("--base-corpus", help="the base branch's cases.json; fail if a base case was removed or changed")
+    cmp_p.add_argument("--base-corpus", help="the base branch's cases.json; fail if a base case was removed or "
+                       "changed, or if the file is missing")
     args = parser.parse_args(argv)
     corpus = load_corpus(Path(args.corpus))
 
@@ -194,8 +197,9 @@ def main(argv: list[str] | None = None) -> int:
 
     edited = False
     if args.base_corpus and not Path(args.base_corpus).exists():
-        print(f"No corpus at {args.base_corpus} (the base branch has none yet), so no check for edited cases.")
-    elif args.base_corpus:
+        print(f"FAILED: no base corpus at {args.base_corpus}, so edited cases can't be checked.")
+        return 1
+    if args.base_corpus:
         edits = corpus_edits(load_corpus(Path(args.base_corpus)), corpus)
         if edits["shared"]:
             print(f"Changed from the base corpus: {', '.join(edits['shared'])}")
@@ -226,6 +230,10 @@ def main(argv: list[str] | None = None) -> int:
         failed = True
     if changes["new_false_pass"]:
         print("\nFAILED: this change makes the code check pass programs that the base branch catches.")
+        failed = True
+    if changes["missing"]:
+        print("\nFAILED: some corpus cases are missing from a run. Both runs must check every case, "
+              "or a new false pass could go unseen.")
         failed = True
     if failed:
         return 1

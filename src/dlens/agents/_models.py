@@ -23,10 +23,18 @@ class OllamaModel(OpenAIChatModel):
 
 # Wrapper for Llama cpp model
 class LlamaCppModel(OpenAIChatModel):
-    def __init__(self, model_name: str = "gpt-oss:20b", port: str = "8080"):
+    def __init__(
+        self,
+        model_name: str = "gpt-oss:20b",
+        port: str = "8080",
+        api_key: str | None = None,
+    ):
+        # Pass the key explicitly: with none, the OpenAI client reads
+        # OPENAI_API_KEY from the environment itself and would send the hosted
+        # key to the local server.
         super().__init__(
             model_name=model_name,
-            provider=OpenAIProvider(base_url=f"http://localhost:{port}/v1"),
+            provider=OpenAIProvider(base_url=f"http://localhost:{port}/v1", api_key=api_key),
         )
 
 

@@ -43,7 +43,9 @@ like any other value; a field is missing only when nothing in the script sets it
 The script is followed the way it runs. A branch whose condition is known
 statically (``if False:``, ``if DEBUG:`` with ``DEBUG = True``, ``if __name__ ==
 "__main__":``) contributes only the side that runs; a function body counts
-only where the function is called, in its own scope, and nothing after a return,
+only where the function is called, in its own scope (a generator or ``async def``
+body runs when it is advanced or awaited, if ever, so it counts like a function
+passed along to code the check cannot follow), and nothing after a return,
 break, continue or sys.exit() runs (a path that raises renders nothing, so it is
 dropped). When the path depends on runtime values (another condition, a loop, an
 exception), a value that differs between the possible paths is UNRESOLVED.
@@ -1035,6 +1037,35 @@ def _direct_local_bindings(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[st
             names.add(node.rest)
         stack.extend(ast.iter_child_nodes(node))
     return names - declared_external
+
+
+def _runs_later(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """True for an ``async def`` or a generator function, whose body does not run at the call.
+
+    A ``yield`` anywhere in the function's own scope makes it a generator, even one that can
+    never run. The body of a nested def, lambda or class is another scope, but its decorators,
+    defaults, annotations and bases are evaluated in this one.
+    """
+    if isinstance(fn, ast.AsyncFunctionDef):
+        return True
+    todo: list[ast.AST] = list(fn.body)
+    while todo:
+        node = todo.pop()
+        if isinstance(node, (ast.Yield, ast.YieldFrom)):
+            return True
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            todo.extend(getattr(node, "decorator_list", ()))
+            a = node.args
+            todo.extend(d for d in (*a.defaults, *a.kw_defaults) if d is not None)
+            params = (*a.posonlyargs, *a.args, *a.kwonlyargs, *(p for p in (a.vararg, a.kwarg) if p))
+            todo.extend(p.annotation for p in params if p.annotation is not None)
+            if getattr(node, "returns", None) is not None:
+                todo.append(node.returns)
+        elif isinstance(node, ast.ClassDef):
+            todo.extend((*node.decorator_list, *node.bases, *(kw.value for kw in node.keywords)))
+        else:
+            todo.extend(ast.iter_child_nodes(node))
+    return False
 
 
 def _propagated_nonlocals(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
@@ -3097,7 +3128,14 @@ class _Walker:
         if self._record_exit(call, state):
             return True
         if isinstance(call.func, ast.Name) and call.func.id in self.functions:
-            return self.run(self.functions[call.func.id], call, state, built)
+            fn = self.functions[call.func.id]
+            if _runs_later(fn):
+                # The call only creates a generator or coroutine: the body runs when that is
+                # advanced or awaited, if ever, with the names as they are then.
+                self._escape_call_args(call, state, built)
+                self.escape_function(fn, state)
+                return False
+            return self.run(fn, call, state, built)
         if not modeled and not self._is_safe_unmodeled_builtin(call, state, built, in_loop_iter):
             self._escape_call_args(call, state, built, include_receiver=True)
             self.run_escaped(state)

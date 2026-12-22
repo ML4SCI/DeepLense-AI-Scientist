@@ -1,4 +1,4 @@
-"""Runner scripts reject the same folder for --train-dir and --val-dir (#473)."""
+"""Runner scripts reject the same training and validation folder (#473, #660)."""
 
 import asyncio
 import importlib.util
@@ -63,3 +63,55 @@ def test_runner_rejects_same_train_and_val_dir(monkeypatch, tmp_path, capsys, ru
 def test_runner_accepts_different_train_and_val_dirs(monkeypatch, tmp_path, runner):
     with pytest.raises(_RefBuilt):
         _run_main(monkeypatch, tmp_path, runner, "val")
+
+
+def _run_classification_main(monkeypatch, data_root, out, save_probabilities):
+    from scripts import run_classification
+
+    def stop(root, classes):
+        raise _RefBuilt(root, classes)
+
+    monkeypatch.setattr(run_classification, "_ref", stop)
+    argv = [
+        "run_classification.py", "--data-root", str(data_root), "--out-json", str(out),
+    ]
+    if save_probabilities:
+        argv.append("--save-probabilities")
+    monkeypatch.setattr(sys, "argv", argv)
+    asyncio.run(run_classification.main())
+
+
+@pytest.mark.parametrize("save_probabilities", [False, True])
+def test_classification_rejects_symlinked_val_before_creating_output(
+    monkeypatch, tmp_path, capsys, save_probabilities,
+):
+    train = tmp_path / "train"
+    val = tmp_path / "val"
+    train.mkdir()
+    try:
+        val.symlink_to(train, target_is_directory=True)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"directory symlinks unavailable: {exc}")
+
+    out = tmp_path / "output" / "results.json"
+    with pytest.raises(SystemExit) as exc_info:
+        _run_classification_main(monkeypatch, tmp_path, out, save_probabilities)
+    assert exc_info.value.code == 2
+    error = capsys.readouterr().err
+    assert "must point to different directories" in error
+    assert str(train) in error
+    assert str(val) in error
+    assert not out.parent.exists()
+
+
+@pytest.mark.parametrize("save_probabilities", [False, True])
+def test_classification_accepts_distinct_train_and_val_dirs(
+    monkeypatch, tmp_path, save_probabilities,
+):
+    (tmp_path / "train").mkdir()
+    (tmp_path / "val").mkdir()
+
+    out = tmp_path / "output" / "results.json"
+    with pytest.raises(_RefBuilt) as exc_info:
+        _run_classification_main(monkeypatch, tmp_path, out, save_probabilities)
+    assert exc_info.value.args == (str(tmp_path / "train"), ["no_sub", "cdm", "axion"])

@@ -1320,3 +1320,166 @@ def test_agent_accepts_valid_timeout():
         model=make_scripted_codegen_model(), sandbox=LocalSandbox(), timeout=0.5
     )
     assert agent.timeout == 0.5
+def _stack_exec_result(arr: np.ndarray) -> ExecResult:
+    buf = io.BytesIO()
+    np.save(buf, arr, allow_pickle=False)
+    return ExecResult(ok=True, returncode=0, output=buf.getvalue())
+
+
+def _non_trivial_stack(n: int = 2, h: int = 16, w: int = 16) -> np.ndarray:
+    return np.stack(
+        [np.arange(h * w, dtype=np.float64).reshape(h, w) + i for i in range(n)],
+        axis=0,
+    )
+
+
+def test_validate_output_keeps_2d_default_and_accepts_opt_in_stack():
+    stack = _non_trivial_stack(n=2, h=16, w=16)
+    res = _stack_exec_result(stack)
+
+    default_v = validate_output(res)
+    assert not default_v.passed
+    assert default_v.checks["is_2d"] is False
+
+    stack_v = validate_output(res, allow_stack=True)
+    assert stack_v.passed
+    assert stack_v.checks["is_3d_stack"] is True
+    assert stack_v.image_shape == (2, 16, 16)
+
+    exact_v = validate_output(
+        res, expected_shape=(16, 16), allow_stack=True, expected_count=2
+    )
+    assert exact_v.passed
+    assert exact_v.checks["matches_requested_size"] is True
+
+    shape_only_v = validate_output(res, expected_shape=(16, 16), allow_stack=True)
+    assert shape_only_v.passed
+
+    count_only_v = validate_output(res, allow_stack=True, expected_count=2)
+    assert count_only_v.passed
+
+
+def test_validate_output_stack_failure_cases():
+    # Wrong count
+    bad_count = validate_output(
+        _stack_exec_result(_non_trivial_stack(n=3, h=16, w=16)),
+        expected_shape=(16, 16),
+        allow_stack=True,
+        expected_count=2,
+    )
+    assert not bad_count.passed
+    assert bad_count.checks["matches_requested_size"] is False
+    assert "expected shape (2, 16, 16)" in bad_count.message
+
+    # Wrong spatial size (non-square catches swapped H/W)
+    bad_hw = validate_output(
+        _stack_exec_result(_non_trivial_stack(n=2, h=12, w=16)),
+        expected_shape=(16, 12),
+        allow_stack=True,
+    )
+    assert not bad_hw.passed
+    assert "expected shape (N, 16, 12)" in bad_hw.message
+
+    # Wrong count when expected_shape is omitted
+    bad_n = validate_output(
+        _stack_exec_result(_non_trivial_stack(n=3, h=12, w=12)),
+        allow_stack=True,
+        expected_count=2,
+    )
+    assert not bad_n.passed
+    assert "expected shape (2, H, W)" in bad_n.message
+
+    # 2-D array rejected in stack mode (including when shape & count are passed)
+    two_d = validate_output(
+        _stack_exec_result(np.arange(16 * 16, dtype=np.float64).reshape(16, 16)),
+        expected_shape=(16, 16),
+        allow_stack=True,
+        expected_count=1,
+    )
+    assert not two_d.passed
+    assert two_d.checks["is_3d_stack"] is False
+    assert two_d.checks["matches_requested_size"] is False
+
+    # 4-D array rejected in stack mode
+    four_d = validate_output(
+        _stack_exec_result(np.arange(2 * 1 * 4 * 4, dtype=np.float64).reshape(2, 1, 4, 4)),
+        allow_stack=True,
+    )
+    assert not four_d.passed
+    assert four_d.checks["is_3d_stack"] is False
+
+    # Unsupported dtype rejected in stack mode
+    bool_stack = validate_output(
+        _stack_exec_result(np.ones((2, 16, 16), dtype=bool)),
+        allow_stack=True,
+    )
+    assert not bool_stack.passed
+    assert "unsupported output dtype" in bool_stack.message
+
+    # Empty batch and zero spatial dimension rejected in stack mode
+    empty = validate_output(
+        _stack_exec_result(np.zeros((0, 16, 16), dtype=np.float64)),
+        allow_stack=True,
+    )
+    assert not empty.passed
+    assert empty.checks["is_3d_stack"] is False
+    assert empty.checks["non_trivial"] is False
+
+    zero_hw = validate_output(
+        _stack_exec_result(np.zeros((2, 0, 16), dtype=np.float64)),
+        allow_stack=True,
+    )
+    assert not zero_hw.passed
+    assert zero_hw.checks["is_3d_stack"] is False
+    assert zero_hw.checks["non_trivial"] is False
+
+    # One blank slice fails per-slice non_trivial check
+    one_blank = _non_trivial_stack(n=2, h=16, w=16)
+    one_blank[1] = 0.0
+    blank_v = validate_output(_stack_exec_result(one_blank), allow_stack=True)
+    assert not blank_v.passed
+    assert blank_v.checks["non_trivial"] is False
+
+    # Non-finite value in second slice fails finite check
+    with_nan = _non_trivial_stack(n=2, h=16, w=16)
+    with_nan[1, 2, 3] = np.nan
+    nan_v = validate_output(_stack_exec_result(with_nan), allow_stack=True)
+    assert not nan_v.passed
+    assert nan_v.checks["finite"] is False
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"allow_stack": False, "expected_count": 2}, "expected_count requires allow_stack=True"),
+        ({"allow_stack": True, "expected_count": 0}, "positive integer"),
+        ({"allow_stack": True, "expected_count": -1}, "positive integer"),
+        ({"allow_stack": True, "expected_count": True}, "positive integer"),
+    ],
+)
+def test_validate_output_rejects_invalid_stack_arguments(kwargs, match):
+    with pytest.raises(ValueError, match=match):
+        validate_output(_stack_exec_result(_non_trivial_stack()), **kwargs)
+
+
+def test_local_sandbox_seeded_stack_round_trip():
+    code = (
+        "import os, numpy as np\n"
+        "base = int(os.environ['DLENS_SEED'])\n"
+        "start = int(os.environ['DLENS_INDEX'])\n"
+        "imgs = [\n"
+        "    np.random.default_rng(np.random.SeedSequence([base, start + i]).generate_state(4))\n"
+        "    .normal(size=(16, 16))\n"
+        "    for i in range(3)\n"
+        "]\n"
+        "np.save(os.environ['DLENS_OUTPUT'], np.stack(imgs, axis=0))\n"
+    )
+    sb = LocalSandbox()
+    r1 = sb.run(code, timeout=10, seed=42, index=10)
+    r2 = sb.run(code, timeout=10, seed=42, index=10)
+    v1 = validate_output(r1, expected_shape=(16, 16), allow_stack=True, expected_count=3)
+    assert v1.passed
+    a1 = np.load(io.BytesIO(r1.output), allow_pickle=False)
+    a2 = np.load(io.BytesIO(r2.output), allow_pickle=False)
+    assert np.array_equal(a1, a2)
+    assert not np.array_equal(a1[0], a1[1])

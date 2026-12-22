@@ -100,8 +100,16 @@ async def main() -> int:
     classes = [c.strip() for c in args.classes.split(",")]
     if not all(classes) or len(set(classes)) != len(classes):
         p.error("--classes must contain unique, nonempty class names")
-    if args.top_k < 1:
-        p.error("--top-k must be >= 1")
+    for flag, value in (
+        ("--num-candidates", args.num_candidates),
+        ("--top-k", args.top_k),
+        ("--rounds", args.rounds),
+        ("--candidate-epochs", args.candidate_epochs),
+        ("--tune-epochs", args.tune_epochs),
+        ("--tune-iterations", args.tune_iterations),
+    ):
+        if value < 1:
+            p.error(f"{flag} must be >= 1, got {value}")
 
     out = args.out_json or os.path.join(args.data_root, "paper_run.json")
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
@@ -126,6 +134,9 @@ async def main() -> int:
     print(RULE, flush=True)
     if getattr(llm, "model_name", "") != "gpt-5.2":
         raise RuntimeError("this run requires DLENS_LLM=gpt-5.2")
+
+    if not os.path.isdir(args.test_root):
+        p.error(f"--test-root does not exist or is not a directory: {args.test_root}")
 
     train_backend = TorchTrainBackend(output_root=os.path.join(args.data_root, "paper_runs"))
     infer_backend = TorchInferBackend()

@@ -12,7 +12,7 @@ import pytest
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
-from dlens.agents._experiment_loop import compact_state
+from dlens.agents._experiment_loop import ExperimentLoop, compact_state
 from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStrategy
 from dlens.prompts._planner import (
     DIAGNOSTIC_PLANNER_INSTRUCTIONS,
@@ -310,3 +310,166 @@ def test_run_experiment_loop_cli_flag_strategy_and_trajectory_metadata(
     assert "[loop guard]" in traj["runs"][1]["planner_decision"]["rationale"]
     for run in traj["runs"]:
         assert "include_diagnostics" not in run
+
+
+@pytest.mark.parametrize("enable_shadow", [False, True])
+def test_run_experiment_loop_shadow_planner_flag_wiring(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    enable_shadow: bool,
+):
+    llm_calls = 0
+    forwarded_shadow_flags: list[bool] = []
+    real_run = ExperimentLoop.run
+
+    async def _spied_run(self, *args, **kwargs):
+        forwarded_shadow_flags.append(kwargs.get("shadow_planner"))
+        return await real_run(self, *args, **kwargs)
+
+    def fake_llm(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal llm_calls
+        llm_calls += 1
+        return ModelResponse(
+            parts=[
+                ToolCallPart(
+                    info.output_tools[0].name,
+                    {"action": "train", "rationale": "add dropout", "updated_params": {"dropout": 0.2}},
+                )
+            ]
+        )
+
+    data_root = tmp_path / "data"
+    data_root.mkdir()
+    out_json = tmp_path / "traj.json"
+    ds_ref = DatasetRef(
+        root=str(data_root / "train_small"),
+        class_names=["no_sub", "cdm", "axion"],
+        image_shape=(64, 64),
+        num_samples=100,
+    )
+
+    monkeypatch.setattr(ExperimentLoop, "run", _spied_run)
+    monkeypatch.setattr(run_experiment_loop, "_ref", lambda path, classes: ds_ref)
+    monkeypatch.setattr(
+        run_experiment_loop,
+        "OpenAIModel",
+        lambda model_name="gpt-5.2": FunctionModel(fake_llm),
+    )
+    monkeypatch.setattr(run_experiment_loop, "TorchTrainBackend", _FakeTorchTrainBackend)
+    monkeypatch.setattr(run_experiment_loop, "TorchInferBackend", _FakeTorchInferBackend)
+
+    argv = [
+        "run_experiment_loop.py",
+        "--data-root",
+        str(data_root),
+        "--out-json",
+        str(out_json),
+        "--max-iterations",
+        "3",
+        "--epochs",
+        "2",
+    ]
+    if enable_shadow:
+        argv.append("--shadow-planner")
+    monkeypatch.setattr(sys, "argv", argv)
+
+    rc = asyncio.run(run_experiment_loop.main())
+    assert rc == 0
+    assert forwarded_shadow_flags == [enable_shadow]
+
+    traj = json.loads(out_json.read_text(encoding="utf-8"))
+    assert len(traj["runs"]) == 2
+    assert traj["runs"][1]["planner_decision"]["action"] == "report"
+    assert traj["runs"][1]["planner_decision"]["source"] == "loop_guard"
+    for key in ("shadow_planner_decision", "shadow_guard_kind", "shadow_planner_error"):
+        assert key not in traj["runs"][0]
+
+    if enable_shadow:
+        assert llm_calls == 2
+        assert traj["runs"][1]["shadow_guard_kind"] == "gap_closed"
+        assert traj["runs"][1]["shadow_planner_decision"]["action"] == "train"
+        assert traj["runs"][1]["shadow_planner_decision"]["source"] == "planner"
+        assert "shadow_planner_error" not in traj["runs"][1]
+    else:
+        assert llm_calls == 1
+        for key in ("shadow_planner_decision", "shadow_guard_kind", "shadow_planner_error"):
+            assert key not in traj["runs"][1]
+
+
+def test_run_experiment_loop_shadow_planner_help_text(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+):
+    monkeypatch.setattr(sys, "argv", ["run_experiment_loop.py", "--help"])
+    with pytest.raises(SystemExit) as exc:
+        asyncio.run(run_experiment_loop.main())
+    assert exc.value.code == 0
+
+    help_text = " ".join(capsys.readouterr().out.split()).lower()
+    assert "--shadow-planner" in help_text
+    assert "llm" in help_text
+    assert "one extra" in help_text
+    assert "cost" in help_text
+
+
+def test_run_experiment_loop_shadow_planner_with_random_strategy(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    forwarded_shadow_flags: list[bool] = []
+    real_run = ExperimentLoop.run
+
+    async def _spied_run(self, *args, **kwargs):
+        forwarded_shadow_flags.append(kwargs.get("shadow_planner"))
+        return await real_run(self, *args, **kwargs)
+
+    def _no_openai(*args, **kwargs):
+        raise AssertionError("OpenAIModel must not be constructed for --strategy random")
+
+    data_root = tmp_path / "data"
+    data_root.mkdir()
+    out_json = tmp_path / "random_traj.json"
+    ds_ref = DatasetRef(
+        root=str(data_root / "train_small"),
+        class_names=["no_sub", "cdm", "axion"],
+        image_shape=(64, 64),
+        num_samples=100,
+    )
+
+    monkeypatch.setattr(ExperimentLoop, "run", _spied_run)
+    monkeypatch.setattr(run_experiment_loop, "_ref", lambda path, classes: ds_ref)
+    monkeypatch.setattr(run_experiment_loop, "OpenAIModel", _no_openai)
+    monkeypatch.setattr(run_experiment_loop, "TorchTrainBackend", _FakeTorchTrainBackend)
+    monkeypatch.setattr(run_experiment_loop, "TorchInferBackend", _FakeTorchInferBackend)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run_experiment_loop.py",
+            "--data-root",
+            str(data_root),
+            "--out-json",
+            str(out_json),
+            "--strategy",
+            "random",
+            "--planner-seed",
+            "0",
+            "--max-iterations",
+            "3",
+            "--epochs",
+            "2",
+            "--shadow-planner",
+        ],
+    )
+
+    rc = asyncio.run(run_experiment_loop.main())
+    assert rc == 0
+    assert forwarded_shadow_flags == [True]
+
+    traj = json.loads(out_json.read_text(encoding="utf-8"))
+    assert len(traj["runs"]) == 2
+    assert traj["runs"][0]["planner_decision"]["source"] == "random_search"
+    assert traj["runs"][1]["planner_decision"]["source"] == "loop_guard"
+    for run in traj["runs"]:
+        for key in ("shadow_planner_decision", "shadow_guard_kind", "shadow_planner_error"):
+            assert key not in run

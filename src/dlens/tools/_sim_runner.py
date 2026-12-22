@@ -83,7 +83,7 @@ def execute_simulation(
         if not images:
             raise RuntimeError("Backend returned no images.")
 
-        validate_images(images)
+        validate_images(images, expected_count=config.num_images)
 
         filenames: list[str] = []
         for i, img in enumerate(images):
@@ -153,9 +153,14 @@ def validate_images(
                 f"Backend returned image {i} with {arr.ndim} dimensions "
                 f"(shape {arr.shape}); expected a 2-D array."
             )
-        if not np.issubdtype(arr.dtype, np.number) or np.issubdtype(arr.dtype, np.bool_):
+        if arr.size == 0:
             raise ValueError(
-                f"Backend returned image {i} with non-numeric dtype {arr.dtype}."
+                f"Backend returned image {i} with empty shape {arr.shape}."
+            )
+        if arr.dtype.kind not in ("i", "u", "f"):
+            raise ValueError(
+                f"Backend returned image {i} with unsupported dtype {arr.dtype}; "
+                "expected a real numeric array."
             )
         shape_i = (int(arr.shape[0]), int(arr.shape[1]))
         if target_shape is None:

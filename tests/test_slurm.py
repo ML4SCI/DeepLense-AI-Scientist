@@ -358,3 +358,48 @@ def test_write_job_rejects_invalid_config_before_creating_workdir(tmp_path: Path
     with pytest.raises(ValueError, match="output_dir"):
         write_job(str(work), "print('hi')\n", cfg)
     assert not work.exists()
+
+
+def test_render_rejects_unsafe_program():
+    for bad in (
+        "prog.py\necho X",
+        "prog.py\recho X",
+        "prog.py\x00echo X",
+        "",
+        "   ",
+        "\t",
+        "-",
+        "-c",
+        "-c print(1)",
+        "--version",
+    ):
+        with pytest.raises(ValueError, match="program"):
+            render_sbatch(SlurmJobConfig(), program=bad)
+
+
+def test_render_quotes_program_with_shell_metacharacters_and_spaces():
+    for prog, expected_line in (
+        ("prog.py; echo X", "python 'prog.py; echo X'"),
+        ("$(echo X).py", "python '$(echo X).py'"),
+        ("my dir/prog.py", "python 'my dir/prog.py'"),
+    ):
+        script = render_sbatch(SlurmJobConfig(), program=prog)
+        assert script.splitlines()[-1] == expected_line
+
+
+def test_render_default_output_is_byte_identical():
+    expected = (
+        "#!/bin/bash\n"
+        "#SBATCH --job-name=dlens_sim\n"
+        "#SBATCH --time=01:00:00\n"
+        "#SBATCH --cpus-per-task=1\n"
+        "#SBATCH --mem=4G\n"
+        "#SBATCH --output=dlens_out/%x_%j.out\n"
+        "#SBATCH --error=dlens_out/%x_%j.err\n"
+        "\n"
+        "\n"
+        "mkdir -p dlens_out\n"
+        "export DLENS_OUTPUT=dlens_out/image.npy\n"
+        "python prog.py\n"
+    )
+    assert render_sbatch(SlurmJobConfig()) == expected

@@ -163,6 +163,7 @@ The tag predates the `.python-version` pin, so `--python 3.12` keeps the environ
 | [Model configuration](docs/CONFIGURATION.md) | Settings for local and hosted models |
 | [Paper run results](docs/PAPER_RUN_RESULTS.md) | Protocol, tuning trajectories and per-class metrics |
 | [Agent reliability](docs/AGENT_RELIABILITY.md) | What the agents' decisions are actually worth |
+| [Dataset split-integrity audit](docs/DATASET_SPLIT_AUDIT.md) | Detecting byte-identical `.npy` files within and across dataset splits |
 | [Super-resolution workflow](docs/SR_WORKFLOW.md) | Data contract, baseline and scientist commands |
 
 The [docs folder](docs/) holds the other experiment write-ups.
@@ -173,7 +174,7 @@ Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first.
 
 - Comment on an issue and wait to be assigned before you start. One assigned issue per person at a time.
 - Bug fixes need a regression test that fails without the fix.
-- Before opening a pull request, run `uv run pytest` and `uv run ruff check` on the files you changed.
+- Before opening a pull request, run `uv run pytest` and `uv run ruff check .` (CI lints the whole repository).
 
 New here? Pick one of the [unassigned good first issues](https://github.com/ML4SCI/DeepLense-AI-Scientist/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22%20no%3Aassignee).
 
