@@ -1,4 +1,5 @@
 """V2 simulation code-generation agent — fully offline (LocalSandbox + scripted model)."""
+
 from __future__ import annotations
 
 import asyncio
