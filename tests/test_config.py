@@ -128,6 +128,21 @@ def test_describe_is_key_safe(monkeypatch):
             ("alice", "cret"),
         ),
         (
+            "https://alice:p@ss/word@llm.example.org/v1",
+            "<invalid-url>",
+            ("alice", "ss/word"),
+        ),
+        (
+            "https://alice:p@ss?word@llm.example.org/v1",
+            "<invalid-url>",
+            ("alice", "@ss"),
+        ),
+        (
+            "https://alice:p@ss#word@llm.example.org/v1",
+            "<invalid-url>",
+            ("alice", "@ss"),
+        ),
+        (
             "https://LLM.Example.org:8443/v1",
             "https://LLM.Example.org:8443/v1",
             (),
