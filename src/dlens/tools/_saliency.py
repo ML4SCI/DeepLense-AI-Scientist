@@ -44,6 +44,7 @@ mean and std.
 from __future__ import annotations
 
 import math
+import numbers
 from collections.abc import Callable
 from typing import Any, Optional
 
@@ -219,15 +220,18 @@ def annulus_mask(
     else:
         try:
             cy, cx = center
+            valid = all(
+                isinstance(v, numbers.Real)
+                and not isinstance(v, bool)
+                and math.isfinite(v)
+                for v in (cy, cx)
+            )
         except (TypeError, ValueError):
+            valid = False
+        if not valid:
             raise ValueError(
                 f"center must be a pair of two finite numbers, got {center!r}"
-            ) from None
-        for v in (cy, cx):
-            if not isinstance(v, (int, float)) or isinstance(v, bool) or not math.isfinite(v):
-                raise ValueError(
-                    f"center must be a pair of two finite numbers, got {center!r}"
-                )
+            )
     yy, xx = np.indices((h, w), dtype=np.float64)
     return np.abs(np.hypot(yy - cy, xx - cx) - radius_px) <= halfwidth_px
 

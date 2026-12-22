@@ -195,6 +195,9 @@ def test_annulus_mask_geometry():
 def test_annulus_mask_custom_center_and_bad_values():
     mask = annulus_mask((HW, HW), 0, 0.5, center=(3, 4))
     assert list(zip(*np.nonzero(mask))) == [(3, 4)]
+    np.testing.assert_array_equal(
+        annulus_mask((HW, HW), 0, 0.5, center=(np.int64(3), np.float32(4))), mask
+    )
     for r, w in [(-1, 1), (5, 0), (float("nan"), 1), (5, True)]:
         with pytest.raises(ValueError):
             annulus_mask((HW, HW), r, w)
