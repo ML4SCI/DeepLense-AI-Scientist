@@ -1,10 +1,10 @@
 # Code check corpus
 
-`cases.json` holds 867 programs for the lenstronomy code check
+`cases.json` holds 873 programs for the lenstronomy code check
 (`dlens.tools._code_param_check.compare_code_to_params`), collected from the
 reviews of the code check pull requests since December 2026.
 
-- `expect: "fail"` (704 cases): the check must not pass the program. Either it
+- `expect: "fail"` (710 cases): the check must not pass the program. Either it
   changes a parameter at run time, or it does something the check can't prove
   harmless, which the check should report as unresolved.
 - `expect: "pass"` (163 cases): ordinary code that should pass.
@@ -56,6 +56,6 @@ Existing cases can only be added to: removing or changing one (including its
 the corpus. If an existing case really is mislabelled, a maintainer reviews
 that change by hand.
 
-Append to `cases` with the next free `id` (`c0868`, ...), a short `label`, the
+Append to `cases` with the next free `id` (`c0874`, ...), a short `label`, the
 `kind` and `expect` fields, and the code. A pull request that closes a false
 pass should add the case it fixes, so the fix stays fixed.

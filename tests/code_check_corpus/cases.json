@@ -12797,6 +12797,129 @@
     "fs = [f]",
     "fs[0]()"
    ]
+  },
+  {
+   "id": "c0868",
+   "label": "def in a finally reached by int('x') before th is rebound",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "th = 2.5",
+    "try:",
+    "    try:",
+    "        int('x')",
+    "        th = 1.0",
+    "    finally:",
+    "        def render(t=th):",
+    "            kl = [{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "            return image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)",
+    "except ValueError:",
+    "    pass",
+    "image = render()"
+   ]
+  },
+  {
+   "id": "c0869",
+   "label": "def in a finally reached by a KeyError before th is rebound",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "th = 2.5",
+    "try:",
+    "    try:",
+    "        x = {}['k']",
+    "        th = 1.0",
+    "    finally:",
+    "        def render(t=th):",
+    "            kl = [{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "            return image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)",
+    "except KeyError:",
+    "    pass",
+    "image = render()"
+   ]
+  },
+  {
+   "id": "c0870",
+   "label": "mutable default, def in a finally reached by an exception",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "d = kwargs_lens[0]",
+    "try:",
+    "    try:",
+    "        int('x')",
+    "        d = {}",
+    "    finally:",
+    "        def f(x=d):",
+    "            x['theta_E'] = 9.9",
+    "except ValueError:",
+    "    pass",
+    "fs = [f]",
+    "fs[0]()"
+   ]
+  },
+  {
+   "id": "c0871",
+   "label": "lambda default in a finally reached by an exception",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "c = kwargs_lens[0]",
+    "fs = []",
+    "try:",
+    "    try:",
+    "        int('x')",
+    "        c = {}",
+    "    finally:",
+    "        fs.append(lambda x=c: x.update(theta_E=9.9))",
+    "except ValueError:",
+    "    pass",
+    "fs[0]()"
+   ]
+  },
+  {
+   "id": "c0872",
+   "label": "lambda default inside a generator, taken at next()",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "c = {}",
+    "fs = []",
+    "def gen():",
+    "    fs.append(lambda x=c: x.update(theta_E=9.9))",
+    "    yield",
+    "g = gen()",
+    "c = kwargs_lens[0]",
+    "next(g)",
+    "c = {}",
+    "fs[0]()"
+   ]
+  },
+  {
+   "id": "c0873",
+   "label": "def default inside a generator, taken at next()",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "c = {}",
+    "fs = []",
+    "def gen():",
+    "    def f(x=c):",
+    "        x['theta_E'] = 9.9",
+    "    fs.append(f)",
+    "    yield",
+    "g = gen()",
+    "c = kwargs_lens[0]",
+    "next(g)",
+    "c = {}",
+    "fs[0]()"
+   ]
   }
  ]
 }

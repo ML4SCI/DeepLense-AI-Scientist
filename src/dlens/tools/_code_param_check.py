@@ -2384,10 +2384,12 @@ class _Walker:
         positional = [p.arg for p in (*a.posonlyargs, *a.args)]
         pairs = list(zip(positional[len(positional) - len(a.defaults):], a.defaults))
         pairs += [(p.arg, d) for p, d in zip(a.kwonlyargs, a.kw_defaults) if d is not None]
-        if self.loop_breaks or self.binding_sites[fn.name] > 1:
+        if self.loop_breaks or self.binding_sites[fn.name] > 1 or id(fn) in self._default_ids:
             # The call may not reach the def as it ran here: a name bound more than once may
-            # hold something else, and a loop may run more passes than are walked. Trust no
-            # default that reads a name and fall back to the call-time ids.
+            # hold something else, a loop may run more passes than are walked, and a def walked
+            # before (a `finally` body is walked once for each path that reaches it) may have
+            # run with other values. Trust no default that reads a name and fall back to the
+            # call-time ids.
             reads = {name for name, expr in pairs if any(isinstance(n, ast.Name) for n in ast.walk(expr))}
             pairs = [(name, expr) for name, expr in pairs if name not in reads]
         else:

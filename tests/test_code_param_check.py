@@ -3461,6 +3461,16 @@ _REBIND_LENS = "old = kwargs_lens\nkwargs_lens = None\n"
         # The default only holds kwargs_lens[0] on the loop's fourth pass.
         "a = {}\nb = {}\nc = {}\nfs = []\nfor i in range(4):\n    fs.append(lambda x=c: x.update(theta_E=9.9))\n"
         "    c = b\n    b = a\n    a = kwargs_lens[0]\nfs[-1]()",
+        # int('x') raises, so the `finally` runs the def or lambda before the name is rebound.
+        "d = kwargs_lens[0]\ntry:\n    try:\n        int('x')\n        d = {}\n    finally:\n"
+        "        def f(x=d):\n            x['theta_E'] = 9.9\nexcept ValueError:\n    pass\nfs = [f]\nfs[0]()",
+        "c = kwargs_lens[0]\nfs = []\ntry:\n    try:\n        int('x')\n        c = {}\n    finally:\n"
+        "        fs.append(lambda x=c: x.update(theta_E=9.9))\nexcept ValueError:\n    pass\nfs[0]()",
+        # A generator's body runs at next(), so the default is taken there, not at gen().
+        "c = {}\nfs = []\ndef gen():\n    fs.append(lambda x=c: x.update(theta_E=9.9))\n    yield\n"
+        "g = gen()\nc = kwargs_lens[0]\nnext(g)\nc = {}\nfs[0]()",
+        "c = {}\nfs = []\ndef gen():\n    def f(x=c):\n        x['theta_E'] = 9.9\n    fs.append(f)\n    yield\n"
+        "g = gen()\nc = kwargs_lens[0]\nnext(g)\nc = {}\nfs[0]()",
     ],
 )
 def test_edit_through_default_bound_before_its_name_is_rebound_is_unresolved(snippet):
@@ -3518,6 +3528,14 @@ def _render_def(name: str = "render", default: str = "th", indent: str = "") -> 
     )
 
 
+def _render_in_finally(stmt: str, exc: str) -> str:
+    """A render whose function is defined in a `finally` that ``stmt`` may reach before th = 1.0."""
+    return _with_render(
+        f"th = 2.5\ntry:\n    try:\n        {stmt}\n        th = 1.0\n    finally:\n"
+        + _render_def(indent=" " * 8) + f"except {exc}:\n    pass\nimage = render()"
+    )
+
+
 @pytest.mark.parametrize(
     "program",
     [
@@ -3549,11 +3567,14 @@ def _render_def(name: str = "render", default: str = "th", indent: str = "") -> 
         _with_render(
             "def render(t=0.0):\n    return None\nth = 2.5\n" + _render_def() + "th = 1.0\nimage = render()"
         ),
+        # The first statement raises, so the `finally` runs the def while th is still 2.5.
+        _render_in_finally("int('x')", "ValueError"),
+        _render_in_finally("x = {}['k']", "KeyError"),
     ],
     ids=[
         "rebound-scalar", "loop-variable", "redefined-in-if", "redefined-in-try", "redefined-in-try-import",
         "redefined-in-for", "redefined-in-if-in-for", "none-then-redefined", "alias-then-redefined",
-        "loop-rotation", "redefined-then-rebound",
+        "loop-rotation", "redefined-then-rebound", "finally-int", "finally-key",
     ],
 )
 def test_scalar_default_uses_its_value_when_the_def_ran(program):
@@ -3572,6 +3593,17 @@ def test_default_that_reads_a_name_in_a_main_guard_passes():
     comp = compare_code_to_params(
         _with_render(
             'if __name__ == "__main__":\n    th = 1.0\n' + _render_def(indent="    ") + "    image = render()"
+        ),
+        _PARAMS,
+    )
+    assert comp.passed, comp.messages
+
+
+def test_default_in_a_finally_after_a_try_that_rebinds_nothing_it_reads_passes():
+    # The `finally` is walked once, so the default keeps the 1.0 it had when the def ran.
+    comp = compare_code_to_params(
+        _with_render(
+            "th = 1.0\ntry:\n    y = 1\nfinally:\n" + _render_def(indent="    ") + "th = 2.5\nimage = render()"
         ),
         _PARAMS,
     )
