@@ -15,8 +15,8 @@ This file provides:
 """
 
 from __future__ import annotations
-
-import math 
+import math
+import numbers
 import os
 import re
 import logging
@@ -33,17 +33,17 @@ from urllib3.util.retry import Retry
 logger = logging.getLogger(__name__)
 
 
-def _validate_timeout_s(value: Any, *, field_name: str = "timeout_s") -> None:
-    """Validate that timeout_s is a positive, finite int or float and not a bool."""
-    if (
-        isinstance(value, bool)
-        or not isinstance(value, (int, float))
-        or (isinstance(value, float) and not math.isfinite(value))
-        or value <= 0
-    ):
+def _validate_timeout_s(value: object, *, field_name: str = "timeout_s") -> float:
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
         raise ValueError(
             f"{field_name} must be a positive finite number, got {value!r}"
         )
+    numeric = float(value)
+    if not math.isfinite(numeric) or numeric <= 0:
+        raise ValueError(
+            f"{field_name} must be a positive finite number, got {value!r}"
+        )
+    return numeric
 
 
 # Configuration for the REST client.
@@ -55,7 +55,7 @@ class RestClientConfig:
     default; include "POST" in retry_methods to enable POST retries explicitly.
     """
 
-    timeout_s: int = 10
+    timeout_s: float = 10
     retries_total: int = 3
     retries_backoff_factor: float = 0.5
     retry_statuses: tuple[int, ...] = (500, 502, 503, 504)
@@ -64,6 +64,7 @@ class RestClientConfig:
 
     def __post_init__(self) -> None:
         _validate_timeout_s(self.timeout_s, field_name="timeout_s")
+
 
 REDACTED = "***"
 

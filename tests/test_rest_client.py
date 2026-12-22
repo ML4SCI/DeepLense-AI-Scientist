@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import FrozenInstanceError
-import math 
+import math
 from unittest.mock import MagicMock
 
 import pytest
@@ -192,7 +192,7 @@ class TestConvenienceWrappers:
             timeout_s=9,
         )
 
-        
+
 class TestRestClientTimeoutValidationAndErrors:
     @pytest.mark.parametrize("bad_timeout", [-1, -5, 0, math.nan, math.inf, True])
     def test_config_rejects_invalid_timeout_s(self, bad_timeout: object) -> None:
