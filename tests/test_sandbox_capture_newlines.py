@@ -61,17 +61,13 @@ def test_crlf_pair_split_by_the_truncation_boundary(tmp_path, monkeypatch):
 
 def test_tail_never_repeats_lines_from_the_head(tmp_path, monkeypatch):
     # 13 numbered CRLF lines are 65 bytes, just over a 64-byte cap. The tail
-    # must start after the head ends, so no complete line appears on both sides.
+    # must start after the head ends, so every byte is shown exactly once.
     monkeypatch.setattr(sandbox, "_MAX_STREAM_BYTES", 64)
     data = "".join(f"L{i:02d}\r\n" for i in range(13)).encode()
     text = _capture(tmp_path, data)
-    assert _MARKER in text
-    head, tail = text.split(_MARKER)
-    head_lines = set(head.split("\n")[:-1])  # drop the cut last line
-    tail_lines = set(tail.split("\n")[1:-1])  # drop the cut first line
-    assert head_lines and tail_lines
-    assert not head_lines & tail_lines
-
+    assert text == (
+        "L00\nL01\nL02\nL03\nL04\nL05\nL0" + _MARKER + "6\nL07\nL08\nL09\nL10\nL11\nL12\n"
+    )
 
 def test_non_ascii_tail_is_the_last_bytes_of_the_file(tmp_path, monkeypatch):
     # With LF-only output the tail is exactly the last half bytes, as before.
@@ -80,3 +76,4 @@ def test_non_ascii_tail_is_the_last_bytes_of_the_file(tmp_path, monkeypatch):
     text = _capture(tmp_path, data)
     half = 32
     assert text == data[:half].decode() + _MARKER + data[-half:].decode("utf-8", errors="replace")
+
