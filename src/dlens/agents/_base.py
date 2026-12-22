@@ -53,6 +53,17 @@ class DLensBaseAgent:
         if self.config.debug:
             logger.debug(f"System prompt: {system_prompt}")
 
+        if "retries" in agent_kwargs:
+            retries = agent_kwargs["retries"]
+            if retries is not None and (
+                isinstance(retries, bool)
+                or not isinstance(retries, int)
+                or retries < 0
+            ):
+                raise ValueError(
+                    "retries must be a non-negative integer, "
+                    f"got {retries!r}"
+                )
         self._agent = Agent(
             model=config.model,
             deps_type=deps_type,
