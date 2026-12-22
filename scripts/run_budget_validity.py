@@ -79,6 +79,14 @@ def main() -> int:
     p.add_argument("--set", choices=["shortlist", "rejected"], default="shortlist")
     p.add_argument("--out", required=True)
     args = p.parse_args()
+
+    if not 1 <= args.epochs <= 1000:
+        p.error(f"argument --epochs: must be between 1 and 1000 (got {args.epochs})")
+
+    classes = [c.strip() for c in args.classes.split(",")]
+    if not all(classes) or len(set(classes)) != len(classes):
+        p.error("--classes must contain unique, nonempty class names")
+
     out_resolved = Path(args.out).expanduser().resolve()
     for protected in PUBLISHED_E4_ARTIFACTS:
         if out_resolved == protected.resolve():
@@ -94,7 +102,6 @@ def main() -> int:
     from dlens.tools._training import require_distinct_dirs
 
     root = os.path.expanduser(args.data_root)
-    classes = [c.strip() for c in args.classes.split(",")]
     train_path = os.path.join(root, args.train_dir)
     val_path = os.path.join(root, args.val_dir)
     require_distinct_dirs(p, "--train-dir", train_path, "--val-dir", val_path)

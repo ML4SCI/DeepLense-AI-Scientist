@@ -98,3 +98,115 @@ def test_invalid_prompt_lists_fail_before_output(monkeypatch, tmp_path, capsys, 
     assert asyncio.run(script.main()) == 2
     assert not out_dir.exists()
     assert message in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "flag, value, message",
+    [
+        (
+            "--max-codegen-retries",
+            "0",
+            "--max-codegen-retries: must be at least 1",
+        ),
+        (
+            "--max-codegen-retries",
+            "-1",
+            "--max-codegen-retries: must be at least 1",
+        ),
+        (
+            "--timeout",
+            "0",
+            "--timeout: must be a finite positive number",
+        ),
+        (
+            "--timeout",
+            "-1",
+            "--timeout: must be a finite positive number",
+        ),
+        (
+            "--timeout",
+            "nan",
+            "--timeout: must be a finite positive number",
+        ),
+        (
+            "--timeout",
+            "inf",
+            "--timeout: must be a finite positive number",
+        ),
+    ],
+)
+def test_invalid_codegen_settings_fail_before_output(
+    monkeypatch, tmp_path, capsys, flag, value, message
+):
+    """Invalid retry and timeout values do not start agents or create artifacts."""
+
+    class PromptTableReached(Exception):
+        pass
+
+    def stop_at_prompt_table():
+        raise PromptTableReached
+
+    monkeypatch.setattr(script, "_prompt_table", stop_at_prompt_table)
+
+    out_dir = tmp_path / "output"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run_two_stage_eval.py",
+            "--offline",
+            "--out-dir",
+            str(out_dir),
+            "--prompts",
+            "Model_I_no_sub",
+            flag,
+            value,
+        ],
+    )
+
+    with pytest.raises(SystemExit) as exc_info:
+         asyncio.run(script.main())
+
+    assert exc_info.value.code == 2
+    assert not out_dir.exists()
+    assert message in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "flag, value",
+    [
+        ("--max-codegen-retries", "1"),
+        ("--timeout", "0.001"),
+    ],
+)
+def test_valid_codegen_settings_pass_validation(
+    monkeypatch, tmp_path, flag, value
+):
+    """Valid retry and timeout values pass CLI validation."""
+
+    class PromptTableReached(Exception):
+        pass
+
+    def stop_after_validation():
+        raise PromptTableReached
+
+    monkeypatch.setattr(script, "_prompt_table", stop_after_validation)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run_two_stage_eval.py",
+            "--offline",
+            "--out-dir",
+            str(tmp_path / "output"),
+            "--prompts",
+            "Model_I_no_sub",
+            flag,
+            value,
+        ],
+    )
+
+    with pytest.raises(PromptTableReached):
+        asyncio.run(script.main())
+
+    assert not (tmp_path / "output").exists()

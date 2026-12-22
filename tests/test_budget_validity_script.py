@@ -147,3 +147,84 @@ def test_allows_separate_out_past_guard(tmp_path, monkeypatch):
     with pytest.raises(RuntimeError, match="past_guard"):
         module.main()
     assert reached["called"] is True
+
+
+@pytest.mark.parametrize(
+    "flag, value, message",
+    [
+        ("--epochs", "0", "--epochs: must be between 1 and 1000"),
+        ("--epochs", "1001", "--epochs: must be between 1 and 1000"),
+        ("--classes", "", "--classes must contain unique, nonempty class names"),
+        ("--classes", "no_sub,,cdm", "--classes must contain unique, nonempty class names"),
+        ("--classes", "no_sub,cdm,no_sub", "--classes must contain unique, nonempty class names"),
+    ],
+)
+def test_invalid_arguments_fail_before_dataset_scan(
+    monkeypatch, tmp_path, capsys, flag, value, message
+):
+    """Invalid epochs and class lists stop before dataset processing."""
+    module = _load_script()
+    out = tmp_path / "output.json"
+
+    def _fail(*args, **kwargs):
+        raise AssertionError("reached the dataset scan or a backend")
+
+    monkeypatch.setattr(module, "_ref", _fail)
+
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "run_budget_validity.py",
+            "--data-root",
+            str(tmp_path),
+            "--train-dir",
+            "train",
+            "--val-dir",
+            "val",
+            "--out",
+            str(out),
+            flag,
+            value,
+        ],
+    )
+
+    with pytest.raises(SystemExit) as exc_info:
+        module.main()
+
+    assert exc_info.value.code == 2
+    assert message in capsys.readouterr().err
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("epochs", ["1", "1000"])
+def test_valid_epoch_boundaries_pass_validation(
+    monkeypatch, tmp_path, epochs
+):
+    """The minimum and maximum supported epoch counts pass validation."""
+    module = _load_script()
+
+    class DatasetCheckReached(Exception):
+        pass
+
+    import dlens.tools._training as training_mod
+
+    def stop_after_validation(*args, **kwargs):
+        raise DatasetCheckReached
+
+    monkeypatch.setattr(
+        training_mod, "require_distinct_dirs", stop_after_validation
+    )
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "run_budget_validity.py",
+            "--data-root", str(tmp_path),
+            "--train-dir", "train",
+            "--val-dir", "val",
+            "--out", str(tmp_path / "safe.json"),
+            "--epochs", epochs,
+        ],
+    )
+
+    with pytest.raises(DatasetCheckReached):
+        module.main()
