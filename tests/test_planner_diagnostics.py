@@ -194,6 +194,148 @@ def test_canonical_val_accuracy_prefers_analysis_over_infer():
     assert summary_infer["current_state"]["val_accuracy_source"] == "infer_result"
 
 
+def test_per_class_metric_trends_improve_and_regress():
+    runs = [
+        _make_run(
+            0,
+            per_class={
+                "ClassA": {"precision": 0.60, "recall": 0.65, "f1": 0.62},
+                "ClassB": {"precision": 0.90, "recall": 0.85, "f1": 0.87},
+            },
+        ),
+        _make_run(
+            1,
+            per_class={
+                "ClassA": {"precision": 0.70, "recall": 0.75, "f1": 0.72},
+                "ClassB": {"precision": 0.80, "recall": 0.75, "f1": 0.77},
+            },
+        ),
+    ]
+
+    trends = build_diagnostic_summary(
+        ExperimentState(hypothesis="per-class trends", runs=runs)
+    )["metric_trends"]["per_class"]
+
+    assert trends["ClassA"]["precision"]["direction"] == "improving"
+    assert trends["ClassA"]["precision"]["latest_delta"] == pytest.approx(0.10)
+    assert trends["ClassA"]["recall"]["direction"] == "improving"
+    assert trends["ClassA"]["f1"]["direction"] == "improving"
+
+    assert trends["ClassB"]["precision"]["direction"] == "regressing"
+    assert trends["ClassB"]["precision"]["latest_delta"] == pytest.approx(-0.10)
+    assert trends["ClassB"]["recall"]["direction"] == "regressing"
+    assert trends["ClassB"]["f1"]["direction"] == "regressing"
+
+
+def test_per_class_metric_trends_skip_missing_class_and_metrics():
+    runs = [
+        _make_run(
+            0,
+            per_class={
+                "ClassA": {"precision": 0.60, "recall": 0.65, "f1": 0.62},
+                "ClassB": {"precision": 0.90, "recall": 0.85, "f1": 0.87},
+            },
+        ),
+        _make_run(
+            1,
+            per_class={
+                "ClassA": {"precision": 0.70, "recall": 0.75, "f1": 0.72},
+            },
+        ),
+    ]
+
+    trends = build_diagnostic_summary(
+        ExperimentState(hypothesis="missing class", runs=runs)
+    )["metric_trends"]["per_class"]
+
+    assert trends["ClassA"]["precision"]["direction"] == "improving"
+    assert trends["ClassB"]["precision"]["status"] == "insufficient_finite_values"
+    assert trends["ClassB"]["precision"]["finite_points"] == 1
+
+
+def test_per_class_metric_trends_skip_non_finite_values():
+    runs = [
+        _make_run(
+            0,
+            per_class={
+                "ClassA": {"precision": 0.60, "recall": 0.65, "f1": 0.62},
+            },
+        ),
+        _make_run(
+            1,
+            per_class={
+                "ClassA": {
+                    "precision": float("nan"),
+                    "recall": float("inf"),
+                    "f1": 0.72,
+                },
+            },
+        ),
+    ]
+
+    trends = build_diagnostic_summary(
+        ExperimentState(hypothesis="non-finite metrics", runs=runs)
+    )["metric_trends"]["per_class"]
+
+    assert trends["ClassA"]["precision"]["status"] == "insufficient_finite_values"
+    assert trends["ClassA"]["precision"]["finite_points"] == 1
+    assert trends["ClassA"]["recall"]["status"] == "insufficient_finite_values"
+    assert trends["ClassA"]["recall"]["finite_points"] == 1
+    assert trends["ClassA"]["f1"]["direction"] == "improving"
+
+
+def test_per_class_metric_trends_match_classes_by_name_when_order_changes():
+    runs = [
+        _make_run(
+            0,
+            per_class={
+                "ClassA": {"precision": 0.60, "recall": 0.65, "f1": 0.62},
+                "ClassB": {"precision": 0.90, "recall": 0.85, "f1": 0.87},
+            },
+        ),
+        _make_run(
+            1,
+            per_class={
+                "ClassB": {"precision": 0.80, "recall": 0.75, "f1": 0.77},
+                "ClassA": {"precision": 0.70, "recall": 0.75, "f1": 0.72},
+            },
+        ),
+    ]
+
+    trends = build_diagnostic_summary(
+        ExperimentState(hypothesis="class order changes", runs=runs)
+    )["metric_trends"]["per_class"]
+
+    assert trends["ClassA"]["precision"]["latest_delta"] == pytest.approx(0.10)
+    assert trends["ClassA"]["precision"]["direction"] == "improving"
+    assert trends["ClassB"]["precision"]["latest_delta"] == pytest.approx(-0.10)
+    assert trends["ClassB"]["precision"]["direction"] == "regressing"
+
+
+
+def test_per_class_metric_trends_single_run_has_no_trend():
+    runs = [
+        _make_run(
+            0,
+            per_class={
+                "ClassA": {
+                    "precision": 0.80,
+                    "recall": 0.75,
+                    "f1": 0.77,
+                }
+            },
+        )
+    ]
+
+    trends = build_diagnostic_summary(
+        ExperimentState(hypothesis="single per-class run", runs=runs)
+    )["metric_trends"]
+
+    assert trends["status"] == "insufficient_history"
+    assert trends["num_runs"] == 1
+    assert "per_class" not in trends
+
+
 def test_multi_run_trends_and_non_causal_interventions():
     runs = [
         _make_run(0, train_acc=0.70, val_acc=0.60, final_loss=0.80, weight_decay=1e-4, dropout=0.0),

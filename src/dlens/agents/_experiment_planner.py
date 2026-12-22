@@ -217,6 +217,62 @@ def _summarize_metric_series(
     return entry
 
 
+def _build_per_class_metric_trends(
+    runs: list[ExperimentRun],
+) -> dict[str, dict[str, dict[str, Any]]]:
+    metric_names = ("precision", "recall", "f1")
+    metric_points: dict[str, dict[str, list[tuple[int, float]]]] = {}
+
+    recent_runs = runs[-_MAX_TREND_RUNS:]
+
+    for run in recent_runs:
+        if run.analysis_result is None:
+            continue
+
+        per_class = run.analysis_result.per_class
+        for class_name, metrics in per_class.items():
+            class_points = metric_points.setdefault(
+                class_name,
+                {metric: [] for metric in metric_names},
+            )
+
+            for metric_name in metric_names:
+                value = _finite_float(metrics.get(metric_name))
+                if value is not None:
+                    class_points[metric_name].append((run.iteration, value))
+
+    per_class_trends = {
+        class_name: {
+            metric_name: _summarize_metric_series(
+                points,
+                higher_is_better=True,
+            )
+            for metric_name, points in metrics.items()
+        }
+        for class_name, metrics in metric_points.items()
+    }
+
+    compact_fields = (
+        "status",
+        "direction",
+        "latest_delta",
+        "net_delta",
+        "finite_points",
+    )
+
+    return {
+        class_name: {
+            metric_name: {
+                key: trend[key]
+                for key in compact_fields
+                if key in trend
+            }
+            for metric_name, trend in metrics.items()
+        }
+        for class_name, metrics in per_class_trends.items()
+    }
+
+
 def _build_metric_trends_section(runs: list[ExperimentRun]) -> dict[str, Any]:
     if len(runs) < 2:
         return {
@@ -263,6 +319,7 @@ def _build_metric_trends_section(runs: list[ExperimentRun]) -> dict[str, Any]:
         "final_loss": _summarize_metric_series(loss_pts, higher_is_better=False),
         "signed_gap": _summarize_metric_series(signed_gap_pts, higher_is_better=None),
         "abs_gap": abs_gap_summary,
+        "per_class": _build_per_class_metric_trends(recent_runs),
     }
 
 
@@ -332,12 +389,7 @@ def _build_interventions_section(runs: list[ExperimentRun]) -> dict[str, Any]:
         else:
             change_desc = "no tracked configuration values changed"
 
-        obs_parts = [f"From iteration {prev_run.iteration} to {curr_run.iteration}: {change_desc}."]
-        if curr_val is not None:
-            delta_str = f" (delta {val_delta:+.4f})" if val_delta is not None else ""
-            obs_parts.append(f"Subsequent observed val_accuracy was {curr_val:.4f}{delta_str}.")
-        else:
-            obs_parts.append("Subsequent observed val_accuracy was unavailable.")
+        observation = change_desc
 
         transitions.append(
             {
@@ -357,7 +409,7 @@ def _build_interventions_section(runs: list[ExperimentRun]) -> dict[str, Any]:
                         else None
                     ),
                 },
-                "observation": " ".join(obs_parts),
+                "observation": observation,
             }
         )
 
