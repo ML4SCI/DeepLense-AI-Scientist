@@ -207,6 +207,66 @@ def test_main_uses_fresh_guard_for_each_campaign(
     assert script.GUARD is campaign_guard
 
 
+def test_split_campaign_preserves_existing_files(monkeypatch, tmp_path, capsys):
+    from scripts import run_multi_seed as script
+
+    _install_fake_backends(monkeypatch, script)
+    root = tmp_path / "campaign"
+    root.mkdir()
+    assert _run_campaign(monkeypatch, script, 7, root) == 0
+
+    def snapshot():
+        return {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+    async def unexpected_b(*args, **kwargs):
+        pytest.fail("Experiment B started in an existing campaign")
+
+    monkeypatch.setattr(script, "experiment_b", unexpected_b)
+    before = snapshot()
+    assert json.loads(before[Path("manifest.json")])["experiment_a"]
+    monkeypatch.setattr(sys, "argv", [
+        "run_multi_seed.py", "--data-root", "unused", "--test-root", "unused",
+        "--artifact-root", str(root), "--seeds", "7", "--skip-a",
+    ])
+    with pytest.raises(SystemExit) as exc:
+        asyncio.run(script.main())
+    assert exc.value.code == 2
+    err = capsys.readouterr().err.split("error:")[-1]
+    assert "--artifact-root" in err and "--tag" in err
+    assert snapshot() == before
+
+
+@pytest.mark.parametrize(
+    "marker", ["manifest.json", "seed_summary.json", "experiment_a", "experiment_b"]
+)
+def test_campaign_marker_checked_inside_tag(monkeypatch, tmp_path, marker):
+    from scripts import run_multi_seed as script
+
+    _install_fake_backends(monkeypatch, script)
+    used = tmp_path / "used"
+    used.mkdir()
+    if marker.endswith(".json"):
+        (used / marker).write_text("{}")
+    else:
+        (used / marker).mkdir()
+    argv = [
+        "run_multi_seed.py", "--data-root", "unused", "--test-root", "unused",
+        "--artifact-root", str(tmp_path), "--seeds", "7", "--skip-b", "--tag",
+    ]
+    monkeypatch.setattr(sys, "argv", [*argv, "used"])
+    with pytest.raises(SystemExit) as exc:
+        asyncio.run(script.main())
+    assert exc.value.code == 2
+    assert list(used.iterdir()) == [used / marker]
+
+    # Only the resolved tag directory determines whether this campaign is new.
+    (tmp_path / "manifest.json").write_text("{}")
+    monkeypatch.setattr(sys, "argv", [*argv, "fresh"])
+    assert asyncio.run(script.main()) == 0
+    assert (tmp_path / "fresh" / "manifest.json").is_file()
+    assert (tmp_path / "manifest.json").read_text() == "{}"
+
+
 def test_experiments_share_guard_within_campaign(monkeypatch, tmp_path):
     from scripts import run_multi_seed as script
 
@@ -249,6 +309,11 @@ def test_experiments_share_guard_within_campaign(monkeypatch, tmp_path):
     assert manifest["test_evaluations"] == 3
     assert len(observed_guards) == 3
     assert all(guard is campaign_guard for guard in observed_guards)
+
+    with pytest.raises(SystemExit) as exc:
+        _run_campaign(monkeypatch, script, 7, artifact_root, include_b=True)
+    assert exc.value.code == 2
+    assert len(observed_guards) == 3
 
 
 def test_failed_campaign_does_not_contaminate_next_invocation(
