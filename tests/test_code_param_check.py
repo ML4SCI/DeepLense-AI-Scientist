@@ -3107,6 +3107,66 @@ def test_render_flag_computed_at_runtime_is_unresolved_never_matched(call, expec
 
 
 @pytest.mark.parametrize(
+    "call",
+    [
+        "image = image_model.image(kwargs_lens, kwargs_source, kwargs_lens_light=None, kwargs_ps=None, "
+        "kwargs_extinction=None, kwargs_special=None)",
+        "image = image_model.image(kwargs_lens, kwargs_source, None, None, None, None)",
+        "extra = {'kwargs_lens_light': None, 'kwargs_ps': None}\n"
+        "image = image_model.image(kwargs_lens, kwargs_source, **extra)",
+    ],
+)
+def test_extra_render_kwargs_none_still_pass(call):
+    comp = compare_code_to_params(_with_render(call), _PARAMS)
+    assert comp.passed, (call, comp.messages)
+
+
+@pytest.mark.parametrize(
+    ("call", "kwarg"),
+    [
+        ("image = image_model.image(kwargs_lens, kwargs_source, kwargs_lens_light=[{'amp': 40.0}])",
+         "kwargs_lens_light"),
+        ("image = image_model.image(kwargs_lens, kwargs_source, kwargs_ps=[{'ra_source': 0.05}])",
+         "kwargs_ps"),
+        ("image = image_model.image(kwargs_lens, kwargs_source, kwargs_extinction=[{}])",
+         "kwargs_extinction"),
+        ("image = image_model.image(kwargs_lens, kwargs_source, kwargs_special={'delta_x_image': [0.0]})",
+         "kwargs_special"),
+        ("image = image_model.image(kwargs_lens, kwargs_source, kwargs_lens_light=[])",
+         "kwargs_lens_light"),
+        # Positional 3rd–6th arguments.
+        ("image = image_model.image(kwargs_lens, kwargs_source, [{'amp': 40.0}])",
+         "kwargs_lens_light"),
+        ("image = image_model.image(kwargs_lens, kwargs_source, None, [{'ra_source': 0.05}])",
+         "kwargs_ps"),
+        ("image = image_model.image(kwargs_lens, kwargs_source, None, None, [{}])",
+         "kwargs_extinction"),
+        ("image = image_model.image(kwargs_lens, kwargs_source, None, None, None, {'a': 1})",
+         "kwargs_special"),
+        # Resolved **dict and runtime-computed value.
+        ("extra = {'kwargs_lens_light': [{'amp': 40.0}]}\n"
+         "image = image_model.image(kwargs_lens, kwargs_source, **extra)",
+         "kwargs_lens_light"),
+        ("import os\nval = os.environ.get('X')\n"
+         "image = image_model.image(kwargs_lens, kwargs_source, kwargs_ps=val)",
+         "kwargs_ps"),
+    ],
+)
+def test_extra_render_kwargs_non_none_fail_without_shifting_field_totals(call, kwarg):
+    baseline = compare_code_to_params(_IMAGE_MODEL_PROGRAM, _PARAMS)
+    base_total = (
+        len(baseline.matched) + len(baseline.diverged) + len(baseline.missing) + len(baseline.unresolved)
+    )
+    comp = compare_code_to_params(_with_render(call), _PARAMS)
+    assert not comp.passed, call
+    assert any(kwarg in msg for msg in comp.messages), (call, comp.messages)
+    total = len(comp.matched) + len(comp.diverged) + len(comp.missing) + len(comp.unresolved)
+    assert total == base_total, (call, total, base_total)
+    assert kwarg not in comp.matched and kwarg not in comp.unresolved
+    assert kwarg not in {d.field for d in comp.diverged}
+
+
+@pytest.mark.parametrize(
     "snippet",
     [
         # The default is the tracked object itself, and the body edits it through the
