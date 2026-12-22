@@ -248,6 +248,8 @@ def _load_images(ref: DatasetRef) -> tuple[np.ndarray, np.ndarray]:
                 if item.ndim != 1 or item.shape[0] == 0:
                     raise ValueError(f"{fp}: object array has no image (shape {item.shape})")
                 item = np.asarray(item[0])
+            if item.dtype.kind not in ("i", "u", "f"):
+                raise ValueError(f"{fp}: expected a real numeric image, got {item.dtype}")
             if item.shape != ref.image_shape:
                 raise ValueError(f"{fp}: expected shape {ref.image_shape}, got {item.shape}")
             # A finite float64 pixel can overflow when converted to float32.

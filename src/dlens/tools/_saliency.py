@@ -312,7 +312,8 @@ def load_image(path: Any, shape: tuple[int, int]) -> np.ndarray:
     """Read one image as ``float32``, the way ``_torch_backends._load_images`` does.
 
     The official axion files store ``[image, axion_mass]`` as an object array; the
-    image is element 0. Raises ``ValueError`` on a wrong shape or non-finite pixels.
+    image is element 0. Raises ``ValueError`` on a non-real dtype, a wrong shape or
+    non-finite pixels.
     """
     from dlens.tools._npy import load_npy
 
@@ -321,6 +322,8 @@ def load_image(path: Any, shape: tuple[int, int]) -> np.ndarray:
         if item.ndim != 1 or item.shape[0] == 0:
             raise ValueError(f"{path}: object array has no image (shape {item.shape})")
         item = np.asarray(item[0])
+    if item.dtype.kind not in ("i", "u", "f"):
+        raise ValueError(f"{path}: expected a real numeric image, got {item.dtype}")
     if item.shape != tuple(shape):
         raise ValueError(f"{path}: expected shape {tuple(shape)}, got {item.shape}")
     with np.errstate(over="ignore"):
