@@ -1967,3 +1967,16 @@ def test_shadow_planner_skips_post_planner_guard_and_normal_stop(
     dumped = state.model_dump(mode="json")["runs"][0]
     for key in ("shadow_planner_decision", "shadow_guard_kind", "shadow_planner_error"):
         assert key not in dumped
+
+
+def test_loop_patience_counts_only_consecutive_stalls():
+    # Stall, gain, stall, gain: the gain at iteration 2 resets the counter,
+    # so patience=2 is never reached and the run ends at the budget.
+    state = _run_scripted(
+        train_accs=[0.99] * 5,
+        val_accs=[0.80, 0.79, 0.85, 0.84, 0.90],
+        decisions=_DECISIONS * 3,
+        val_ref=_ref3(n=1000), patience=2, max_iterations=5,
+    )
+    assert len(state.runs) == 5
+    assert "not improved" not in state.runs[-1].planner_decision.rationale
