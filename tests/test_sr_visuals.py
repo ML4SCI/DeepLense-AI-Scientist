@@ -10,10 +10,10 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import torch
-from PIL import Image
+from PIL import Image, ImageFont
 
 from dlens.sr_models import SRArchitecture, build_sr_model
-from dlens.sr_visuals import fixed_sample_ids, render_comparison
+from dlens.sr_visuals import display_font, fixed_sample_ids, render_comparison
 from scripts.report_sr_scientist import main, render
 
 
@@ -36,6 +36,38 @@ def _write_scores(path: Path):
 
 
 class VisualTests(unittest.TestCase):
+    def test_display_font_fallback_honours_requested_size(self):
+        real_truetype = ImageFont.truetype
+
+        def truetype_without_dejavu(font=None, *args, **kwargs):
+            if font == "DejaVuSans.ttf":
+                raise OSError("DejaVuSans.ttf not available")
+            return real_truetype(font, *args, **kwargs)
+
+        with patch.object(ImageFont, "truetype", truetype_without_dejavu):
+            self.assertEqual(display_font(18).size, 18)
+            self.assertEqual(display_font(12).size, 12)
+
+    def test_display_font_fallback_without_sized_load_default(self):
+        real_truetype = ImageFont.truetype
+        real_load_default = ImageFont.load_default
+
+        def truetype_without_dejavu(font=None, *args, **kwargs):
+            if font == "DejaVuSans.ttf":
+                raise OSError("DejaVuSans.ttf not available")
+            return real_truetype(font, *args, **kwargs)
+
+        def load_default_without_size(size=None):
+            if size is not None:
+                raise TypeError("load_default() got an unexpected keyword argument 'size'")
+            return real_load_default()
+
+        with (
+            patch.object(ImageFont, "truetype", truetype_without_dejavu),
+            patch.object(ImageFont, "load_default", load_default_without_size),
+        ):
+            self.assertIsNotNone(display_font(18))
+
     def test_fixed_ids_and_rendered_comparison(self):
         self.assertEqual(fixed_sample_ids([str(i) for i in range(7)]),
                          ["0", "2", "4", "6"])
