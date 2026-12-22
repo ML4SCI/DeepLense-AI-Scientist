@@ -58,6 +58,7 @@ from __future__ import annotations
 import argparse
 import glob
 import json
+import math
 import os
 import statistics
 import sys
@@ -390,7 +391,7 @@ def parse_args(argv: Optional[list[str]] = None):
     src = p.add_mutually_exclusive_group(required=True)
     src.add_argument("--manifest", type=Path, help="#360 manifest.json (v2)")
     src.add_argument("--image-dir", type=Path, help="directory of <class>_*.npy files")
-    p.add_argument("--groups", type=_ints, default=list(AGREED_GROUPS),
+    p.add_argument("--groups", type=_ints, default=None,
                    help="manifest groups (default 0,50,99)")
     p.add_argument("--conditions", type=_names, default=None,
                    help="manifest conditions (default all)")
@@ -410,15 +411,39 @@ def parse_args(argv: Optional[list[str]] = None):
     p.add_argument("--device", default="cpu")
     p.add_argument("--output", type=Path, required=True)
     args = p.parse_args(argv)
+    if args.manifest is not None:
+        if args.files is not None:
+            p.error("--files can only be used with --image-dir")
+        if args.groups is None:
+            args.groups = list(AGREED_GROUPS)
+        elif not args.groups:
+            p.error("--groups must not be empty")
+        if args.conditions is not None and not args.conditions:
+            p.error("--conditions must not be empty")
+    else:
+        if args.groups is not None:
+            p.error("--groups can only be used with --manifest")
+        if args.conditions is not None:
+            p.error("--conditions can only be used with --manifest")
+        if args.files is not None and not args.files:
+            p.error("--files must not be empty")
+        if args.ring_radius_arcsec is None:
+            p.error("--image-dir needs --ring-radius-arcsec")
     if args.steps < 1 or args.batch_size < 1:
         p.error("--steps and --batch-size must be >= 1")
-    if not args.pixel_scale > 0:
-        p.error("--pixel-scale must be > 0")
+    if not math.isfinite(args.pixel_scale) or not args.pixel_scale > 0:
+        p.error("--pixel-scale must be a finite number > 0")
     widths = args.annulus_halfwidths
-    if not widths or not all(w > 0 for w in widths) or len({f"{w:g}" for w in widths}) != len(widths):
-        p.error("--annulus-halfwidths must be distinct numbers > 0")
-    if args.ring_radius_arcsec is not None and not args.ring_radius_arcsec >= 0:
-        p.error("--ring-radius-arcsec must be >= 0")
+    if (
+        not widths
+        or not all(math.isfinite(w) and w > 0 for w in widths)
+        or len({f"{w:g}" for w in widths}) != len(widths)
+    ):
+        p.error("--annulus-halfwidths must be distinct finite numbers > 0")
+    if args.ring_radius_arcsec is not None and (
+        not math.isfinite(args.ring_radius_arcsec) or not args.ring_radius_arcsec >= 0
+    ):
+        p.error("--ring-radius-arcsec must be a finite number >= 0")
     if args.sanity_seed is not None and args.sanity_seed < 0:
         p.error("--sanity-seed must be >= 0")
     existing = [name for name in OUTPUTS if (args.output / name).exists()]

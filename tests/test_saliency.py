@@ -626,7 +626,7 @@ def test_script_checks_hashes_and_groups(tmp_path):
         module.images_from_manifest(manifest, [50], None, None)
 
 
-def test_script_on_an_image_dir_with_axion_object_arrays(tmp_path):
+def test_script_on_an_image_dir_with_axion_object_arrays(tmp_path, capsys):
     ckpt = tmp_path / "model.pt"
     _save_checkpoint(ckpt, ArchFamily.RESNET)
     images = tmp_path / "val"
@@ -636,8 +636,11 @@ def test_script_on_an_image_dir_with_axion_object_arrays(tmp_path):
     obj = np.empty(2, dtype=object)
     obj[0], obj[1] = _image().astype(np.float64), 1e-23
     np.save(images / "axion_2.npy", obj, allow_pickle=True)
-    with pytest.raises(ValueError, match="ring-radius"):
+    with pytest.raises(SystemExit) as exc_info:
         _run_script("--checkpoint", ckpt, "--image-dir", images, "--output", tmp_path / "a")
+    assert exc_info.value.code == 2
+    assert "--image-dir needs --ring-radius-arcsec" in capsys.readouterr().err
+    assert not (tmp_path / "a").exists()
     _run_script("--checkpoint", ckpt, "--image-dir", images, "--output", tmp_path / "b",
                 "--ring-radius-arcsec", "0.4", "--steps", "2")
     rows = json.loads((tmp_path / "b" / "saliency.json").read_text())["images"]
@@ -645,3 +648,129 @@ def test_script_on_an_image_dir_with_axion_object_arrays(tmp_path):
         ("axion_2", "axion"), ("cdm_1", "cdm"), ("no_sub_3", "no_sub")]
     assert "gradcam" in rows[0]
     assert "gradcam_axion_2" in np.load(tmp_path / "b" / "maps.npz").files
+
+
+@pytest.mark.parametrize(
+    ("mode", "extra_args", "err_match"),
+    [
+        ("manifest", ["--groups", ""], "--groups must not be empty"),
+        ("manifest", ["--groups", " , "], "--groups must not be empty"),
+        ("manifest", ["--conditions", ""], "--conditions must not be empty"),
+        ("manifest", ["--conditions", " , "], "--conditions must not be empty"),
+        ("image_dir", ["--ring-radius-arcsec", "0.4", "--files", ""], "--files must not be empty"),
+        (
+            "image_dir",
+            ["--ring-radius-arcsec", "0.4", "--files", " , "],
+            "--files must not be empty",
+        ),
+        (
+            "image_dir",
+            ["--ring-radius-arcsec", "0.4", "--pixel-scale", "inf"],
+            "--pixel-scale must be a finite number > 0",
+        ),
+        (
+            "image_dir",
+            ["--ring-radius-arcsec", "0.4", "--pixel-scale=-inf"],
+            "--pixel-scale must be a finite number > 0",
+        ),
+        (
+            "image_dir",
+            ["--ring-radius-arcsec", "0.4", "--pixel-scale", "nan"],
+            "--pixel-scale must be a finite number > 0",
+        ),
+        (
+            "image_dir",
+            ["--ring-radius-arcsec", "0.4", "--annulus-halfwidths", "0.25,inf"],
+            "--annulus-halfwidths must be distinct finite numbers > 0",
+        ),
+        (
+            "image_dir",
+            ["--ring-radius-arcsec", "0.4", "--annulus-halfwidths", "nan"],
+            "--annulus-halfwidths must be distinct finite numbers > 0",
+        ),
+        (
+            "image_dir",
+            ["--ring-radius-arcsec", "inf"],
+            "--ring-radius-arcsec must be a finite number >= 0",
+        ),
+        (
+            "image_dir",
+            ["--ring-radius-arcsec=-inf"],
+            "--ring-radius-arcsec must be a finite number >= 0",
+        ),
+        (
+            "image_dir",
+            ["--ring-radius-arcsec", "nan"],
+            "--ring-radius-arcsec must be a finite number >= 0",
+        ),
+        (
+            "manifest",
+            ["--ring-radius-arcsec", "inf"],
+            "--ring-radius-arcsec must be a finite number >= 0",
+        ),
+        (
+            "manifest",
+            ["--files", "cdm_0.npy"],
+            "--files can only be used with --image-dir",
+        ),
+        (
+            "image_dir",
+            ["--ring-radius-arcsec", "0.4", "--groups", "0"],
+            "--groups can only be used with --manifest",
+        ),
+        (
+            "image_dir",
+            ["--ring-radius-arcsec", "0.4", "--conditions", "ring_matched"],
+            "--conditions can only be used with --manifest",
+        ),
+        (
+            "image_dir",
+            [],
+            "--image-dir needs --ring-radius-arcsec",
+        ),
+    ],
+)
+def test_script_parse_args_rejects_invalid_cli_flags(
+    tmp_path, capsys, mode, extra_args, err_match
+):
+    module = _load_script()
+    out_dir = tmp_path / "out"
+    src_args = (
+        ["--manifest", str(tmp_path / "manifest.json")]
+        if mode == "manifest"
+        else ["--image-dir", str(tmp_path / "imgs")]
+    )
+    argv = ["--checkpoint", str(tmp_path / "missing.pt"), *src_args, *extra_args,
+            "--output", str(out_dir)]
+    with pytest.raises(SystemExit) as exc_info:
+        module.main(argv)
+    assert exc_info.value.code == 2
+    assert err_match in capsys.readouterr().err
+    assert not out_dir.exists()
+
+
+def test_script_parse_args_valid_modes_and_default_groups(tmp_path):
+    module = _load_script()
+    ckpt = str(tmp_path / "m.pt")
+    out_dir = str(tmp_path / "out")
+
+    man_args = module.parse_args(
+        ["--checkpoint", ckpt, "--manifest", str(tmp_path / "manifest.json"), "--output", out_dir]
+    )
+    assert man_args.groups == list(module.AGREED_GROUPS)
+    assert man_args.conditions is None
+    assert man_args.files is None
+
+    dir_args = module.parse_args(
+        [
+            "--checkpoint", ckpt,
+            "--image-dir", str(tmp_path / "imgs"),
+            "--ring-radius-arcsec", "0",
+            "--files", "cdm_1.npy",
+            "--output", out_dir,
+        ]
+    )
+    assert dir_args.groups is None
+    assert dir_args.conditions is None
+    assert dir_args.files == ["cdm_1.npy"]
+    assert dir_args.ring_radius_arcsec == 0.0
