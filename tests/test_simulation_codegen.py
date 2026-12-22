@@ -1,5 +1,4 @@
 """V2 simulation code-generation agent — fully offline (LocalSandbox + scripted model)."""
-
 from __future__ import annotations
 
 import asyncio
@@ -16,6 +15,7 @@ import numpy as np
 import pytest
 from pydantic_ai.models.test import TestModel
 
+import dlens.agents._simulation_codegen as codegen_module
 from dlens.agents._scripted_codegen import make_scripted_codegen_model
 from dlens.agents._simulation_codegen import DEFAULT_CODEGEN_MODEL, SimulationCodegenAgent, validate_output
 from dlens.data import SYNTHETIC_PROMPTS
@@ -1310,7 +1310,12 @@ def test_agent_rejects_invalid_timeout_at_construction(bad):
     assert captured == []
 
 
-def test_agent_rejects_timeout_before_building_the_default_model():
+def test_agent_rejects_timeout_before_building_the_default_model(monkeypatch):
+    def must_not_build(*args, **kwargs):
+        raise AssertionError("built the default model or sandbox before checking timeout")
+
+    monkeypatch.setattr(codegen_module, "OpenAIModel", must_not_build)
+    monkeypatch.setattr(codegen_module, "get_sandbox", must_not_build)
     with pytest.raises(ValueError, match="timeout must be a positive finite number"):
         SimulationCodegenAgent(timeout=0)
 
@@ -1320,6 +1325,8 @@ def test_agent_accepts_valid_timeout():
         model=make_scripted_codegen_model(), sandbox=LocalSandbox(), timeout=0.5
     )
     assert agent.timeout == 0.5
+
+
 def _stack_exec_result(arr: np.ndarray) -> ExecResult:
     buf = io.BytesIO()
     np.save(buf, arr, allow_pickle=False)
