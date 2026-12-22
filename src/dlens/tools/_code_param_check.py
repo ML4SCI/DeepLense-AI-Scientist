@@ -579,7 +579,12 @@ def _numpy_save_usage_errors(
             is_simple_alias_source = id(node) in alias_source_ids
             if isinstance(node.ctx, (ast.Store, ast.Del)):
                 continue
-            if node.id in unsafe_module_names and is_attribute_receiver:
+            if (
+                node.id in unsafe_module_names
+                and is_attribute_receiver
+                and isinstance(parent, ast.Attribute)
+                and parent.attr == "save"
+            ):
                 errors.append(
                     f"NumPy alias `{node.id}` is rebound ambiguously and cannot be used for saving."
                 )
