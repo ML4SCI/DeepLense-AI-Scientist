@@ -1790,6 +1790,45 @@ def test_check_device_rejects_mps_when_it_is_not_available(monkeypatch):
 def test_check_device_leaves_automatic_selection_and_cpu_alone():
     assert check_device(None) is None
     assert check_device("cpu") is None
-    assert check_device("  cpu  ") is None
     assert TorchTrainBackend(output_root="models", device=None)._device_override is None
     assert TorchInferBackend(device="cpu")._device_override == "cpu"
+
+
+def test_check_device_compares_the_value_exactly_as_given():
+    # torch does not strip the string either, so a padded value must fail here,
+    # at construction, rather than later inside train().
+    for padded in (" cpu ", "cpu ", " cpu"):
+        with pytest.raises(ValueError, match="device must be cpu, cuda, cuda:<index> or mps"):
+            TorchTrainBackend(output_root="models", device=padded)
+        with pytest.raises(ValueError, match="device must be cpu, cuda, cuda:<index> or mps"):
+            TorchInferBackend(device=padded)
+
+
+def test_check_device_rejects_cuda_indices_torch_itself_would_reject(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    for bad in ("cuda:01", "cuda:\u0660", "cuda:1.0", "cuda:-1", "cuda:"):
+        with pytest.raises(ValueError, match="device must be cpu, cuda, cuda:<index> or mps"):
+            TorchInferBackend(device=bad)
+
+
+def test_check_device_rejects_a_cuda_index_that_is_not_there(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    with pytest.raises(ValueError, match="only 1 CUDA device"):
+        TorchTrainBackend(output_root="models", device="cuda:1")
+    with pytest.raises(ValueError, match="only 1 CUDA device"):
+        TorchInferBackend(device="cuda:1")
+    assert TorchInferBackend(device="cuda:0")._device_override == "cuda:0"
+
+
+def test_check_device_imports_torch_only_when_it_has_to(monkeypatch):
+    import dlens.tools._torch_backends as backends
+
+    def boom():
+        raise AssertionError("torch must not be imported here")
+
+    monkeypatch.setattr(backends, "_require_torch", boom)
+    assert backends.check_device(None) is None
+    assert backends.check_device("cpu") is None
+    with pytest.raises(ValueError, match="device must be cpu, cuda, cuda:<index> or mps"):
+        backends.check_device("gpu")
