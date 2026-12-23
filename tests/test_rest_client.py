@@ -6,6 +6,7 @@ from dataclasses import FrozenInstanceError
 import math
 from unittest.mock import MagicMock
 
+import numpy as np
 import pytest
 import requests
 
@@ -264,10 +265,9 @@ class TestRestClientTimeoutValidationAndErrors:
     def test_json_decode_error_logs_invalid_json_response(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
-        resp = _mock_ok_response()
-        resp.json.side_effect = requests.exceptions.JSONDecodeError(
-            "Expecting value", "not json", 0
-        )
+        resp = requests.Response()
+        resp.status_code = 200
+        resp._content = b"<html>not json</html>"
         client = RestClient()
         client.session.get = MagicMock(return_value=resp)  # type: ignore[method-assign]
 
@@ -278,3 +278,15 @@ class TestRestClientTimeoutValidationAndErrors:
         assert any(
             "Invalid JSON response" in rec.getMessage() for rec in caplog.records
         )
+
+    def test_numpy_timeout_reaches_requests_as_a_float(self) -> None:
+        # socket.settimeout rejects np.float32, so requests must get the validated float.
+        client = RestClient(RestClientConfig(timeout_s=np.float32(2.0)))
+        mock_get = MagicMock(return_value=_mock_ok_response({"ok": True}))
+        client.session.get = mock_get  # type: ignore[method-assign]
+
+        client.get_json("https://api.example.com/items")
+        client.get_json("https://api.example.com/items", timeout_s=np.float32(0.5))
+        timeouts = [call.kwargs["timeout"] for call in mock_get.call_args_list]
+        assert timeouts == [2.0, 0.5]
+        assert all(type(t) is float for t in timeouts)

@@ -15,6 +15,7 @@ This file provides:
 """
 
 from __future__ import annotations
+
 import math
 import numbers
 import os
@@ -230,9 +231,7 @@ class RestClient:
         Raises:
             ValueError: If timeout_s is not a positive, finite number or is a bool.
         """
-        if timeout_s is not None:
-            _validate_timeout_s(timeout_s, field_name="timeout_s")
-        effective_timeout = (
+        effective_timeout = _validate_timeout_s(
             timeout_s if timeout_s is not None else self.config.timeout_s
         )
         resp = None
@@ -262,9 +261,7 @@ class RestClient:
         Raises:
             ValueError: If timeout_s is not a positive, finite number or is a bool.
         """
-        if timeout_s is not None:
-            _validate_timeout_s(timeout_s, field_name="timeout_s")
-        effective_timeout = (
+        effective_timeout = _validate_timeout_s(
             timeout_s if timeout_s is not None else self.config.timeout_s
         )
         resp = None
