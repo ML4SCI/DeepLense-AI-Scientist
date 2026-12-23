@@ -316,6 +316,8 @@ def load_image(path: Any, shape: tuple[int, int]) -> np.ndarray:
 
     item = load_npy(str(path))
     if item.dtype == object:
+        if item.ndim != 1 or item.shape[0] == 0:
+            raise ValueError(f"{path}: object array has no image (shape {item.shape})")
         item = np.asarray(item[0])
     if item.shape != tuple(shape):
         raise ValueError(f"{path}: expected shape {tuple(shape)}, got {item.shape}")

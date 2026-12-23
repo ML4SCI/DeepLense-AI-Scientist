@@ -145,6 +145,50 @@ def test_load_dataset_does_not_read_a_sibling_matching_the_root_as_a_pattern(tmp
     assert np.all(x == 1.0)
 
 
+@pytest.mark.parametrize("shape", [(0,), ()])
+def test_load_images_rejects_object_array_without_an_image_naming_the_file(
+    tmp_path: Path, shape: tuple[int, ...]
+):
+    np.save(tmp_path / "a_0.npy", np.zeros((4, 4)))
+    bad_file = tmp_path / "a_1.npy"
+    np.save(bad_file, np.empty(shape, dtype=object), allow_pickle=True)
+
+    ref = _ref(root=str(tmp_path), class_names=["a"], image_shape=(4, 4), num_samples=2)
+    with pytest.raises(ValueError) as raised:
+        _load_images(ref)
+
+    assert str(raised.value) == f"{bad_file}: object array has no image (shape {shape})"
+
+
+def test_load_images_rejects_axion_file_with_empty_image(tmp_path: Path):
+    packed = np.empty(2, dtype=object)
+    packed[:] = [np.zeros((0, 5)), 1e-23]
+    np.save(tmp_path / "axion_0.npy", packed, allow_pickle=True)
+
+    ref = _ref(root=str(tmp_path), class_names=["axion"], image_shape=(4, 4), num_samples=1)
+    with pytest.raises(ValueError) as raised:
+        _load_images(ref)
+
+    first_file = tmp_path / "axion_0.npy"
+    assert str(raised.value) == f"{first_file}: expected shape (4, 4), got (0, 5)"
+
+
+def test_load_images_reads_mixed_axion_and_plain_files(tmp_path: Path):
+    np.save(tmp_path / "cdm_0.npy", np.ones((4, 4)))
+    packed = np.empty(2, dtype=object)
+    packed[:] = [np.full((4, 4), 2.0), 1e-23]
+    np.save(tmp_path / "axion_0.npy", packed, allow_pickle=True)
+
+    ref = _ref(
+        root=str(tmp_path), class_names=["cdm", "axion"], image_shape=(4, 4), num_samples=2
+    )
+    x, y = _load_images(ref)
+
+    assert x.shape == (2, 1, 4, 4)
+    assert y.tolist() == [0, 1]
+    assert np.all(x[0] == 1.0) and np.all(x[1] == 2.0)
+
+
 @pytest.mark.parametrize("image_shape", [(0, 0), (0, 5), (-3, 5)])
 def test_dataset_ref_rejects_image_shape_with_non_positive_side(image_shape):
     with pytest.raises(ValidationError) as raised:
