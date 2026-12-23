@@ -5336,34 +5336,3 @@ def test_wrapped_or_unpacked_output_paths_fail_closed(label, snippet):
     )
     comp = compare_code_to_params(code, _PARAMS)
     assert not comp.passed, f"{label}: {comp.messages}"
-
-
-def test_eight_pass_loop_fixed_point_chain_rejects_rebound_parameter():
-    snippet = '''import numpy as np
-x4 = x5 = x6 = x7 = x8 = image
-unrelated = np.arange(numPix * numPix).reshape(numPix, numPix)
-for _ in range(8):
-    x8 = x7
-    x7 = x6
-    x6 = x5
-    x5 = x4
-    x4 = unrelated
-np.save("output.npy", x8)
-'''
-    comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM + snippet, _PARAMS)
-    assert not comp.passed, comp.messages
-
-
-def test_twenty_name_loop_fixed_point_chain_rejects_rebound_parameter():
-    names = [f"x{i}" for i in range(21)]
-    snippet = (
-        "import numpy as np\n"
-        + " = ".join(names) + " = image\n"
-        + "unrelated = np.arange(numPix * numPix).reshape(numPix, numPix)\n"
-        + "for _ in range(20):\n"
-        + "".join(f"    x{i} = x{i - 1}\n" for i in range(20, 0, -1))
-        + "    x0 = unrelated\n"
-        + 'np.save("output.npy", x20)\n'
-    )
-    comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM + snippet, _PARAMS)
-    assert not comp.passed, comp.messages

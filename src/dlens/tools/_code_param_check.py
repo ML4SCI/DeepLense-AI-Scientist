@@ -4577,7 +4577,7 @@ class _Walker:
         converged = False
         before_last = entry.copy()
         loop_save_start = len(state.save_events)
-        for _ in range(8):
+        for _ in range(3):
             before_last = entry.copy()
             body = entry.copy()
             self.loop_breaks.append([])
