@@ -82,6 +82,7 @@ def _docker_job_root() -> str:
     root = os.getenv("DLENS_SANDBOX_DIR") or os.path.join(
         os.path.expanduser("~"), ".cache", "dlens", "sandbox"
     )
+    root = os.path.expandvars(os.path.expanduser(root))
     os.makedirs(root, exist_ok=True)
     return root
 
