@@ -52,6 +52,27 @@ def _validate_seed(seed: Any) -> int | None:
     return seed
 
 
+def _validate_source_redshift(config: dict[str, Any]) -> None:
+    """Reject Model_II/III sources behind z=1.0 before rendering (#558, #740).
+
+    Duplicate of _validate_source_redshift in src/dlens/tools/_sim_backends.py
+    (no dlens package in the container); keep the message in sync.
+    """
+    model = config.get("model_config_name")
+    z_source = config.get("z_source")
+    if (
+        model in ("Model_II", "Model_III")
+        and isinstance(z_source, (int, float))
+        and not isinstance(z_source, bool)
+        and z_source > 1.0
+    ):
+        raise ValueError(
+            f"{model} supports z_source <= 1.0 only "
+            "(DeepLenseSim's simple_sim_2 fixes the lens model's source redshift "
+            f"at 1.0); got z_source={z_source}"
+        )
+
+
 def _render_one(config: dict[str, Any], DeepLens: type) -> np.ndarray:
     """Render one 2-D image with the verified DeepLenseBackend call sequence."""
     cosmo = config["cosmology"]
@@ -115,6 +136,7 @@ def render_stack(config: dict[str, Any]) -> np.ndarray:
         raise ValueError(f"num_images must be a positive integer, got {num_images!r}")
 
     seed = _validate_seed(config.get("seed"))
+    _validate_source_redshift(config)
 
     from deeplense.lens import DeepLens
 

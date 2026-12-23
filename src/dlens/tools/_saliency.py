@@ -264,12 +264,14 @@ def annulus_share(attribution: Any, mask: np.ndarray) -> dict[str, Optional[floa
 def randomized_model(build: Callable[[], Any], seed: int):
     """Build a freshly initialised copy of the architecture, in eval mode.
 
-    ``build`` constructs the model (e.g. ``lambda: build_model(arch)``); the torch
-    RNG is seeded inside a forked RNG state, so the caller's RNG is untouched.
+    ``build`` constructs the model (e.g. ``lambda: build_model(arch)``);
+    the CPU default generator is seeded inside a forked RNG state. This
+    preserves the caller's CPU RNG state without globally reseeding
+    accelerator generators.
     """
     torch = _require_torch()
     with torch.random.fork_rng(devices=[]):
-        torch.manual_seed(seed)
+        torch.default_generator.manual_seed(seed)
         model = build()
     return model.eval()
 
@@ -316,6 +318,8 @@ def load_image(path: Any, shape: tuple[int, int]) -> np.ndarray:
 
     item = load_npy(str(path))
     if item.dtype == object:
+        if item.ndim != 1 or item.shape[0] == 0:
+            raise ValueError(f"{path}: object array has no image (shape {item.shape})")
         item = np.asarray(item[0])
     if item.shape != tuple(shape):
         raise ValueError(f"{path}: expected shape {tuple(shape)}, got {item.shape}")

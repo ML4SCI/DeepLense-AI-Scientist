@@ -246,6 +246,17 @@ def validate_probabilities_payload(payload: Mapping[str, Any]) -> dict[str, Any]
                 raise ValueError(
                     f"predictions[{idx}]={pred!r} is outside [0, {k_classes})."
                 )
+        # Every writer saves an argmax of the same rows, so a saved class below its
+        # row's maximum means the rows got out of order. Ties are a valid prediction.
+        for idx, pred in enumerate(raw_preds):
+            pred_prob = float(probs[idx, int(pred)])
+            max_prob = float(probs[idx].max())
+            if pred_prob < max_prob:
+                raise ValueError(
+                    f"predictions[{idx}]={int(pred)} ({class_names[int(pred)]!r}) has "
+                    f"probability {pred_prob!r}, below the row maximum {max_prob!r}; "
+                    "predictions must match the probability rows."
+                )
 
     if "sample_indices" in payload and payload["sample_indices"] is not None:
         raw_indices = payload["sample_indices"]

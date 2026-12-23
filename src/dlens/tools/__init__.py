@@ -11,6 +11,7 @@ from dlens.tools._base import (
     AbstractBaseTool,
 )
 from dlens.tools._mcp_wrapper import mcp_rest_tool
+from dlens.tools._dataset_integrity import canonical_dataset_sha256
 
 __all__ = [
     "RestClient",
@@ -21,4 +22,5 @@ __all__ = [
     "AbstractToolOutputSchema",
     "AbstractBaseTool",
     "mcp_rest_tool",
+    "canonical_dataset_sha256",
 ]

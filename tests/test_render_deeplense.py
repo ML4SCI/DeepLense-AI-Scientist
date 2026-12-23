@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import math
 import sys
 import types
 from pathlib import Path
@@ -240,3 +241,43 @@ def test_main_writes_into_precreated_output(monkeypatch, tmp_path):
     assert render_deeplense.main() == 0
     assert np.load(out_path, allow_pickle=False).shape == (2, 150, 150)
     assert sorted(p.name for p in tmp_path.iterdir()) == ["config.json", "output.npy"]
+
+
+@pytest.mark.parametrize(
+    ("model", "z_source"),
+    [("Model_II", 1.5), ("Model_III", 1.5), ("Model_II", math.nextafter(1.0, 2.0))],
+)
+def test_render_stack_rejects_z_source_above_1_same_message(model, z_source):
+    # No fake deeplense installed: rejection must happen before its import.
+    with pytest.raises(ValueError) as exc_info:
+        render_deeplense.render_stack(
+            _base_payload(model_config_name=model, z_source=z_source)
+        )
+    expected = (
+        f"{model} supports z_source <= 1.0 only "
+        "(DeepLenseSim's simple_sim_2 fixes the lens model's source redshift "
+        f"at 1.0); got z_source={z_source}"
+    )
+    assert str(exc_info.value) == expected
+
+
+@pytest.mark.parametrize(
+    ("model", "z_source"),
+    [("Model_II", 1.5), ("Model_III", 1.5), ("Model_II", math.nextafter(1.0, 2.0))],
+)
+def test_host_and_container_reject_z_source_above_1_identical_message(model, z_source):
+    """Host and container validators raise the identical message (#558, #740)."""
+    host_config = SimConfig(
+        substructure_type=SubstructureType.NO_SUBSTRUCTURE,
+        model_config_name=SimModelConfig(model),
+        z_source=z_source,
+    )
+    with pytest.raises(ValueError) as host_exc:
+        _sim_backends._validate_source_redshift(host_config)
+
+    with pytest.raises(ValueError) as container_exc:
+        render_deeplense.render_stack(
+            _base_payload(model_config_name=model, z_source=z_source)
+        )
+
+    assert str(container_exc.value) == str(host_exc.value)

@@ -549,6 +549,9 @@ def validate_parameters(
         except OverflowError:
             fail("snr", "SNR estimation overflowed; reduce extreme PSF, grid, "
                  "source, exposure or background parameters.")
+        except ZeroDivisionError:
+            fail("snr", "SNR estimation divided by zero; increase extremely small "
+                 "grid, source, exposure or background parameters.")
         if snr is not None and not math.isfinite(snr):
             fail("snr", "SNR estimation produced a non-finite result; reduce extreme "
                  "source, exposure or background parameters.")

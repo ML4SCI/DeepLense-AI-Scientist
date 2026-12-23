@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from urllib.parse import urlsplit, urlunsplit
 
 try:  # load a local .env if present (used for keys on the shared/API paths)
     from dotenv import load_dotenv
@@ -124,8 +125,33 @@ class ModelSettings:
         return (
             f"provider={self.provider} model={self.model} "
             f"port={self.port or _DEFAULT_PORT.get(self.provider, '-')} "
-            f"base_url={self.base_url or '-'} api_key={key}"
+            f"base_url={_redact_base_url(self.base_url)} api_key={key}"
         )
+
+
+def _redact_base_url(url: str | None) -> str:
+    """Return a log-safe URL with userinfo, query parameters, and fragments redacted."""
+    if not url:
+        return "-"
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return "<invalid-url>"
+
+    _, at, hostport = parsed.netloc.rpartition("@")
+    if url.count("@") != parsed.netloc.count("@"):
+        # An "@" outside the host part means an unencoded password: don't guess.
+        return "<invalid-url>"
+    netloc = f"***@{hostport}" if at else hostport
+    return urlunsplit(
+        (
+            parsed.scheme,
+            netloc,
+            parsed.path,
+            "***" if parsed.query else "",
+            "***" if parsed.fragment else "",
+        )
+    )
 
 
 def build_model_from_env() -> Model:

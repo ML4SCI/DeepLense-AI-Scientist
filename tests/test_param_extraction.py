@@ -157,6 +157,29 @@ def test_validator_snr_overflow_returns_failed_result(block, field):
     assert any("SNR estimation overflowed" in msg for msg in res.messages)
 
 
+@pytest.mark.parametrize("changes", [
+    # deltaPix**2 underflows, so the blur width that _blurred_centre divides by is 0.
+    pytest.param({"kwargs_psf": {"psf_type": "NONE"}, "kwargs_data": {"deltaPix": 1e-170}},
+                 id="psf-none-pixel-scale-underflow"),
+    # The peak and the background both reach 0, so the SNR's noise term is 0.
+    pytest.param({"kwargs_data": {"exposure_time": 5e-324}, "kwargs_source": {"R_sersic": 5e-324}},
+                 id="exposure-and-source-radius-underflow"),
+    pytest.param({"kwargs_data": {"exposure_time": 1e-170, "background_rms": 1e-170},
+                  "kwargs_source": {"amp": 0.0}},
+                 id="zero-amplitude-background-underflow"),
+])
+def test_validator_snr_division_by_zero_returns_failed_result(changes):
+    bad = copy.deepcopy(GOOD_PARAMS)
+    for block, values in changes.items():
+        target = bad[block][0] if block == "kwargs_source" else bad[block]
+        target.update(values)
+    res = validate_parameters(LensParameterSet.model_validate(bad))
+    assert res.passed is False
+    assert res.checks["snr"] is False
+    assert res.snr_estimate is None
+    assert any("SNR estimation divided by zero" in msg for msg in res.messages)
+
+
 def test_validator_rejects_nonfinite_snr_from_finite_inputs():
     bad = copy.deepcopy(GOOD_PARAMS)
     bad["kwargs_data"].update(exposure_time=1e200, background_rms=1e200)
