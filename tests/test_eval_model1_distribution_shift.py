@@ -1656,3 +1656,15 @@ def test_phase3_additive_preserves_phase2_artifacts_on_disk(tmp_path: Path):
     assert _snapshot(out7) == snap_out7
     assert (out11 / "metrics.json").is_file()
     assert (out11 / "saliency_sample_selection.json").is_file()
+
+
+def test_main_rejects_an_invalid_device_before_creating_the_output(tmp_path):
+    out = tmp_path / "out"
+    with pytest.raises(ValueError, match="device must be cpu, cuda, cuda:<index> or mps"):
+        ev.main([
+            str(out),
+            "--train-dir", str(tmp_path / "train"),
+            "--benchmark-dir", str(tmp_path / "bench"),
+            "--device", "gpu",
+        ])
+    assert not out.exists()
