@@ -12823,181 +12823,198 @@
   },
   {
    "id": "c0869",
-   "label": "def in a finally reached by a KeyError before th is rebound",
+   "label": "Issue 675 review: for-loop target rebinds rendered image",
    "kind": "replace",
    "expect": "fail",
    "old": [
     "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
    ],
    "new": [
-    "th = 2.5",
-    "try:",
-    "    try:",
-    "        x = {}['k']",
-    "        th = 1.0",
-    "    finally:",
-    "        def render(t=th):",
-    "            kl = [{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
-    "            return image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)",
-    "except KeyError:",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import numpy as np",
+    "for image in [np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)]:",
     "    pass",
-    "image = render()"
+    "np.save(\"output.npy\", image)"
    ]
   },
   {
    "id": "c0870",
-   "label": "mutable default, def in a finally reached by an exception",
-   "kind": "insert",
+   "label": "Issue 675 review: walrus target rebinds rendered image",
+   "kind": "replace",
    "expect": "fail",
-   "code": [
-    "d = kwargs_lens[0]",
-    "try:",
-    "    try:",
-    "        int('x')",
-    "        d = {}",
-    "    finally:",
-    "        def f(x=d):",
-    "            x['theta_E'] = 9.9",
-    "except ValueError:",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import numpy as np",
+    "if (image := np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)) is not None:",
     "    pass",
-    "fs = [f]",
-    "fs[0]()"
+    "np.save(\"output.npy\", image)"
    ]
   },
   {
    "id": "c0871",
-   "label": "lambda default in a finally reached by an exception",
-   "kind": "insert",
+   "label": "Issue 675 review: with-as target rebinds rendered image",
+   "kind": "replace",
    "expect": "fail",
-   "code": [
-    "c = kwargs_lens[0]",
-    "fs = []",
-    "try:",
-    "    try:",
-    "        int('x')",
-    "        c = {}",
-    "    finally:",
-    "        fs.append(lambda x=c: x.update(theta_E=9.9))",
-    "except ValueError:",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import contextlib",
+    "import numpy as np",
+    "with contextlib.nullcontext(np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)) as image:",
     "    pass",
-    "fs[0]()"
+    "np.save(\"output.npy\", image)"
    ]
   },
   {
    "id": "c0872",
-   "label": "lambda default inside a generator, taken at next()",
-   "kind": "insert",
+   "label": "Issue 675 review: except-as target rebinds rendered image",
+   "kind": "replace",
    "expect": "fail",
-   "code": [
-    "c = {}",
-    "fs = []",
-    "def gen():",
-    "    fs.append(lambda x=c: x.update(theta_E=9.9))",
-    "    yield",
-    "g = gen()",
-    "c = kwargs_lens[0]",
-    "next(g)",
-    "c = {}",
-    "fs[0]()"
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import numpy as np",
+    "try:",
+    "    raise ValueError()",
+    "except ValueError as image:",
+    "    np.save(\"output.npy\", image)"
    ]
   },
   {
    "id": "c0873",
-   "label": "def default inside a generator, taken at next()",
-   "kind": "insert",
+   "label": "Issue 675 review: loop saves an array rebound on a later iteration",
+   "kind": "replace",
    "expect": "fail",
-   "code": [
-    "c = {}",
-    "fs = []",
-    "def gen():",
-    "    def f(x=c):",
-    "        x['theta_E'] = 9.9",
-    "    fs.append(f)",
-    "    yield",
-    "g = gen()",
-    "c = kwargs_lens[0]",
-    "next(g)",
-    "c = {}",
-    "fs[0]()"
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import numpy as np",
+    "arr = image",
+    "for i in range(2):",
+    "    np.save(\"output.npy\", arr)",
+    "    arr = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)"
    ]
   },
   {
    "id": "c0874",
-   "label": "685 misspelled centre_x on SIE",
+   "label": "Issue 675 review: three-hop loop alias propagation saves stale data",
    "kind": "replace",
    "expect": "fail",
    "old": [
-    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
    ],
    "new": [
-    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0, 'centre_x': 0.3}]"
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import numpy as np",
+    "x = image",
+    "y = image",
+    "z = image",
+    "for _ in range(3):",
+    "    z = y",
+    "    y = x",
+    "    x = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
+    "np.save(\"output.npy\", z)"
    ]
   },
   {
    "id": "c0875",
-   "label": "685 run-time extra key on SIE",
+   "label": "Issue 675 review: atexit callback observes final unrelated global",
    "kind": "replace",
    "expect": "fail",
    "old": [
-    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
    ],
    "new": [
-    "dx = compute_shift()",
-    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0, 'centre_x': dx}]"
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import atexit",
+    "import numpy as np",
+    "final = image",
+    "def report():",
+    "    np.save(\"output.npy\", final)",
+    "atexit.register(report)",
+    "final = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)"
    ]
   },
   {
    "id": "c0876",
-   "label": "685 extra gamma=0.0 on SIE",
+   "label": "Issue 675 review: NumPy bare output stem overwrites output.npy",
    "kind": "replace",
    "expect": "fail",
    "old": [
-    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
    ],
    "new": [
-    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0, 'gamma': 0.0}]"
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "from pathlib import Path",
+    "unrelated = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
+    "np.save(\"output\", unrelated)"
    ]
   },
   {
    "id": "c0877",
-   "label": "685 extra ra_0 and dec_0 on SIE",
+   "label": "Issue 675 review: NumPy ./ output stem overwrites output.npy",
    "kind": "replace",
    "expect": "fail",
    "old": [
-    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
    ],
    "new": [
-    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0, 'ra_0': 25.0, 'dec_0': 25.0}]"
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "from pathlib import Path",
+    "unrelated = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
+    "np.save(\"./output\", unrelated)"
    ]
   },
   {
    "id": "c0878",
-   "label": "685 extra max_R_frac on SERSIC_ELLIPSE",
+   "label": "Issue 675 review: NumPy Path output stem overwrites output.npy",
    "kind": "replace",
    "expect": "fail",
    "old": [
-    "                  'center_x': 0.05, 'center_y': 0.05}]"
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
    ],
    "new": [
-    "                  'center_x': 0.05, 'center_y': 0.05, 'max_R_frac': 0.5}]"
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "from pathlib import Path",
+    "unrelated = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
+    "np.save(Path(\"output\"), unrelated)"
    ]
   },
   {
    "id": "c0879",
-   "label": "685 explicit (0.0, 0.0) lens centre",
+   "label": "Issue 675 review: NumPy joined output stem overwrites output.npy",
    "kind": "replace",
-   "expect": "pass",
+   "expect": "fail",
    "old": [
-    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
    ],
    "new": [
-    "cx, cy = 0.0, 0.0",
-    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': cx, 'center_y': cy}]"
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "from pathlib import Path",
+    "unrelated = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
+    "np.save(os.path.join(\".\", \"output\"), unrelated)"
    ]
   },
   {
    "id": "c0880",
-   "label": "Issue 675: unrelated NumPy array saved to DLENS_OUTPUT",
+   "label": "Issue 675 review: three-hop loop alias propagation saves stale data",
    "kind": "replace",
    "expect": "fail",
    "old": [
@@ -13005,15 +13022,20 @@
    ],
    "new": [
     "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
-    "import os",
     "import numpy as np",
-    "unrelated = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
-    "np.save(os.environ['DLENS_OUTPUT'], unrelated)"
+    "x = image",
+    "y = image",
+    "z = image",
+    "for _ in range(3):",
+    "    z = y",
+    "    y = x",
+    "    x = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
+    "np.save(\"output.npy\", z)"
    ]
   },
   {
    "id": "c0881",
-   "label": "Issue 675: rendered variable rebound before save",
+   "label": "Issue 675 review: atexit callback observes final unrelated global",
    "kind": "replace",
    "expect": "fail",
    "old": [
@@ -13021,31 +13043,35 @@
    ],
    "new": [
     "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
-    "import os",
+    "import atexit",
     "import numpy as np",
-    "image = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
-    "np.save(os.environ['DLENS_OUTPUT'], image)"
+    "final = image",
+    "def report():",
+    "    np.save(\"output.npy\", final)",
+    "atexit.register(report)",
+    "final = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)"
    ]
   },
   {
    "id": "c0882",
-   "label": "Issue 675: earlier render saved instead of final verified render",
+   "label": "Issue 675 review: NumPy bare output stem overwrites output.npy",
    "kind": "replace",
    "expect": "fail",
    "old": [
     "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
    ],
    "new": [
-    "wrong_image = image_model.image(kwargs_lens=[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)",
     "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
     "import os",
     "import numpy as np",
-    "np.save(os.environ['DLENS_OUTPUT'], wrong_image)"
+    "from pathlib import Path",
+    "unrelated = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
+    "np.save(\"output\", unrelated)"
    ]
   },
   {
    "id": "c0883",
-   "label": "Issue 675: literal output.npy overwrites verified DLENS_OUTPUT",
+   "label": "Issue 675 review: NumPy ./ output stem overwrites output.npy",
    "kind": "replace",
    "expect": "fail",
    "old": [
@@ -13055,14 +13081,14 @@
     "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
     "import os",
     "import numpy as np",
-    "np.save(os.environ['DLENS_OUTPUT'], image)",
+    "from pathlib import Path",
     "unrelated = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
-    "np.save('output.npy', unrelated)"
+    "np.save(\"./output\", unrelated)"
    ]
   },
   {
    "id": "c0884",
-   "label": "Issue 675: output file object is rejected",
+   "label": "Issue 675 review: NumPy Path output stem overwrites output.npy",
    "kind": "replace",
    "expect": "fail",
    "old": [
@@ -13070,14 +13096,16 @@
    ],
    "new": [
     "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
     "import numpy as np",
-    "with open('output.npy', 'wb') as output_file:",
-    "    np.save(output_file, image)"
+    "from pathlib import Path",
+    "unrelated = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
+    "np.save(Path(\"output\"), unrelated)"
    ]
   },
   {
    "id": "c0885",
-   "label": "Issue 675: opaque save destination fails closed",
+   "label": "Issue 675 review: NumPy joined output stem overwrites output.npy",
    "kind": "replace",
    "expect": "fail",
    "old": [
@@ -13085,51 +13113,61 @@
    ],
    "new": [
     "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
     "import numpy as np",
-    "np.save(resolve_output_path(), image)"
+    "from pathlib import Path",
+    "unrelated = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
+    "np.save(os.path.join(\".\", \"output\"), unrelated)"
    ]
   },
   {
    "id": "c0886",
-   "label": "Issue 675: verified render saved directly",
+   "label": "Issue 675 review: NumPy absolute output filename overwrites output.npy",
    "kind": "replace",
-   "expect": "pass",
+   "expect": "fail",
    "old": [
     "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
    ],
    "new": [
     "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
     "import numpy as np",
-    "np.save('output.npy', image)"
+    "from pathlib import Path",
+    "unrelated = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
+    "np.save(os.path.abspath(\"output.npy\"), unrelated)"
    ]
   },
   {
    "id": "c0887",
-   "label": "Issue 675: verified render with Gaussian noise saved",
+   "label": "Issue 675 review: shutil.copy can replace DLENS_OUTPUT",
    "kind": "replace",
-   "expect": "pass",
+   "expect": "fail",
    "old": [
     "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
    ],
    "new": [
     "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
     "import numpy as np",
-    "processed = image + np.random.normal(0.0, 0.01, size=image.shape)",
-    "np.save('output.npy', processed)"
+    "import shutil",
+    "np.save(\"temporary.npy\", np.arange(8))",
+    "shutil.copy(\"temporary.npy\", os.environ[\"DLENS_OUTPUT\"])"
    ]
   },
   {
    "id": "c0888",
-   "label": "Issue 675: save without a direct render preserves behavior",
+   "label": "Issue 675 review: os.replace can replace DLENS_OUTPUT",
    "kind": "replace",
-   "expect": "pass",
+   "expect": "fail",
    "old": [
     "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
    ],
    "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
     "import numpy as np",
-    "unrelated = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
-    "np.save('output.npy', unrelated)"
+    "np.save(\"temporary.npy\", np.arange(8))",
+    "os.replace(\"temporary.npy\", os.environ[\"DLENS_OUTPUT\"])"
    ]
   },
   {
@@ -13325,6 +13363,114 @@
   },
   {
    "id": "c0880",
+   "label": "Issue 675 review: three-hop loop alias propagation saves stale data",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import numpy as np",
+    "x = image",
+    "y = image",
+    "z = image",
+    "for _ in range(3):",
+    "    z = y",
+    "    y = x",
+    "    x = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
+    "np.save(\"output.npy\", z)"
+   ]
+  },
+  {
+   "id": "c0881",
+   "label": "Issue 675 review: atexit callback observes final unrelated global",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import atexit",
+    "import numpy as np",
+    "final = image",
+    "def report():",
+    "    np.save(\"output.npy\", final)",
+    "atexit.register(report)",
+    "final = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)"
+   ]
+  },
+  {
+   "id": "c0882",
+   "label": "Issue 675 review: NumPy bare output stem overwrites output.npy",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "from pathlib import Path",
+    "unrelated = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
+    "np.save(\"output\", unrelated)"
+   ]
+  },
+  {
+   "id": "c0883",
+   "label": "Issue 675 review: NumPy ./ output stem overwrites output.npy",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "from pathlib import Path",
+    "unrelated = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
+    "np.save(\"./output\", unrelated)"
+   ]
+  },
+  {
+   "id": "c0884",
+   "label": "Issue 675 review: NumPy Path output stem overwrites output.npy",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "from pathlib import Path",
+    "unrelated = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
+    "np.save(Path(\"output\"), unrelated)"
+   ]
+  },
+  {
+   "id": "c0885",
+   "label": "Issue 675 review: NumPy joined output stem overwrites output.npy",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "from pathlib import Path",
+    "unrelated = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
+    "np.save(os.path.join(\".\", \"output\"), unrelated)"
+   ]
+  },
+  {
+   "id": "c0886",
    "label": "Issue 675 review: NumPy absolute output filename overwrites output.npy",
    "kind": "replace",
    "expect": "fail",
@@ -13341,7 +13487,7 @@
    ]
   },
   {
-   "id": "c0881",
+   "id": "c0887",
    "label": "Issue 675 review: shutil.copy can replace DLENS_OUTPUT",
    "kind": "replace",
    "expect": "fail",
@@ -13358,7 +13504,7 @@
    ]
   },
   {
-   "id": "c0882",
+   "id": "c0888",
    "label": "Issue 675 review: os.replace can replace DLENS_OUTPUT",
    "kind": "replace",
    "expect": "fail",
@@ -13374,7 +13520,7 @@
    ]
   },
   {
-   "id": "c0883",
+   "id": "c0889",
    "label": "Issue 675 review: open and write_array bypass direct np.save",
    "kind": "replace",
    "expect": "fail",
@@ -13390,7 +13536,7 @@
    ]
   },
   {
-   "id": "c0884",
+   "id": "c0890",
    "label": "Issue 675 review: symlink aliases output to another saved file",
    "kind": "replace",
    "expect": "fail",
@@ -13406,7 +13552,7 @@
    ]
   },
   {
-   "id": "c0885",
+   "id": "c0891",
    "label": "Issue 675 review: getattr-based np.save is indirect",
    "kind": "replace",
    "expect": "fail",
@@ -13421,7 +13567,7 @@
    ]
   },
   {
-   "id": "c0886",
+   "id": "c0892",
    "label": "Issue 675 review: functools.partial np.save is indirect",
    "kind": "replace",
    "expect": "fail",
@@ -13437,7 +13583,7 @@
    ]
   },
   {
-   "id": "c0887",
+   "id": "c0893",
    "label": "Issue 675 review: map-based np.save is indirect",
    "kind": "replace",
    "expect": "fail",
@@ -13452,7 +13598,7 @@
    ]
   },
   {
-   "id": "c0888",
+   "id": "c0894",
    "label": "Issue 675 review: dictionary-held np.save is indirect",
    "kind": "replace",
    "expect": "fail",
@@ -13467,7 +13613,7 @@
    ]
   },
   {
-   "id": "c0889",
+   "id": "c0895",
    "label": "Issue 675 review: imported save alias is rebound",
    "kind": "replace",
    "expect": "fail",
@@ -13483,7 +13629,7 @@
    ]
   },
   {
-   "id": "c0890",
+   "id": "c0896",
    "label": "Issue 675 review: repeated NumPy module alias binding is ambiguous",
    "kind": "replace",
    "expect": "fail",
@@ -13500,7 +13646,7 @@
    ]
   },
   {
-   "id": "c0891",
+   "id": "c0897",
    "label": "Issue 675 review: independent Gaussian noise does not inherit image provenance",
    "kind": "replace",
    "expect": "fail",
@@ -13516,7 +13662,7 @@
    ]
   },
   {
-   "id": "c0892",
+   "id": "c0898",
    "label": "Issue 675 review: image reduction times unrelated array is not a render",
    "kind": "replace",
    "expect": "fail",
@@ -13531,7 +13677,7 @@
    ]
   },
   {
-   "id": "c0893",
+   "id": "c0899",
    "label": "Issue 675 review: Poisson noise preserves rate-array provenance",
    "kind": "replace",
    "expect": "pass",
@@ -13547,7 +13693,7 @@
    ]
   },
   {
-   "id": "c0894",
+   "id": "c0900",
    "label": "Issue 675 review: FFT convolution is supported post-processing",
    "kind": "replace",
    "expect": "pass",
@@ -13563,7 +13709,7 @@
    ]
   },
   {
-   "id": "c0895",
+   "id": "c0901",
    "label": "Issue 675 review: reductions and array transforms preserve correct flow",
    "kind": "replace",
    "expect": "pass",
@@ -13580,7 +13726,7 @@
    ]
   },
   {
-   "id": "c0896",
+   "id": "c0902",
    "label": "Issue 675 review: Lenstronomy Poisson and background helpers preserve render",
    "kind": "replace",
    "expect": "pass",
@@ -13595,7 +13741,7 @@
    ]
   },
   {
-   "id": "c0897",
+   "id": "c0903",
    "label": "Issue 675 review: function-value alias of np.save is indirect",
    "kind": "replace",
    "expect": "fail",
@@ -13610,7 +13756,7 @@
    ]
   },
   {
-   "id": "c0898",
+   "id": "c0904",
    "label": "Issue 675 review: arbitrary environment save path is opaque",
    "kind": "replace",
    "expect": "fail",
@@ -13625,7 +13771,7 @@
    ]
   },
   {
-   "id": "c0899",
+   "id": "c0905",
    "label": "Issue 675 review: file handle write bypasses np.save",
    "kind": "replace",
    "expect": "fail",
@@ -13640,7 +13786,7 @@
    ]
   },
   {
-   "id": "c0900",
+   "id": "c0906",
    "label": "Issue 675 review: one simple NumPy module alias chain remains supported",
    "kind": "replace",
    "expect": "pass",
@@ -13656,7 +13802,7 @@
    ]
   },
   {
-   "id": "c0901",
+   "id": "c0907",
    "label": "Issue 675 review: resolved pathlib output path is counted as output.npy",
    "kind": "replace",
    "expect": "fail",
@@ -13672,7 +13818,7 @@
    ]
   },
   {
-   "id": "c0902",
+   "id": "c0908",
    "label": "Issue 675 review: imported shutil copy can overwrite the output",
    "kind": "replace",
    "expect": "fail",
@@ -13689,7 +13835,7 @@
    ]
   },
   {
-   "id": "c0903",
+   "id": "c0909",
    "label": "Issue 675 review: imported os replace can overwrite the output",
    "kind": "replace",
    "expect": "fail",
@@ -13706,7 +13852,7 @@
    ]
   },
   {
-   "id": "c0904",
+   "id": "c0910",
    "label": "Loop over mixed render and unrelated arrays cannot save either as verified",
    "kind": "replace",
    "expect": "fail",
@@ -13722,7 +13868,7 @@
    ]
   },
   {
-   "id": "c0905",
+   "id": "c0911",
    "label": "Loop over a list containing only the verified render preserves its provenance",
    "kind": "replace",
    "expect": "pass",
@@ -13738,107 +13884,8 @@
    ]
   },
   {
-   "id": "c0906",
-   "label": "Issue 675 review: in-place noise addition keeps the verified render source",
-   "kind": "replace",
-   "expect": "pass",
-   "old": [
-    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
-   ],
-   "new": [
-    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
-    "import numpy as np",
-    "image += np.random.normal(0.0, 0.01, size=image.shape)",
-    "np.save(\"output.npy\", image)"
-   ]
-  },
-  {
-   "id": "c0907",
-   "label": "Issue 675 review: while loop rebinds the saved render on a later iteration",
-   "kind": "replace",
-   "expect": "fail",
-   "old": [
-    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
-   ],
-   "new": [
-    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
-    "import numpy as np",
-    "arr = image",
-    "i = 0",
-    "while i < 2:",
-    "    if i:",
-    "        arr = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
-    "    i += 1",
-    "np.save(\"output.npy\", arr)"
-   ]
-  },
-  {
-   "id": "c0908",
-   "label": "Issue 675 review: case-insensitive output filename overwrites output.npy",
-   "kind": "replace",
-   "expect": "fail",
-   "old": [
-    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
-   ],
-   "new": [
-    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
-    "import numpy as np",
-    "unrelated = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
-    "np.save(\"OUTPUT.NPY\", unrelated)"
-   ]
-  },
-  {
-   "id": "c0909",
-   "label": "Issue 675 review: conditional NumPy alias binding is ambiguous",
-   "kind": "replace",
-   "expect": "fail",
-   "old": [
-    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
-   ],
-   "new": [
-    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
-    "import os",
-    "import numpy as np",
-    "np_alias = np if True else None",
-    "np_alias.save(os.environ[\"DLENS_OUTPUT\"], image)"
-   ]
-  },
-  {
-   "id": "c0910",
-   "label": "Issue 675 review: NumPy module returned from helper cannot be tracked for saving",
-   "kind": "replace",
-   "expect": "fail",
-   "old": [
-    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
-   ],
-   "new": [
-    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
-    "import os",
-    "import numpy as np",
-    "def get_numpy():",
-    "    return np",
-    "get_numpy().save(os.environ[\"DLENS_OUTPUT\"], image)"
-   ]
-  },
-  {
-   "id": "c0911",
-   "label": "Issue 675 review: NumPy module used as a loop value cannot bypass save tracking",
-   "kind": "replace",
-   "expect": "fail",
-   "old": [
-    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
-   ],
-   "new": [
-    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
-    "import os",
-    "import numpy as np",
-    "for module in [np]:",
-    "    module.save(os.environ[\"DLENS_OUTPUT\"], image)"
-   ]
-  },
-  {
    "id": "c0957",
-   "label": "Issue 675: unrelated NumPy array saved to DLENS_OUTPUT",
+   "label": "Issue 675 review: ones_like cannot lend render provenance",
    "kind": "replace",
    "expect": "fail",
    "old": [
@@ -13846,15 +13893,14 @@
    ],
    "new": [
     "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
-    "import os",
     "import numpy as np",
-    "unrelated = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
-    "np.save(os.environ['DLENS_OUTPUT'], unrelated)"
+    "unrelated = np.arange(numPix * numPix).reshape(numPix, numPix)",
+    "np.save(\"output.npy\", np.ones_like(image) + unrelated)"
    ]
   },
   {
    "id": "c0958",
-   "label": "Issue 675: rendered variable rebound before save",
+   "label": "Issue 675 review: empty_like cannot lend render provenance",
    "kind": "replace",
    "expect": "fail",
    "old": [
@@ -13862,31 +13908,29 @@
    ],
    "new": [
     "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
-    "import os",
     "import numpy as np",
-    "image = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
-    "np.save(os.environ['DLENS_OUTPUT'], image)"
+    "unrelated = np.arange(numPix * numPix).reshape(numPix, numPix)",
+    "np.save(\"output.npy\", np.empty_like(image) + unrelated)"
    ]
   },
   {
    "id": "c0959",
-   "label": "Issue 675: earlier render saved instead of final verified render",
+   "label": "Issue 675 review: full_like cannot lend render provenance",
    "kind": "replace",
    "expect": "fail",
    "old": [
     "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
    ],
    "new": [
-    "wrong_image = image_model.image(kwargs_lens=[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)",
     "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
-    "import os",
     "import numpy as np",
-    "np.save(os.environ['DLENS_OUTPUT'], wrong_image)"
+    "unrelated = np.arange(numPix * numPix).reshape(numPix, numPix)",
+    "np.save(\"output.npy\", np.full_like(image, 0) + unrelated)"
    ]
   },
   {
    "id": "c0960",
-   "label": "Issue 675: literal output.npy overwrites verified DLENS_OUTPUT",
+   "label": "Issue 675 review: os.popen can overwrite output after verified save",
    "kind": "replace",
    "expect": "fail",
    "old": [
@@ -13896,14 +13940,13 @@
     "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
     "import os",
     "import numpy as np",
-    "np.save(os.environ['DLENS_OUTPUT'], image)",
-    "unrelated = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
-    "np.save('output.npy', unrelated)"
+    "np.save(\"output.npy\", image)",
+    "os.popen(\"cp tmp.npy output.npy\")"
    ]
   },
   {
    "id": "c0961",
-   "label": "Issue 675: output file object is rejected",
+   "label": "Issue 675 review: os.spawnv can overwrite output after verified save",
    "kind": "replace",
    "expect": "fail",
    "old": [
@@ -13911,9 +13954,10 @@
    ],
    "new": [
     "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
     "import numpy as np",
-    "with open('output.npy', 'wb') as output_file:",
-    "    np.save(output_file, image)"
+    "np.save(\"output.npy\", image)",
+    "os.spawnv(os.P_WAIT, \"/bin/cp\", [\"cp\", \"tmp.npy\", \"output.npy\"])"
    ]
   },
   {
@@ -14892,6 +14936,1105 @@
     "import numpy as np",
     "np.save(\"output.npy\", image)",
     "os.spawnv(os.P_WAIT, \"/bin/cp\", [\"cp\", \"tmp.npy\", \"output.npy\"])"
+   ]
+  },
+  {
+   "id": "c0971",
+   "label": "Issue 675: unrelated NumPy array saved to DLENS_OUTPUT",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "unrelated = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
+    "np.save(os.environ['DLENS_OUTPUT'], unrelated)"
+   ]
+  },
+  {
+   "id": "c0972",
+   "label": "Issue 675: rendered variable rebound before save",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "image = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
+    "np.save(os.environ['DLENS_OUTPUT'], image)"
+   ]
+  },
+  {
+   "id": "c0973",
+   "label": "Issue 675: earlier render saved instead of final verified render",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "wrong_image = image_model.image(kwargs_lens=[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "np.save(os.environ['DLENS_OUTPUT'], wrong_image)"
+   ]
+  },
+  {
+   "id": "c0974",
+   "label": "Issue 675: literal output.npy overwrites verified DLENS_OUTPUT",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "np.save(os.environ['DLENS_OUTPUT'], image)",
+    "unrelated = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
+    "np.save('output.npy', unrelated)"
+   ]
+  },
+  {
+   "id": "c0975",
+   "label": "Issue 675: output file object is rejected",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import numpy as np",
+    "with open('output.npy', 'wb') as output_file:",
+    "    np.save(output_file, image)"
+   ]
+  },
+  {
+   "id": "c0976",
+   "label": "Review: save helper receives render and output path",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "def save(arr, path):",
+    "    np.save(path, arr)",
+    "save(image, os.environ[\"DLENS_OUTPUT\"])"
+   ]
+  },
+  {
+   "id": "c0977",
+   "label": "Review: default helper output path preserves render provenance",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "OUT = os.environ[\"DLENS_OUTPUT\"]",
+    "def save(arr, path=OUT):",
+    "    np.save(path, arr)",
+    "save(image)"
+   ]
+  },
+  {
+   "id": "c0978",
+   "label": "Review: main renders and saves through its output parameter",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "def main(out_path):",
+    "    rendered = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "    np.save(out_path, rendered)",
+    "main(os.environ[\"DLENS_OUTPUT\"])"
+   ]
+  },
+  {
+   "id": "c0979",
+   "label": "Review: literal format and logging calls are read only",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import logging",
+    "import numpy as np",
+    "OUT = os.environ[\"DLENS_OUTPUT\"]",
+    "np.save(OUT, image)",
+    "logging.info(\"writing {}\".format(OUT))",
+    "logging.warning(OUT)",
+    "logger = logging.getLogger(__name__)",
+    "logger.debug(\"path=%s\", OUT)"
+   ]
+  },
+  {
+   "id": "c0980",
+   "label": "Review: stdout and stderr writes are read only",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import sys",
+    "import numpy as np",
+    "OUT = os.environ[\"DLENS_OUTPUT\"]",
+    "np.save(OUT, image)",
+    "sys.stdout.write(OUT)",
+    "sys.stderr.write(OUT)"
+   ]
+  },
+  {
+   "id": "c0981",
+   "label": "Review: str output path remains a valid NumPy destination",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "from pathlib import Path",
+    "OUT = os.environ[\"DLENS_OUTPUT\"]",
+    "np.save(str(OUT), image)"
+   ]
+  },
+  {
+   "id": "c0982",
+   "label": "Review: str Path output path remains a valid NumPy destination",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "from pathlib import Path",
+    "OUT = os.environ[\"DLENS_OUTPUT\"]",
+    "np.save(str(Path(OUT)), image)"
+   ]
+  },
+  {
+   "id": "c0983",
+   "label": "Review: os.fspath output path remains a valid NumPy destination",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "from pathlib import Path",
+    "OUT = os.environ[\"DLENS_OUTPUT\"]",
+    "np.save(os.fspath(OUT), image)"
+   ]
+  },
+  {
+   "id": "c0984",
+   "label": "Review: os.fspath Path output path remains a valid NumPy destination",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "from pathlib import Path",
+    "OUT = os.environ[\"DLENS_OUTPUT\"]",
+    "np.save(os.fspath(Path(OUT)), image)"
+   ]
+  },
+  {
+   "id": "c0985",
+   "label": "Review: np.load read-only mode None is allowed",
+   "kind": "insert",
+   "expect": "pass",
+   "code": [
+    "import numpy as np",
+    "np.load(\"sample.npy\")"
+   ]
+  },
+  {
+   "id": "c0986",
+   "label": "Review: np.load read-only mode 'r' is allowed",
+   "kind": "insert",
+   "expect": "pass",
+   "code": [
+    "import numpy as np",
+    "np.load(\"sample.npy\", mmap_mode='r')"
+   ]
+  },
+  {
+   "id": "c0987",
+   "label": "Review: np.load read-only mode 'c' is allowed",
+   "kind": "insert",
+   "expect": "pass",
+   "code": [
+    "import numpy as np",
+    "np.load(\"sample.npy\", mmap_mode='c')"
+   ]
+  },
+  {
+   "id": "c0988",
+   "label": "Review: np.load writable mode 'r+' is rejected",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import numpy as np",
+    "np.load(\"sample.npy\", mmap_mode='r+')"
+   ]
+  },
+  {
+   "id": "c0989",
+   "label": "Review: np.load writable mode 'w+' is rejected",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import numpy as np",
+    "np.load(\"sample.npy\", mmap_mode='w+')"
+   ]
+  },
+  {
+   "id": "c0990",
+   "label": "Review: np.load writable mode 'a' is rejected",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import numpy as np",
+    "np.load(\"sample.npy\", mmap_mode='a')"
+   ]
+  },
+  {
+   "id": "c0991",
+   "label": "Review: np.load dynamic mmap mode is rejected",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import numpy as np",
+    "np.load(\"sample.npy\", mmap_mode=mode)"
+   ]
+  },
+  {
+   "id": "c0992",
+   "label": "Review: np.load double-star writable mode is rejected",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import numpy as np",
+    "np.load(**{\"file\": \"output.npy\", \"mmap_mode\": \"r+\"})"
+   ]
+  },
+  {
+   "id": "c0993",
+   "label": "Review: np.memmap mode r is allowed",
+   "kind": "insert",
+   "expect": "pass",
+   "code": [
+    "import numpy as np",
+    "np.memmap(\"sample.npy\", mode=\"r\")"
+   ]
+  },
+  {
+   "id": "c0994",
+   "label": "Review: np.memmap mode c is allowed",
+   "kind": "insert",
+   "expect": "pass",
+   "code": [
+    "import numpy as np",
+    "np.memmap(\"sample.npy\", mode=\"c\")"
+   ]
+  },
+  {
+   "id": "c0995",
+   "label": "Review: np.memmap missing writable-default mode is rejected",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import numpy as np",
+    "np.memmap(\"sample.npy\")"
+   ]
+  },
+  {
+   "id": "c0996",
+   "label": "Review: np.memmap writable mode is rejected",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import numpy as np",
+    "np.memmap(\"sample.npy\" , mode=\"r+\")"
+   ]
+  },
+  {
+   "id": "c0997",
+   "label": "Review: np.memmap dynamic mode is rejected",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import numpy as np",
+    "np.memmap(\"sample.npy\" , mode=mode)"
+   ]
+  },
+  {
+   "id": "c0998",
+   "label": "Review: open_memmap mode r is allowed",
+   "kind": "insert",
+   "expect": "pass",
+   "code": [
+    "import numpy as np",
+    "np.lib.format.open_memmap(\"sample.npy\", mode=\"r\")"
+   ]
+  },
+  {
+   "id": "c0999",
+   "label": "Review: open_memmap mode c is allowed",
+   "kind": "insert",
+   "expect": "pass",
+   "code": [
+    "import numpy as np",
+    "np.lib.format.open_memmap(\"sample.npy\", mode=\"c\")"
+   ]
+  },
+  {
+   "id": "c1000",
+   "label": "Review: open_memmap missing writable-default mode is rejected",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import numpy as np",
+    "np.lib.format.open_memmap(\"sample.npy\")"
+   ]
+  },
+  {
+   "id": "c1001",
+   "label": "Review: open_memmap writable mode is rejected",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import numpy as np",
+    "np.lib.format.open_memmap(\"sample.npy\" , mode=\"r+\")"
+   ]
+  },
+  {
+   "id": "c1002",
+   "label": "Review: open_memmap dynamic mode is rejected",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import numpy as np",
+    "np.lib.format.open_memmap(\"sample.npy\" , mode=mode)"
+   ]
+  },
+  {
+   "id": "c1003",
+   "label": "Review: unpacked memmap output destination is rejected",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import numpy as np",
+    "np.memmap(*[\"output.npy\"])"
+   ]
+  },
+  {
+   "id": "c1004",
+   "label": "Review: wrapped concatenation output path cannot reach unknown helper",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "OUT = os.environ[\"DLENS_OUTPUT\"]",
+    "def consume(path):",
+    "    unknown_writer(path)",
+    "consume(OUT + \"\")"
+   ]
+  },
+  {
+   "id": "c1005",
+   "label": "Review: wrapped environment f-string output path cannot reach unknown helper",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "OUT = os.environ[\"DLENS_OUTPUT\"]",
+    "def consume(path):",
+    "    unknown_writer(path)",
+    "consume(f\"{os.environ['DLENS_OUTPUT']}\")"
+   ]
+  },
+  {
+   "id": "c1006",
+   "label": "Review: wrapped list subscript output path cannot reach unknown helper",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "OUT = os.environ[\"DLENS_OUTPUT\"]",
+    "def consume(path):",
+    "    unknown_writer(path)",
+    "consume([OUT][0])"
+   ]
+  },
+  {
+   "id": "c1007",
+   "label": "Review: wrapped dict subscript output path cannot reach unknown helper",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "OUT = os.environ[\"DLENS_OUTPUT\"]",
+    "def consume(path):",
+    "    unknown_writer(path)",
+    "consume({\"p\": OUT}[\"p\"])"
+   ]
+  },
+  {
+   "id": "c1008",
+   "label": "Review: wrapped bound list subscript output path cannot reach unknown helper",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "OUT = os.environ[\"DLENS_OUTPUT\"]",
+    "def consume(path):",
+    "    unknown_writer(path)",
+    "p = [OUT]",
+    "consume(p[0])"
+   ]
+  },
+  {
+   "id": "c1009",
+   "label": "Review: wrapped star expansion output path cannot reach unknown helper",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "OUT = os.environ[\"DLENS_OUTPUT\"]",
+    "def consume(path):",
+    "    unknown_writer(path)",
+    "consume(*[OUT])"
+   ]
+  },
+  {
+   "id": "c1010",
+   "label": "Review: starred shutil.copyfile output destination is rejected",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import shutil",
+    "shutil.copyfile(*[\"tmp.npy\", \"output.npy\"])"
+   ]
+  },
+  {
+   "id": "c1011",
+   "label": "Review: open with unknown unpacked destination is rejected",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "open(*args)"
+   ]
+  },
+  {
+   "id": "c1012",
+   "label": "Review: shutil with unknown unpacked destination is rejected",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import shutil",
+    "shutil.copyfile(*args)"
+   ]
+  },
+  {
+   "id": "c1013",
+   "label": "Review: os.replace with unknown unpacked args is rejected",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import os",
+    "os.replace(*args)"
+   ]
+  },
+  {
+   "id": "c1014",
+   "label": "Review: os.rename with unknown unpacked args is rejected",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import os",
+    "os.rename(*args)"
+   ]
+  },
+  {
+   "id": "c1015",
+   "label": "Review: os.link with unknown unpacked args is rejected",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import os",
+    "os.link(*args)"
+   ]
+  },
+  {
+   "id": "c1016",
+   "label": "Review: os.symlink with unknown unpacked args is rejected",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import os",
+    "os.symlink(*args)"
+   ]
+  },
+  {
+   "id": "c1017",
+   "label": "Review: os.rename with unknown double-star args is rejected",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import os",
+    "os.rename(**kwargs)"
+   ]
+  },
+  {
+   "id": "c1018",
+   "label": "Review: Path.rename with unknown unpacked args is rejected",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "from pathlib import Path",
+    "Path(\"tmp.npy\").rename(*args)"
+   ]
+  },
+  {
+   "id": "c1019",
+   "label": "Review: Path.replace with unknown double-star args is rejected",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "from pathlib import Path",
+    "Path(\"tmp.npy\").replace(**kwargs)"
+   ]
+  },
+  {
+   "id": "c1020",
+   "label": "Review: nine-hop loop convergence rejects late unrelated render",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import numpy as np",
+    "x0 = x1 = x2 = x3 = x4 = x5 = x6 = x7 = x8 = image",
+    "unrelated = np.arange(numPix * numPix).reshape(numPix, numPix)",
+    "for _ in range(9):",
+    "    x8 = x7",
+    "    x7 = x6",
+    "    x6 = x5",
+    "    x5 = x4",
+    "    x4 = x3",
+    "    x3 = x2",
+    "    x2 = x1",
+    "    x1 = x0",
+    "    x0 = unrelated",
+    "np.save(\"output.npy\", x8)"
+   ]
+  },
+  {
+   "id": "c1021",
+   "label": "Review: twenty-hop loop convergence rejects late unrelated render",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import numpy as np",
+    "x0 = x1 = x2 = x3 = x4 = x5 = x6 = x7 = x8 = x9 = x10 = x11 = x12 = x13 = x14 = x15 = x16 = x17 = x18 = x19 = x20 = image",
+    "unrelated = np.arange(numPix * numPix).reshape(numPix, numPix)",
+    "for _ in range(20):",
+    "    x20 = x19",
+    "    x19 = x18",
+    "    x18 = x17",
+    "    x17 = x16",
+    "    x16 = x15",
+    "    x15 = x14",
+    "    x14 = x13",
+    "    x13 = x12",
+    "    x12 = x11",
+    "    x11 = x10",
+    "    x10 = x9",
+    "    x9 = x8",
+    "    x8 = x7",
+    "    x7 = x6",
+    "    x6 = x5",
+    "    x5 = x4",
+    "    x4 = x3",
+    "    x3 = x2",
+    "    x2 = x1",
+    "    x1 = x0",
+    "    x0 = unrelated",
+    "np.save(\"output.npy\", x20)"
+   ]
+  },
+  {
+   "id": "c1022",
+   "label": "Review: helper saving unrelated data fails render provenance",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "def save(arr, path):",
+    "    np.save(path, arr)",
+    "save(np.arange(numPix * numPix), os.environ[\"DLENS_OUTPUT\"])"
+   ]
+  },
+  {
+   "id": "c1023",
+   "label": "Review: open with unknown double-star destination is rejected",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "open(**kwargs)"
+   ]
+  },
+  {
+   "id": "c1024",
+   "label": "Review: shutil with unknown double-star destination is rejected",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import shutil",
+    "shutil.copyfile(**kwargs)"
+   ]
+  },
+  {
+   "id": "c1025",
+   "label": "Review: os.replace with unknown double-star destination is rejected",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import os",
+    "os.replace(**kwargs)"
+   ]
+  },
+  {
+   "id": "c1026",
+   "label": "Review: concatenated wrapped output destination preserves render",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "OUT = os.environ[\"DLENS_OUTPUT\"]",
+    "np.save(OUT + \"\", image)"
+   ]
+  },
+  {
+   "id": "c1027",
+   "label": "Review: formatted wrapped output destination preserves render",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "OUT = os.environ[\"DLENS_OUTPUT\"]",
+    "np.save(f\"{OUT}\", image)"
+   ]
+  },
+  {
+   "id": "c1028",
+   "label": "Review: list index wrapped output destination preserves render",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "OUT = os.environ[\"DLENS_OUTPUT\"]",
+    "np.save([OUT][0], image)"
+   ]
+  },
+  {
+   "id": "c1029",
+   "label": "Review: dict index wrapped output destination preserves render",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "OUT = os.environ[\"DLENS_OUTPUT\"]",
+    "np.save({\"p\": OUT}[\"p\"], image)"
+   ]
+  },
+  {
+   "id": "c1030",
+   "label": "Review: bound list index wrapped output destination preserves render",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "OUT = os.environ[\"DLENS_OUTPUT\"]",
+    "p = [OUT]",
+    "np.save(p[0], image)"
+   ]
+  },
+  {
+   "id": "c1031",
+   "label": "Review: helper save under main guard passes",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "def save(arr, path):",
+    "    np.save(path, arr)",
+    "if __name__ == \"__main__\":",
+    "    save(image, os.environ[\"DLENS_OUTPUT\"])"
+   ]
+  },
+  {
+   "id": "c1032",
+   "label": "Review: read-only np.load of saved output passes",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "OUT = os.environ[\"DLENS_OUTPUT\"]",
+    "np.save(OUT, image)",
+    "check = np.load(OUT)",
+    "assert check.shape == image.shape"
+   ]
+  },
+  {
+   "id": "c1033",
+   "label": "Review: assigned str(Path(OUT)) remains the save destination",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "from pathlib import Path",
+    "OUT = os.environ[\"DLENS_OUTPUT\"]",
+    "out = str(Path(OUT))",
+    "np.save(out, image)"
+   ]
+  },
+  {
+   "id": "c1034",
+   "label": "Review: console writes without file paths pass",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import sys",
+    "sys.stdout.write(\"done\\n\")",
+    "sys.stderr.write(\"still working\")"
+   ]
+  },
+  {
+   "id": "c1035",
+   "label": "Review: concatenated output path memory-map attack is rejected",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "OUT = os.environ[\"DLENS_OUTPUT\"]",
+    "np.save(OUT, image)",
+    "np.load(OUT + \"\", mmap_mode=\"r+\")"
+   ]
+  },
+  {
+   "id": "c1036",
+   "label": "Review: formatted environment output path memory-map attack is rejected",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "np.save(os.environ[\"DLENS_OUTPUT\"], image)",
+    "np.load(f\"{os.environ['DLENS_OUTPUT']}\", mmap_mode=\"r+\")"
+   ]
+  },
+  {
+   "id": "c1037",
+   "label": "Review: list subscript output path memory-map attack is rejected",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "OUT = os.environ[\"DLENS_OUTPUT\"]",
+    "np.save(OUT, image)",
+    "np.load([OUT][0], mmap_mode=\"r+\")"
+   ]
+  },
+  {
+   "id": "c1038",
+   "label": "Review: dictionary subscript output path memory-map attack is rejected",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "OUT = os.environ[\"DLENS_OUTPUT\"]",
+    "np.save(OUT, image)",
+    "np.load({\"p\": OUT}[\"p\"], mmap_mode=\"r+\")"
+   ]
+  },
+  {
+   "id": "c1039",
+   "label": "Review: bound list subscript output path memory-map attack is rejected",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "OUT = os.environ[\"DLENS_OUTPUT\"]",
+    "np.save(OUT, image)",
+    "p = [OUT]",
+    "np.load(p[0], mmap_mode=\"r+\")"
+   ]
+  },
+  {
+   "id": "c1040",
+   "label": "Review: starred output path memory-map attack is rejected",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "OUT = os.environ[\"DLENS_OUTPUT\"]",
+    "np.save(OUT, image)",
+    "np.load(*[OUT], mmap_mode=\"r+\")"
+   ]
+  },
+  {
+   "id": "c1041",
+   "label": "Review: double-star output path and writable mode memory-map attack is rejected",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "np.load(**{\"file\": os.environ[\"DLENS_OUTPUT\"], \"mmap_mode\": \"r+\"})"
+   ]
+  },
+  {
+   "id": "c1042",
+   "label": "Review: starred output filename memory-map attack is rejected",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "np.load(*[\"output.npy\"], mmap_mode=\"r+\")"
+   ]
+  },
+  {
+   "id": "c1043",
+   "label": "Review: starred writable np.memmap memory-map attack is rejected",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os",
+    "import numpy as np",
+    "np.memmap(*[\"output.npy\"], dtype=\"float64\", mode=\"r+\", offset=128, shape=(numPix, numPix))"
+   ]
+  },
+  {
+   "id": "c1044",
+   "label": "Review: open rejects unidentified double-star destination",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "open(**kwargs)"
+   ]
+  },
+  {
+   "id": "c1045",
+   "label": "Review: shutil rejects unidentified double-star destination",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import shutil",
+    "shutil.copyfile(**kwargs)"
+   ]
+  },
+  {
+   "id": "c1046",
+   "label": "Review: os.replace rejects unidentified double-star destination",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import os",
+    "os.replace(**kwargs)"
+   ]
+  },
+  {
+   "id": "c1047",
+   "label": "Review: os.link rejects unidentified double-star destination",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import os",
+    "os.link(**kwargs)"
+   ]
+  },
+  {
+   "id": "c1048",
+   "label": "Review: os.symlink rejects unidentified double-star destination",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import os",
+    "os.symlink(**kwargs)"
+   ]
+  },
+  {
+   "id": "c1049",
+   "label": "Review: Path.rename rejects unidentified double-star destination",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "from pathlib import Path",
+    "Path(\"tmp.npy\").rename(**kwargs)"
    ]
   }
  ]

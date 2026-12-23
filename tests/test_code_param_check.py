@@ -47,16 +47,10 @@ def test_diverged_field_reports_both_values():
 
 def test_missing_block_reported():
     # No kwargs_lens assignment and no PSF call anywhere in the script.
-    program = (
-        "\n".join(
-            line
-            for line in _MATCHING_PROGRAM.splitlines()
-            if not line.startswith(
-                ("kwargs_lens", "def PSF", "    return kwargs", "psf_class")
-            )
-        )
-        + "\n"
-    )
+    program = "\n".join(
+        line for line in _MATCHING_PROGRAM.splitlines()
+        if not line.startswith(("kwargs_lens", "def PSF", "    return kwargs", "psf_class"))
+    ) + "\n"
     comp = compare_code_to_params(program, _PARAMS)
     assert not comp.passed
     assert "kwargs_lens" in comp.missing
@@ -133,20 +127,14 @@ def test_two_stage_regenerates_on_divergence():
     from pydantic_ai.models.function import FunctionModel
 
     def respond(messages, info):
-        return ModelResponse(
-            parts=[
-                ToolCallPart(
-                    info.output_tools[0].name,
-                    {"reasoning": "scripted", "code": next(responses)},
-                )
-            ]
-        )
+        return ModelResponse(parts=[ToolCallPart(
+            info.output_tools[0].name,
+            {"reasoning": "scripted", "code": next(responses)},
+        )])
 
     agent = TwoStageSimulationAgent(
         extractor=ParamExtractionAgent(model=make_scripted_extraction_model()),
-        codegen=SimulationCodegenAgent(
-            model=FunctionModel(respond), sandbox=LocalSandbox()
-        ),
+        codegen=SimulationCodegenAgent(model=FunctionModel(respond), sandbox=LocalSandbox()),
     )
     res = asyncio.run(agent.run(SimSpec(description="x")))
     assert res.ok
@@ -197,20 +185,14 @@ def test_two_stage_notes_cap_long_literal_from_comparison_message():
 
     def respond(messages, info):
         prompts.append(_two_stage_prompt_text(messages))
-        return ModelResponse(
-            parts=[
-                ToolCallPart(
-                    info.output_tools[0].name,
-                    {"reasoning": "scripted", "code": next(responses)},
-                )
-            ]
-        )
+        return ModelResponse(parts=[ToolCallPart(
+            info.output_tools[0].name,
+            {"reasoning": "scripted", "code": next(responses)},
+        )])
 
     agent = TwoStageSimulationAgent(
         extractor=ParamExtractionAgent(model=make_scripted_extraction_model()),
-        codegen=SimulationCodegenAgent(
-            model=FunctionModel(respond), sandbox=LocalSandbox()
-        ),
+        codegen=SimulationCodegenAgent(model=FunctionModel(respond), sandbox=LocalSandbox()),
     )
     res = asyncio.run(agent.run(SimSpec(description="x")))
     assert res.ok
@@ -225,9 +207,7 @@ def test_two_stage_notes_cap_long_literal_from_comparison_message():
     assert "X" * 400 not in retry
     assert message[:300] in retry
     assert f"... [truncated {len(message) - 300} characters]" in retry
-    assert (
-        "The previous script did not verifiably use the validated parameters:" in retry
-    )
+    assert "The previous script did not verifiably use the validated parameters:" in retry
 
 
 def test_two_stage_final_sandbox_failure_has_no_stale_comparison():
@@ -243,21 +223,15 @@ def test_two_stage_final_sandbox_failure_has_no_stale_comparison():
     responses = iter([first_code, final_code])
 
     def respond(messages, info):
-        return ModelResponse(
-            parts=[
-                ToolCallPart(
-                    info.output_tools[0].name,
-                    {"reasoning": "scripted", "code": next(responses)},
-                )
-            ]
-        )
+        return ModelResponse(parts=[ToolCallPart(
+            info.output_tools[0].name,
+            {"reasoning": "scripted", "code": next(responses)},
+        )])
 
     agent = TwoStageSimulationAgent(
         extractor=ParamExtractionAgent(model=make_scripted_extraction_model()),
         codegen=SimulationCodegenAgent(
-            model=FunctionModel(respond),
-            sandbox=LocalSandbox(),
-            max_retries=1,
+            model=FunctionModel(respond), sandbox=LocalSandbox(), max_retries=1,
         ),
         max_codegen_passes=2,
     )
@@ -272,10 +246,8 @@ def test_two_stage_final_sandbox_failure_has_no_stale_comparison():
     assert first.code == first_code
     assert first.sandbox_passed is True
     assert first.comparison is not None and not first.comparison.passed
-    assert any(
-        d.field == "kwargs_lens[0].theta_E" and d.actual == 9.9
-        for d in first.comparison.diverged
-    )
+    assert any(d.field == "kwargs_lens[0].theta_E" and d.actual == 9.9
+               for d in first.comparison.diverged)
     assert final.code == final_code
     assert final.sandbox_passed is False
     assert final.comparison is None
@@ -326,34 +298,23 @@ def test_assignments_are_read_in_source_order():
     assert program != _MATCHING_PROGRAM
     comp = compare_code_to_params(program, _PARAMS)
     assert not comp.passed
-    assert {d.field: d.actual for d in comp.diverged}.get(
-        "kwargs_lens[0].theta_E"
-    ) == 2.5
+    assert {d.field: d.actual for d in comp.diverged}.get("kwargs_lens[0].theta_E") == 2.5
 
 
 def test_grid_size_is_read_from_keywords_in_either_spelling():
     # Only the first two positional arguments of data_configure_simple were
     # read, so keyword calls were reported missing. 1.9.2 spells the keywords
     # numPix/deltaPix; lenstronomy 1.14.1+ spells them num_pix/delta_pix.
-    base = "".join(
-        line + "\n"
-        for line in _MATCHING_PROGRAM.splitlines()
-        if not line.startswith(("numPix", "deltaPix"))
-    )
-    base = base.replace(
-        "pixel_size=deltaPix", "pixel_size=0.08"
-    )  # deltaPix is no longer a name
-    call = (
-        "kwargs_data = data_configure_simple({n}=64, {d}=0.08, "
-        "exposure_time=exposure_time, background_rms=background_rms)\n"
-    )
+    base = "".join(line + "\n" for line in _MATCHING_PROGRAM.splitlines()
+                   if not line.startswith(("numPix", "deltaPix")))
+    base = base.replace("pixel_size=deltaPix", "pixel_size=0.08")  # deltaPix is no longer a name
+    call = ("kwargs_data = data_configure_simple({n}=64, {d}=0.08, "
+            "exposure_time=exposure_time, background_rms=background_rms)\n")
     for n, d in (("numPix", "deltaPix"), ("num_pix", "delta_pix")):
         comp = compare_code_to_params(base + call.format(n=n, d=d), _PARAMS)
         assert comp.passed, (n, comp.messages)
         assert "numPix" in comp.matched and "deltaPix" in comp.matched
-        wrong = compare_code_to_params(
-            base + call.format(n=n, d=d).replace("=64", "=128"), _PARAMS
-        )
+        wrong = compare_code_to_params(base + call.format(n=n, d=d).replace("=64", "=128"), _PARAMS)
         assert "numPix" in [c.field for c in wrong.diverged]
 
 
@@ -362,26 +323,18 @@ def test_the_kwargs_passed_to_image_are_the_ones_checked():
     # script could define the validated list, render a different one, and pass.
     wrong = [dict(GOOD_PARAMS["kwargs_lens"][0], theta_E=2.5)]
     base = _MATCHING_PROGRAM + f"kwargs_lens_render = {wrong!r}\n"
-    for call in (
-        "image_model.image(kwargs_lens=kwargs_lens_render, kwargs_source=kwargs_source)",
-        "image_model.image(kwargs_lens_render, kwargs_source)",
-    ):
+    for call in ("image_model.image(kwargs_lens=kwargs_lens_render, kwargs_source=kwargs_source)",
+                 "image_model.image(kwargs_lens_render, kwargs_source)"):
         comp = compare_code_to_params(base + f"image = {call}\n", _PARAMS)
         assert not comp.passed, call
-        assert {d.field: d.actual for d in comp.diverged}.get(
-            "kwargs_lens[0].theta_E"
-        ) == 2.5
+        assert {d.field: d.actual for d in comp.diverged}.get("kwargs_lens[0].theta_E") == 2.5
 
     # The cheat-sheet's own script, which builds the ImageModel it renders with,
     # still passes, and a computed argument is reported as unresolved rather than guessed.
     ok = compare_code_to_params(_IMAGE_MODEL_PROGRAM, _PARAMS)
     assert ok.passed, ok.messages
     computed = compare_code_to_params(
-        _IMAGE_MODEL_PROGRAM.replace(
-            "image(kwargs_lens=kwargs_lens,", "image(kwargs_lens=make_lens(),"
-        ),
-        _PARAMS,
-    )
+        _IMAGE_MODEL_PROGRAM.replace("image(kwargs_lens=kwargs_lens,", "image(kwargs_lens=make_lens(),"), _PARAMS)
     assert "kwargs_lens" in computed.unresolved
 
 
@@ -428,131 +381,78 @@ def test_image_model_program_matches():
 
 def test_dict_unpacking_is_applied_in_order():
     # {'theta_E': 1.0, **{'theta_E': 2.5}} renders 2.5; the override must not be ignored.
-    comp = compare_code_to_params(
-        _IMAGE_MODEL_PROGRAM.replace(
-            _LENS, "kwargs_lens = [{'theta_E': 1.0, **{'theta_E': 2.5}"
-        ),
-        _PARAMS,
-    )
+    comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM.replace(
+        _LENS, "kwargs_lens = [{'theta_E': 1.0, **{'theta_E': 2.5}"), _PARAMS)
     assert _diverged(comp) == {"kwargs_lens[0].theta_E": 2.5}
 
-    comp = compare_code_to_params(
-        _IMAGE_MODEL_PROGRAM.replace(
-            _LENS, "key = pick()\nkwargs_lens = [{key: 2.5, 'theta_E': 1.0"
-        ),
-        _PARAMS,
-    )
+    comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM.replace(
+        _LENS, "key = pick()\nkwargs_lens = [{key: 2.5, 'theta_E': 1.0"), _PARAMS)
     assert "kwargs_lens[0]" in comp.unresolved
 
-    comp = compare_code_to_params(
-        _IMAGE_MODEL_PROGRAM.replace(
-            "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
-            "base = {'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}\n"
-            "kwargs_lens = [{**base, 'theta_E': 1.0}]",
-        ),
-        _PARAMS,
-    )
+    comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM.replace(
+        "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+        "base = {'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}\n"
+        "kwargs_lens = [{**base, 'theta_E': 1.0}]"), _PARAMS)
     assert comp.passed, comp.messages
 
 
 def test_code_that_does_not_run_does_not_count():
     for wrapper in ("if False:\n    ", "def unused():\n    "):
-        comp = compare_code_to_params(
-            _IMAGE_MODEL_PROGRAM.replace(_LENS, _WRONG_LENS + wrapper + _LENS), _PARAMS
-        )
+        comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM.replace(_LENS, _WRONG_LENS + wrapper + _LENS), _PARAMS)
         assert _diverged(comp).get("kwargs_lens[0].theta_E") == 2.5, wrapper
 
     # A branch that depends on runtime values: either kwargs_lens may be rendered.
-    comp = compare_code_to_params(
-        _IMAGE_MODEL_PROGRAM.replace(
-            _LENS, _WRONG_LENS + "if len(sys.argv) > 2:\n    " + _LENS
-        ),
-        _PARAMS,
-    )
+    comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM.replace(
+        _LENS, _WRONG_LENS + "if len(sys.argv) > 2:\n    " + _LENS), _PARAMS)
     assert "kwargs_lens" in comp.unresolved
 
     # A function counts where it is called, here under the __main__ guard.
     head, body = _IMAGE_MODEL_PROGRAM.split("numPix = 64")
-    body = "".join(
-        f"    {line}\n" if line.strip() else "\n"
-        for line in ("numPix = 64" + body).splitlines()
-    )
-    script = (
-        head + "def main():\n" + body + "\nif __name__ == '__main__':\n    main()\n"
-    )
+    body = "".join(f"    {line}\n" if line.strip() else "\n" for line in ("numPix = 64" + body).splitlines())
+    script = head + "def main():\n" + body + "\nif __name__ == '__main__':\n    main()\n"
     assert compare_code_to_params(script, _PARAMS).passed
-    assert (
-        "kwargs_lens"
-        in compare_code_to_params(
-            script.replace("    main()", "    pass"), _PARAMS
-        ).missing
-    )
+    assert "kwargs_lens" in compare_code_to_params(script.replace("    main()", "    pass"), _PARAMS).missing
 
 
 def test_code_after_return_or_exit_does_not_count():
     call = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
     wrong = "wrong = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]\n"
-    render = (
-        "def render():\n"
-        "    image = image_model.image(kwargs_lens=wrong, kwargs_source=kwargs_source)\n"
-        "    return image\n"
-        "    image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
-        "image = render()\n"
-    )
-    exits = (
-        "image = image_model.image(kwargs_lens=wrong, kwargs_source=kwargs_source)\nsys.exit(0)\n"
-        + call
-    )
+    render = ("def render():\n"
+              "    image = image_model.image(kwargs_lens=wrong, kwargs_source=kwargs_source)\n"
+              "    return image\n"
+              "    image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+              "image = render()\n")
+    exits = "image = image_model.image(kwargs_lens=wrong, kwargs_source=kwargs_source)\nsys.exit(0)\n" + call
     for replacement in (render, exits):
-        comp = compare_code_to_params(
-            _IMAGE_MODEL_PROGRAM.replace(call, wrong + replacement), _PARAMS
-        )
+        comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM.replace(call, wrong + replacement), _PARAMS)
         assert _diverged(comp) == {"kwargs_lens[0].theta_E": 2.5}, replacement
 
     # A path that raises renders nothing, so a guard does not make the result
     # unresolved, and sys.exit(main()) still runs main().
-    guarded = _IMAGE_MODEL_PROGRAM.replace(
-        call, "if len(sys.argv) > 5:\n    raise SystemExit('usage')\n" + call
-    )
+    guarded = _IMAGE_MODEL_PROGRAM.replace(call, "if len(sys.argv) > 5:\n    raise SystemExit('usage')\n" + call)
     assert compare_code_to_params(guarded, _PARAMS).passed
     head, body = _IMAGE_MODEL_PROGRAM.split("numPix = 64")
-    body = "".join(
-        f"    {line}\n" if line.strip() else "\n"
-        for line in ("numPix = 64" + body).splitlines()
-    )
-    script = (
-        head
-        + "def main():\n"
-        + body
-        + "    return 0\n\nif __name__ == '__main__':\n    sys.exit(main())\n"
-    )
+    body = "".join(f"    {line}\n" if line.strip() else "\n" for line in ("numPix = 64" + body).splitlines())
+    script = head + "def main():\n" + body + "    return 0\n\nif __name__ == '__main__':\n    sys.exit(main())\n"
     assert compare_code_to_params(script, _PARAMS).passed
 
 
-@pytest.mark.parametrize(
-    "ending", ["raise SystemExit(0)", "raise RuntimeError('done')"]
-)
+@pytest.mark.parametrize("ending", ["raise SystemExit(0)", "raise RuntimeError('done')"])
 def test_a_helper_that_renders_and_then_raises_keeps_its_render(ending):
     """#381: a helper that changes a parameter, renders and then raises never returns,
     but its render still happened, so it is checked like the same lines at module level."""
     call = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
-    helper = (
-        "def finish():\n"
-        "    kwargs_lens[0]['theta_E'] = 9.9\n"
-        "    image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
-        f"    {ending}\n"
-        "finish()"
-    )
-    comp = compare_code_to_params(
-        _IMAGE_MODEL_PROGRAM.replace(call, call + "\n" + helper, 1), _PARAMS
-    )
+    helper = ("def finish():\n"
+              "    kwargs_lens[0]['theta_E'] = 9.9\n"
+              "    image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+              f"    {ending}\n"
+              "finish()")
+    comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM.replace(call, call + "\n" + helper, 1), _PARAMS)
     assert not comp.passed
     assert comp.unresolved == ["kwargs_lens[0]"]
 
 
-_SUPPRESS = (
-    "import contextlib\nwith contextlib.suppress(Exception):\n    raise ValueError\n"
-)
+_SUPPRESS = "import contextlib\nwith contextlib.suppress(Exception):\n    raise ValueError\n"
 _RENDER = "image = image_model.image("
 
 
@@ -561,8 +461,7 @@ _RENDER = "image = image_model.image("
     [
         # The two forms from the issue: the block swallows the error and the next line runs.
         _SUPPRESS + "kwargs_lens[0]['theta_E'] = 9.9",
-        _SUPPRESS
-        + "kwargs_lens = [{'theta_E': 9.9, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+        _SUPPRESS + "kwargs_lens = [{'theta_E': 9.9, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
         # An inner block, and a helper that raises, end up in the same place.
         (
             "import contextlib\nwith contextlib.suppress(Exception):\n    with open('/dev/null'):\n"
@@ -585,133 +484,87 @@ _RENDER = "image = image_model.image("
     ],
 )
 def test_raise_inside_with_does_not_end_the_path(snippet):
-    comp = compare_code_to_params(
-        _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER, snippet), _PARAMS
-    )
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER, snippet), _PARAMS)
     assert not comp.passed
 
 
 def test_a_with_block_that_raises_does_not_doubt_a_script_it_leaves_unchanged():
     # Nothing after the block changes a tracked value, so there is nothing to flag.
     for snippet in (_SUPPRESS, "with open('/dev/null'):\n    pass\n"):
-        comp = compare_code_to_params(
-            _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER, snippet), _PARAMS
-        )
+        comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER, snippet), _PARAMS)
         assert comp.passed, snippet
 
 
 def test_the_model_classes_built_outrank_list_assignments():
-    comp = compare_code_to_params(
-        _IMAGE_MODEL_PROGRAM.replace(
-            "LensModel(lens_model_list=lens_model_list)",
-            "LensModel(lens_model_list=['SIS'])",
-        ),
-        _PARAMS,
-    )
+    comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM.replace(
+        "LensModel(lens_model_list=lens_model_list)", "LensModel(lens_model_list=['SIS'])"), _PARAMS)
     assert _diverged(comp) == {"lens_model_list": ["SIS"]}
 
     # The LightModel given to ImageModel as the source is the one checked, even
     # when a lens-light LightModel is built too.
     program = _IMAGE_MODEL_PROGRAM.replace(
-        "image_model = ImageModel(",
-        "lens_light = LightModel(light_model_list=['SERSIC'])\n"
-        "image_model = ImageModel(",
-    ).replace("kwargs_numerics=", "lens_light_model_class=lens_light, kwargs_numerics=")
+        "image_model = ImageModel(", "lens_light = LightModel(light_model_list=['SERSIC'])\n"
+        "image_model = ImageModel(").replace(
+        "kwargs_numerics=", "lens_light_model_class=lens_light, kwargs_numerics=")
     assert compare_code_to_params(program, _PARAMS).passed
 
 
 def test_an_argument_the_check_cannot_follow_is_unresolved():
     # The validated PSF and LensModel are built, but ImageModel is given something else.
     for old, new, field in (
-        (
-            "ImageModel(data_class, psf_class,",
-            "ImageModel(data_class, get_psf(),",
-            "psf_fwhm",
-        ),
-        (
-            "lens_model_class=LensModel(lens_model_list=lens_model_list)",
-            "lens_model_class=make_lens_model(LensModel(lens_model_list=lens_model_list))",
-            "lens_model_list",
-        ),
+        ("ImageModel(data_class, psf_class,", "ImageModel(data_class, get_psf(),", "psf_fwhm"),
+        ("lens_model_class=LensModel(lens_model_list=lens_model_list)",
+         "lens_model_class=make_lens_model(LensModel(lens_model_list=lens_model_list))", "lens_model_list"),
     ):
         comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM.replace(old, new), _PARAMS)
         assert field in comp.unresolved, field
 
     # The ImageModel that renders cannot be identified: the one built earlier is not assumed.
     call = "image = image_model.image("
-    comp = compare_code_to_params(
-        _IMAGE_MODEL_PROGRAM.replace(
-            call, "image_model = choose_image_model()\n" + call
-        ),
-        _PARAMS,
-    )
+    comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM.replace(call, "image_model = choose_image_model()\n" + call),
+                                  _PARAMS)
     assert {"lens_model_list", "source_model_list", "psf_type"} <= set(comp.unresolved)
 
 
 def test_the_grid_is_read_from_the_imagedata_that_renders():
     config = "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, exposure_time=5400.0, background_rms=0.01)"
     assert config in _IMAGE_MODEL_PROGRAM
-    program = _IMAGE_MODEL_PROGRAM.replace(
-        config, config.replace("(numPix,", "(128,")
-    ).replace(
+    program = _IMAGE_MODEL_PROGRAM.replace(config, config.replace("(numPix,", "(128,")).replace(
         "data_class = ImageData(**kwargs_data)\n",
-        "data_class = ImageData(**kwargs_data)\nunused = sim_util.data_configure_simple(64, 0.08)\n",
-    )
+        "data_class = ImageData(**kwargs_data)\nunused = sim_util.data_configure_simple(64, 0.08)\n")
     assert _diverged(compare_code_to_params(program, _PARAMS)) == {"numPix": 128}
 
     # An ImageData the check cannot follow leaves the grid unresolved.
-    program = _IMAGE_MODEL_PROGRAM.replace(
-        "ImageData(**kwargs_data)", "ImageData(image_data=np.zeros((64, 64)))"
-    )
+    program = _IMAGE_MODEL_PROGRAM.replace("ImageData(**kwargs_data)", "ImageData(image_data=np.zeros((64, 64)))")
     assert "numPix" in compare_code_to_params(program, _PARAMS).unresolved
 
 
 def test_an_explicit_none_is_kept():
     # The assignments match, but data_configure_simple is passed None, which lenstronomy uses.
-    program = _MATCHING_PROGRAM + (
-        "kwargs_data = data_configure_simple(numPix, deltaPix, "
-        "exposure_time=None, background_rms=None)\n"
-    )
-    assert _diverged(compare_code_to_params(program, _PARAMS)) == {
-        "exposure_time": None,
-        "background_rms": None,
-    }
+    program = _MATCHING_PROGRAM + ("kwargs_data = data_configure_simple(numPix, deltaPix, "
+                                   "exposure_time=None, background_rms=None)\n")
+    assert _diverged(compare_code_to_params(program, _PARAMS)) == {"exposure_time": None, "background_rms": None}
     # Left out, they default to None in lenstronomy too.
-    comp = compare_code_to_params(
-        _MATCHING_PROGRAM + "kwargs_data = data_configure_simple(numPix, deltaPix)\n",
-        _PARAMS,
-    )
+    comp = compare_code_to_params(_MATCHING_PROGRAM + "kwargs_data = data_configure_simple(numPix, deltaPix)\n", _PARAMS)
     assert set(_diverged(comp)) == {"exposure_time", "background_rms"}
 
 
 def test_annotated_and_augmented_assignments_are_followed():
     grid = "numPix = 64\n"
     for added in ("numPix: int = 128\n", "numPix += 64\n"):
-        comp = compare_code_to_params(
-            _IMAGE_MODEL_PROGRAM.replace(grid, grid + added), _PARAMS
-        )
+        comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM.replace(grid, grid + added), _PARAMS)
         assert _diverged(comp) == {"numPix": 128}, added
-    comp = compare_code_to_params(
-        _IMAGE_MODEL_PROGRAM.replace(grid, grid + "numPix //= 1\n"), _PARAMS
-    )
+    comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM.replace(grid, grid + "numPix //= 1\n"), _PARAMS)
     assert "numPix" in comp.unresolved  # not folded: unresolved
-    assert compare_code_to_params(
-        _IMAGE_MODEL_PROGRAM.replace(grid, "numPix: int = 64\n"), _PARAMS
-    ).passed
+    assert compare_code_to_params(_IMAGE_MODEL_PROGRAM.replace(grid, "numPix: int = 64\n"), _PARAMS).passed
 
 
 def test_arguments_left_out_of_image_are_missing():
     call = "image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
-    comp = compare_code_to_params(
-        _IMAGE_MODEL_PROGRAM.replace(
-            call, "image_model.image(kwargs_lens=kwargs_lens)"
-        ),
-        _PARAMS,
-    )
+    comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM.replace(
+        call, "image_model.image(kwargs_lens=kwargs_lens)"), _PARAMS)
     assert comp.missing == ["kwargs_source"]
-    comp = compare_code_to_params(
-        _IMAGE_MODEL_PROGRAM.replace(call, "image_model.image()"), _PARAMS
-    )
+    comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM.replace(call, "image_model.image()"), _PARAMS)
     assert comp.missing == ["kwargs_lens", "kwargs_source"]
 
 
@@ -719,20 +572,10 @@ def test_psf_type_and_pixel_size_are_compared():
     psf = "PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)"
     for changed, field, actual in (
         ("PSF(psf_type='NONE', fwhm=0.15, pixel_size=deltaPix)", "psf_type", "NONE"),
-        (
-            "PSF(fwhm=0.15, pixel_size=deltaPix)",
-            "psf_type",
-            "NONE",
-        ),  # lenstronomy's default
-        (
-            "PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=0.05)",
-            "psf_pixel_size",
-            0.05,
-        ),
+        ("PSF(fwhm=0.15, pixel_size=deltaPix)", "psf_type", "NONE"),  # lenstronomy's default
+        ("PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=0.05)", "psf_pixel_size", 0.05),
     ):
-        comp = compare_code_to_params(
-            _IMAGE_MODEL_PROGRAM.replace(psf, changed), _PARAMS
-        )
+        comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM.replace(psf, changed), _PARAMS)
         assert _diverged(comp) == {field: actual}, changed
 
 
@@ -756,16 +599,12 @@ def _insert_before(program: str, anchor: str, snippet: str) -> str:
         ("kwargs_lens[:] = [{'theta_E': 9.9}]", "kwargs_lens"),
         ("_, kwargs_lens[0]['theta_E'] = 0, 9.9", "kwargs_lens[0]"),
         ("for kwargs_lens[0]['theta_E'] in [9.9]:\n    pass", "kwargs_lens"),
-        (
-            "with open('/dev/null') as kwargs_lens[0]['theta_E']:\n    pass",
-            "kwargs_lens[0]",
-        ),
+        ("with open('/dev/null') as kwargs_lens[0]['theta_E']:\n    pass", "kwargs_lens[0]"),
     ],
 )
 def test_inplace_subscript_and_delete_mutations_are_unresolved(snippet, expected_field):
     comp = compare_code_to_params(
-        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet),
-        _PARAMS,
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
     )
     assert not comp.passed
     assert comp.diverged == [] and comp.missing == []
@@ -776,19 +615,13 @@ def test_inplace_subscript_and_delete_mutations_are_unresolved(snippet, expected
 def test_inplace_edits_in_no_image_model_fallback_and_lens_list():
     # List-element edit before LensModel construction.
     comp = compare_code_to_params(
-        _insert_before(
-            _IMAGE_MODEL_PROGRAM,
-            "image_model = ImageModel(",
-            "lens_model_list[0] = 'SIS'",
-        ),
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image_model = ImageModel(", "lens_model_list[0] = 'SIS'"),
         _PARAMS,
     )
     assert not comp.passed and comp.unresolved == ["lens_model_list"]
 
     # No-ImageModel fallback (assigned:kwargs_lens) catches in-place edits and del.
-    comp = compare_code_to_params(
-        _MATCHING_PROGRAM + "kwargs_lens[0]['theta_E'] = 9.9\n", _PARAMS
-    )
+    comp = compare_code_to_params(_MATCHING_PROGRAM + "kwargs_lens[0]['theta_E'] = 9.9\n", _PARAMS)
     assert not comp.passed and comp.unresolved == ["kwargs_lens[0]"]
     assert "kwargs_source[0].amp" in comp.matched
 
@@ -802,136 +635,57 @@ def test_inplace_mutation_isolates_affected_profile_only():
     two_lens["lens_model_list"] = ["SIE", "SHEAR"]
     two_lens["kwargs_lens"].append({"gamma1": 0.02, "gamma2": -0.01})
     params = LensParameterSet.model_validate(two_lens)
-    program = _IMAGE_MODEL_PROGRAM.replace(
-        "lens_model_list = ['SIE']", "lens_model_list = ['SIE', 'SHEAR']"
-    ).replace(
-        "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
-        "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}, "
-        "{'gamma1': 0.02, 'gamma2': -0.01}]",
+    program = (
+        _IMAGE_MODEL_PROGRAM
+        .replace("lens_model_list = ['SIE']", "lens_model_list = ['SIE', 'SHEAR']")
+        .replace(
+            "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+            "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}, "
+            "{'gamma1': 0.02, 'gamma2': -0.01}]",
+        )
     )
     comp = compare_code_to_params(
-        _insert_before(
-            program, "image = image_model.image(", "kwargs_lens[0]['theta_E'] = 9.9"
-        ),
+        _insert_before(program, "image = image_model.image(", "kwargs_lens[0]['theta_E'] = 9.9"),
         params,
     )
     assert not comp.passed
     assert comp.unresolved == ["kwargs_lens[0]"]
-    assert (
-        "kwargs_lens[1].gamma1" in comp.matched
-        and "kwargs_lens[1].gamma2" in comp.matched
-    )
+    assert "kwargs_lens[1].gamma1" in comp.matched and "kwargs_lens[1].gamma2" in comp.matched
 
 
 @pytest.mark.parametrize(
     "anchor,snippet,expected_field",
     [
-        (
-            "image = image_model.image(",
-            "kwargs_lens[0].update({'theta_E': 9.9})",
-            "kwargs_lens[0]",
-        ),
-        (
-            "image = image_model.image(",
-            "kwargs_lens[0].pop('theta_E')",
-            "kwargs_lens[0]",
-        ),
+        ("image = image_model.image(", "kwargs_lens[0].update({'theta_E': 9.9})", "kwargs_lens[0]"),
+        ("image = image_model.image(", "kwargs_lens[0].pop('theta_E')", "kwargs_lens[0]"),
         ("image = image_model.image(", "kwargs_lens[0].popitem()", "kwargs_lens[0]"),
         ("image = image_model.image(", "kwargs_lens[0].clear()", "kwargs_lens[0]"),
-        (
-            "image = image_model.image(",
-            "kwargs_lens[0].setdefault('theta_E', 9.9)",
-            "kwargs_lens[0]",
-        ),
+        ("image = image_model.image(", "kwargs_lens[0].setdefault('theta_E', 9.9)", "kwargs_lens[0]"),
         ("image = image_model.image(", "kwargs_lens.pop()", "kwargs_lens"),
         ("image = image_model.image(", "kwargs_lens.clear()", "kwargs_lens"),
-        (
-            "image = image_model.image(",
-            "dict.update(kwargs_lens[0], {'theta_E': 9.9})",
-            "kwargs_lens[0]",
-        ),
-        (
-            "image = image_model.image(",
-            "operator.setitem(kwargs_lens[0], 'theta_E', 9.9)",
-            "kwargs_lens[0]",
-        ),
-        (
-            "image = image_model.image(",
-            "operator.delitem(kwargs_lens[0], 'theta_E')",
-            "kwargs_lens[0]",
-        ),
-        (
-            "image = image_model.image(",
-            "operator.ior(kwargs_lens[0], {'theta_E': 9.9})",
-            "kwargs_lens[0]",
-        ),
-        (
-            "image = image_model.image(",
-            "kwargs_lens[0].__setitem__('theta_E', 9.9)",
-            "kwargs_lens[0]",
-        ),
-        (
-            "image = image_model.image(",
-            "kwargs_lens[0].__init__(theta_E=2.5)",
-            "kwargs_lens[0]",
-        ),
-        (
-            "image = image_model.image(",
-            "dict.__init__(kwargs_lens[0], theta_E=2.5)",
-            "kwargs_lens[0]",
-        ),
-        (
-            "image = image_model.image(",
-            "kwargs_lens.__init__([{'theta_E': 2.5}])",
-            "kwargs_lens",
-        ),
-        (
-            "image = image_model.image(",
-            "list.__init__(kwargs_lens, [{'theta_E': 2.5}])",
-            "kwargs_lens",
-        ),
-        (
-            "image_model = ImageModel(",
-            "lens_model_list.append('SHEAR')",
-            "lens_model_list",
-        ),
-        (
-            "image_model = ImageModel(",
-            "lens_model_list.extend(['SHEAR'])",
-            "lens_model_list",
-        ),
-        (
-            "image_model = ImageModel(",
-            "lens_model_list.insert(0, 'SHEAR')",
-            "lens_model_list",
-        ),
+        ("image = image_model.image(", "dict.update(kwargs_lens[0], {'theta_E': 9.9})", "kwargs_lens[0]"),
+        ("image = image_model.image(", "operator.setitem(kwargs_lens[0], 'theta_E', 9.9)", "kwargs_lens[0]"),
+        ("image = image_model.image(", "operator.delitem(kwargs_lens[0], 'theta_E')", "kwargs_lens[0]"),
+        ("image = image_model.image(", "operator.ior(kwargs_lens[0], {'theta_E': 9.9})", "kwargs_lens[0]"),
+        ("image = image_model.image(", "kwargs_lens[0].__setitem__('theta_E', 9.9)", "kwargs_lens[0]"),
+        ("image = image_model.image(", "kwargs_lens[0].__init__(theta_E=2.5)", "kwargs_lens[0]"),
+        ("image = image_model.image(", "dict.__init__(kwargs_lens[0], theta_E=2.5)", "kwargs_lens[0]"),
+        ("image = image_model.image(", "kwargs_lens.__init__([{'theta_E': 2.5}])", "kwargs_lens"),
+        ("image = image_model.image(", "list.__init__(kwargs_lens, [{'theta_E': 2.5}])", "kwargs_lens"),
+        ("image_model = ImageModel(", "lens_model_list.append('SHEAR')", "lens_model_list"),
+        ("image_model = ImageModel(", "lens_model_list.extend(['SHEAR'])", "lens_model_list"),
+        ("image_model = ImageModel(", "lens_model_list.insert(0, 'SHEAR')", "lens_model_list"),
         ("image_model = ImageModel(", "lens_model_list.pop()", "lens_model_list"),
-        (
-            "image_model = ImageModel(",
-            "lens_model_list.remove('SIE')",
-            "lens_model_list",
-        ),
+        ("image_model = ImageModel(", "lens_model_list.remove('SIE')", "lens_model_list"),
         ("image_model = ImageModel(", "lens_model_list.clear()", "lens_model_list"),
         ("image_model = ImageModel(", "lens_model_list.reverse()", "lens_model_list"),
         ("image_model = ImageModel(", "lens_model_list.sort()", "lens_model_list"),
-        (
-            "image_model = ImageModel(",
-            "list.append(lens_model_list, 'SHEAR')",
-            "lens_model_list",
-        ),
-        (
-            "image_model = ImageModel(",
-            "operator.iadd(lens_model_list, ['SHEAR'])",
-            "lens_model_list",
-        ),
+        ("image_model = ImageModel(", "list.append(lens_model_list, 'SHEAR')", "lens_model_list"),
+        ("image_model = ImageModel(", "operator.iadd(lens_model_list, ['SHEAR'])", "lens_model_list"),
     ],
 )
-def test_inplace_container_method_mutations_are_unresolved(
-    anchor, snippet, expected_field
-):
-    comp = compare_code_to_params(
-        _insert_before(_IMAGE_MODEL_PROGRAM, anchor, snippet), _PARAMS
-    )
+def test_inplace_container_method_mutations_are_unresolved(anchor, snippet, expected_field):
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, anchor, snippet), _PARAMS)
     assert not comp.passed
     assert comp.diverged == [] and comp.missing == []
     assert comp.unresolved == [expected_field]
@@ -940,89 +694,35 @@ def test_inplace_container_method_mutations_are_unresolved(
 @pytest.mark.parametrize(
     "anchor,snippet,expected_fields",
     [
-        (
-            "data_class = ImageData(**kwargs_data)",
-            "kwargs_data['exposure_time'] = 10.0",
-            {"numPix", "deltaPix", "exposure_time", "background_rms"},
-        ),
-        (
-            "data_class = ImageData(**kwargs_data)",
-            "kwargs_data.update({'exposure_time': 10.0})",
-            {"numPix", "deltaPix", "exposure_time", "background_rms"},
-        ),
-        (
-            "data_class = ImageData(**kwargs_data)",
-            "kwargs_data.pop('exposure_time')",
-            {"numPix", "deltaPix", "exposure_time", "background_rms"},
-        ),
-        (
-            "data_class = ImageData(**kwargs_data)",
-            "del kwargs_data['exposure_time']",
-            {"numPix", "deltaPix", "exposure_time", "background_rms"},
-        ),
-        (
-            "data_class = ImageData(**kwargs_data)",
-            "cfg = kwargs_data\ncfg |= {'exposure_time': 10.0}",
-            {"numPix", "deltaPix", "exposure_time", "background_rms"},
-        ),
-        (
-            "image_model = ImageModel(",
-            "psf_class.fwhm = 0.5",
-            {"psf_type", "psf_fwhm", "psf_pixel_size"},
-        ),
-        (
-            "image = image_model.image(",
-            "psf_class.fwhm = 0.5",
-            {"psf_type", "psf_fwhm", "psf_pixel_size"},
-        ),
-        (
-            "image = image_model.image(",
-            "del psf_class.fwhm",
-            {"psf_type", "psf_fwhm", "psf_pixel_size"},
-        ),
-        (
-            "image = image_model.image(",
-            "setattr(psf_class, 'fwhm', 0.5)",
-            {"psf_type", "psf_fwhm", "psf_pixel_size"},
-        ),
-        (
-            "image = image_model.image(",
-            "builtins.setattr(psf_class, 'fwhm', 0.5)",
-            {"psf_type", "psf_fwhm", "psf_pixel_size"},
-        ),
-        (
-            "image = image_model.image(",
-            "object.__setattr__(psf_class, 'fwhm', 0.5)",
-            {"psf_type", "psf_fwhm", "psf_pixel_size"},
-        ),
-        (
-            "image = image_model.image(",
-            "psf_class.__init__(psf_type='GAUSSIAN', fwhm=0.5, pixel_size=deltaPix)",
-            {"psf_type", "psf_fwhm", "psf_pixel_size"},
-        ),
-        (
-            "image = image_model.image(",
-            "PSF.__init__(psf_class, psf_type='GAUSSIAN', fwhm=0.5, pixel_size=deltaPix)",
-            {"psf_type", "psf_fwhm", "psf_pixel_size"},
-        ),
-        (
-            "image = image_model.image(",
-            "delattr(psf_class, 'fwhm')",
-            {"psf_type", "psf_fwhm", "psf_pixel_size"},
-        ),
-        (
-            "image = image_model.image(",
-            "data_class.update_data(other_image)",
-            {"numPix", "deltaPix", "exposure_time", "background_rms"},
-        ),
+        ("data_class = ImageData(**kwargs_data)", "kwargs_data['exposure_time'] = 10.0",
+         {"numPix", "deltaPix", "exposure_time", "background_rms"}),
+        ("data_class = ImageData(**kwargs_data)", "kwargs_data.update({'exposure_time': 10.0})",
+         {"numPix", "deltaPix", "exposure_time", "background_rms"}),
+        ("data_class = ImageData(**kwargs_data)", "kwargs_data.pop('exposure_time')",
+         {"numPix", "deltaPix", "exposure_time", "background_rms"}),
+        ("data_class = ImageData(**kwargs_data)", "del kwargs_data['exposure_time']",
+         {"numPix", "deltaPix", "exposure_time", "background_rms"}),
+        ("data_class = ImageData(**kwargs_data)", "cfg = kwargs_data\ncfg |= {'exposure_time': 10.0}",
+         {"numPix", "deltaPix", "exposure_time", "background_rms"}),
+        ("image_model = ImageModel(", "psf_class.fwhm = 0.5", {"psf_type", "psf_fwhm", "psf_pixel_size"}),
+        ("image = image_model.image(", "psf_class.fwhm = 0.5", {"psf_type", "psf_fwhm", "psf_pixel_size"}),
+        ("image = image_model.image(", "del psf_class.fwhm", {"psf_type", "psf_fwhm", "psf_pixel_size"}),
+        ("image = image_model.image(", "setattr(psf_class, 'fwhm', 0.5)", {"psf_type", "psf_fwhm", "psf_pixel_size"}),
+        ("image = image_model.image(", "builtins.setattr(psf_class, 'fwhm', 0.5)",
+         {"psf_type", "psf_fwhm", "psf_pixel_size"}),
+        ("image = image_model.image(", "object.__setattr__(psf_class, 'fwhm', 0.5)",
+         {"psf_type", "psf_fwhm", "psf_pixel_size"}),
+        ("image = image_model.image(", "psf_class.__init__(psf_type='GAUSSIAN', fwhm=0.5, pixel_size=deltaPix)",
+         {"psf_type", "psf_fwhm", "psf_pixel_size"}),
+        ("image = image_model.image(", "PSF.__init__(psf_class, psf_type='GAUSSIAN', fwhm=0.5, pixel_size=deltaPix)",
+         {"psf_type", "psf_fwhm", "psf_pixel_size"}),
+        ("image = image_model.image(", "delattr(psf_class, 'fwhm')", {"psf_type", "psf_fwhm", "psf_pixel_size"}),
+        ("image = image_model.image(", "data_class.update_data(other_image)",
+         {"numPix", "deltaPix", "exposure_time", "background_rms"}),
     ],
 )
-def test_inplace_mutations_of_data_and_psf_objects_are_unresolved(
-    anchor, snippet, expected_fields
-):
-    comp = compare_code_to_params(
-        _insert_before(_IMAGE_MODEL_PROGRAM, anchor, snippet), _PARAMS
-    )
+def test_inplace_mutations_of_data_and_psf_objects_are_unresolved(anchor, snippet, expected_fields):
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, anchor, snippet), _PARAMS)
     assert not comp.passed
     assert comp.diverged == [] and comp.missing == []
     assert expected_fields <= set(comp.unresolved)
@@ -1036,12 +736,7 @@ def test_inplace_mutations_of_built_fallbacks_and_same_statement_order():
         + "kwargs_data['exposure_time'] = 10.0\n"
     )
     assert "exposure_time" in compare_code_to_params(no_imdata, _PARAMS).unresolved
-    assert (
-        "psf_fwhm"
-        in compare_code_to_params(
-            _MATCHING_PROGRAM + "psf_class.fwhm = 0.5\n", _PARAMS
-        ).unresolved
-    )
+    assert "psf_fwhm" in compare_code_to_params(_MATCHING_PROGRAM + "psf_class.fwhm = 0.5\n", _PARAMS).unresolved
 
     # Mid-statement invalidation after building ImageModel in the same expression (built_now freshness).
     im_stmt = (
@@ -1079,106 +774,44 @@ def test_inplace_mutations_of_built_fallbacks_and_same_statement_order():
         # Element, list, negative, dynamic, and shallow-copy aliases.
         ("first = kwargs_lens[0]\nfirst['theta_E'] = 9.9", "kwargs_lens[0]"),
         ("last = kwargs_lens[-1]\nlast['theta_E'] = 9.9", "kwargs_lens[0]"),
-        (
-            "idx = int(sys.argv[1])\nd = kwargs_lens[idx]\nd['theta_E'] = 9.9",
-            "kwargs_lens[0]",
-        ),
+        ("idx = int(sys.argv[1])\nd = kwargs_lens[idx]\nd['theta_E'] = 9.9", "kwargs_lens[0]"),
         ("alias = kwargs_lens\nalias[0]['theta_E'] = 9.9", "kwargs_lens[0]"),
         ("copy_list = kwargs_lens[:]\ncopy_list[0]['theta_E'] = 9.9", "kwargs_lens[0]"),
-        (
-            "start = None\ncopy_list = kwargs_lens[start:]\ncopy_list[0]['theta_E'] = 9.9",
-            "kwargs_lens[0]",
-        ),
-        (
-            "copy_list = kwargs_lens.copy()\ncopy_list[0]['theta_E'] = 9.9",
-            "kwargs_lens[0]",
-        ),
-        (
-            "copy_list = list(kwargs_lens)\ncopy_list[0]['theta_E'] = 9.9",
-            "kwargs_lens[0]",
-        ),
+        ("start = None\ncopy_list = kwargs_lens[start:]\ncopy_list[0]['theta_E'] = 9.9", "kwargs_lens[0]"),
+        ("copy_list = kwargs_lens.copy()\ncopy_list[0]['theta_E'] = 9.9", "kwargs_lens[0]"),
+        ("copy_list = list(kwargs_lens)\ncopy_list[0]['theta_E'] = 9.9", "kwargs_lens[0]"),
         ("copy_list = [*kwargs_lens]\ncopy_list[0]['theta_E'] = 9.9", "kwargs_lens[0]"),
         ("d, *rest = kwargs_lens\nd['theta_E'] = 9.9", "kwargs_lens[0]"),
         # Loop, comprehension, zip, values/items, tuple-paired, and alias-forwarded edits.
         ("for kw in kwargs_lens:\n    kw['theta_E'] = 9.9", "kwargs_lens"),
         ("for kw in kwargs_lens:\n    x = kw\n    x['theta_E'] = 9.9", "kwargs_lens"),
-        (
-            "def tweak(d):\n    d['theta_E'] = 9.9\nfor kw in kwargs_lens:\n    tweak(kw)",
-            "kwargs_lens",
-        ),
-        (
-            "for _, kw in enumerate(kwargs_lens):\n    kw.update({'theta_E': 9.9})",
-            "kwargs_lens",
-        ),
-        (
-            "for _, kw in zip(lens_model_list, kwargs_lens):\n    kw['theta_E'] = 9.9",
-            "kwargs_lens",
-        ),
-        (
-            "by_name = {'lens': kwargs_lens[0]}\nfor kw in by_name.values():\n    kw['theta_E'] = 9.9",
-            "kwargs_lens",
-        ),
-        (
-            "by_name = {'lens': kwargs_lens[0]}\nfor _, kw in by_name.items():\n    kw['theta_E'] = 9.9",
-            "kwargs_lens",
-        ),
-        (
-            "for kw, val in [(kwargs_lens[0], 9.9)]:\n    kw['theta_E'] = val",
-            "kwargs_lens",
-        ),
+        ("def tweak(d):\n    d['theta_E'] = 9.9\nfor kw in kwargs_lens:\n    tweak(kw)", "kwargs_lens"),
+        ("for _, kw in enumerate(kwargs_lens):\n    kw.update({'theta_E': 9.9})", "kwargs_lens"),
+        ("for _, kw in zip(lens_model_list, kwargs_lens):\n    kw['theta_E'] = 9.9", "kwargs_lens"),
+        ("by_name = {'lens': kwargs_lens[0]}\nfor kw in by_name.values():\n    kw['theta_E'] = 9.9", "kwargs_lens"),
+        ("by_name = {'lens': kwargs_lens[0]}\nfor _, kw in by_name.items():\n    kw['theta_E'] = 9.9", "kwargs_lens"),
+        ("for kw, val in [(kwargs_lens[0], 9.9)]:\n    kw['theta_E'] = val", "kwargs_lens"),
         ("_ = [kw.update({'theta_E': 9.9}) for kw in kwargs_lens]", "kwargs_lens[0]"),
         ("_ = {0: kw.pop('theta_E') for kw in kwargs_lens}", "kwargs_lens[0]"),
         # Helper functions: closure, parameter, *args, **kwargs, starred call, early return.
-        (
-            "def tweak():\n    kwargs_lens[0]['theta_E'] = 9.9\ntweak()",
-            "kwargs_lens[0]",
-        ),
-        (
-            "def tweak(kl):\n    kl[0]['theta_E'] = 9.9\ntweak(kwargs_lens)",
-            "kwargs_lens[0]",
-        ),
-        (
-            "def tweak(kl):\n    kl[0]['theta_E'] = 9.9\ntweak(*[kwargs_lens])",
-            "kwargs_lens",
-        ),
-        (
-            "def tweak(*a):\n    a[0][0]['theta_E'] = 9.9\ntweak(kwargs_lens)",
-            "kwargs_lens",
-        ),
-        (
-            "def tweak(*a):\n    kl = a[0]\n    kl[0]['theta_E'] = 9.9\ntweak(kwargs_lens)",
-            "kwargs_lens",
-        ),
-        (
-            "def tweak(**kw):\n    kw['kl'][0]['theta_E'] = 9.9\ntweak(kl=kwargs_lens)",
-            "kwargs_lens",
-        ),
-        (
-            "def tweak(kl):\n    if len(sys.argv) > 2:\n        return\n    kl[0]['theta_E'] = 9.9\ntweak(kwargs_lens)",
-            "kwargs_lens[0]",
-        ),
+        ("def tweak():\n    kwargs_lens[0]['theta_E'] = 9.9\ntweak()", "kwargs_lens[0]"),
+        ("def tweak(kl):\n    kl[0]['theta_E'] = 9.9\ntweak(kwargs_lens)", "kwargs_lens[0]"),
+        ("def tweak(kl):\n    kl[0]['theta_E'] = 9.9\ntweak(*[kwargs_lens])", "kwargs_lens"),
+        ("def tweak(*a):\n    a[0][0]['theta_E'] = 9.9\ntweak(kwargs_lens)", "kwargs_lens"),
+        ("def tweak(*a):\n    kl = a[0]\n    kl[0]['theta_E'] = 9.9\ntweak(kwargs_lens)", "kwargs_lens"),
+        ("def tweak(**kw):\n    kw['kl'][0]['theta_E'] = 9.9\ntweak(kl=kwargs_lens)", "kwargs_lens"),
+        ("def tweak(kl):\n    if len(sys.argv) > 2:\n        return\n    kl[0]['theta_E'] = 9.9\ntweak(kwargs_lens)",
+         "kwargs_lens[0]"),
         # Control-flow: conditional, try/except/finally.
         ("if len(sys.argv) > 2:\n    kwargs_lens[0]['theta_E'] = 9.9", "kwargs_lens"),
-        (
-            "try:\n    kwargs_lens[0]['theta_E'] = 9.9\nexcept Exception:\n    pass",
-            "kwargs_lens",
-        ),
-        (
-            "try:\n    pass\nexcept Exception:\n    kwargs_lens[0]['theta_E'] = 9.9",
-            "kwargs_lens",
-        ),
-        (
-            "try:\n    pass\nfinally:\n    kwargs_lens[0]['theta_E'] = 9.9",
-            "kwargs_lens[0]",
-        ),
+        ("try:\n    kwargs_lens[0]['theta_E'] = 9.9\nexcept Exception:\n    pass", "kwargs_lens"),
+        ("try:\n    pass\nexcept Exception:\n    kwargs_lens[0]['theta_E'] = 9.9", "kwargs_lens"),
+        ("try:\n    pass\nfinally:\n    kwargs_lens[0]['theta_E'] = 9.9", "kwargs_lens[0]"),
     ],
 )
-def test_inplace_mutations_through_aliases_loops_and_helpers_are_unresolved(
-    snippet, expected_field
-):
+def test_inplace_mutations_through_aliases_loops_and_helpers_are_unresolved(snippet, expected_field):
     comp = compare_code_to_params(
-        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet),
-        _PARAMS,
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
     )
     assert not comp.passed
     assert comp.diverged == [] and comp.missing == []
@@ -1220,9 +853,7 @@ def test_branch_merged_nested_identities_and_augassign_aliases_are_unresolved():
         "d = None\n"
         "sie['theta_E'] = 9.9",
     ):
-        comp = compare_code_to_params(
-            _IMAGE_MODEL_PROGRAM.replace(lens_line, merged_block), _PARAMS
-        )
+        comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM.replace(lens_line, merged_block), _PARAMS)
         assert not comp.passed and "kwargs_lens[0]" in comp.unresolved, merged_block
 
     # Branch-merged ImageModel preserves nested PSF identities across branches.
@@ -1246,25 +877,14 @@ def test_branch_merged_nested_identities_and_augassign_aliases_are_unresolved():
 
     # In-place += on a list alias before LensModel, and del on a plain/global variable.
     comp = compare_code_to_params(
-        _insert_before(
-            _IMAGE_MODEL_PROGRAM,
-            "image_model = ImageModel(",
-            "alias = lens_model_list\nalias += ['SHEAR']",
-        ),
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image_model = ImageModel(", "alias = lens_model_list\nalias += ['SHEAR']"),
         _PARAMS,
     )
     assert not comp.passed and "lens_model_list" in comp.unresolved
 
-    for delete_snippet in (
-        "del numPix",
-        "def wipe():\n    global numPix\n    del numPix\nwipe()",
-    ):
+    for delete_snippet in ("del numPix", "def wipe():\n    global numPix\n    del numPix\nwipe()"):
         comp = compare_code_to_params(
-            _insert_before(
-                _IMAGE_MODEL_PROGRAM,
-                "kwargs_data = sim_util.data_configure_simple(",
-                delete_snippet,
-            ),
+            _insert_before(_IMAGE_MODEL_PROGRAM, "kwargs_data = sim_util.data_configure_simple(", delete_snippet),
             _PARAMS,
         )
         assert not comp.passed and "numPix" in comp.unresolved, delete_snippet
@@ -1272,29 +892,21 @@ def test_branch_merged_nested_identities_and_augassign_aliases_are_unresolved():
 
 def test_two_stage_regenerates_on_inplace_mutation():
     # End-to-end: Pass 1 passes L1 sandbox but mutates theta_E in place; L3 must reject it and retry.
-    mutated = _MATCHING_PROGRAM.replace(
-        "rng =", "kwargs_lens[0]['theta_E'] = 9.9\nrng ="
-    )
+    mutated = _MATCHING_PROGRAM.replace("rng =", "kwargs_lens[0]['theta_E'] = 9.9\nrng =")
     responses = iter([mutated, _MATCHING_PROGRAM])
 
     from pydantic_ai import ModelResponse, ToolCallPart
     from pydantic_ai.models.function import FunctionModel
 
     def respond(messages, info):
-        return ModelResponse(
-            parts=[
-                ToolCallPart(
-                    info.output_tools[0].name,
-                    {"reasoning": "scripted", "code": next(responses)},
-                )
-            ]
-        )
+        return ModelResponse(parts=[ToolCallPart(
+            info.output_tools[0].name,
+            {"reasoning": "scripted", "code": next(responses)},
+        )])
 
     agent = TwoStageSimulationAgent(
         extractor=ParamExtractionAgent(model=make_scripted_extraction_model()),
-        codegen=SimulationCodegenAgent(
-            model=FunctionModel(respond), sandbox=LocalSandbox()
-        ),
+        codegen=SimulationCodegenAgent(model=FunctionModel(respond), sandbox=LocalSandbox()),
     )
     res = asyncio.run(agent.run(SimSpec(description="x")))
     assert res.ok
@@ -1334,24 +946,19 @@ def test_two_stage_regenerates_on_inplace_mutation():
 )
 def test_readonly_operations_copies_dead_branches_and_snapshots_still_pass(snippet):
     comp = compare_code_to_params(
-        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet),
-        _PARAMS,
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
     )
     assert comp.passed, (snippet, comp.messages)
 
 
 def test_post_render_edits_and_plain_container_types():
     # Mutations after the final image() render cannot alter the rendered image.
-    post_render = (
-        _IMAGE_MODEL_PROGRAM + "kwargs_lens[0]['theta_E'] = 9.9\npsf_class.fwhm = 0.5\n"
-    )
+    post_render = _IMAGE_MODEL_PROGRAM + "kwargs_lens[0]['theta_E'] = 9.9\npsf_class.fwhm = 0.5\n"
     comp = compare_code_to_params(post_render, _PARAMS)
     assert comp.passed, comp.messages
 
     # Public comparison outputs use plain built-in list/dict, never internal tracking wrappers.
-    diverged_prog = _IMAGE_MODEL_PROGRAM.replace(
-        "lens_model_list = ['SIE']", "lens_model_list = ['SIS']"
-    )
+    diverged_prog = _IMAGE_MODEL_PROGRAM.replace("lens_model_list = ['SIE']", "lens_model_list = ['SIS']")
     comp = compare_code_to_params(diverged_prog, _PARAMS)
     assert not comp.passed and len(comp.diverged) == 1
     assert type(comp.diverged[0].actual) is list
@@ -1361,38 +968,21 @@ def test_post_render_edits_and_plain_container_types():
         "box = {'k': kwargs_lens[0]}\nbox.get('k')['theta_E'] = 9.9",
         "x = {}.get('missing', kwargs_lens[0])\nx['theta_E'] = 9.9",
     ):
-        comp = compare_code_to_params(
-            _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", mut),
-            _PARAMS,
-        )
+        comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", mut), _PARAMS)
         assert not comp.passed and "kwargs_lens[0]" in comp.unresolved, mut
     for readonly in (
         "t = kwargs_lens[0].get('theta_E')\nt += 1.0",
         "k = sys.argv[1]\nt = kwargs_lens[0][k]\nt += 1.0",
     ):
-        comp = compare_code_to_params(
-            _insert_before(
-                _IMAGE_MODEL_PROGRAM, "image = image_model.image(", readonly
-            ),
-            _PARAMS,
-        )
+        comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", readonly), _PARAMS)
         assert comp.passed, (readonly, comp.messages)
 
 
 _ALL_CHECKED_PARAMS = {
-    "lens_model_list",
-    "source_model_list",
-    "kwargs_lens",
-    "kwargs_source",
-    "numPix",
-    "deltaPix",
-    "exposure_time",
-    "background_rms",
-    "psf_type",
-    "psf_fwhm",
-    "psf_pixel_size",
-    "unconvolved",
-    "source_add",
+    "lens_model_list", "source_model_list", "kwargs_lens", "kwargs_source",
+    "numPix", "deltaPix", "exposure_time", "background_rms",
+    "psf_type", "psf_fwhm", "psf_pixel_size",
+    "unconvolved", "source_add",
 }
 
 
@@ -1402,22 +992,22 @@ _ALL_CHECKED_PARAMS = {
         # Review 1 forms.
         "vars(psf_class)['fwhm'] = 0.5",
         "globals()['kwargs_lens'][0]['theta_E'] = 9.9",
-        "exec(\"kwargs_lens[0]['theta_E'] = 9.9\")",
+        'exec("kwargs_lens[0][\'theta_E\'] = 9.9")',
         # Review 2 forms (all seven exact snippets).
-        "e = exec\ne(\"kwargs_lens[0]['theta_E'] = 9.9\")",
-        "getattr(__builtins__, 'exec')(\"kwargs_lens[0]['theta_E'] = 9.9\")",
-        "__import__('builtins').exec(\"kwargs_lens[0]['theta_E'] = 9.9\")",
+        'e = exec\ne("kwargs_lens[0][\'theta_E\'] = 9.9")',
+        'getattr(__builtins__, \'exec\')("kwargs_lens[0][\'theta_E\'] = 9.9")',
+        '__import__(\'builtins\').exec("kwargs_lens[0][\'theta_E\'] = 9.9")',
         "sys._getframe().f_globals['kwargs_lens'][0]['theta_E'] = 9.9",
         "inspect.currentframe().f_globals['kwargs_lens'][0]['theta_E'] = 9.9",
         "import __main__\n__main__.kwargs_lens[0]['theta_E'] = 9.9",
         "sys.modules['__main__'].kwargs_lens[0]['theta_E'] = 9.9",
         # Additional name, attribute, string, import, and frame-attribute mentions.
-        "eval(\"kwargs_lens[0].update({'theta_E': 9.9})\")",
+        'eval("kwargs_lens[0].update({\'theta_E\': 9.9})")',
         "locals()['kwargs_lens'][0]['theta_E'] = 9.9",
         "vars()['kwargs_lens'][0]['theta_E'] = 9.9",
         "builtins.vars(psf_class)['fwhm'] = 0.5",
         "builtins.globals()['kwargs_lens'][0]['theta_E'] = 9.9",
-        "builtins.exec(\"kwargs_lens[0]['theta_E'] = 9.9\")",
+        'builtins.exec("kwargs_lens[0][\'theta_E\'] = 9.9")',
         'builtins.eval("kwargs_lens[0].clear()")',
         "builtins.locals()['kwargs_lens'][0]['theta_E'] = 9.9",
         "inspect.currentframe().f_locals['kwargs_lens'][0]['theta_E'] = 9.9",
@@ -1426,16 +1016,16 @@ _ALL_CHECKED_PARAMS = {
         "getattr(sys, '_getframe')().f_globals['kwargs_lens'][0]['theta_E'] = 9.9",
         "import __main__ as m\nm.kwargs_lens[0]['theta_E'] = 9.9",
         "from __main__ import kwargs_lens as kl\nkl[0]['theta_E'] = 9.9",
-        "from builtins import exec as run_code\nrun_code(\"kwargs_lens[0]['theta_E'] = 9.9\")",
-        "from sys import _getframe as gf\ngf().f_globals['kwargs_lens'][0]['theta_E'] = 9.9",
-        "if False:\n    exec(\"kwargs_lens[0]['theta_E'] = 9.9\")",
+        'from builtins import exec as run_code\nrun_code("kwargs_lens[0][\'theta_E\'] = 9.9")',
+        'from sys import _getframe as gf\ngf().f_globals[\'kwargs_lens\'][0][\'theta_E\'] = 9.9',
+        'if False:\n    exec("kwargs_lens[0][\'theta_E\'] = 9.9")',
         "name = 'sys._getframe'",
         "name = 'builtins.exec'",
         'getattr(__builtins__, "exec ".strip())("kwargs_lens[0][\'theta_E\'] = 9.9")',
         'name = f"{mod}._getframe"',
         'import timeit\ntimeit.timeit("kl[0][\'theta_E\'] = 9.9", globals={"kl": kwargs_lens}, number=1)',
-        "import timeit\ntimeit.timeit(\"import __main__; __main__.kwargs_lens[0]['theta_E'] = 9.9\", number=1)",
-        "import timeit\ntimeit.timeit(\"sys._getframe(1).f_globals['kwargs_lens'][0]['theta_E'] = 9.9\", setup=\"import sys\", number=1)",
+        'import timeit\ntimeit.timeit("import __main__; __main__.kwargs_lens[0][\'theta_E\'] = 9.9", number=1)',
+        'import timeit\ntimeit.timeit("sys._getframe(1).f_globals[\'kwargs_lens\'][0][\'theta_E\'] = 9.9", setup="import sys", number=1)',
         "__import__('importlib').import_module('builtins')",
     ],
 )
@@ -1450,10 +1040,7 @@ def test_dynamic_escape_mentions_make_all_parameters_unresolved(snippet):
 def test_dynamic_escape_rule_preserves_main_guard_and_benign_strings():
     # The standard __main__ entry-point guard still passes...
     head, body = _IMAGE_MODEL_PROGRAM.split("numPix = 64")
-    indented = "".join(
-        f"    {line}\n" if line.strip() else "\n"
-        for line in ("numPix = 64" + body).splitlines()
-    )
+    indented = "".join(f"    {line}\n" if line.strip() else "\n" for line in ("numPix = 64" + body).splitlines())
     script = f"{head}def main():\n{indented}\nif __name__ == '__main__':\n    main()\n"
     comp = compare_code_to_params(script, _PARAMS)
     assert comp.passed, comp.messages
@@ -1517,31 +1104,16 @@ def test_dynamic_escape_rule_preserves_main_guard_and_benign_strings():
         # All other binding forms: class, import, parameter, loop/comprehension, with, except, walrus, match.
         ("class list:\n    pass\nkwargs_lens = list(kwargs_lens)", "kwargs_lens"),
         ("import custom as list\nkwargs_lens = list(kwargs_lens)", "kwargs_lens"),
-        (
-            "from custom import dict\nkwargs_lens = [dict(kwargs_lens[0])]",
-            "kwargs_lens[0]",
-        ),
+        ("from custom import dict\nkwargs_lens = [dict(kwargs_lens[0])]", "kwargs_lens[0]"),
         ("from custom import *\nkwargs_lens = list(kwargs_lens)", "kwargs_lens"),
-        (
-            "def helper(list):\n    return list\nkwargs_lens = list(kwargs_lens)",
-            "kwargs_lens",
-        ),
+        ("def helper(list):\n    return list\nkwargs_lens = list(kwargs_lens)", "kwargs_lens"),
         ("f = lambda tuple: tuple\nkwargs_lens = tuple(kwargs_lens)", "kwargs_lens"),
         ("for list in [fn]:\n    kwargs_lens = list(kwargs_lens)", "kwargs_lens"),
-        (
-            "_ = [tuple(kwargs_lens) for tuple in [fn]]\nkwargs_lens = tuple(kwargs_lens)",
-            "kwargs_lens",
-        ),
+        ("_ = [tuple(kwargs_lens) for tuple in [fn]]\nkwargs_lens = tuple(kwargs_lens)", "kwargs_lens"),
         ("with ctx() as list:\n    kwargs_lens = list(kwargs_lens)", "kwargs_lens"),
-        (
-            "try:\n    pass\nexcept Exception as dict:\n    pass\nkwargs_lens = [dict(kwargs_lens[0])]",
-            "kwargs_lens[0]",
-        ),
+        ("try:\n    pass\nexcept Exception as dict:\n    pass\nkwargs_lens = [dict(kwargs_lens[0])]", "kwargs_lens[0]"),
         ("if (list := fn):\n    kwargs_lens = list(kwargs_lens)", "kwargs_lens"),
-        (
-            "match x:\n    case list:\n        pass\nkwargs_lens = list(kwargs_lens)",
-            "kwargs_lens",
-        ),
+        ("match x:\n    case list:\n        pass\nkwargs_lens = list(kwargs_lens)", "kwargs_lens"),
         (
             "def list(x):\n    return []\n"
             "if list([1]):\n    pass\nelse:\n"
@@ -1552,8 +1124,7 @@ def test_dynamic_escape_rule_preserves_main_guard_and_benign_strings():
 )
 def test_copy_shortcuts_disabled_when_builtin_name_is_bound(snippet, expected_field):
     comp = compare_code_to_params(
-        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet),
-        _PARAMS,
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
     )
     assert not comp.passed, snippet
     assert expected_field in comp.unresolved, (snippet, comp.unresolved)
@@ -1567,9 +1138,13 @@ def test_copy_shortcuts_disabled_when_builtin_name_is_bound(snippet, expected_fi
         "sys.modules['__ma' + 'in__'].kwargs_lens[0]['theta_E'] = 9.9",
         (
             "getattr(importlib.import_module('built' + 'ins'), 'ev' + 'al')"
-            '("kwargs_lens[0].update(theta_E=9.9)")'
+            "(\"kwargs_lens[0].update(theta_E=9.9)\")"
         ),
-        ("def f():\n    pass\nf.__globals__['kwargs_lens'][0]['theta_E'] = 9.9"),
+        (
+            "def f():\n"
+            "    pass\n"
+            "f.__globals__['kwargs_lens'][0]['theta_E'] = 9.9"
+        ),
         (
             "def f():\n"
             "    pass\n"
@@ -1590,8 +1165,7 @@ def test_copy_shortcuts_disabled_when_builtin_name_is_bound(snippet, expected_fi
 )
 def test_dynamic_namespace_access_makes_all_parameters_unresolved(snippet):
     comp = compare_code_to_params(
-        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet),
-        _PARAMS,
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
     )
     assert not comp.passed, snippet
     assert comp.matched == [] and comp.diverged == [] and comp.missing == []
@@ -1632,8 +1206,7 @@ def test_dynamic_namespace_access_makes_all_parameters_unresolved(snippet):
 )
 def test_further_namespace_routes_make_all_parameters_unresolved(snippet):
     comp = compare_code_to_params(
-        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet),
-        _PARAMS,
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
     )
     assert not comp.passed, snippet
     assert comp.matched == [] and comp.diverged == [] and comp.missing == []
@@ -1643,8 +1216,7 @@ def test_further_namespace_routes_make_all_parameters_unresolved(snippet):
 def test_prose_mentioning_modules_still_passes():
     snippet = "note = 'uses python modules'\nraw = b'plain bytes payload'"
     comp = compare_code_to_params(
-        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet),
-        _PARAMS,
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
     )
     assert comp.passed, comp.messages
 
@@ -1652,8 +1224,7 @@ def test_prose_mentioning_modules_still_passes():
 def test_plain_object_dict_access_still_passes():
     snippet = "class Box:\n    pass\nbox = Box()\nbox.__dict__['tag'] = 'ok'"
     comp = compare_code_to_params(
-        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet),
-        _PARAMS,
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
     )
     assert comp.passed, comp.messages
 
@@ -1661,12 +1232,10 @@ def test_plain_object_dict_access_still_passes():
 _ISSUE_382_CHANGE = "kwargs_lens[0]['theta_E'] = 9.9"
 _ISSUE_382_EXEC_ARG = '("' + _ISSUE_382_CHANGE + '")'
 _ISSUE_382_PAYLOAD = "cbuiltins\nexec\n(V" + _ISSUE_382_CHANGE + "\ntR."
-_ISSUE_382_SETITEM = "coperator\nsetitem\n(coperator\ngetitem\n(c__main__\nkwargs_lens\nI0\ntRVtheta_E\nF9.9\ntR."
-_ISSUE_382_CODE = (
-    "'import __ma' + 'in__ as m\\nm."
-    + _ISSUE_382_CHANGE.replace("'", "\\'")
-    + "', '<x>', 'ex' + 'ec'"
+_ISSUE_382_SETITEM = (
+    "coperator\nsetitem\n(coperator\ngetitem\n(c__main__\nkwargs_lens\nI0\ntRVtheta_E\nF9.9\ntR."
 )
+_ISSUE_382_CODE = "'import __ma' + 'in__ as m\\nm." + _ISSUE_382_CHANGE.replace("'", "\\'") + "', '<x>', 'ex' + 'ec'"
 
 
 @pytest.mark.parametrize(
@@ -1675,29 +1244,21 @@ _ISSUE_382_CODE = (
         # V1-V7: __dict__ via aliases, attribute chains, getattr, helper functions, or containers.
         "m = sys\nm.__dict__['mod' + 'ules'][__name__]." + _ISSUE_382_CHANGE,
         "import os\nos.sys.__dict__['mod' + 'ules'][__name__]." + _ISSUE_382_CHANGE,
-        "import os\nos.path.__dict__['__buil' + 'tins__']['ex' + 'ec']"
-        + _ISSUE_382_EXEC_ARG,
+        "import os\nos.path.__dict__['__buil' + 'tins__']['ex' + 'ec']" + _ISSUE_382_EXEC_ARG,
         "getattr(sys, '__dict__')['mod' + 'ules'][__name__]." + _ISSUE_382_CHANGE,
-        "def d(m):\n    return m.__dict__\nd(sys)['mod' + 'ules'][__name__]."
-        + _ISSUE_382_CHANGE,
+        "def d(m):\n    return m.__dict__\nd(sys)['mod' + 'ules'][__name__]." + _ISSUE_382_CHANGE,
         "[sys][0].__dict__['mod' + 'ules'][__name__]." + _ISSUE_382_CHANGE,
-        "import string\ngetattr(string, '__dict__')['__buil' + 'tins__']['ex' + 'ec']"
-        + _ISSUE_382_EXEC_ARG,
+        "import string\ngetattr(string, '__dict__')['__buil' + 'tins__']['ex' + 'ec']" + _ISSUE_382_EXEC_ARG,
         # Rebound or non-plain class instances must not bypass __dict__ restriction.
-        "class Box:\n    pass\nbox = Box()\nbox = sys\nbox.__dict__['mod' + 'ules'][__name__]."
-        + _ISSUE_382_CHANGE,
+        "class Box:\n    pass\nbox = Box()\nbox = sys\nbox.__dict__['mod' + 'ules'][__name__]." + _ISSUE_382_CHANGE,
         "class Box(dict):\n    pass\nbox = Box()\nbox.__dict__['tag'] = 'ok'",
         "@lambda c: sys\nclass Box:\n    pass\nbox = Box()\nbox.__dict__['tag'] = 'ok'",
         "class Box:\n    def __new__(cls):\n        return sys\nbox = Box()\nbox.__dict__['tag'] = 'ok'",
         # V8-V11: pickle payloads via str.encode(), operator.setitem, fromhex, or reversed bytes.
         "import pickle\npickle.loads(" + repr(_ISSUE_382_PAYLOAD) + ".encode())",
         "import pickle\npickle.loads(" + repr(_ISSUE_382_SETITEM.encode()) + ")",
-        "import pickle\npickle.loads(bytes.fromhex('"
-        + _ISSUE_382_PAYLOAD.encode().hex()
-        + "'))",
-        "import pickle\npickle.loads("
-        + repr(_ISSUE_382_PAYLOAD.encode()[::-1])
-        + "[::-1])",
+        "import pickle\npickle.loads(bytes.fromhex('" + _ISSUE_382_PAYLOAD.encode().hex() + "'))",
+        "import pickle\npickle.loads(" + repr(_ISSUE_382_PAYLOAD.encode()[::-1]) + "[::-1])",
         # V12-V13 & compile references: FunctionType/CodeType/LambdaType and bare/builtins.compile.
         "import types\ntypes.FunctionType(compile(" + _ISSUE_382_CODE + "), {})()",
         "def f():\n    pass\ntype(f)(compile(" + _ISSUE_382_CODE + "), {})()",
@@ -1708,8 +1269,7 @@ _ISSUE_382_CODE = (
 )
 def test_issue_382_dict_pickle_and_compile_routes_are_unresolved(snippet):
     comp = compare_code_to_params(
-        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet),
-        _PARAMS,
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
     )
     assert not comp.passed, snippet
     assert comp.matched == [] and comp.diverged == [] and comp.missing == []
@@ -1717,10 +1277,13 @@ def test_issue_382_dict_pickle_and_compile_routes_are_unresolved(snippet):
 
 
 def test_benign_bytes_and_re_compile_still_pass():
-    snippet = "import re\nnote = b'model in eval mode'\npat = re.compile(r'\\d+')\n"
+    snippet = (
+        "import re\n"
+        "note = b'model in eval mode'\n"
+        "pat = re.compile(r'\\d+')\n"
+    )
     comp = compare_code_to_params(
-        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet),
-        _PARAMS,
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
     )
     assert comp.passed, comp.messages
 
@@ -1728,8 +1291,7 @@ def test_benign_bytes_and_re_compile_still_pass():
 def test_constant_name_getattr_remains_resolvable():
     snippet = "getattr(kwargs_lens[0], 'get')('theta_E')"
     comp = compare_code_to_params(
-        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet),
-        _PARAMS,
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
     )
     assert comp.passed, comp.messages
     assert "kwargs_lens[0].theta_E" in comp.matched
@@ -1747,8 +1309,7 @@ def test_copy_shortcuts_and_init_non_regressions():
         "class Dummy:\n    def __init__(self):\n        super().__init__()",
     ):
         comp = compare_code_to_params(
-            _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet),
-            _PARAMS,
+            _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
         )
         assert comp.passed, (snippet, comp.messages)
 
@@ -1767,16 +1328,8 @@ def test_copy_shortcuts_and_init_non_regressions():
             "ImageModel.update_psf(image_model, PSF(psf_type='GAUSSIAN', fwhm=0.5, pixel_size=deltaPix))",
             {"psf_type", "psf_fwhm", "psf_pixel_size"},
         ),
-        (
-            "image = image_model.image(",
-            "image_model.update_data(other_data)",
-            {"numPix", "deltaPix"},
-        ),
-        (
-            "image = image_model.image(",
-            "image_model.reset_point_source_cache()",
-            {"psf_fwhm", "numPix"},
-        ),
+        ("image = image_model.image(", "image_model.update_data(other_data)", {"numPix", "deltaPix"}),
+        ("image = image_model.image(", "image_model.reset_point_source_cache()", {"psf_fwhm", "numPix"}),
         (
             "image = image_model.image(",
             "for im in [image_model]:\n    im.update_psf(PSF(psf_type='GAUSSIAN', fwhm=0.5, pixel_size=deltaPix))",
@@ -1797,36 +1350,22 @@ def test_copy_shortcuts_and_init_non_regressions():
             "data_class.update_coordinate_system(ra_at_xy_0=0, dec_at_xy_0=0, transform_pix2angle=m)",
             {"numPix", "deltaPix", "exposure_time", "background_rms"},
         ),
-        (
-            "image_model = ImageModel(",
-            "psf_class.custom_method()",
-            {"psf_type", "psf_fwhm", "psf_pixel_size"},
-        ),
-        (
-            "image = image_model.image(",
-            "psf_class.custom_method()",
-            {"psf_type", "psf_fwhm", "psf_pixel_size"},
-        ),
+        ("image_model = ImageModel(", "psf_class.custom_method()", {"psf_type", "psf_fwhm", "psf_pixel_size"}),
+        ("image = image_model.image(", "psf_class.custom_method()", {"psf_type", "psf_fwhm", "psf_pixel_size"}),
     ],
 )
-def test_lenstronomy_object_methods_other_than_image_are_unresolved(
-    anchor, snippet, expected_fields
-):
-    comp = compare_code_to_params(
-        _insert_before(_IMAGE_MODEL_PROGRAM, anchor, snippet), _PARAMS
-    )
+def test_lenstronomy_object_methods_other_than_image_are_unresolved(anchor, snippet, expected_fields):
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, anchor, snippet), _PARAMS)
     assert not comp.passed, snippet
     assert comp.diverged == [] and comp.missing == []
     assert expected_fields <= set(comp.unresolved), (snippet, comp.unresolved)
 
 
 def test_lens_and_light_model_methods_and_lenstronomy_method_non_regressions():
-    named_models = _IMAGE_MODEL_PROGRAM.replace(
-        "lens_model_class=LensModel(lens_model_list=lens_model_list),",
-        "lens_model_class=lm,",
-    ).replace(
-        "source_model_class=LightModel(light_model_list=source_model_list),",
-        "source_model_class=sm,",
+    named_models = (
+        _IMAGE_MODEL_PROGRAM
+        .replace("lens_model_class=LensModel(lens_model_list=lens_model_list),", "lens_model_class=lm,")
+        .replace("source_model_class=LightModel(light_model_list=source_model_list),", "source_model_class=sm,")
     )
     named_models = _insert_before(
         named_models,
@@ -1837,13 +1376,8 @@ def test_lens_and_light_model_methods_and_lenstronomy_method_non_regressions():
         ("lm.set_static(kwargs_lens)", "lens_model_list"),
         ("sm.custom_method()", "source_model_list"),
     ):
-        comp = compare_code_to_params(
-            _insert_before(named_models, "image = image_model.image(", snippet), _PARAMS
-        )
-        assert not comp.passed and comp.unresolved == [expected_field], (
-            snippet,
-            comp.unresolved,
-        )
+        comp = compare_code_to_params(_insert_before(named_models, "image = image_model.image(", snippet), _PARAMS)
+        assert not comp.passed and comp.unresolved == [expected_field], (snippet, comp.unresolved)
 
     # Post-render update_psf, unused ImageModel method, read-only kwargs_data.get, and image().astype still pass.
     post_render = (
@@ -1878,103 +1412,45 @@ def test_lens_and_light_model_methods_and_lenstronomy_method_non_regressions():
             "image = image_model.image(",
             "kwargs_data['transform_pix2angle'][0, 0] = -0.05\nkwargs_data['transform_pix2angle'][1, 1] = 0.05",
         ),
-        (
-            "image_model = ImageModel(",
-            "kwargs_data['transform_pix2angle'][0, 0] = -0.05",
-        ),
-        (
-            "data_class = ImageData(**kwargs_data)",
-            "kwargs_data['transform_pix2angle'][0, 0] = -0.05",
-        ),
-        (
-            "image = image_model.image(",
-            "kwargs_data['transform_pix2angle'][0, 0] += 0.03",
-        ),
+        ("image_model = ImageModel(", "kwargs_data['transform_pix2angle'][0, 0] = -0.05"),
+        ("data_class = ImageData(**kwargs_data)", "kwargs_data['transform_pix2angle'][0, 0] = -0.05"),
+        ("image = image_model.image(", "kwargs_data['transform_pix2angle'][0, 0] += 0.03"),
         ("image = image_model.image(", "kwargs_data['transform_pix2angle'] *= 0.5"),
         ("image = image_model.image(", "kwargs_data['transform_pix2angle'] /= 2.0"),
-        (
-            "image = image_model.image(",
-            "M = kwargs_data['transform_pix2angle']\nM[0, 0] = -0.05",
-        ),
-        (
-            "image = image_model.image(",
-            "M = kwargs_data['transform_pix2angle']\nM /= 2.0",
-        ),
-        (
-            "image = image_model.image(",
-            "kwargs_data.get('transform_pix2angle')[0, 0] = -0.05",
-        ),
-        (
-            "image = image_model.image(",
-            "M = kwargs_data.pop('transform_pix2angle')\nM[0, 0] = -0.05",
-        ),
+        ("image = image_model.image(", "M = kwargs_data['transform_pix2angle']\nM[0, 0] = -0.05"),
+        ("image = image_model.image(", "M = kwargs_data['transform_pix2angle']\nM /= 2.0"),
+        ("image = image_model.image(", "kwargs_data.get('transform_pix2angle')[0, 0] = -0.05"),
+        ("image = image_model.image(", "M = kwargs_data.pop('transform_pix2angle')\nM[0, 0] = -0.05"),
         (
             "image = image_model.image(",
             "kwargs_data['image_data'] = 'later'\nkwargs_data['transform_pix2angle'][0, 0] = -0.05",
         ),
-        (
-            "image = image_model.image(",
-            "kwargs_data['transform_pix2angle'].fill(-0.05)",
-        ),
-        (
-            "image = image_model.image(",
-            "kwargs_data['transform_pix2angle'].itemset((0, 0), -0.05)",
-        ),
-        (
-            "image = image_model.image(",
-            "np.copyto(kwargs_data['transform_pix2angle'], new_m)",
-        ),
+        ("image = image_model.image(", "kwargs_data['transform_pix2angle'].fill(-0.05)"),
+        ("image = image_model.image(", "kwargs_data['transform_pix2angle'].itemset((0, 0), -0.05)"),
+        ("image = image_model.image(", "np.copyto(kwargs_data['transform_pix2angle'], new_m)"),
         (
             "image = image_model.image(",
             "np.multiply(kwargs_data['transform_pix2angle'], 0.5, out=kwargs_data['transform_pix2angle'])",
         ),
-        (
-            "image = image_model.image(",
-            "v = kwargs_data['transform_pix2angle'].T\nv[0, 0] = -0.05",
-        ),
-        (
-            "image = image_model.image(",
-            "kd2 = kwargs_data.copy()\nkd2['transform_pix2angle'][0, 0] = -0.05",
-        ),
-        (
-            "image = image_model.image(",
-            "kd2 = dict(kwargs_data)\nkd2['transform_pix2angle'][0, 0] = -0.05",
-        ),
-        (
-            "image = image_model.image(",
-            "kd2 = {**kwargs_data}\nkd2['transform_pix2angle'][0, 0] = -0.05",
-        ),
-        (
-            "image = image_model.image(",
-            "for v in kwargs_data.values():\n    v[0, 0] = -0.05",
-        ),
-        (
-            "image = image_model.image(",
-            "for _, v in kwargs_data.items():\n    v[0, 0] = -0.05",
-        ),
-        (
-            "image = image_model.image(",
-            "def tweak(kd):\n    kd['transform_pix2angle'][0, 0] = -0.05\ntweak(kwargs_data)",
-        ),
+        ("image = image_model.image(", "v = kwargs_data['transform_pix2angle'].T\nv[0, 0] = -0.05"),
+        ("image = image_model.image(", "kd2 = kwargs_data.copy()\nkd2['transform_pix2angle'][0, 0] = -0.05"),
+        ("image = image_model.image(", "kd2 = dict(kwargs_data)\nkd2['transform_pix2angle'][0, 0] = -0.05"),
+        ("image = image_model.image(", "kd2 = {**kwargs_data}\nkd2['transform_pix2angle'][0, 0] = -0.05"),
+        ("image = image_model.image(", "for v in kwargs_data.values():\n    v[0, 0] = -0.05"),
+        ("image = image_model.image(", "for _, v in kwargs_data.items():\n    v[0, 0] = -0.05"),
+        ("image = image_model.image(", "def tweak(kd):\n    kd['transform_pix2angle'][0, 0] = -0.05\ntweak(kwargs_data)"),
         (
             "image = image_model.image(",
             "def tweak(a):\n    a[0, 0] = -0.05\ntweak(kwargs_data['transform_pix2angle'])",
         ),
-        (
-            "image = image_model.image(",
-            "box = {'m': kwargs_data['transform_pix2angle']}\nbox['m'][0, 0] = -0.05",
-        ),
+        ("image = image_model.image(", "box = {'m': kwargs_data['transform_pix2angle']}\nbox['m'][0, 0] = -0.05"),
     ],
 )
 def test_writes_inside_kwargs_data_values_invalidate_imagedata(anchor, snippet):
-    comp = compare_code_to_params(
-        _insert_before(_IMAGE_MODEL_PROGRAM, anchor, snippet), _PARAMS
-    )
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, anchor, snippet), _PARAMS)
     assert not comp.passed, snippet
     assert comp.diverged == [] and comp.missing == []
-    assert {"numPix", "deltaPix", "exposure_time", "background_rms"} <= set(
-        comp.unresolved
-    )
+    assert {"numPix", "deltaPix", "exposure_time", "background_rms"} <= set(comp.unresolved)
     assert "kwargs_lens[0].theta_E" in comp.matched
     if not snippet.startswith("for "):
         assert "psf_fwhm" in comp.matched
@@ -1983,21 +1459,12 @@ def test_writes_inside_kwargs_data_values_invalidate_imagedata(anchor, snippet):
 def test_kwargs_data_pre_imagedata_alias_and_non_regressions():
     # Array alias captured before ImageData(**kwargs_data) and mutated after still invalidates ImageData.
     pre_alias = _insert_before(
-        _insert_before(
-            _IMAGE_MODEL_PROGRAM,
-            "data_class = ImageData(**kwargs_data)",
-            "M = kwargs_data['transform_pix2angle']",
-        ),
+        _insert_before(_IMAGE_MODEL_PROGRAM, "data_class = ImageData(**kwargs_data)", "M = kwargs_data['transform_pix2angle']"),
         "image = image_model.image(",
         "M[0, 0] = -0.05",
     )
     comp = compare_code_to_params(pre_alias, _PARAMS)
-    assert not comp.passed and {
-        "numPix",
-        "deltaPix",
-        "exposure_time",
-        "background_rms",
-    } <= set(comp.unresolved)
+    assert not comp.passed and {"numPix", "deltaPix", "exposure_time", "background_rms"} <= set(comp.unresolved)
 
     # Top-level post-ImageData writes, read-only array access, key iteration, unrelated dicts, and post-render edits pass.
     for snippet in (
@@ -2010,14 +1477,11 @@ def test_kwargs_data_pre_imagedata_alias_and_non_regressions():
         "other['transform_pix2angle'][0, 0] = -0.05",
     ):
         comp = compare_code_to_params(
-            _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet),
-            _PARAMS,
+            _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
         )
         assert comp.passed, (snippet, comp.messages)
 
-    post_render = (
-        _IMAGE_MODEL_PROGRAM + "kwargs_data['transform_pix2angle'][0, 0] = -0.05\n"
-    )
+    post_render = _IMAGE_MODEL_PROGRAM + "kwargs_data['transform_pix2angle'][0, 0] = -0.05\n"
     assert compare_code_to_params(post_render, _PARAMS).passed
 
 
@@ -2025,156 +1489,64 @@ def test_kwargs_data_pre_imagedata_alias_and_non_regressions():
     "anchor,snippet,expected_field",
     [
         # Bound methods held in a variable.
-        (
-            "image = image_model.image(",
-            "u = kwargs_lens[0].update\nu(theta_E=9.9)",
-            "kwargs_lens[0]",
-        ),
+        ("image = image_model.image(", "u = kwargs_lens[0].update\nu(theta_E=9.9)", "kwargs_lens[0]"),
         (
             "image = image_model.image(",
             "f = image_model.update_psf\nf(PSF(psf_type='GAUSSIAN', fwhm=0.5, pixel_size=deltaPix))",
             "psf_fwhm",
         ),
-        (
-            "image_model = ImageModel(",
-            "ap = lens_model_list.append\nap('SHEAR')",
-            "lens_model_list",
-        ),
+        ("image_model = ImageModel(", "ap = lens_model_list.append\nap('SHEAR')", "lens_model_list"),
         (
             "data_class = ImageData(**kwargs_data)",
             "s = kwargs_data.__setitem__\ns('background_rms', 0.5)",
             "background_rms",
         ),
         ("image = image_model.image(", "r = kwargs_lens.reverse\nr()", "kwargs_lens"),
-        (
-            "image = image_model.image(",
-            "g = kwargs_lens.__getitem__\ng(0)['theta_E'] = 9.9",
-            "kwargs_lens",
-        ),
+        ("image = image_model.image(", "g = kwargs_lens.__getitem__\ng(0)['theta_E'] = 9.9", "kwargs_lens"),
         # getattr with constant name, type lookup, aliased types, operator dunders/callers.
-        (
-            "image = image_model.image(",
-            "getattr(kwargs_lens[0], 'update')({'theta_E': 9.9})",
-            "kwargs_lens[0]",
-        ),
+        ("image = image_model.image(", "getattr(kwargs_lens[0], 'update')({'theta_E': 9.9})", "kwargs_lens[0]"),
         (
             "image = image_model.image(",
             "getattr(image_model, 'update_psf')(PSF(psf_type='GAUSSIAN', fwhm=0.5, pixel_size=deltaPix))",
             "psf_fwhm",
         ),
-        (
-            "image = image_model.image(",
-            "getattr(dict, 'update')(kwargs_lens[0], theta_E=9.9)",
-            "kwargs_lens[0]",
-        ),
-        (
-            "image = image_model.image(",
-            "type(kwargs_lens[0]).update(kwargs_lens[0], theta_E=9.9)",
-            "kwargs_lens[0]",
-        ),
-        (
-            "image = image_model.image(",
-            "d_type = dict\nd_type.update(kwargs_lens[0], theta_E=9.9)",
-            "kwargs_lens[0]",
-        ),
-        (
-            "image = image_model.image(",
-            "operator.__setitem__(kwargs_lens[0], 'theta_E', 9.9)",
-            "kwargs_lens[0]",
-        ),
-        (
-            "image_model = ImageModel(",
-            "operator.__iadd__(lens_model_list, ['SHEAR'])",
-            "lens_model_list",
-        ),
-        (
-            "image = image_model.image(",
-            "operator.methodcaller('update', theta_E=9.9)(kwargs_lens[0])",
-            "kwargs_lens[0]",
-        ),
+        ("image = image_model.image(", "getattr(dict, 'update')(kwargs_lens[0], theta_E=9.9)", "kwargs_lens[0]"),
+        ("image = image_model.image(", "type(kwargs_lens[0]).update(kwargs_lens[0], theta_E=9.9)", "kwargs_lens[0]"),
+        ("image = image_model.image(", "d_type = dict\nd_type.update(kwargs_lens[0], theta_E=9.9)", "kwargs_lens[0]"),
+        ("image = image_model.image(", "operator.__setitem__(kwargs_lens[0], 'theta_E', 9.9)", "kwargs_lens[0]"),
+        ("image_model = ImageModel(", "operator.__iadd__(lens_model_list, ['SHEAR'])", "lens_model_list"),
+        ("image = image_model.image(", "operator.methodcaller('update', theta_E=9.9)(kwargs_lens[0])", "kwargs_lens[0]"),
         # functools.partial, map, itertools.starmap, builtin alias, library mutators.
-        (
-            "image = image_model.image(",
-            "functools.partial(dict.update, kwargs_lens[0])(theta_E=9.9)",
-            "kwargs_lens[0]",
-        ),
-        (
-            "image = image_model.image(",
-            "list(map(dict.update, kwargs_lens, [{'theta_E': 9.9}]))",
-            "kwargs_lens",
-        ),
+        ("image = image_model.image(", "functools.partial(dict.update, kwargs_lens[0])(theta_E=9.9)", "kwargs_lens[0]"),
+        ("image = image_model.image(", "list(map(dict.update, kwargs_lens, [{'theta_E': 9.9}]))", "kwargs_lens"),
         (
             "image = image_model.image(",
             "list(itertools.starmap(operator.setitem, [(kwargs_lens[0], 'theta_E', 9.9)]))",
             "kwargs_lens[0]",
         ),
-        (
-            "image = image_model.image(",
-            "sa = setattr\nsa(psf_class, '_fwhm', 0.5)",
-            "psf_fwhm",
-        ),
-        (
-            "image = image_model.image(",
-            "bisect.insort(kwargs_lens, {'theta_E': 9.9}, key=len)",
-            "kwargs_lens",
-        ),
-        (
-            "image_model = ImageModel(",
-            "bisect.insort(lens_model_list, 'SHEAR')",
-            "lens_model_list",
-        ),
+        ("image = image_model.image(", "sa = setattr\nsa(psf_class, '_fwhm', 0.5)", "psf_fwhm"),
+        ("image = image_model.image(", "bisect.insort(kwargs_lens, {'theta_E': 9.9}, key=len)", "kwargs_lens"),
+        ("image_model = ImageModel(", "bisect.insort(lens_model_list, 'SHEAR')", "lens_model_list"),
         # getattr edge cases, unbound read-only container helpers, custom objects, star imports.
-        (
-            "image = image_model.image(",
-            "c = getattr(kwargs_lens, 'copy')()\nc[0]['theta_E'] = 9.9",
-            "kwargs_lens[0]",
-        ),
+        ("image = image_model.image(", "c = getattr(kwargs_lens, 'copy')()\nc[0]['theta_E'] = 9.9", "kwargs_lens[0]"),
         (
             "image = image_model.image(",
             "c = getattr(kwargs_data, 'copy')()\nc['transform_pix2angle'][0, 0] = -0.05",
             "deltaPix",
         ),
-        (
-            "image = image_model.image(",
-            "d = getattr(object(), 'get', kwargs_lens[0])\nd['theta_E'] = 9.9",
-            "kwargs_lens[0]",
-        ),
-        (
-            "image = image_model.image(",
-            "box = {'a': kwargs_lens[0]}\nx = dict.get(box, 'a')\nx['theta_E'] = 9.9",
-            "kwargs_lens[0]",
-        ),
-        (
-            "image = image_model.image(",
-            "box = {'a': kwargs_lens[0]}\nx = list(dict.values(box))\nx[0]['theta_E'] = 9.9",
-            "kwargs_lens[0]",
-        ),
-        (
-            "image = image_model.image(",
-            "box = {}\nargs = ('missing', kwargs_lens[0])\nx = box.get(*args)\nx['theta_E'] = 9.9",
-            "kwargs_lens[0]",
-        ),
+        ("image = image_model.image(", "d = getattr(object(), 'get', kwargs_lens[0])\nd['theta_E'] = 9.9", "kwargs_lens[0]"),
+        ("image = image_model.image(", "box = {'a': kwargs_lens[0]}\nx = dict.get(box, 'a')\nx['theta_E'] = 9.9", "kwargs_lens[0]"),
+        ("image = image_model.image(", "box = {'a': kwargs_lens[0]}\nx = list(dict.values(box))\nx[0]['theta_E'] = 9.9", "kwargs_lens[0]"),
+        ("image = image_model.image(", "box = {}\nargs = ('missing', kwargs_lens[0])\nx = box.get(*args)\nx['theta_E'] = 9.9", "kwargs_lens[0]"),
         ("image = image_model.image(", "m.get(kwargs_lens[0])", "kwargs_lens[0]"),
         ("image = image_model.image(", "m.count(kwargs_lens[0])", "kwargs_lens[0]"),
         ("image = image_model.image(", "m.index(kwargs_lens[0])", "kwargs_lens[0]"),
-        (
-            "image = image_model.image(",
-            "from custom_mod import *\nprint(kwargs_lens)",
-            "kwargs_lens",
-        ),
-        (
-            "image = image_model.image(",
-            "from custom_mod import *\ngetattr(kwargs_lens[0], 'get')('theta_E')",
-            "kwargs_lens[0]",
-        ),
+        ("image = image_model.image(", "from custom_mod import *\nprint(kwargs_lens)", "kwargs_lens"),
+        ("image = image_model.image(", "from custom_mod import *\ngetattr(kwargs_lens[0], 'get')('theta_E')", "kwargs_lens[0]"),
     ],
 )
-def test_indirect_calls_on_tracked_objects_are_unresolved(
-    anchor, snippet, expected_field
-):
-    comp = compare_code_to_params(
-        _insert_before(_IMAGE_MODEL_PROGRAM, anchor, snippet), _PARAMS
-    )
+def test_indirect_calls_on_tracked_objects_are_unresolved(anchor, snippet, expected_field):
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, anchor, snippet), _PARAMS)
     assert not comp.passed, snippet
     assert comp.diverged == [] and comp.missing == []
     assert expected_field in comp.unresolved, (snippet, comp.unresolved)
@@ -2185,10 +1557,7 @@ def test_indirect_calls_on_tracked_objects_are_unresolved(
     [
         # Untracked shallow copies and element extractors.
         ("x = copy.copy(kwargs_lens)\nx[0]['theta_E'] = 9.9", "kwargs_lens"),
-        (
-            "from copy import copy\nx = copy(kwargs_lens)\nx[0]['theta_E'] = 9.9",
-            "kwargs_lens",
-        ),
+        ("from copy import copy\nx = copy(kwargs_lens)\nx[0]['theta_E'] = 9.9", "kwargs_lens"),
         ("x = kwargs_lens * 1\nx[0]['theta_E'] = 9.9", "kwargs_lens[0]"),
         ("x = kwargs_lens + []\nx[0]['theta_E'] = 9.9", "kwargs_lens[0]"),
         ("x = [d for d in kwargs_lens]\nx[0]['theta_E'] = 9.9", "kwargs_lens[0]"),
@@ -2199,46 +1568,25 @@ def test_indirect_calls_on_tracked_objects_are_unresolved(
         ("x = operator.itemgetter(0)(kwargs_lens)\nx['theta_E'] = 9.9", "kwargs_lens"),
         ("x = max(kwargs_lens, key=len)\nx['theta_E'] = 9.9", "kwargs_lens"),
         # Conditional / boolean expressions and container constructors.
-        (
-            "x = kwargs_lens[0] if len(sys.argv) > 1 else {}\nx['theta_E'] = 9.9",
-            "kwargs_lens[0]",
-        ),
+        ("x = kwargs_lens[0] if len(sys.argv) > 1 else {}\nx['theta_E'] = 9.9", "kwargs_lens[0]"),
         ("x = kwargs_lens[0] or {}\nx['theta_E'] = 9.9", "kwargs_lens[0]"),
         ("p = psf_class if len(sys.argv) > 1 else None\np._fwhm = 0.5", "psf_fwhm"),
-        (
-            "x = list(zip(lens_model_list, kwargs_lens))\nx[0][1]['theta_E'] = 9.9",
-            "kwargs_lens",
-        ),
+        ("x = list(zip(lens_model_list, kwargs_lens))\nx[0][1]['theta_E'] = 9.9", "kwargs_lens"),
         ("x = list(enumerate(kwargs_lens))\nx[0][1]['theta_E'] = 9.9", "kwargs_lens"),
         ("x = dict(zip(['a'], kwargs_lens))\nx['a']['theta_E'] = 9.9", "kwargs_lens"),
         ("x = {0: d for d in kwargs_lens}\nx[0]['theta_E'] = 9.9", "kwargs_lens[0]"),
-        (
-            "box = {'a': kwargs_lens[0]}\nx = list(box.values())\nx[0]['theta_E'] = 9.9",
-            "kwargs_lens[0]",
-        ),
+        ("box = {'a': kwargs_lens[0]}\nx = list(box.values())\nx[0]['theta_E'] = 9.9", "kwargs_lens[0]"),
         ("x = [kw for kw in kwargs_lens][0]\nx['theta_E'] = 9.9", "kwargs_lens[0]"),
         # Iteration helpers and generators.
-        (
-            "for d in itertools.chain(kwargs_lens):\n    d['theta_E'] = 9.9",
-            "kwargs_lens",
-        ),
+        ("for d in itertools.chain(kwargs_lens):\n    d['theta_E'] = 9.9", "kwargs_lens"),
         ("for d in filter(None, kwargs_lens):\n    d['theta_E'] = 9.9", "kwargs_lens"),
-        (
-            "def g():\n    yield from kwargs_lens\nfor d in g():\n    d['theta_E'] = 9.9",
-            "kwargs_lens",
-        ),
+        ("def g():\n    yield from kwargs_lens\nfor d in g():\n    d['theta_E'] = 9.9", "kwargs_lens"),
         ("for d in [x for x in kwargs_lens]:\n    d['theta_E'] = 9.9", "kwargs_lens"),
         ("for d in (x for x in kwargs_lens):\n    d['theta_E'] = 9.9", "kwargs_lens"),
         ("for d in (kwargs_lens + []):\n    d['theta_E'] = 9.9", "kwargs_lens"),
         ("for d in (kwargs_lens * 1):\n    d['theta_E'] = 9.9", "kwargs_lens"),
-        (
-            "for d in (kwargs_lens if len(sys.argv) > 1 else []):\n    d['theta_E'] = 9.9",
-            "kwargs_lens",
-        ),
-        (
-            "for i, d in enumerate(iterable=kwargs_lens):\n    d['theta_E'] = 9.9",
-            "kwargs_lens",
-        ),
+        ("for d in (kwargs_lens if len(sys.argv) > 1 else []):\n    d['theta_E'] = 9.9", "kwargs_lens"),
+        ("for i, d in enumerate(iterable=kwargs_lens):\n    d['theta_E'] = 9.9", "kwargs_lens"),
         ("for (d,) in zip(*[kwargs_lens]):\n    d['theta_E'] = 9.9", "kwargs_lens"),
         ("for d in reversed(*[kwargs_lens]):\n    d['theta_E'] = 9.9", "kwargs_lens"),
         ("s = {psf_class}\nfor p in s:\n    p._fwhm = 0.5", "psf_fwhm"),
@@ -2247,91 +1595,34 @@ def test_indirect_calls_on_tracked_objects_are_unresolved(
         ("d = {psf_class: 1}\nfor p in d.keys():\n    p._fwhm = 0.5", "psf_fwhm"),
         ("d = {psf_class: 1}\nlist(d.keys())[0]._fwhm = 0.5", "psf_fwhm"),
         # Helper return values and storing on untracked objects/containers.
-        (
-            "def first(kl):\n    return kl[0]\nx = first(kwargs_lens)\nx['theta_E'] = 9.9",
-            "kwargs_lens[0]",
-        ),
-        (
-            "def get():\n    return kwargs_lens\nx = get()\nx[0]['theta_E'] = 9.9",
-            "kwargs_lens",
-        ),
-        (
-            "def f(kl):\n    return kl\nx = f(kwargs_lens)\nx[0]['theta_E'] = 9.9",
-            "kwargs_lens",
-        ),
+        ("def first(kl):\n    return kl[0]\nx = first(kwargs_lens)\nx['theta_E'] = 9.9", "kwargs_lens[0]"),
+        ("def get():\n    return kwargs_lens\nx = get()\nx[0]['theta_E'] = 9.9", "kwargs_lens"),
+        ("def f(kl):\n    return kl\nx = f(kwargs_lens)\nx[0]['theta_E'] = 9.9", "kwargs_lens"),
         ("c.kl = kwargs_lens\nc.kl[0]['theta_E'] = 9.9", "kwargs_lens"),
         ("c.__dict__['kl'] = kwargs_lens\nc.kl[0]['theta_E'] = 9.9", "kwargs_lens"),
-        (
-            "ns = types.SimpleNamespace(kl=kwargs_lens)\nns.kl[0]['theta_E'] = 9.9",
-            "kwargs_lens",
-        ),
-        (
-            "bag = []\nbag.append(kwargs_lens[0])\nbag[0]['theta_E'] = 9.9",
-            "kwargs_lens[0]",
-        ),
-        (
-            "bag = []\nalias = bag\nbag.append(kwargs_lens[0])\nalias[0]['theta_E'] = 9.9",
-            "kwargs_lens[0]",
-        ),
-        (
-            "box = [[]]\nbox[0].append(kwargs_lens[0])\nbox[0][0]['theta_E'] = 9.9",
-            "kwargs_lens[0]",
-        ),
+        ("ns = types.SimpleNamespace(kl=kwargs_lens)\nns.kl[0]['theta_E'] = 9.9", "kwargs_lens"),
+        ("bag = []\nbag.append(kwargs_lens[0])\nbag[0]['theta_E'] = 9.9", "kwargs_lens[0]"),
+        ("bag = []\nalias = bag\nbag.append(kwargs_lens[0])\nalias[0]['theta_E'] = 9.9", "kwargs_lens[0]"),
+        ("box = [[]]\nbox[0].append(kwargs_lens[0])\nbox[0][0]['theta_E'] = 9.9", "kwargs_lens[0]"),
         ("bag = []\nbag += kwargs_lens\nbag[0]['theta_E'] = 9.9", "kwargs_lens"),
-        (
-            "bag = {}\nbag |= {'a': kwargs_lens[0]}\nbag['a']['theta_E'] = 9.9",
-            "kwargs_lens[0]",
-        ),
+        ("bag = {}\nbag |= {'a': kwargs_lens[0]}\nbag['a']['theta_E'] = 9.9", "kwargs_lens[0]"),
         # Unpacking, nested unresolved containers, and starred/dict-unpacked loop aliases.
         ("a, b = kwargs_lens * 1, 0\na[0]['theta_E'] = 9.9", "kwargs_lens[0]"),
-        (
-            "a, b = (psf_class if len(sys.argv) > 1 else None), 0\na._fwhm = 0.5",
-            "psf_fwhm",
-        ),
-        (
-            "pair = ([kwargs_lens[0] or {}], 0)\na, b = pair\na[0]['theta_E'] = 9.9",
-            "kwargs_lens[0]",
-        ),
+        ("a, b = (psf_class if len(sys.argv) > 1 else None), 0\na._fwhm = 0.5", "psf_fwhm"),
+        ("pair = ([kwargs_lens[0] or {}], 0)\na, b = pair\na[0]['theta_E'] = 9.9", "kwargs_lens[0]"),
         ("box = [[kwargs_lens * 1]]\nbox[0][0][0]['theta_E'] = 9.9", "kwargs_lens[0]"),
-        (
-            "box = {'a': kwargs_lens * 1}\nx = box.get('a')\nx[0]['theta_E'] = 9.9",
-            "kwargs_lens[0]",
-        ),
-        (
-            "for d in [kwargs_lens]:\n    x = [*d]\n    x[0]['theta_E'] = 9.9",
-            "kwargs_lens",
-        ),
-        (
-            "box = {'a': kwargs_lens[0]}\nfor d in [box]:\n    x = {**d}\n    x['a']['theta_E'] = 9.9",
-            "kwargs_lens",
-        ),
+        ("box = {'a': kwargs_lens * 1}\nx = box.get('a')\nx[0]['theta_E'] = 9.9", "kwargs_lens[0]"),
+        ("for d in [kwargs_lens]:\n    x = [*d]\n    x[0]['theta_E'] = 9.9", "kwargs_lens"),
+        ("box = {'a': kwargs_lens[0]}\nfor d in [box]:\n    x = {**d}\n    x['a']['theta_E'] = 9.9", "kwargs_lens"),
         # Walrus, match captures, match guards, while re-check, with nullcontext, except e.args.
         ("if (kl := kwargs_lens):\n    kl[0]['theta_E'] = 9.9", "kwargs_lens[0]"),
         ("_ = [kl := d for d in kwargs_lens]\nkl['theta_E'] = 9.9", "kwargs_lens[0]"),
-        (
-            "match kwargs_lens:\n    case [d]:\n        d['theta_E'] = 9.9",
-            "kwargs_lens",
-        ),
-        (
-            "match kwargs_lens[0]:\n    case {'theta_E': _} as d:\n        d['theta_E'] = 9.9",
-            "kwargs_lens",
-        ),
-        (
-            "match kwargs_lens:\n    case [*rest]:\n        rest[0]['theta_E'] = 9.9",
-            "kwargs_lens",
-        ),
-        (
-            "match kwargs_lens:\n    case [d] if d.update(theta_E=9.9):\n        raise ValueError",
-            "kwargs_lens",
-        ),
-        (
-            "i = 0\nwhile i == 0 or kwargs_lens[0].update(theta_E=9.9):\n    i += 1\n    if i > 1:\n        break",
-            "kwargs_lens",
-        ),
-        (
-            "with contextlib.nullcontext(kwargs_lens[0]) as d:\n    d['theta_E'] = 9.9",
-            "kwargs_lens[0]",
-        ),
+        ("match kwargs_lens:\n    case [d]:\n        d['theta_E'] = 9.9", "kwargs_lens"),
+        ("match kwargs_lens[0]:\n    case {'theta_E': _} as d:\n        d['theta_E'] = 9.9", "kwargs_lens"),
+        ("match kwargs_lens:\n    case [*rest]:\n        rest[0]['theta_E'] = 9.9", "kwargs_lens"),
+        ("match kwargs_lens:\n    case [d] if d.update(theta_E=9.9):\n        raise ValueError", "kwargs_lens"),
+        ("i = 0\nwhile i == 0 or kwargs_lens[0].update(theta_E=9.9):\n    i += 1\n    if i > 1:\n        break", "kwargs_lens"),
+        ("with contextlib.nullcontext(kwargs_lens[0]) as d:\n    d['theta_E'] = 9.9", "kwargs_lens[0]"),
         (
             "try:\n    raise ValueError(kwargs_lens[0])\nexcept ValueError as e:\n    e.args[0]['theta_E'] = 9.9",
             "kwargs_lens",
@@ -2339,22 +1630,15 @@ def test_indirect_calls_on_tracked_objects_are_unresolved(
         # Arrays inside kwargs_data through indirect calls / view methods / storage / returns.
         ("f = kwargs_data['transform_pix2angle'].fill\nf(-0.05)", "deltaPix"),
         ("f = kwargs_data['transform_pix2angle'].ravel\nf()[0] = -0.05", "deltaPix"),
-        (
-            "m = kwargs_data['transform_pix2angle']\nf = m.reshape\nf(-1)[0] = -0.05",
-            "deltaPix",
-        ),
+        ("m = kwargs_data['transform_pix2angle']\nf = m.reshape\nf(-1)[0] = -0.05", "deltaPix"),
         ("c.m = kwargs_data['transform_pix2angle']\nc.m[0, 0] = -0.05", "deltaPix"),
-        (
-            "def get_m():\n    return kwargs_data['transform_pix2angle']\nget_m()[0, 0] = -0.05",
-            "deltaPix",
-        ),
+        ("def get_m():\n    return kwargs_data['transform_pix2angle']\nget_m()[0, 0] = -0.05", "deltaPix"),
         ("list(kwargs_data.values())[0][0, 0] = -0.05", "deltaPix"),
     ],
 )
 def test_untracked_aliases_and_copies_are_unresolved(snippet, expected_field):
     comp = compare_code_to_params(
-        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet),
-        _PARAMS,
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
     )
     assert not comp.passed, snippet
     assert comp.diverged == [] and comp.missing == []
@@ -2368,9 +1652,7 @@ def test_walrus_match_nonlocal_rebinding_and_bound_render_method():
         "image = image_model.image(",
         "_ = (kwargs_lens := [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}])",
     )
-    assert _diverged(compare_code_to_params(walrus_direct, _PARAMS)) == {
-        "kwargs_lens[0].theta_E": 2.5
-    }
+    assert _diverged(compare_code_to_params(walrus_direct, _PARAMS)) == {"kwargs_lens[0].theta_E": 2.5}
 
     for snippet in (
         "_ = [kwargs_lens := x for x in [[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]]]",
@@ -2384,55 +1666,34 @@ def test_walrus_match_nonlocal_rebinding_and_bound_render_method():
         "match 1:\n    case _ if (kwargs_lens := []):\n        raise ValueError",
     ):
         comp = compare_code_to_params(
-            _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet),
-            _PARAMS,
+            _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
         )
-        assert not comp.passed and "kwargs_lens" in comp.unresolved, (
-            snippet,
-            comp.unresolved,
-        )
+        assert not comp.passed and "kwargs_lens" in comp.unresolved, (snippet, comp.unresolved)
 
     # nonlocal rebinding inside nested helper functions (direct and 3-level).
     head, body = _IMAGE_MODEL_PROGRAM.split("numPix = 64")
-    indented = "".join(
-        f"    {line}\n" if line.strip() else "\n"
-        for line in ("numPix = 64" + body).splitlines()
-    )
-    nonlocal_prog = (
-        head
-        + "def main():\n"
-        + indented.replace(
-            "    image = image_model.image(",
-            "    def swap():\n"
-            "        nonlocal kwargs_lens\n"
-            "        kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]\n"
-            "    swap()\n"
-            "    image = image_model.image(",
-        )
-        + "\nmain()\n"
-    )
-    assert _diverged(compare_code_to_params(nonlocal_prog, _PARAMS)) == {
-        "kwargs_lens[0].theta_E": 2.5
-    }
+    indented = "".join(f"    {line}\n" if line.strip() else "\n" for line in ("numPix = 64" + body).splitlines())
+    nonlocal_prog = head + "def main():\n" + indented.replace(
+        "    image = image_model.image(",
+        "    def swap():\n"
+        "        nonlocal kwargs_lens\n"
+        "        kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]\n"
+        "    swap()\n"
+        "    image = image_model.image(",
+    ) + "\nmain()\n"
+    assert _diverged(compare_code_to_params(nonlocal_prog, _PARAMS)) == {"kwargs_lens[0].theta_E": 2.5}
 
-    nonlocal_3level_prog = (
-        head
-        + "def main():\n"
-        + indented.replace(
-            "    image = image_model.image(",
-            "    def middle():\n"
-            "        def inner():\n"
-            "            nonlocal kwargs_lens\n"
-            "            kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]\n"
-            "        inner()\n"
-            "    middle()\n"
-            "    image = image_model.image(",
-        )
-        + "\nmain()\n"
-    )
-    assert _diverged(compare_code_to_params(nonlocal_3level_prog, _PARAMS)) == {
-        "kwargs_lens[0].theta_E": 2.5
-    }
+    nonlocal_3level_prog = head + "def main():\n" + indented.replace(
+        "    image = image_model.image(",
+        "    def middle():\n"
+        "        def inner():\n"
+        "            nonlocal kwargs_lens\n"
+        "            kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]\n"
+        "        inner()\n"
+        "    middle()\n"
+        "    image = image_model.image(",
+    ) + "\nmain()\n"
+    assert _diverged(compare_code_to_params(nonlocal_3level_prog, _PARAMS)) == {"kwargs_lens[0].theta_E": 2.5}
 
     # Case B of #116: rendering through an aliased image_model.image bound method or getattr.
     for replacement in (
@@ -2444,8 +1705,7 @@ def test_walrus_match_nonlocal_rebinding_and_bound_render_method():
         "image = render(image_model, kwargs_lens=[{'theta_E': 2.5}], kwargs_source=kwargs_source)",
     ):
         prog = _IMAGE_MODEL_PROGRAM.replace(
-            "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
-            replacement,
+            "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)", replacement
         )
         comp = compare_code_to_params(prog, _PARAMS)
         assert not comp.passed and "psf_fwhm" in comp.unresolved
@@ -2472,13 +1732,10 @@ def test_indirect_calls_and_aliases_non_regressions():
         "def scratch():\n    kwargs_lens = [{'theta_E': 2.5}]\n    def inner():\n        nonlocal kwargs_lens\n        kwargs_lens = [{'theta_E': 9.9}]\n    inner()\nscratch()",
     ):
         comp = compare_code_to_params(
-            _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet),
-            _PARAMS,
+            _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
         )
         assert comp.passed, (snippet, comp.messages)
-    assert compare_code_to_params(
-        _IMAGE_MODEL_PROGRAM + "print(psf_class.fwhm)\n", _PARAMS
-    ).passed
+    assert compare_code_to_params(_IMAGE_MODEL_PROGRAM + "print(psf_class.fwhm)\n", _PARAMS).passed
 
 
 @pytest.mark.parametrize(
@@ -2503,8 +1760,7 @@ def test_indirect_calls_and_aliases_non_regressions():
 )
 def test_scalar_comprehensions_and_flat_element_copies_pass(snippet):
     comp = compare_code_to_params(
-        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet),
-        _PARAMS,
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
     )
     assert comp.passed, (snippet, comp.messages)
 
@@ -2513,55 +1769,22 @@ def test_scalar_comprehensions_and_flat_element_copies_pass(snippet):
     "snippet,expected_field",
     [
         # Nested mutable containers / captured refs / shadowed dict must remain UNRESOLVED.
-        (
-            "box = {'a': kwargs_lens[0]}\n_ = np.array([b['a'] for b in [box]])",
-            "kwargs_lens[0]",
-        ),
+        ("box = {'a': kwargs_lens[0]}\n_ = np.array([b['a'] for b in [box]])", "kwargs_lens[0]"),
         ("_ = custom_fn([kw for kw in kwargs_lens])", "kwargs_lens[0]"),
-        (
-            "box = {'a': kwargs_lens[0]}\nfor b in [box]:\n    p = dict(b, extra=1)\n    p['a']['theta_E'] = 9.9",
-            "kwargs_lens",
-        ),
-        (
-            "box = {'a': kwargs_lens[0]}\np = dict(box, extra=1)\np['a']['theta_E'] = 9.9",
-            "kwargs_lens[0]",
-        ),
-        (
-            "box = {'a': kwargs_lens[0]}\np = dict(**box, extra=1)\np['a']['theta_E'] = 9.9",
-            "kwargs_lens[0]",
-        ),
-        (
-            "for d in kwargs_lens:\n    p = dict(d, ref=d)\n    p['ref']['theta_E'] = 9.9",
-            "kwargs_lens",
-        ),
-        (
-            "xs = [dict(d, ref=d) for d in kwargs_lens]\nxs[0]['ref']['theta_E'] = 9.9",
-            "kwargs_lens[0]",
-        ),
-        (
-            "for kw in kwargs_lens:\n    p = {**kw, 'ref': kw}\n    p['ref']['theta_E'] = 9.9",
-            "kwargs_lens",
-        ),
-        (
-            "def dict(x, **kw):\n    return x\n_ = [dict(d, theta_E=2.0) for d in kwargs_lens]",
-            "kwargs_lens[0]",
-        ),
-        (
-            "for kd in [kwargs_data]:\n    p = {**kd}\n    p['transform_pix2angle'][0, 0] = -0.05",
-            "deltaPix",
-        ),
-        (
-            "mixed = [{'theta_E': 1.0}, {'a': kwargs_lens[0]}]\nfor d in mixed:\n    p = {**d}\n    p['a']['theta_E'] = 9.9",
-            "kwargs_lens",
-        ),
+        ("box = {'a': kwargs_lens[0]}\nfor b in [box]:\n    p = dict(b, extra=1)\n    p['a']['theta_E'] = 9.9", "kwargs_lens"),
+        ("box = {'a': kwargs_lens[0]}\np = dict(box, extra=1)\np['a']['theta_E'] = 9.9", "kwargs_lens[0]"),
+        ("box = {'a': kwargs_lens[0]}\np = dict(**box, extra=1)\np['a']['theta_E'] = 9.9", "kwargs_lens[0]"),
+        ("for d in kwargs_lens:\n    p = dict(d, ref=d)\n    p['ref']['theta_E'] = 9.9", "kwargs_lens"),
+        ("xs = [dict(d, ref=d) for d in kwargs_lens]\nxs[0]['ref']['theta_E'] = 9.9", "kwargs_lens[0]"),
+        ("for kw in kwargs_lens:\n    p = {**kw, 'ref': kw}\n    p['ref']['theta_E'] = 9.9", "kwargs_lens"),
+        ("def dict(x, **kw):\n    return x\n_ = [dict(d, theta_E=2.0) for d in kwargs_lens]", "kwargs_lens[0]"),
+        ("for kd in [kwargs_data]:\n    p = {**kd}\n    p['transform_pix2angle'][0, 0] = -0.05", "deltaPix"),
+        ("mixed = [{'theta_E': 1.0}, {'a': kwargs_lens[0]}]\nfor d in mixed:\n    p = {**d}\n    p['a']['theta_E'] = 9.9", "kwargs_lens"),
     ],
 )
-def test_nested_element_copies_and_ref_captures_stay_unresolved(
-    snippet, expected_field
-):
+def test_nested_element_copies_and_ref_captures_stay_unresolved(snippet, expected_field):
     comp = compare_code_to_params(
-        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet),
-        _PARAMS,
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
     )
     assert not comp.passed, snippet
     assert comp.diverged == [] and comp.missing == []
@@ -2623,42 +1846,29 @@ def test_a_num_pix_too_large_for_a_float_is_diverged_not_a_crash():
 )
 def test_try_finally_runs_on_abrupt_exits(snippet):
     comp = compare_code_to_params(
-        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet),
-        _PARAMS,
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
     )
     assert not comp.passed, snippet
 
 
 def test_try_finally_nonlocal_and_soft_vs_hard_exit():
-    bad_kl = (
-        "[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
-    )
+    bad_kl = "[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
 
     # nonlocal rebinding in finally after return.
     head, body = _IMAGE_MODEL_PROGRAM.split("numPix = 64")
-    indented = "".join(
-        f"    {line}\n" if line.strip() else "\n"
-        for line in ("numPix = 64" + body).splitlines()
-    )
-    nonlocal_prog = (
-        head
-        + "def main():\n"
-        + indented.replace(
-            "    image = image_model.image(",
-            "    def swap():\n"
-            "        nonlocal kwargs_lens\n"
-            "        try:\n"
-            "            return\n"
-            "        finally:\n"
-            f"            kwargs_lens = {bad_kl}\n"
-            "    swap()\n"
-            "    image = image_model.image(",
-        )
-        + "\nmain()\n"
-    )
-    assert _diverged(compare_code_to_params(nonlocal_prog, _PARAMS)) == {
-        "kwargs_lens[0].theta_E": 2.5
-    }
+    indented = "".join(f"    {line}\n" if line.strip() else "\n" for line in ("numPix = 64" + body).splitlines())
+    nonlocal_prog = head + "def main():\n" + indented.replace(
+        "    image = image_model.image(",
+        "    def swap():\n"
+        "        nonlocal kwargs_lens\n"
+        "        try:\n"
+        "            return\n"
+        "        finally:\n"
+        f"            kwargs_lens = {bad_kl}\n"
+        "    swap()\n"
+        "    image = image_model.image(",
+    ) + "\nmain()\n"
+    assert _diverged(compare_code_to_params(nonlocal_prog, _PARAMS)) == {"kwargs_lens[0].theta_E": 2.5}
 
     # sys.exit, exit, and quit run enclosing finally blocks (including across helper calls).
     for exit_call in ("sys.exit(0)", "exit(0)", "quit(0)"):
@@ -2672,12 +1882,9 @@ def test_try_finally_nonlocal_and_soft_vs_hard_exit():
             f"finally:\n    image = image_model.image(kwargs_lens={bad_kl}, kwargs_source=kwargs_source)",
         ):
             prog = _IMAGE_MODEL_PROGRAM.replace(
-                "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
-                wrap,
+                "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)", wrap
             )
-            assert _diverged(compare_code_to_params(prog, _PARAMS)) == {
-                "kwargs_lens[0].theta_E": 2.5
-            }
+            assert _diverged(compare_code_to_params(prog, _PARAMS)) == {"kwargs_lens[0].theta_E": 2.5}
 
     # os._exit terminates the process immediately and skips finally blocks.
     for wrap in (
@@ -2692,8 +1899,7 @@ def test_try_finally_nonlocal_and_soft_vs_hard_exit():
         f"finally:\n    image = image_model.image(kwargs_lens={bad_kl}, kwargs_source=kwargs_source)",
     ):
         prog = _IMAGE_MODEL_PROGRAM.replace(
-            "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
-            wrap,
+            "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)", wrap
         )
         assert compare_code_to_params(prog, _PARAMS).passed
 
@@ -2719,9 +1925,7 @@ _RENDER_LINE = "image = image_model.image("
     ],
 )
 def test_code_that_is_not_called_by_name_still_counts(snippet):
-    comp = compare_code_to_params(
-        _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS
-    )
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
     assert not comp.passed
     assert comp.diverged == [] and comp.missing == []
     assert comp.unresolved
@@ -2760,8 +1964,7 @@ def test_code_that_is_not_called_by_name_still_counts(snippet):
 )
 def test_loop_else_is_skipped_on_break(snippet):
     comp = compare_code_to_params(
-        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet),
-        _PARAMS,
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
     )
     assert not comp.passed, snippet
 
@@ -2784,8 +1987,7 @@ def test_try_finally_and_loop_else_non_regressions():
         ),
     ):
         comp = compare_code_to_params(
-            _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet),
-            _PARAMS,
+            _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
         )
         assert comp.passed, (snippet, comp.messages)
 
@@ -2801,17 +2003,13 @@ def test_try_finally_and_loop_else_non_regressions():
     ],
 )
 def test_helpers_that_change_nothing_do_not_doubt_the_script(snippet):
-    comp = compare_code_to_params(
-        _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS
-    )
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
     assert comp.passed, snippet
 
 
 def test_a_direct_call_by_name_stays_as_precise_as_before():
     snippet = f"def tweak():\n    {_CHANGE}\ntweak()"
-    comp = compare_code_to_params(
-        _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS
-    )
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
     assert not comp.passed
     assert "kwargs_lens[0]" in comp.unresolved
 
@@ -2841,17 +2039,13 @@ _FRESH = "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0,
     ],
 )
 def test_escaped_code_runs_again_where_it_can_matter(snippet):
-    comp = compare_code_to_params(
-        _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS
-    )
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
     assert not comp.passed
 
 
 def test_a_def_name_that_is_rebound_is_not_walked_as_the_old_body():
     snippet = f"def tweak():\n    {_CHANGE}\ndef mut():\n    pass\ntweak = mut\ntweak()"
-    comp = compare_code_to_params(
-        _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS
-    )
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
     assert comp.passed
 
 
@@ -3020,7 +2214,9 @@ def test_locally_shadowed_numpy_alias_forces_escaped_function_rewalk(
         "try:\n    raise Exception\nexcept Exception as np:\n    pass",
     ],
 )
-def test_numpy_alias_rebinding_forces_escaped_function_rewalk(monkeypatch, rebind):
+def test_numpy_alias_rebinding_forces_escaped_function_rewalk(
+    monkeypatch, rebind
+):
     snippet = (
         "import numpy as np\n"
         "values = np.ones(10)\n"
@@ -3049,7 +2245,9 @@ def test_numpy_alias_rebinding_forces_escaped_function_rewalk(monkeypatch, rebin
 def test_rebinding_a_scalar_used_in_a_call_triggers_escaped_rewalk(body, monkeypatch):
     snippet = (
         "limit = 1\n"
-        "def tweak():\n" + f"    {body}\n" + "fs = [tweak]\n"
+        "def tweak():\n"
+        + f"    {body}\n"
+        + "fs = [tweak]\n"
         "unknown_call()\n"
         "limit = 2\n"
         "unknown_call()\n"
@@ -3098,9 +2296,7 @@ def test_rebinding_a_scalar_used_only_in_return_value_skips_escaped_rewalk(monke
     assert walks == 1, walks
 
 
-def test_rebinding_a_scalar_used_only_in_helper_return_skips_escaped_rewalk(
-    monkeypatch,
-):
+def test_rebinding_a_scalar_used_only_in_helper_return_skips_escaped_rewalk(monkeypatch):
     snippet = (
         "SCALE = 1.5\n"
         "def calculate():\n"
@@ -3130,7 +2326,10 @@ _NAMES_OF_8 = ", ".join(f"f{j}" for j in range(8))
 
 def _mesh(count):
     names = ", ".join(f"g{i}" for i in range(count))
-    return "".join(f"def g{i}():\n    return [{names}]\n" for i in range(count))
+    return "".join(
+        f"def g{i}():\n    return [{names}]\n"
+        for i in range(count)
+    )
 
 
 def _function_registry(count):
@@ -3154,7 +2353,11 @@ def _helper_chain(depth, with_ifs=False):
             )
         functions.append(f"def h{i}():\n    " + body)
 
-    return "".join(functions) + _methods(20, body="return h0()") + "unknown_call()\n"
+    return (
+        "".join(functions)
+        + _methods(20, body="return h0()")
+        + "unknown_call()\n"
+    )
 
 
 _SHAPES = {
@@ -3176,17 +2379,12 @@ _SHAPES = {
     ),
     "same_spelling_as_a_parameter": (
         20,
-        _methods(
-            20,
-            body="s = 0\n        for q in range(3):\n            s += x + q\n        return s",
-            params="self, x",
-        )
+        _methods(20, body="s = 0\n        for q in range(3):\n            s += x + q\n        return s", params="self, x")
         + "x = unknown_call(1)\nunknown_call(2)\n" * 300,
     ),
     "functions_naming_each_other": (
         8,
-        "".join(f"def f{i}():\n    return [{_NAMES_OF_8}]\n" for i in range(8))
-        + "fs = [f0]\n",
+        "".join(f"def f{i}():\n    return [{_NAMES_OF_8}]\n" for i in range(8)) + "fs = [f0]\n",
     ),
     "module_global_rebound_repeatedly": (
         20,
@@ -3243,7 +2441,8 @@ _SHAPES = {
         )
         + "h = Helper()\n"
         + "".join(
-            f"SCALE = {i}.5\na{i} = np.random.normal(0, 1, size=10)\n"
+            f"SCALE = {i}.5\n"
+            f"a{i} = np.random.normal(0, 1, size=10)\n"
             for i in range(100)
         ),
     ),
@@ -3261,7 +2460,8 @@ _SHAPES = {
         )
         + "h = Helper()\n"
         + "".join(
-            f"SCALE = {i}.5\na{i} = np.random.normal(0, 1, size=10)\n"
+            f"SCALE = {i}.5\n"
+            f"a{i} = np.random.normal(0, 1, size=10)\n"
             for i in range(300)
         ),
     ),
@@ -3297,13 +2497,9 @@ _ALIASED = (
         "reg = {'a': kwargs_lens[0]}\ntarget = reg.get('a')",
     ],
 )
-def test_a_name_rebound_to_something_that_only_aliases_a_tracked_object_runs_the_code_again(
-    rebind,
-):
+def test_a_name_rebound_to_something_that_only_aliases_a_tracked_object_runs_the_code_again(rebind):
     snippet = _ALIASED + rebind + "\nfs[0]()"
-    comp = compare_code_to_params(
-        _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS
-    )
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
     assert not comp.passed
     assert comp.unresolved
 
@@ -3319,27 +2515,21 @@ def test_what_a_function_reads_is_looked_up_again_after_a_scope_ends():
         "target = kwargs_lens\n"
         "fs[0]()"
     )
-    comp = compare_code_to_params(
-        _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS
-    )
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
     assert not comp.passed
     assert comp.unresolved
 
 
 def test_a_def_name_rebound_to_another_def_runs_the_other_body():
     snippet = f"def tweak():\n    pass\ndef mut():\n    {_CHANGE}\ntweak = mut\ntweak()"
-    comp = compare_code_to_params(
-        _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS
-    )
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
     assert not comp.passed
     assert comp.unresolved
 
 
 def test_a_def_name_rebound_to_a_harmless_def_still_passes():
     snippet = "def tweak():\n    pass\ndef mut():\n    pass\ntweak = mut\ntweak()"
-    comp = compare_code_to_params(
-        _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS
-    )
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
     assert comp.passed, comp.messages
 
 
@@ -3354,16 +2544,12 @@ def test_a_thread_that_keeps_changing_a_tracked_object_is_not_passed():
         "threading.Thread(target=worker, daemon=True).start()\n"
         "time.sleep(0.2)"
     )
-    comp = compare_code_to_params(
-        _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS
-    )
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
     assert not comp.passed
     assert comp.unresolved
 
 
-_TWEAK_ON_TARGET = (
-    "target = np.zeros(1)\ndef tweak():\n    target['theta_E'] = 9.9\nfs = [tweak]\n"
-)
+_TWEAK_ON_TARGET = "target = np.zeros(1)\ndef tweak():\n    target['theta_E'] = 9.9\nfs = [tweak]\n"
 
 
 @pytest.mark.parametrize(
@@ -3381,9 +2567,7 @@ _TWEAK_ON_TARGET = (
 )
 def test_a_rebind_inside_a_branch_runs_escaped_code_again_after_the_join(rebind):
     snippet = _TWEAK_ON_TARGET + rebind + "\nfs[0]()"
-    comp = compare_code_to_params(
-        _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS
-    )
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
     assert not comp.passed
     assert comp.unresolved
 
@@ -3403,9 +2587,7 @@ def test_a_rebind_inside_a_branch_runs_a_method_and_a_lambda_again_after_the_joi
         "fs[0]()"
     )
     for snippet in (method, lam):
-        comp = compare_code_to_params(
-            _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS
-        )
+        comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
         assert not comp.passed
         assert comp.unresolved
 
@@ -3457,16 +2639,13 @@ def test_a_rebind_inside_a_branch_runs_a_method_and_a_lambda_again_after_the_joi
 )
 def test_shadowed_exit_calls_do_not_terminate_walk(snippet):
     comp = compare_code_to_params(
-        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet),
-        _PARAMS,
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
     )
     assert not comp.passed, snippet
 
 
 def test_shadowed_os_exit_runs_finally_and_real_exits_still_terminate():
-    bad_kl = (
-        "[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
-    )
+    bad_kl = "[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
     prog = _IMAGE_MODEL_PROGRAM.replace(
         "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
         "import types\nos = types.SimpleNamespace(_exit=lambda code=0: None)\n"
@@ -3514,16 +2693,8 @@ def test_shadowed_os_exit_runs_finally_and_real_exits_still_terminate():
         ("def exit(*a):\n    pass\n", "exit(0)", "raise SystemExit(0)"),
         ("def exit(*a):\n    pass\n", "exit(0)", "raise RuntimeError"),
         ("exit = print\n", "exit(0)", "raise SystemExit(0)"),
-        (
-            "import sys as s\nsetattr(s, 'exit', lambda *a: None)\n",
-            "sys.exit(0)",
-            "raise SystemExit(0)",
-        ),
-        (
-            "import os as o\nsetattr(o, '_exit', lambda *a: None)\n",
-            "os._exit(0)",
-            "raise SystemExit(0)",
-        ),
+        ("import sys as s\nsetattr(s, 'exit', lambda *a: None)\n", "sys.exit(0)", "raise SystemExit(0)"),
+        ("import os as o\nsetattr(o, '_exit', lambda *a: None)\n", "os._exit(0)", "raise SystemExit(0)"),
     ],
 )
 def test_shadowed_exit_followed_by_raise_keeps_later_render(shadow, exit_call, raiser):
@@ -3599,8 +2770,7 @@ _GOOD_KL = "[{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y':
 )
 def test_mid_try_state_changes_are_not_hidden_by_later_restore(snippet):
     comp = compare_code_to_params(
-        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet),
-        _PARAMS,
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
     )
     assert not comp.passed, snippet
 
@@ -3652,17 +2822,14 @@ def test_mid_try_state_changes_are_not_hidden_by_later_restore(snippet):
 )
 def test_mid_with_state_changes_and_conflicts_are_unresolved(snippet):
     comp = compare_code_to_params(
-        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet),
-        _PARAMS,
+        _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
     )
     assert not comp.passed, snippet
 
 
 def test_mid_try_and_with_renders_nonlocal_and_nameerror_fallback():
     render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
-    bad_render = (
-        f"image = image_model.image(kwargs_lens={_BAD_KL}, kwargs_source=kwargs_source)"
-    )
+    bad_render = f"image = image_model.image(kwargs_lens={_BAD_KL}, kwargs_source=kwargs_source)"
 
     # Mid-try and mid-with bad render followed by runtime exception and good render,
     # plus finally rendering a transiently rebound parameter.
@@ -3710,10 +2877,7 @@ def test_mid_try_and_with_renders_nonlocal_and_nameerror_fallback():
 
     # nonlocal helper rebind-and-restore inside try and inside with.
     head, body = _IMAGE_MODEL_PROGRAM.split("numPix = 64")
-    indented = "".join(
-        f"    {line}\n" if line.strip() else "\n"
-        for line in ("numPix = 64" + body).splitlines()
-    )
+    indented = "".join(f"    {line}\n" if line.strip() else "\n" for line in ("numPix = 64" + body).splitlines())
     for wrapper in (
         "    try:\n        swap()\n    except ValueError:\n        pass\n",
         "    import contextlib\n    with contextlib.suppress(ValueError):\n        swap()\n",
@@ -3784,8 +2948,7 @@ def test_mid_try_and_with_option_b_non_regressions():
         "try:\n    class C:\n        kwargs_lens = 123\nexcept ValueError:\n    pass",
     ):
         comp = compare_code_to_params(
-            _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet),
-            _PARAMS,
+            _insert_before(_IMAGE_MODEL_PROGRAM, "image = image_model.image(", snippet), _PARAMS
         )
         assert comp.passed, (snippet, comp.messages)
 
@@ -3881,9 +3044,7 @@ def test_mid_exception_in_except_else_or_abrupt_exit_reaches_finally(suffix):
     assert not comp.passed, suffix
 
 
-_RENDER = (
-    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
-)
+_RENDER = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
 
 
 def _with_render(call: str) -> str:
@@ -3909,38 +3070,17 @@ def test_render_flags_at_their_defaults_still_pass(call):
 @pytest.mark.parametrize(
     ("call", "flag", "actual"),
     [
-        (
-            "image = image_model.image(kwargs_lens, kwargs_source, unconvolved=True)",
-            "unconvolved",
-            True,
-        ),
-        (
-            "image = image_model.image(kwargs_lens, kwargs_source, source_add=False)",
-            "source_add",
-            False,
-        ),
+        ("image = image_model.image(kwargs_lens, kwargs_source, unconvolved=True)", "unconvolved", True),
+        ("image = image_model.image(kwargs_lens, kwargs_source, source_add=False)", "source_add", False),
         # unconvolved is the seventh parameter: kwargs_extinction and kwargs_special sit in between.
-        (
-            "image = image_model.image(kwargs_lens, kwargs_source, None, None, None, None, True)",
-            "unconvolved",
-            True,
-        ),
+        ("image = image_model.image(kwargs_lens, kwargs_source, None, None, None, None, True)",
+         "unconvolved", True),
         # lenstronomy tests `source_add is True`, so 1 drops the source just as False does.
-        (
-            "image = image_model.image(kwargs_lens, kwargs_source, source_add=1)",
-            "source_add",
-            1,
-        ),
-        (
-            "flag = True\nimage = image_model.image(kwargs_lens, kwargs_source, unconvolved=flag)",
-            "unconvolved",
-            True,
-        ),
-        (
-            "extra = {'source_add': False}\nimage = image_model.image(kwargs_lens, kwargs_source, **extra)",
-            "source_add",
-            False,
-        ),
+        ("image = image_model.image(kwargs_lens, kwargs_source, source_add=1)", "source_add", 1),
+        ("flag = True\nimage = image_model.image(kwargs_lens, kwargs_source, unconvolved=flag)",
+         "unconvolved", True),
+        ("extra = {'source_add': False}\nimage = image_model.image(kwargs_lens, kwargs_source, **extra)",
+         "source_add", False),
     ],
 )
 def test_render_flag_that_drops_the_psf_or_the_source_diverges(call, flag, actual):
@@ -3953,20 +3093,14 @@ def test_render_flag_that_drops_the_psf_or_the_source_diverges(call, flag, actua
 @pytest.mark.parametrize(
     ("call", "expected"),
     [
-        (
-            "import os\nflag = os.environ.get('X') == '1'\n"
-            "image = image_model.image(kwargs_lens, kwargs_source, unconvolved=flag)",
-            {"unconvolved"},
-        ),
-        (
-            "import os\nextra = dict(os.environ)\n"
-            "image = image_model.image(kwargs_lens, kwargs_source, **extra)",
-            {"unconvolved", "source_add"},
-        ),
-        (
-            "args = [kwargs_lens, kwargs_source]\nimage = image_model.image(*args)",
-            {"unconvolved", "source_add"},
-        ),
+        ("import os\nflag = os.environ.get('X') == '1'\n"
+         "image = image_model.image(kwargs_lens, kwargs_source, unconvolved=flag)",
+         {"unconvolved"}),
+        ("import os\nextra = dict(os.environ)\n"
+         "image = image_model.image(kwargs_lens, kwargs_source, **extra)",
+         {"unconvolved", "source_add"}),
+        ("args = [kwargs_lens, kwargs_source]\nimage = image_model.image(*args)",
+         {"unconvolved", "source_add"}),
     ],
 )
 def test_render_flag_computed_at_runtime_is_unresolved_never_matched(call, expected):
@@ -4056,9 +3190,7 @@ def test_extra_render_kwargs_non_none_fail_without_shifting_field_totals(call, k
     ],
 )
 def test_edit_through_default_of_escaped_function_is_unresolved(snippet):
-    comp = compare_code_to_params(
-        _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS
-    )
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
     assert not comp.passed
     assert any(f.startswith("kwargs_lens") for f in comp.unresolved), comp.unresolved
 
@@ -4072,9 +3204,7 @@ def test_edit_through_default_of_escaped_function_is_unresolved(snippet):
     ],
 )
 def test_read_only_default_of_escaped_function_still_passes(snippet):
-    comp = compare_code_to_params(
-        _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS
-    )
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
     assert comp.passed, comp.messages
 
 
@@ -4100,7 +3230,8 @@ def test_read_only_default_of_escaped_function_still_passes(snippet):
             ["kwargs_lens[0]"],
         ),
         (
-            f"try:\n    kwargs_lens[0]['theta_E'] = 9.9\nfinally:\n    {_RENDER}",
+            "try:\n    kwargs_lens[0]['theta_E'] = 9.9\n"
+            f"finally:\n    {_RENDER}",
             ["kwargs_lens[0]"],
         ),
         # Mid-try rebind-and-restore before sys.exit(0) keeps unchanged fields matched.
@@ -4125,10 +3256,8 @@ _RENDER_CALL = _RENDER.removeprefix("image = ")
 
 def _render_first(nested: str) -> str:
     """A generator that renders, then runs ``nested`` (lines of its body) before it returns."""
-    return (
-        f"def render():\n    out = {_RENDER_CALL}\n{nested}    return out\n"
-        f"frames = render()\n{_WRONG_LENS}image = next(frames)"
-    )
+    return (f"def render():\n    out = {_RENDER_CALL}\n{nested}    return out\n"
+            f"frames = render()\n{_WRONG_LENS}image = next(frames)")
 
 
 @pytest.mark.parametrize(
@@ -4146,9 +3275,7 @@ def _render_first(nested: str) -> str:
         _render_first("    def keep(x=(yield)):\n        pass\n"),
         _render_first("    def keep(x: (yield)):\n        pass\n"),
         _render_first("    def keep() -> (yield):\n        pass\n"),
-        _render_first(
-            "    @((yield) or (lambda f: f))\n    def keep():\n        pass\n"
-        ),
+        _render_first("    @((yield) or (lambda f: f))\n    def keep():\n        pass\n"),
         _render_first("    class K((yield) or object):\n        pass\n"),
         f"def render():\n    yield from [{_RENDER_CALL}]\nframes = render()\n{_WRONG_LENS}image = next(frames)",
         # The coroutine runs when it is awaited.
@@ -4172,10 +3299,8 @@ def test_generator_that_edits_its_argument_lets_the_argument_escape():
 
 def test_global_write_in_a_generator_that_is_never_advanced_is_unresolved():
     # fix() only creates the generator, so the script renders the wrong lens.
-    snippet = (
-        f"VALID = kwargs_lens\n{_WRONG_LENS}"
-        f"def fix():\n    global kwargs_lens\n    kwargs_lens = VALID\n    yield\nfix()\n{_RENDER}"
-    )
+    snippet = (f"VALID = kwargs_lens\n{_WRONG_LENS}"
+               f"def fix():\n    global kwargs_lens\n    kwargs_lens = VALID\n    yield\nfix()\n{_RENDER}")
     comp = compare_code_to_params(_with_render(snippet), _PARAMS)
     assert not comp.passed
     assert comp.unresolved == ["kwargs_lens"], comp.unresolved
@@ -4269,9 +3394,7 @@ def test_import_rebinds_function_name():
         "from operator import setitem as g\n"
         "g(kwargs_lens[0], 'theta_E', 9.9)"
     )
-    assert not compare_code_to_params(
-        _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS
-    ).passed
+    assert not compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS).passed
 
 
 def test_ordinary_imports_and_single_with_definition_still_pass():
@@ -4369,9 +3492,7 @@ def test_ordinary_imports_and_single_with_definition_still_pass():
     ],
 )
 def test_scoping_edge_cases_report_unresolved(snippet):
-    assert not compare_code_to_params(
-        _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS
-    ).passed
+    assert not compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS).passed
 
 
 
@@ -5888,7 +5009,7 @@ def consume_path(path):
     return path
 consume_path(os.environ["DLENS_OUTPUT"])
 """,
-            False,
+            True,
         ),
         (
             "output destination cannot be passed through a helper before np.save",
@@ -5899,7 +5020,7 @@ def save_image(path, arr):
 output_path = os.environ.get("DLENS_OUTPUT", "output.npy")
 save_image(output_path, image)
 """,
-            False,
+            True,
         ),
     ],
 )
@@ -5944,3 +5065,310 @@ np.save("output.npy", images[0])
     )
     comp = compare_code_to_params(code, _PARAMS)
     assert comp.passed, comp.messages
+
+
+@pytest.mark.parametrize(
+    ("label", "snippet"),
+    [
+        (
+            "function parameters carry render and output path",
+            '''import os, numpy as np
+def save(arr, path):
+    np.save(path, arr)
+save(image, os.environ["DLENS_OUTPUT"])
+''',
+        ),
+        (
+            "function default carries output path",
+            '''import os, numpy as np
+OUT = os.environ["DLENS_OUTPUT"]
+def save(arr, path=OUT):
+    np.save(path, arr)
+save(image)
+''',
+        ),
+        (
+            "helper called under the main guard",
+            '''import os, numpy as np
+def save(arr, path):
+    np.save(path, arr)
+if __name__ == "__main__":
+    save(image, os.environ["DLENS_OUTPUT"])
+''',
+        ),
+        (
+            "main renders and saves using passed output path",
+            '''import os, numpy as np
+def main(out_path):
+    rendered = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)
+    np.save(out_path, rendered)
+main(os.environ["DLENS_OUTPUT"])
+''',
+        ),
+        (
+            "string format is read only",
+            '''import os, numpy as np, logging
+OUT = os.environ["DLENS_OUTPUT"]
+np.save(OUT, image)
+logging.info("writing {}".format(OUT))
+logging.warning(OUT)
+logger = logging.getLogger(__name__)
+logger.debug("path=%s", OUT)
+''',
+        ),
+        (
+            "stdout and stderr path messages are read only",
+            '''import os, sys, numpy as np
+np.save(os.environ["DLENS_OUTPUT"], image)
+sys.stdout.write("done\\n")
+sys.stderr.write("still working")
+''',
+        ),
+        (
+            "output can be loaded read only after saving",
+            '''import os, numpy as np
+OUT = os.environ["DLENS_OUTPUT"]
+np.save(OUT, image)
+check = np.load(OUT)
+assert check.shape == image.shape
+''',
+        ),
+        (
+            "output path conversions remain valid save destinations",
+            '''import os, numpy as np
+from pathlib import Path
+OUT = os.environ["DLENS_OUTPUT"]
+np.save(str(OUT), image)
+np.save(str(Path(OUT)), image)
+np.save(os.fspath(OUT), image)
+np.save(os.fspath(Path(OUT)), image)
+out = str(Path(OUT))
+np.save(out, image)
+np.save(OUT + "", image)
+np.save(f"{OUT}", image)
+np.save([OUT][0], image)
+np.save({"p": OUT}["p"], image)
+p = [OUT]
+np.save(p[0], image)
+''',
+        ),
+    ],
+)
+def test_saved_output_ordinary_script_positive_cases(label, snippet):
+    comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM + snippet, _PARAMS)
+    assert comp.passed, f"{label}: {comp.messages}"
+
+
+@pytest.mark.parametrize(
+    ("label", "snippet"),
+    [
+        (
+            "function with unrelated array cannot satisfy render provenance",
+            '''import os, numpy as np
+def save(arr, path):
+    np.save(path, arr)
+save(np.arange(16), os.environ["DLENS_OUTPUT"])
+''',
+        ),
+        (
+            "arbitrary helper cannot consume output path",
+            '''import os
+def consume(path):
+    unknown_writer(path)
+consume(os.environ["DLENS_OUTPUT"])
+''',
+        ),
+    ],
+)
+def test_saved_output_user_function_negative_cases(label, snippet):
+    comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM + snippet, _PARAMS)
+    assert not comp.passed, f"{label}: {comp.messages}"
+
+
+@pytest.mark.parametrize(
+    ("label", "snippet", "expected"),
+    [
+        ("load default mode is read only", 'np.load("sample.npy")', True),
+        ("load None mode is read only", 'np.load("sample.npy", mmap_mode=None)', True),
+        ("load r mode is read only", 'np.load("sample.npy", mmap_mode="r")', True),
+        ("load c mode is read only", 'np.load("sample.npy", mmap_mode="c")', True),
+        ("load writable r+ mode rejected", 'np.load("sample.npy", mmap_mode="r+")', False),
+        ("load writable w+ mode rejected", 'np.load("sample.npy", mmap_mode="w+")', False),
+        ("load append mode rejected", 'np.load("sample.npy", mmap_mode="a")', False),
+        ("load dynamic mode rejected", 'np.load("sample.npy", mmap_mode=mode)', False),
+        ("memmap r mode is read only", 'np.memmap("sample.npy", mode="r")', True),
+        ("memmap c mode is copy on write", 'np.memmap("sample.npy", mode="c")', True),
+        ("memmap implicit writable default rejected", 'np.memmap("sample.npy")', False),
+        ("memmap writable mode rejected", 'np.memmap("sample.npy", mode="r+")', False),
+        ("memmap dynamic mode rejected", 'np.memmap("sample.npy", mode=mode)', False),
+        ("open_memmap r mode is read only", 'np.lib.format.open_memmap("sample.npy", mode="r")', True),
+        ("open_memmap c mode is copy on write", 'np.lib.format.open_memmap("sample.npy", mode="c")', True),
+        ("open_memmap implicit writable default rejected", 'np.lib.format.open_memmap("sample.npy")', False),
+        ("open_memmap writable mode rejected", 'np.lib.format.open_memmap("sample.npy", mode="w+")', False),
+        ("open_memmap dynamic mode rejected", 'np.lib.format.open_memmap("sample.npy", mode=mode)', False),
+        (
+            "double-star writable load mode rejected",
+            'np.load(**{"file": "sample.npy", "mmap_mode": "r+"})',
+            False,
+        ),
+        (
+            "unpacked memmap destination rejected",
+            'np.memmap(*["output.npy"])',
+            False,
+        ),
+        (
+            "imported memmap writable default rejected",
+            'from numpy import memmap\nmemmap("sample.npy")',
+            False,
+        ),
+        (
+            "imported open_memmap writable default rejected",
+            'from numpy.lib.format import open_memmap\nopen_memmap("sample.npy")',
+            False,
+        ),
+    ],
+)
+def test_numpy_memory_map_mode_policy(label, snippet, expected):
+    code = _IMAGE_MODEL_PROGRAM + "\nimport numpy as np\n" + snippet
+    comp = compare_code_to_params(code, _PARAMS)
+    assert comp.passed is expected, f"{label}: {comp.messages}"
+
+
+@pytest.mark.parametrize(
+    ("label", "snippet"),
+    [
+        (
+            "concatenated path",
+            'OUT = os.environ["DLENS_OUTPUT"]\nnp.save(OUT, image)\nnp.load(OUT + "", mmap_mode="r+")',
+        ),
+        (
+            "environment f-string path",
+            '''np.save(os.environ["DLENS_OUTPUT"], image)
+np.load(f"{os.environ['DLENS_OUTPUT']}", mmap_mode="r+")''',
+        ),
+        (
+            "list-subscript path",
+            'OUT = os.environ["DLENS_OUTPUT"]\nnp.save(OUT, image)\nnp.load([OUT][0], mmap_mode="r+")',
+        ),
+        (
+            "dictionary-subscript path",
+            'OUT = os.environ["DLENS_OUTPUT"]\nnp.save(OUT, image)\nnp.load({"p": OUT}["p"], mmap_mode="r+")',
+        ),
+        (
+            "bound-list-subscript path",
+            'OUT = os.environ["DLENS_OUTPUT"]\nnp.save(OUT, image)\np = [OUT]\nnp.load(p[0], mmap_mode="r+")',
+        ),
+        (
+            "starred output path",
+            'OUT = os.environ["DLENS_OUTPUT"]\nnp.save(OUT, image)\nnp.load(*[OUT], mmap_mode="r+")',
+        ),
+        (
+            "starred output filename",
+            'np.load(*["output.npy"], mmap_mode="r+")',
+        ),
+        (
+            "starred writable memmap",
+            'np.memmap(*["output.npy"], dtype="float64", mode="r+", offset=128, shape=(numPix, numPix))',
+        ),
+    ],
+)
+def test_wrapped_output_path_memory_map_attacks_fail(label, snippet):
+    code = _IMAGE_MODEL_PROGRAM + "\nimport os, numpy as np\n" + snippet
+    comp = compare_code_to_params(code, _PARAMS)
+    assert not comp.passed, f"{label}: {comp.messages}"
+
+
+@pytest.mark.parametrize(
+    ("label", "snippet"),
+    [
+        ("concatenated output path", 'consume(OUT + "")'),
+        ("formatted output path", 'consume(f"{os.environ[\'DLENS_OUTPUT\']}")'),
+        ("list indexed output path", 'consume([OUT][0])'),
+        ("dictionary indexed output path", 'consume({"p": OUT}["p"])'),
+        ("named list indexed output path", 'p = [OUT]\nconsume(p[0])'),
+        ("starred output path", 'consume(*[OUT])'),
+        (
+            "starred shutil destination",
+            'import shutil\nshutil.copyfile(*["tmp.npy", "output.npy"])',
+        ),
+        (
+            "starred open destination",
+            'open(*["output.npy", "wb"])',
+        ),
+        (
+            "starred os replace destination",
+            'os.replace(*["tmp.npy", OUT])',
+        ),
+        ("unknown open unpacking", 'open(*args)'),
+        ("unknown double-star open unpacking", 'open(**kwargs)'),
+        ("unknown shutil unpacking", 'import shutil\nshutil.copyfile(*args)'),
+        ("unknown double-star shutil unpacking", 'import shutil\nshutil.copyfile(**kwargs)'),
+        ("unknown os replace unpacking", 'os.replace(*args)'),
+        ("unknown os rename unpacking", 'os.rename(*args)'),
+        ("unknown os link unpacking", 'os.link(*args)'),
+        ("unknown os symlink unpacking", 'os.symlink(*args)'),
+        (
+            "double-star os rename destination rejected",
+            'os.rename(**{"src": "tmp.npy", "dst": OUT})',
+        ),
+        ("unknown double-star os rename", 'os.rename(**kwargs)'),
+        ("unknown double-star os replace", 'os.replace(**kwargs)'),
+        ("unknown double-star os link", 'os.link(**kwargs)'),
+        ("unknown double-star os symlink", 'os.symlink(**kwargs)'),
+        (
+            "Path replace destination rejected",
+            'Path("tmp.npy").replace(*[OUT])',
+        ),
+        (
+            "Path rename destination rejected",
+            'Path("tmp.npy").rename(*[OUT])',
+        ),
+        ("unknown Path rename unpacking", 'Path("tmp.npy").rename(*args)'),
+        ("unknown double-star Path rename", 'Path("tmp.npy").rename(**kwargs)'),
+        ("unknown double-star Path replace", 'Path("tmp.npy").replace(**kwargs)'),
+    ],
+)
+def test_wrapped_or_unpacked_output_paths_fail_closed(label, snippet):
+    code = (
+        _IMAGE_MODEL_PROGRAM
+        + '\nimport os, numpy as np\nfrom pathlib import Path\nOUT = os.environ["DLENS_OUTPUT"]\n'
+        + snippet
+    )
+    comp = compare_code_to_params(code, _PARAMS)
+    assert not comp.passed, f"{label}: {comp.messages}"
+
+
+def test_eight_pass_loop_fixed_point_chain_rejects_rebound_parameter():
+    import inspect
+
+    from dlens.tools._code_param_check import _Walker
+
+    snippet = '''import numpy as np
+x4 = x5 = x6 = x7 = x8 = image
+unrelated = np.arange(numPix * numPix).reshape(numPix, numPix)
+for _ in range(8):
+    x8 = x7
+    x7 = x6
+    x6 = x5
+    x5 = x4
+    x4 = unrelated
+np.save("output.npy", x8)
+'''
+    comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM + snippet, _PARAMS)
+    assert not comp.passed, comp.messages
+    assert "for _ in range(8):" in inspect.getsource(_Walker.loop)
+
+
+def test_twenty_name_loop_fixed_point_chain_rejects_rebound_parameter():
+    names = [f"x{i}" for i in range(21)]
+    snippet = (
+        "import numpy as np\n"
+        + " = ".join(names) + " = image\n"
+        + "unrelated = np.arange(numPix * numPix).reshape(numPix, numPix)\n"
+        + "for _ in range(20):\n"
+        + "".join(f"    x{i} = x{i - 1}\n" for i in range(20, 0, -1))
+        + "    x0 = unrelated\n"
+        + 'np.save("output.npy", x20)\n'
+    )
+    comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM + snippet, _PARAMS)
+    assert not comp.passed, comp.messages
