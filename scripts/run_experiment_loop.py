@@ -134,6 +134,8 @@ async def main() -> int:
     tree_search = args.strategy == "tree"
     if (random_search or tree_search) and args.planner_diagnostics:
         p.error("--planner-diagnostics requires the ReAct planner")
+    if (random_search or tree_search) and args.shadow_planner:
+        p.error("--shadow-planner requires the ReAct planner")
     if not (random_search or tree_search) and args.planner_seed is not None:
         p.error("--planner-seed requires --strategy random or tree")
     if not tree_search and (args.tree_branching is not None or args.tree_max_depth is not None):
