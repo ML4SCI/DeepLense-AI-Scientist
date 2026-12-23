@@ -19,10 +19,10 @@ This folder contains the evaluator-generated [`metrics.json`](metrics.json) acro
 | Leakage check | `shared_sha256_count = 0` (`disjoint = true`) |
 | Bootstrap config | `n_boot = 2000`, `bootstrap_seed = 0`, `resampling_unit = "source_group"` |
 | Evaluation software | Python `3.12.16`, PyTorch `2.13.0`, NumPy `2.4.6`, Pydantic `2.13.4`, `macOS-27.2.1-arm64` (MPS) |
-| Original Phase 2 training commit | `cd50238f9aac32e9056eabb9284687ff4fe2190f` (`script_sha256 = 745feb5aaeb53a4d7b674cd8e269d10837f99c95fd8143a2e2360be92b745803`) |
+| Original Phase 2 training commit (manifest checkout `HEAD` / script content) | Checkout `HEAD`: `cd50238f9aac32e9056eabb9284687ff4fe2190f` (does not contain `scripts/eval_model1_distribution_shift.py`); manifest `script_sha256`: `745feb5aaeb53a4d7b674cd8e269d10837f99c95fd8143a2e2360be92b745803`, which matches commit `f679494` (PR `#509`, merged in `ea784c3`) |
 | Reference evaluation commit (`origin/main`) | `099e9e0c7ed1e194b9278f3e820cbe9969b54ced` (`scripts/eval_model1_distribution_shift.py` SHA-256 `80ee7be2cf6d28a8a082eef34174d91400de7af7954d22575d4f07895db99294`; includes `#597` @ `8aa3d55` and `#624` @ `776656f`) |
-| Prior Phase 3 evaluation commit (pre-`#597`) | `6814b7664a53677c7315279e42665f741f865d0a` (`script_sha256 = 450a3984bdbd4764a30dc3266937de29b87e0610dc05d8c0473b7130f77f9c40`) |
-| Generator commit | `6814b7664a53677c7315279e42665f741f865d0a` (`generator_script_sha256 = 788d2590fce8c1e22bcf5d9f43f048469cadd925841ad49328d24a53c8172954`, `deeplensesim 0.1`, `lenstronomy 1.9.2`, `numpy 1.26.4`, `astropy 5.3.4`) |
+| Prior Phase 3 evaluation commit (pre-`#597`, external manifest) | Checkout `HEAD`: `6814b7664a53677c7315279e42665f741f865d0a` (at `6814b76`, evaluator SHA-256 is `1552a793233d25ea738dcf37a211be56d9100299c49bfa4d3912a4a37b9c98be`); manifest `script_sha256`: `450a3984bdbd4764a30dc3266937de29b87e0610dc05d8c0473b7130f77f9c40` (matches no committed revision in repository history) |
+| Generator commit (external manifest) | Checkout `HEAD`: `6814b7664a53677c7315279e42665f741f865d0a` (at `6814b76`, generator SHA-256 is `0bd376bd6762ea2abd179c1c32545ff1be3b7791b2b41b1ad78b137a47a5a0d7`); manifest `generator_script_sha256`: `788d2590fce8c1e22bcf5d9f43f048469cadd925841ad49328d24a53c8172954`, which matches commit `00f6809` (PR `#624`, merged in `776656f`). Packages: `deeplensesim 0.1`, `lenstronomy 1.9.2`, `numpy 1.26.4`, `astropy 5.3.4` |
 
 ### Artifact SHA-256 Hashes
 
@@ -42,7 +42,7 @@ This folder contains the evaluator-generated [`metrics.json`](metrics.json) acro
 | `checkpoints/cnn_medium_s4_seed3.pt` | `10,187,621` | `1d261182b98d7c53df612e3934deacbfaf02f4c2cf1a3da0dfec406d911a7672` |
 | `checkpoints/cnn_medium_s4_seed4.pt` | `10,187,621` | `d44311f10af530cad4bf0975f243d2c070622ca22cbc0a6907a446cdac92565e` |
 
-The five original CNN checkpoints and `radial_baseline.npz` remain outside git history (checksummed release tag `v1.0.0-checkpoints`). Original Phase 2 training/inference wall times: seed 0 `375.8s / 5.59s`, seed 1 `272.4s / 3.64s`, seed 2 `266.7s / 3.66s`, seed 3 `267.4s / 3.62s`, seed 4 `272.5s / 3.71s` (Apple MPS).
+The five original CNN checkpoints, `radial_baseline.npz`, and the verbatim Phase 2 parent `manifest.json` are distributed outside git history in the [`v1.0.0-checkpoints` release](https://github.com/ThatKJ/deeplense-robustness-research/releases/tag/v1.0.0-checkpoints) (`shift360_model1_checkpoints_v1.tar.gz`, `46,982,409` bytes, SHA-256 `cc42ac2b613125c6dc1f5f7c57b737bd1e5d1c3f21faae17dbc90565ed74c6a4`). Original Phase 2 training/inference wall times: seed 0 `375.8s / 5.59s`, seed 1 `272.4s / 3.64s`, seed 2 `266.7s / 3.66s`, seed 3 `267.4s / 3.62s`, seed 4 `272.5s / 3.71s` (Apple MPS).
 
 ---
 
@@ -68,11 +68,13 @@ Uncertainty is kept **strictly separated** and must not be merged:
 
 ### Phase 4 Primary Endpoint & Per-Family Summary (Reference)
 
-- **9-shift primary endpoint** (equally weighted mean `Δ_pp` across the 9 non-control shift conditions, **excluding `noise_redraw`**): **`-19.81 pp`** (per seed: `s0 -24.04`, `s1 -10.33`, `s2 -26.33`, `s3 -16.85`, `s4 -21.48 pp`; group SD `9.79 pp`, bootstrap 95% CI `[-21.69, -17.85] pp`; seed SD `6.36 pp`, Student-*t* 95% CI `[-27.70, -11.91] pp`).
-- **Host mass (`×4`):** `-22.55 pp` (`grp b95 [-24.67, -20.42]`, `seed t95 [-33.62, -11.48]`).
+Pooled multi-condition group-bootstrap intervals are intentionally omitted here because [`metrics.json`](metrics.json) stores per-condition bootstrap intervals only (not per-group predictions); pooled intervals can be added in a later Phase 4 PR with in-repo computation code. All seed-level summaries below recompute directly from `per_seed` entries in `metrics.json`. Single-condition `grp b95` intervals (`ring_matched`, `noise_redraw`) are taken directly from `metrics.json`.
+
+- **9-shift primary endpoint** (equally weighted mean `Δ_pp` across the 9 non-control shift conditions, **excluding `noise_redraw`**): **`-19.81 pp`** (per seed: `s0 -24.04`, `s1 -10.33`, `s2 -26.33`, `s3 -16.85`, `s4 -21.48 pp`; seed SD `6.36 pp`, Student-*t* 95% CI `[-27.70, -11.91] pp`).
+- **Host mass (`×4`):** `-22.55 pp` (`seed t95 [-33.62, -11.48]`).
 - **Ring matched (`×1`):** `-42.40 pp` (`grp b95 [-44.93, -39.73]`, `seed t95 [-49.68, -35.12]`).
-- **Background (`×2`):** `-18.20 pp` (`grp b95 [-20.53, -15.83]`, `seed t95 [-28.65, -7.75]`).
-- **PSF (`×2`):** `-4.63 pp` (`grp b95 [-6.87, -2.37]`, `seed t95 [-10.80, +1.53]`).
+- **Background (`×2`):** `-18.20 pp` (`seed t95 [-28.65, -7.75]`).
+- **PSF (`×2`):** `-4.63 pp` (`seed t95 [-10.80, +1.53]`).
 - **`noise_redraw` (control, excluded from primary):** `+0.13 pp` (`grp b95 [-2.27, +2.67]`, `seed t95 [-2.94, +3.21]`).
 
 ---
@@ -99,7 +101,20 @@ Seed 1 shows the smallest mean drop (`-10.33 pp`) only because its nominal accur
 
 ## Reproduction Commands (Zero Retraining)
 
-With the external `train_1800`, `benchmark_11cond`, and unpacked Phase 2 parent checkpoint directory (including its co-located `manifest.json` required by `#624` strict provenance checks):
+### Obtaining the Inputs
+
+1. **Checkpoints & parent manifest:** Download `shift360_model1_checkpoints_v1.tar.gz` (SHA-256 `cc42ac2b613125c6dc1f5f7c57b737bd1e5d1c3f21faae17dbc90565ed74c6a4`) and `shift360_model1_checkpoints_v1.tar.gz.sha256` from the [`v1.0.0-checkpoints` release](https://github.com/ThatKJ/deeplense-robustness-research/releases/tag/v1.0.0-checkpoints), verify checksums, and extract so `manifest.json` stays co-located alongside `checkpoints/`.
+2. **`train_1800` & canonical digest check:** Follow [Rebuilding the 1,800-image nominal training set](../model1_distribution_shift.md#rebuilding-the-1800-image-nominal-training-set) in `docs/model1_distribution_shift.md` and confirm the canonical SHA-256 digest `88738158b813e36cb2699b7d1c0e1520a69aa75a4bde90146ec7319e96c80c35`.
+3. **`benchmark_11cond` (11-condition benchmark):** Follow [Observational shift extension (Phase 3)](../model1_distribution_shift.md#observational-shift-extension-phase-3) in `docs/model1_distribution_shift.md` (run in the pinned simulator environment):
+
+```sh
+python scripts/gen_model1_distribution_shift.py \
+    ~/model1-benchmark-11cond --groups 100 --include-observational
+```
+
+### Running Evaluation (Zero Retraining)
+
+With `train_1800`, `benchmark_11cond`, and the extracted `v1.0.0-checkpoints` directory (keeping `manifest.json` co-located beside `checkpoints/` as required by `#624` strict provenance checks):
 
 ```sh
 uv run python scripts/eval_model1_distribution_shift.py <fresh_eval_out> \
@@ -127,4 +142,5 @@ uv run python scripts/eval_model1_distribution_shift.py <fresh_eval_out> \
 - **Legacy 7-condition parity:** Compared against the original Phase 2 7-condition `metrics.json`, `mean_delta_pp` matches identically on all 7 shared conditions (`mean_macro_f1` differs only at `~1e-5`–`1e-6` from `#597`'s unrounded per-class precision).
 - **Development-set status for Phase 4 (`#731`):** `benchmark_11cond` (`namespace=[360, 2]`) serves as the **development** set for Phase 4; confirmatory cross-architecture comparisons will use a fresh untouched 100-group × 11-condition namespace generated only after freezing the Phase 4 protocol in `#731`.
 - **No external weights / no local paths:** `metrics.json` and `README.md` contain zero absolute local filesystem paths or usernames. Checkpoints and images remain outside git history.
+- **Historical script provenance limitation:** External Phase 2/3 manifests recorded the checkout `HEAD` (`cd50238` / `6814b76`) alongside the SHA-256 of the script actually executed. Specifically, `745feb5a…` matches commit `f679494` (PR `#509`), `788d2590…` matches commit `00f6809` (PR `#624`), and `450a3984…` matches no committed revision in repository history (original manifests are preserved unmodified).
 - **Provenance scope:** Disjointness check verifies `0` shared image SHA-256 digests between `train_1800` and `benchmark_11cond`; underlying source-realization independence relies on the disjoint generator seed namespaces documented in [`docs/model1_distribution_shift.md`](../model1_distribution_shift.md).
