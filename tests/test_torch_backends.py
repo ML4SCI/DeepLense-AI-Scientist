@@ -20,6 +20,7 @@ from dlens.tools._torch_backends import (  # noqa: E402
     TorchTrainBackend,
     _device,
     _load_images,
+    check_device,
 )
 from dlens.tools._training import get_train_backend  # noqa: E402
 from unittest.mock import MagicMock, patch  # noqa: E402
@@ -1761,3 +1762,34 @@ def test_finite_run_metrics_are_unchanged(tmp_path: Path):
     assert tr.metrics["holdout_accuracy"] == pytest.approx(_FINITE_BASELINE["holdout_accuracy"])
     assert tr.metrics["best_epoch"] == _FINITE_BASELINE["best_epoch"]
     assert math.isfinite(tr.metrics["final_loss"])
+
+
+def test_check_device_rejects_a_mistyped_or_unsupported_name():
+    for bad in ("gpu", "CPU", "cpu:0", "cuda:zero", ""):
+        with pytest.raises(ValueError, match="device must be cpu, cuda, cuda:<index> or mps"):
+            TorchTrainBackend(output_root="models", device=bad)
+        with pytest.raises(ValueError, match="device must be cpu, cuda, cuda:<index> or mps"):
+            TorchInferBackend(device=bad)
+
+
+def test_check_device_rejects_cuda_when_it_is_not_available(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    for bad in ("cuda", "cuda:0"):
+        with pytest.raises(ValueError, match="CUDA isn't available"):
+            TorchTrainBackend(output_root="models", device=bad)
+        with pytest.raises(ValueError, match="CUDA isn't available"):
+            TorchInferBackend(device=bad)
+
+
+def test_check_device_rejects_mps_when_it_is_not_available(monkeypatch):
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: False)
+    with pytest.raises(ValueError, match="MPS isn't available"):
+        TorchInferBackend(device="mps")
+
+
+def test_check_device_leaves_automatic_selection_and_cpu_alone():
+    assert check_device(None) is None
+    assert check_device("cpu") is None
+    assert check_device("  cpu  ") is None
+    assert TorchTrainBackend(output_root="models", device=None)._device_override is None
+    assert TorchInferBackend(device="cpu")._device_override == "cpu"
