@@ -18,7 +18,7 @@ from dlens.agents._simulation_codegen import SimulationCodegenAgent
 from dlens.agents._two_stage_codegen import TwoStageSimulationAgent
 from dlens.schemas._codegen import SimSpec
 from dlens.schemas._lens_params import LensParameterSet
-from dlens.tools._code_param_check import compare_code_to_params
+from dlens.tools._code_param_check import _numbers_match, compare_code_to_params
 from dlens.tools._sandbox import LocalSandbox
 
 _PARAMS = LensParameterSet.model_validate(GOOD_PARAMS)
@@ -3679,6 +3679,26 @@ def test_scalar_default_with_the_validated_value_when_the_def_ran_passes():
     assert comp.passed, comp.messages
 
 
+def test_numbers_match_keeps_an_absolute_floor_below_one():
+    # The tolerance is relative to max(1.0, |expected|), so a parameter below 1
+    # keeps an absolute tolerance of 1e-6. Most lens parameters are below 1
+    # (background_rms ~1e-2, psf_fwhm 0.15, R_sersic 0.3, e1/e2 ~0.1), so a
+    # literal written to six decimals has to stay inside it.
+    assert _numbers_match(0.1, 0.1000005)
+    assert _numbers_match(0.0123456, 0.012346)
+    assert not _numbers_match(0.1, 0.10001)
+    # The floor caps the tolerance from above too: at 0.1 the tolerance
+    # is 1e-6, so a 1.5e-6 difference must not match.
+    assert not _numbers_match(0.1, 0.1000015)
+
+
+def test_sub_unit_literal_written_to_six_decimals_is_not_diverged():
+    params = copy.deepcopy(GOOD_PARAMS)
+    params["kwargs_lens"] = [dict(params["kwargs_lens"][0], e1=0.123456789)]
+    program = render_offline_program(params).replace("'e1': 0.123456789", "'e1': 0.123457", 1)
+    comp = compare_code_to_params(program, LensParameterSet.model_validate(params))
+    assert comp.passed, comp.messages
+    assert not comp.diverged
 def test_omitted_optional_profile_keys_check_against_zero_default():
     omitted = copy.deepcopy(GOOD_PARAMS)
     omitted["kwargs_lens"][0].pop("center_x")
