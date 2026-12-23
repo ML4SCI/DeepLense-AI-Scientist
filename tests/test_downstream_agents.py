@@ -1266,3 +1266,21 @@ def test_centroid_infer_checks_image_shape(tmp_path: Path):
 
     with pytest.raises(ValueError, match=r"\(6, 6\).*64"):
         infer.infer(legacy_path, val_diff_pixels)
+
+
+def test_compute_analysis_weakest_class_uses_unrounded_recall():
+    result = InferResult(
+        run_id="recall-rounding",
+        num_samples=401,
+        num_classes=2,
+        true_labels=[0] * 201 + [1] * 200,
+        predictions=[0] * 200 + [1] + [0] + [1] * 199,
+    )
+
+    analysis = compute_analysis(result, ["cdm", "axion"])
+
+    assert analysis.per_class["cdm"]["recall"] == 0.995
+    assert analysis.per_class["axion"]["recall"] == 0.995
+    assert analysis.summary.endswith(
+        "weakest recall on class 'axion'."
+    )
