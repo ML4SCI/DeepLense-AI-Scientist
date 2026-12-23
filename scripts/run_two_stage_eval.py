@@ -32,6 +32,7 @@ import argparse
 import asyncio
 from collections import Counter
 import json
+import math
 import os
 import platform
 import subprocess
@@ -101,6 +102,16 @@ async def main() -> int:
     args = p.parse_args()
     if args.max_codegen_passes < 1:
         p.error("--max-codegen-passes must be at least 1")
+
+    if args.max_codegen_retries < 1:
+        p.error(
+            f"argument --max-codegen-retries: must be at least 1 "
+            f"(got {args.max_codegen_retries})"
+        )
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        p.error(
+            f"argument --timeout: must be a finite positive number (got {args.timeout})"
+        )
 
     from dlens.agents._param_extraction import ParamExtractionAgent
     from dlens.agents._simulation_codegen import SimulationCodegenAgent

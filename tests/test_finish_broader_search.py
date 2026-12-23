@@ -127,3 +127,102 @@ def test_tune_checks_round3_before_training(tmp_path, monkeypatch, case, error):
         with pytest.raises(TuningStarted) as started:
             asyncio.run(script.main())
         assert str(started.value) == (script.INCUMBENT[0] if case == "incumbent" else rows[1]["name"])
+
+
+@pytest.mark.parametrize(
+    "flag, value, message",
+    [
+        ("--candidate-epochs", "0", "--candidate-epochs: must be between 1 and 1000"),
+        ("--candidate-epochs", "1001", "--candidate-epochs: must be between 1 and 1000"),
+        ("--tune-epochs", "0", "--tune-epochs: must be between 1 and 1000"),
+        ("--tune-epochs", "1001", "--tune-epochs: must be between 1 and 1000"),
+        ("--tune-iterations", "0", "--tune-iterations: must be at least 1"),
+        ("--classes", "", "--classes must contain unique, nonempty class names"),
+        ("--classes", "no_sub,,cdm", "--classes must contain unique, nonempty class names"),
+        ("--classes", "no_sub,cdm,no_sub", "--classes must contain unique, nonempty class names"),
+    ],
+)
+def test_invalid_arguments_fail_before_work(
+    monkeypatch, tmp_path, capsys, flag, value, message
+):
+    """Invalid numeric and class arguments stop before data processing."""
+    out = tmp_path / "output.json"
+    class DatasetCheckReached(Exception):
+        pass
+
+    import dlens.tools._training as training_mod
+
+    def stop_at_dataset_check(*args, **kwargs):
+        raise DatasetCheckReached
+
+    monkeypatch.setattr(
+        training_mod, "require_distinct_dirs", stop_at_dataset_check
+    )
+
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "finish_broader_search.py",
+            "--stage",
+            "round3",
+            "--data-root",
+            str(tmp_path),
+            "--out",
+            str(out),
+            flag,
+            value,
+        ],
+    )
+
+    with pytest.raises(SystemExit) as exc_info:
+        asyncio.run(script.main())
+
+    assert exc_info.value.code == 2
+    assert message in capsys.readouterr().err
+    assert not out.exists()
+
+
+@pytest.mark.parametrize(
+    "stage, flag, value",
+    [
+        ("round3", "--candidate-epochs", "1"),
+        ("round3", "--candidate-epochs", "1000"),
+        ("tune", "--tune-epochs", "1"),
+        ("tune", "--tune-epochs", "1000"),
+        ("tune", "--tune-iterations", "1"),
+    ],
+)
+def test_valid_numeric_boundaries_pass_validation(
+    monkeypatch, tmp_path, stage, flag, value
+):
+    """Valid numeric boundaries pass CLI validation before data processing."""
+
+    class DatasetCheckReached(Exception):
+        pass
+
+    import dlens.tools._training as training_mod
+
+    def stop_after_validation(*args, **kwargs):
+        raise DatasetCheckReached
+
+    test_root = tmp_path / "test"
+    test_root.mkdir()
+
+    monkeypatch.setattr(
+        training_mod, "require_distinct_dirs", stop_after_validation
+    )
+
+    argv = [
+        "finish_broader_search.py",
+        "--stage", stage,
+        "--data-root", str(tmp_path),
+        "--out", str(tmp_path / "output.json"),
+        flag, value,
+    ]
+    if stage == "tune":
+        argv.extend(["--test-root", str(test_root)])
+
+    monkeypatch.setattr("sys.argv", argv)
+
+    with pytest.raises(DatasetCheckReached):
+        asyncio.run(script.main())
