@@ -172,8 +172,8 @@ class DLensBaseAgent:
                         logger.info(f"[TEXT]\n{event.part.content}\n")
                 elif isinstance(event.part, BaseToolCallPart):
                     logger.info(
-    f"[TOOL CALL INVOKED]\nTool: {event.part.tool_name}\n"
-)
+                        f"[TOOL CALL INVOKED]\nTool: {event.part.tool_name}\n"
+                    )
                     if self.config.debug:
                         logger.info(
                             f"[TOOL CALL ARGUMENTS] {event.part.args_as_json_str()}\n"
