@@ -32,8 +32,8 @@ remains open under `#425`, and the "still untested on a real cluster" note in
 | Repository commit | `052ca36` (`main`) |
 | Windows | Windows 11 build `10.0.26300.10251` (`Get-ComputerInfo` reports `Windows 10 Home Single Language`, version `2009`, build `26300`) |
 | WSL 2 | `3.0.5.0`, kernel `6.18.58.1-microsoft-standard-WSL2`, WSLg `1.0.79` |
-| Distro | `Ubuntu 24.04.5 LTS` (Noble Numbat), stored at `D:\WSL\Ubuntu-24.04` |
-| Host resources | 12 CPUs, 7.6 GiB RAM, 2.0 GiB swap; single Slurm node `DESKTOP-NI62QK1` (`CPUs=12`, `RealMemory=6229`, default partition `debug`) |
+| Distro | `Ubuntu 24.04.5 LTS` (Noble Numbat) |
+| Host resources | 12 CPUs, 7.6 GiB RAM, 2.0 GiB swap; single Slurm node `<node>` (`CPUs=12`, `RealMemory=6229`, default partition `debug`) |
 | `slurm-wlm` | `23.11.4` (`munge`, `slurmctld`, `slurmd` active) |
 | Apptainer | `1.6.1` (`ppa:apptainer/ppa`) |
 | Apptainer mode | Unprivileged (user namespaces). `unshare -r true` succeeded as non-root user `dlens`; `/usr/bin/apptainer` and `/usr/libexec/apptainer/bin/starter` are `-rwxr-xr-x` `root:root`, and `starter-suid` is not present. |
@@ -75,23 +75,148 @@ Both runtimes passed `/opt/dlens/smoke_test.py` (Apptainer run as non-root
 {"shape": [64, 64], "dtype": "float64", "sha256": "f8cdd17c901e45c38e88e9f3d7de56d9c5bab9ee35a6f66817452315e9d49dc0", "sum": 161.80520726185625, "matches_recorded_sum": true, "matches_recorded_sha256": true}
 ```
 
+## Input Files and Driver
+
+For readability, `config.json` and `prog.py` are shown separately from the
+driver below (in the recorded run they were defined as constants inside the
+driver script and written out before calling `write_job()`).
+
+### `/home/dlens/slurm_smoke_config/config.json`
+
+```json
+{
+  "model_config_name": "Model_I",
+  "substructure_type": "no_sub",
+  "cosmology": {
+    "H0": 70.0,
+    "Om0": 0.3,
+    "Ob0": 0.05
+  },
+  "z_halo": 0.5,
+  "z_source": 1.0,
+  "halo_mass": 1000000000000.0,
+  "num_images": 8,
+  "seed": 425
+}
+```
+
+### `prog.py`
+
+Each array task reads `DLENS_SEED` and `DLENS_INDEX` from the environment,
+derives its per-image seed with `image_seed(seed, index)` from
+`/opt/dlens/render_deeplense.py` (which computes
+`np.random.SeedSequence([seed, index]).generate_state(4)`), renders one image,
+and writes it to `DLENS_OUTPUT`.
+
+```python
+"""Render one DeepLenseSim image per Slurm array task using /opt/dlens/render_deeplense.py."""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, "/opt/dlens")
+from deeplense.lens import DeepLens
+from render_deeplense import _render_one, _seeded_global_state, _write_npy_atomic, image_seed
+
+
+def main() -> int:
+    seed = int(os.environ["DLENS_SEED"])
+    index = int(os.environ["DLENS_INDEX"])
+    output_path = Path(os.environ["DLENS_OUTPUT"])
+
+    with open("/config/config.json", encoding="utf-8") as fh:
+        config = json.load(fh)
+
+    with _seeded_global_state(image_seed(seed, index)):
+        image = _render_one(config, DeepLens)
+
+    _write_npy_atomic(output_path, image)
+    print(
+        json.dumps(
+            {
+                "task_index": index,
+                "seed": seed,
+                "output": str(output_path),
+                "shape": list(image.shape),
+                "dtype": str(image.dtype),
+                "sum": float(image.sum()),
+            }
+        )
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+```
+
+### Driver (`write_job()` and `check_sbatch()`)
+
+Run as `dlens` from a minimal Python 3.12 venv with `pydantic>=2.12.5` and
+`numpy>=1.26`, replacing `<repo>` with the checkout path:
+
+```python
+"""Generate the Slurm smoke-test job via the untouched dlens.tools._slurm helper."""
+
+from __future__ import annotations
+
+import importlib.util
+import sys
+from pathlib import Path
+
+# Load the untouched repo module directly without triggering dlens/__init__.py
+# (which eagerly imports pydantic_ai/torch for the full agent package).
+_SLURM_PATH = "<repo>/src/dlens/tools/_slurm.py"
+_spec = importlib.util.spec_from_file_location("dlens_slurm_smoke", _SLURM_PATH)
+assert _spec and _spec.loader
+_slurm = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = _slurm
+_spec.loader.exec_module(_slurm)
+
+SlurmJobConfig = _slurm.SlurmJobConfig
+check_sbatch = _slurm.check_sbatch
+write_job = _slurm.write_job
+
+JOB_DIR = "/home/dlens/slurm_smoke_job"
+CONFIG_DIR = "/home/dlens/slurm_smoke_config"
+SIF_PATH = "/home/dlens/dlens-lenstronomy.sif"
+SEED = 425
+ARRAY_SIZE = 8
+
+
+def main() -> int:
+    prog_code = Path("prog.py").read_text(encoding="utf-8")
+    cfg = SlurmJobConfig(
+        job_name="dlens_smoke",
+        partition="debug",
+        time="00:10:00",
+        cpus_per_task=1,
+        mem="512M",
+        array_size=ARRAY_SIZE,
+        output_dir="dlens_out",
+        container_image=SIF_PATH,
+        container_binds=[f"{CONFIG_DIR}:/config:ro"],
+        seed=SEED,
+    )
+
+    prog_path, script_path = write_job(JOB_DIR, prog_code, cfg)
+    print(f"WROTE prog_path={prog_path}")
+    print(f"WROTE script_path={script_path}")
+
+    ok, messages = check_sbatch(script_path)
+    print(f"check_sbatch ok={ok} messages={messages!r}")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+```
+
 ## Slurm Array Job
-
-The smoke test used `SlurmJobConfig` with:
-
-- `job_name="dlens_smoke"`, `partition="debug"`, `time="00:10:00"`,
-  `cpus_per_task=1`, `mem="512M"`
-- `array_size=8`, `output_dir="dlens_out"`
-- `container_image="/home/dlens/dlens-lenstronomy.sif"`
-- `container_runtime=None` (testing the default `apptainer` runtime)
-- `container_binds=["/home/dlens/slurm_smoke_config:/config:ro"]`
-- `seed=425`
-
-The task program (`prog.py`) read `/config/config.json` (verifying that the
-rendered read-only bind mount works under `apptainer exec`), read `DLENS_SEED`,
-`DLENS_INDEX`, and `DLENS_OUTPUT`, imported `/opt/dlens/render_deeplense.py`,
-and rendered one `Model_I` / `no_sub` image (`H0=70.0`, `Om0=0.3`, `Ob0=0.05`,
-`z_halo=0.5`, `z_source=1.0`, `halo_mass=1e12`).
 
 Generated `job.sbatch` emitted by `write_job()`:
 
@@ -119,7 +244,7 @@ Dry-run check via `check_sbatch()` (which called `sbatch --test-only`):
 
 ```text
 ok=True
-sbatch: Job 2 to start at 2026-12-23T06:59:22 using 1 processors on nodes DESKTOP-NI62QK1 in partition debug
+sbatch: Job 2 to start at 2026-12-23T06:59:22 using 1 processors on nodes <node> in partition debug
 ```
 
 Submitted by hand as `dlens` (`sbatch /home/dlens/slurm_smoke_job/job.sbatch`):
@@ -153,9 +278,154 @@ Pairwise uniqueness: all 28 pairs `(i, j)` with `0 <= i < j < 8` differed
 
 ### Seed-convention comparison
 
-The 8 task images were stacked along axis 0 to shape `(8, 150, 150)` and
-compared with single 8-image stacks rendered by `/opt/dlens/render_deeplense.py`
-using the same `config.json` (`num_images=8`, `seed=425`):
+Reference 8-image stacks were rendered from the same `config.json`
+(`num_images=8`, `seed=425`) via `/opt/dlens/render_deeplense.py`:
+
+```bash
+CONFIG_DIR=/home/dlens/slurm_smoke_config
+REF_DIR=/home/dlens/slurm_smoke_ref
+SIF_PATH=/home/dlens/dlens-lenstronomy.sif
+mkdir -p "$REF_DIR"
+
+# Apptainer (run as non-root user dlens)
+apptainer exec \
+    --bind "${CONFIG_DIR}:/config:ro" \
+    --bind "${REF_DIR}:/ref" \
+    --env DLENS_INPUT=/config/config.json \
+    --env DLENS_OUTPUT=/ref/apptainer_stack.npy \
+    "$SIF_PATH" \
+    python /opt/dlens/render_deeplense.py
+
+# Docker (pre-create output file so non-root sandbox uid 10001 can write it)
+chmod 0711 "$REF_DIR"
+touch "${REF_DIR}/docker_stack.npy"
+chmod 0666 "${REF_DIR}/docker_stack.npy"
+docker run --rm --network=none \
+    -v "${CONFIG_DIR}:/config:ro" \
+    -v "${REF_DIR}:/ref" \
+    -e DLENS_INPUT=/config/config.json \
+    -e DLENS_OUTPUT=/ref/docker_stack.npy \
+    dlens-lenstronomy:latest \
+    python /opt/dlens/render_deeplense.py
+```
+
+Verification script run as `dlens` to check presence, finiteness, pairwise
+uniqueness, and `np.array_equal` against both reference stacks:
+
+```python
+"""Verify Slurm array outputs against single N-image reference stacks."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+
+import numpy as np
+
+OUT_DIR = Path("/home/dlens/slurm_smoke_job/dlens_out")
+REF_DIR = Path("/home/dlens/slurm_smoke_ref")
+ARRAY_SIZE = 8
+
+
+def diff_stats(a: np.ndarray, b: np.ndarray) -> dict:
+    equal = bool(np.array_equal(a, b))
+    if a.shape != b.shape or a.dtype != b.dtype:
+        return {
+            "array_equal": equal,
+            "shape_match": a.shape == b.shape,
+            "dtype_match": a.dtype == b.dtype,
+            "shape_a": list(a.shape),
+            "shape_b": list(b.shape),
+            "dtype_a": str(a.dtype),
+            "dtype_b": str(b.dtype),
+        }
+    abs_diff = np.abs(a.astype(np.float64) - b.astype(np.float64))
+    max_abs = float(abs_diff.max())
+    denom = np.maximum(np.abs(b.astype(np.float64)), 1e-30)
+    max_rel = float((abs_diff / denom).max())
+    n_diff = int(np.count_nonzero(a != b))
+    return {
+        "array_equal": equal,
+        "num_diff_elements": n_diff,
+        "total_elements": int(a.size),
+        "max_abs_diff": max_abs,
+        "max_rel_diff": max_rel,
+    }
+
+
+def sha256_array(arr: np.ndarray) -> str:
+    return hashlib.sha256(np.ascontiguousarray(arr).view(np.uint8)).hexdigest()
+
+
+def main() -> int:
+    images = []
+    per_task = []
+    for i in range(ARRAY_SIZE):
+        path = OUT_DIR / f"image_{i}.npy"
+        if not path.is_file():
+            raise SystemExit(f"Missing task output: {path}")
+        arr = np.load(path, allow_pickle=False)
+        if arr.ndim != 2 or not np.isfinite(arr).all():
+            raise SystemExit(
+                f"Invalid image at index {i}: shape={arr.shape}, finite={np.isfinite(arr).all()}"
+            )
+        images.append(arr)
+        per_task.append(
+            {
+                "index": i,
+                "path": str(path),
+                "shape": list(arr.shape),
+                "dtype": str(arr.dtype),
+                "finite": bool(np.isfinite(arr).all()),
+                "sum": float(arr.sum()),
+                "sha256": sha256_array(arr),
+            }
+        )
+
+    array_stack = np.stack(images, axis=0)
+    identical_pairs = [
+        (i, j)
+        for i in range(ARRAY_SIZE)
+        for j in range(i + 1, ARRAY_SIZE)
+        if np.array_equal(images[i], images[j])
+    ]
+
+    report: dict = {
+        "array_size": ARRAY_SIZE,
+        "stack_shape": list(array_stack.shape),
+        "stack_dtype": str(array_stack.dtype),
+        "all_present_and_finite": True,
+        "all_pairwise_different": len(identical_pairs) == 0,
+        "identical_pairs": identical_pairs,
+        "per_task": per_task,
+        "comparisons": {},
+    }
+
+    apptainer_ref_path = REF_DIR / "apptainer_stack.npy"
+    if apptainer_ref_path.is_file():
+        appt_ref = np.load(apptainer_ref_path, allow_pickle=False)
+        report["comparisons"]["array_vs_apptainer_stack"] = diff_stats(array_stack, appt_ref)
+
+    docker_ref_path = REF_DIR / "docker_stack.npy"
+    if docker_ref_path.is_file():
+        dock_ref = np.load(docker_ref_path, allow_pickle=False)
+        report["comparisons"]["array_vs_docker_stack"] = diff_stats(array_stack, dock_ref)
+        if apptainer_ref_path.is_file():
+            report["comparisons"]["apptainer_stack_vs_docker_stack"] = diff_stats(
+                appt_ref, dock_ref
+            )
+
+    print(json.dumps(report, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+```
+
+Results comparing the stacked 8 task images (shape `(8, 150, 150)`) against the
+two single-call reference stacks:
 
 | Comparison | `np.array_equal` | Differing elements | Max abs diff | Max rel diff |
 |---|---|---:|---:|---:|
@@ -197,7 +467,7 @@ The real-cluster run under `#425` stays open to verify:
   `numpy>=1.26`), the driver script loaded `src/dlens/tools/_slurm.py` directly
   via `importlib.util.spec_from_file_location`.
 - **Single-node Slurm bootstrap.** During initial configuration,
-  `scontrol update NodeName=DESKTOP-NI62QK1 State=RESUME` returned
+  `scontrol update NodeName=<node> State=RESUME` returned
   `Invalid node state specified` because the node had already entered `idle`;
   no manual recovery was needed.
 - **Reference Docker output permissions.** The Docker reference-stack run
