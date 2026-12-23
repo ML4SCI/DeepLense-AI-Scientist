@@ -204,6 +204,7 @@ def test_helper_edge_cases_and_bounds():
         _prepare_verbatim_state(traj, through_iteration=5)
     with pytest.raises(ValueError, match="out of range"):
         _prepare_verbatim_state(traj, through_iteration=-1)
+
     zero_cm = [[10, 0], [10, 0]]
     pc = _per_class_from_confusion(zero_cm, ["a", "b"])
     assert pc == compute_analysis(_infer_from_confusion(zero_cm), ["a", "b"]).per_class

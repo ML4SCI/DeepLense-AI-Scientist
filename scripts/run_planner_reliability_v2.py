@@ -109,6 +109,7 @@ def _summary_from_metrics(
     confusion: list[list[int]],
     class_names: list[str],
 ) -> str:
+    # Matches tools/_analysis.py: unrounded recall, and a class with no samples can't be the weakest.
     unrounded_recalls: dict[str, float] = {}
     for c, name in enumerate(class_names):
         support = sum(confusion[c])
@@ -126,6 +127,7 @@ def _summary_from_metrics(
         + (f", macro_auc={auc:.3f}" if auc is not None else "")
         + f"; weakest recall on class '{worst}'."
     )
+
 
 def _prepare_verbatim_state(state: dict, *, through_iteration: int) -> dict:
     """Keep the verbatim recorded trajectory through ``through_iteration`` and
