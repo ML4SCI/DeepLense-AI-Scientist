@@ -16216,8 +16216,8 @@
     }
   },
   "resummarize": {
-    "git_commit": "2831c79",
+    "git_commit": "da3537e",
     "git_dirty": false,
-    "command": "uv run python scripts/run_recovery_search_comparison.py --resummarize docs/recovery_search_comparison.json --e4-json '<e4_12.json>' --e3b-json '<e3b_12.json>' --prior-replicate-note 'In an earlier replicate on the same train_small/val files (commit 64322bc in #689), cnn_medium_s4 scored 0.7022 vs resnet_small_s4 0.6689 (equal-budget retrain) and 0.6744 (recheck), for an equal-budget delta of +0.0333 (95% CI [+0.0050, +0.0617]).' --out '<out.json>' --md-out '<out.md>'"
+    "command": "uv run python scripts/run_recovery_search_comparison.py --resummarize docs/recovery_search_comparison.json --e4-json '<e4_12.json>' --e3b-json '<e3b_12.json>' --dataset-generator 'scripts/gen_model1_dataset.py outside Docker in a Python 3.10 venv with sandbox/Dockerfile pins (DeepLenseSim a0c0191, pyHalo 64582db, lenstronomy 1.9.2, numpy 1.26.4, scipy 1.13.1, astropy 5.3.4): `python scripts/gen_model1_dataset.py no_sub 1200 <raw> 20261221`, `cdm 1200 <raw> 20261222`, `axion 1200 <raw> 20261223`; split 50/50 via `uv run python scripts/prepare_deeplense_dataset.py --src <raw> --out <model1-data> --classes no_sub,cdm,axion --val-frac 0.5 --seed 0` and rename `<model1-data>/train` to `<model1-data>/train_small` (1,800 train_small, 1,800 val); held-out test generated via `gen_model1_dataset.py no_sub 600 <model1-data>/test 777`, `cdm 600 <model1-data>/test 778`, `axion 600 <model1-data>/test 779` (1,800 test).' --prior-replicate-note 'In an earlier replicate on the same train_small/val files (commit 64322bc in #689), cnn_medium_s4 scored 0.7022 vs resnet_small_s4 0.6689 (equal-budget retrain) and 0.6744 (recheck), for an equal-budget delta of +0.0333 (95% CI [+0.0050, +0.0617]).' --out '<out.json>' --md-out '<out.md>'"
   }
 }
