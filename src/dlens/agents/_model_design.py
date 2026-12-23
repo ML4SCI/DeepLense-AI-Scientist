@@ -12,12 +12,15 @@ from __future__ import annotations
 from typing import Any
 
 from pydantic import Field
+from pydantic_ai import ModelRetry
 
 from dlens.agents._base import BaseAgentConfig, DLensBaseAgent, OutputSchema
+from dlens.agents._experiment_loop import _is_unknown_preset
 from dlens.config import build_model_from_env
 from dlens.prompts._model_design import MODEL_DESIGN_SYSTEM_PROMPT
 from dlens.schemas._model_design import ArchitectureSpec, DatasetCharacteristics, TrainingConfig
 from dlens.tools._model_design import register_model_design_tool
+from dlens.tools._torch_backends import _BLOCKS_BY_NAME
 
 
 class ModelDesignReport(OutputSchema):
@@ -59,6 +62,16 @@ class ModelDesignAgent(DLensBaseAgent):
             register_tools=register_model_design_tool,
             retries=retries,
         )
+
+        @self._agent.output_validator
+        def _reject_unknown_preset(output: ModelDesignReport) -> ModelDesignReport:
+            # build_model would silently fall back to resnet18 for this name (#737).
+            if _is_unknown_preset(output.architecture):
+                raise ModelRetry(
+                    f"{output.architecture.name!r} is not a buildable preset. Use one of "
+                    f"{', '.join(_BLOCKS_BY_NAME)}, or give explicit depths and widths."
+                )
+            return output
 
     async def design(self, characteristics: DatasetCharacteristics):
         """Convenience: run the agent on typed dataset characteristics."""
