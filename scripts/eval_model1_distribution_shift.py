@@ -24,7 +24,11 @@ from dlens.schemas._downstream import DatasetRef, InferResult
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.tools._analysis import compute_analysis
 from dlens.tools._seed_intervals import seed_interval
-from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
+from dlens.tools._torch_backends import (
+    TorchInferBackend,
+    TorchTrainBackend,
+    check_device,
+)
 from dlens.tools._training import _iter_class_files, build_dataset_ref
 
 CLASSES = ("no_sub", "cdm", "axion")
@@ -2113,6 +2117,7 @@ def main(argv: list[str] | None = None) -> int:
         raise ValueError(
             f"--expected-train-per-class must be >= 1, got {args.expected_train_per_class}"
         )
+    check_device(args.device)
 
     n_boot = DEFAULT_N_BOOT if args.n_boot is None else args.n_boot
     bootstrap_seed = (
