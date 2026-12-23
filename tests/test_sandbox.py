@@ -184,3 +184,38 @@ def test_docker_job_root_expands_env_and_home(monkeypatch, tmp_path):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("DLENS_SANDBOX_DIR", "~/jobs")
     assert _docker_job_root() == str(tmp_path / "jobs")
+
+
+def test_sandbox_dir_expands_home(monkeypatch, tmp_path):
+    home = tmp_path / "home"; work = tmp_path / "work"; home.mkdir(); work.mkdir()
+    monkeypatch.setenv("HOME", str(home)); monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("DLENS_SANDBOX_DIR", "~/jobs"); monkeypatch.chdir(work)
+    assert _docker_job_root() == str(home / "jobs")
+    assert not (work / "~").exists()
+
+
+def test_blank_sandbox_env_values_use_defaults(monkeypatch):
+    for name in ("DLENS_SANDBOX_DIR", "DLENS_SANDBOX_IMAGE", "DLENS_SANDBOX_MEMORY", "DLENS_SANDBOX_CPUS", "DLENS_SANDBOX_PIDS_LIMIT"):
+        monkeypatch.setenv(name, "   ")
+    sandbox = DockerSandbox()
+    assert sandbox.image == "dlens-lenstronomy:latest"
+    assert sandbox.memory == "2g"; assert sandbox.cpus == 1.0; assert sandbox.pids_limit == 256
+    assert _docker_job_root().endswith(".cache/dlens/sandbox")
+
+
+def test_bad_sandbox_numbers_name_the_variable(monkeypatch):
+    monkeypatch.setenv("DLENS_SANDBOX_CPUS", "two")
+    with pytest.raises(ValueError, match="DLENS_SANDBOX_CPUS"):
+        DockerSandbox()
+    monkeypatch.delenv("DLENS_SANDBOX_CPUS"); monkeypatch.setenv("DLENS_SANDBOX_PIDS_LIMIT", "256.0")
+    with pytest.raises(ValueError, match="DLENS_SANDBOX_PIDS_LIMIT"):
+        DockerSandbox()
+
+
+def test_docker_sandbox_rejects_bool_and_fractional_limits():
+    with pytest.raises(ValueError):
+        DockerSandbox(cpus=True)
+    with pytest.raises(ValueError):
+        DockerSandbox(pids_limit=True)
+    with pytest.raises(ValueError):
+        DockerSandbox(pids_limit=2.9)

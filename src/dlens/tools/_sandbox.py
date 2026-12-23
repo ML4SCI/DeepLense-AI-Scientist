@@ -70,6 +70,22 @@ _TIMEOUT_KILL_GRACE_SECONDS = 5
 _DOCKER_CLEANUP_TIMEOUT_SECONDS = 10
 
 
+def _sandbox_env(name):
+    value = os.getenv(name)
+    if value is None or not value.strip():
+        return None
+    return value.strip()
+
+
+def _sandbox_number(name, default, convert, description):
+    raw = _sandbox_env(name)
+    if raw is None:
+        return default
+    try:
+        return convert(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be {description}, got {raw!r}") from None
+
 def _docker_job_root() -> str:
     """Parent dir for DockerSandbox job dirs. Override with DLENS_SANDBOX_DIR.
 
@@ -79,7 +95,7 @@ def _docker_job_root() -> str:
     run fails with "can't open file '/work/prog.py'". $HOME is shared by default
     by both Colima and Docker Desktop.
     """
-    root = os.getenv("DLENS_SANDBOX_DIR") or os.path.join(
+    root = _sandbox_env("DLENS_SANDBOX_DIR") or os.path.join(
         os.path.expanduser("~"), ".cache", "dlens", "sandbox"
     )
     root = os.path.expandvars(os.path.expanduser(root))
@@ -466,12 +482,16 @@ class DockerSandbox:
         """
         _validate_hardening(hardening)
         self.image = (
-            image if image is not None else os.getenv("DLENS_SANDBOX_IMAGE") or "dlens-lenstronomy:latest"
+            image if image is not None else _sandbox_env("DLENS_SANDBOX_IMAGE") or "dlens-lenstronomy:latest"
         )
-        self.memory = memory if memory is not None else os.getenv("DLENS_SANDBOX_MEMORY") or "2g"
-        cpu_value = cpus if cpus is not None else os.getenv("DLENS_SANDBOX_CPUS") or "1"
+        self.memory = memory if memory is not None else _sandbox_env("DLENS_SANDBOX_MEMORY") or "2g"
+        if isinstance(cpus, bool):
+            raise ValueError("cpus must be a number greater than zero")
+        cpu_value = cpus if cpus is not None else _sandbox_number("DLENS_SANDBOX_CPUS", 1.0, float, "a number greater than zero")
         self.cpus = float(cpu_value)
-        pid_value = pids_limit if pids_limit is not None else os.getenv("DLENS_SANDBOX_PIDS_LIMIT") or "256"
+        if isinstance(pids_limit, bool) or (isinstance(pids_limit, float) and not pids_limit.is_integer()):
+            raise ValueError("pids_limit must be a positive integer")
+        pid_value = pids_limit if pids_limit is not None else _sandbox_number("DLENS_SANDBOX_PIDS_LIMIT", 256, int, "a positive integer")
         self.pids_limit = int(pid_value)
         self.hardening = hardening
         if not math.isfinite(self.cpus) or self.cpus <= 0:
