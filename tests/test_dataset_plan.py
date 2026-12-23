@@ -377,6 +377,66 @@ def test_to_dataset_ref_explicit_manifest_dir_takes_precedence(tmp_path: Path):
     assert ref.root == str(explicit_dir.resolve())
 
 
+def test_sha256_hashes_are_normalized_to_lowercase(tmp_path: Path):
+    manifest = execute_dataset_plan(
+        _three_class_plan(count=2, model_config_name=SimModelConfig.MODEL_II),
+        backend=MockBackend(seed=0),
+        output_root=tmp_path,
+        hash_files=True,
+    )
+
+    raw = json.loads((Path(manifest.output_dir) / "manifest.json").read_text())
+
+    raw["dataset_sha256"] = raw["dataset_sha256"].upper()
+    for chunk in raw["chunks"]:
+        chunk["file_sha256s"] = {
+            filename: digest.upper()
+            for filename, digest in chunk["file_sha256s"].items()
+        }
+
+    loaded = DatasetManifest.model_validate(raw)
+
+    assert loaded.dataset_sha256 == manifest.dataset_sha256
+    for chunk in loaded.chunks:
+        assert all(
+            digest == digest.lower()
+            for digest in chunk.file_sha256s.values()
+        )
+
+    # Also confirms uppercase hashes pass actual dataset verification.
+    loaded.to_dataset_ref()
+
+
+@pytest.mark.parametrize(
+    ("field", "invalid_digest"),
+    [
+        ("dataset_sha256", "a" * 63),
+        ("dataset_sha256", "g" * 64),
+        ("file_sha256s", "a" * 63),
+        ("file_sha256s", "g" * 64),
+    ],
+)
+def test_manifest_rejects_invalid_sha256_values(
+    tmp_path: Path, field: str, invalid_digest: str
+):
+    manifest = execute_dataset_plan(
+        _three_class_plan(count=2, model_config_name=SimModelConfig.MODEL_II),
+        backend=MockBackend(seed=0),
+        output_root=tmp_path,
+        hash_files=True,
+    )
+
+    raw = json.loads((Path(manifest.output_dir) / "manifest.json").read_text())
+
+    if field == "dataset_sha256":
+        raw["dataset_sha256"] = invalid_digest
+    else:
+        filename = raw["chunks"][0]["filenames"][0]
+        raw["chunks"][0]["file_sha256s"][filename] = invalid_digest
+
+    with pytest.raises(ValidationError):
+        DatasetManifest.model_validate(raw)
+
 def test_hashless_manifest_remains_usable_and_omits_hash_metadata(tmp_path: Path):
     manifest = execute_dataset_plan(
         _three_class_plan(count=2, model_config_name=SimModelConfig.MODEL_II),

@@ -160,7 +160,7 @@ def verify_dataset_manifest(
             }
             for filename, expected in recorded_hashes.items():
                 actual = actual_hashes[filename]
-                if actual != expected.lower():
+                if actual != expected:
                     raise ChecksumMismatchError(root / filename, expected, actual)
             actual_digest = dataset_sha256_from_hashes(actual_hashes)
             if actual_digest != manifest.dataset_sha256:
