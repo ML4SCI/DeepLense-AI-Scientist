@@ -184,13 +184,13 @@ def test_invalid_arguments_fail_before_work(
 
 @pytest.mark.parametrize(
     "stage, flag, value",
-   [
-    ("round3", "--candidate-epochs", "1"),
-    ("round3", "--candidate-epochs", "1000"),
-    ("tune", "--tune-epochs", "1"),
-    ("tune", "--tune-epochs", "1000"),
-    ("tune", "--tune-iterations", "1"),
-   ],
+    [
+        ("round3", "--candidate-epochs", "1"),
+        ("round3", "--candidate-epochs", "1000"),
+        ("tune", "--tune-epochs", "1"),
+        ("tune", "--tune-epochs", "1000"),
+        ("tune", "--tune-iterations", "1"),
+    ],
 )
 def test_valid_numeric_boundaries_pass_validation(
     monkeypatch, tmp_path, stage, flag, value

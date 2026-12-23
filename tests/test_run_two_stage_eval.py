@@ -165,7 +165,7 @@ def test_invalid_codegen_settings_fail_before_output(
     )
 
     with pytest.raises(SystemExit) as exc_info:
-         asyncio.run(script.main())
+        asyncio.run(script.main())
 
     assert exc_info.value.code == 2
     assert not out_dir.exists()
