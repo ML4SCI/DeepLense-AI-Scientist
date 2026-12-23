@@ -264,12 +264,14 @@ def annulus_share(attribution: Any, mask: np.ndarray) -> dict[str, Optional[floa
 def randomized_model(build: Callable[[], Any], seed: int):
     """Build a freshly initialised copy of the architecture, in eval mode.
 
-    ``build`` constructs the model (e.g. ``lambda: build_model(arch)``); the torch
-    RNG is seeded inside a forked RNG state, so the caller's RNG is untouched.
+    ``build`` constructs the model (e.g. ``lambda: build_model(arch)``);
+    the CPU default generator is seeded inside a forked RNG state. This
+    preserves the caller's CPU RNG state without globally reseeding
+    accelerator generators.
     """
     torch = _require_torch()
     with torch.random.fork_rng(devices=[]):
-        torch.manual_seed(seed)
+        torch.default_generator.manual_seed(seed)
         model = build()
     return model.eval()
 
