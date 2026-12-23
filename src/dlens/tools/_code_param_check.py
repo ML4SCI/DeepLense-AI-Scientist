@@ -2259,17 +2259,42 @@ class _Walker:
         return False
 
     def class_def(self, node: ast.ClassDef, state: _State) -> bool:
-        """A class body runs when the class is defined; its methods may run anywhere afterwards."""
+        """A class body runs at definition time; explicit globals escape its local namespace."""
         for expr in (*node.bases, *(k.value for k in node.keywords)):
             if self.calls(expr, state):
                 return True
         saved = dict(self.functions)
         body = state.copy()
         class_globals = _direct_globals(node.body)
+        global_write_snapshots: dict[str, _State] = {}
         self._isolated_scope_depth += 1
         self._global_writes.append(set(class_globals))
         try:
-            ended = self.block(node.body, body)  # class scope: what it binds is not visible outside
+            ended = False
+            for stmt in node.body:
+                ended = self.statement(stmt, body)
+                statement_locals = _direct_local_bindings(
+                    ast.FunctionDef(
+                        name="<class-statement>",
+                        args=ast.arguments(
+                            posonlyargs=[],
+                            args=[],
+                            kwonlyargs=[],
+                            kw_defaults=[],
+                            defaults=[],
+                        ),
+                        body=[stmt],
+                        decorator_list=[],
+                    )
+                )
+                has_call = any(isinstance(part, ast.Call) for part in ast.walk(stmt))
+                for name in self._global_writes[-1]:
+                    if name in class_globals or (
+                        has_call and name not in statement_locals
+                    ):
+                        global_write_snapshots[name] = body.copy()
+                if ended:
+                    break
         finally:
             self._isolated_scope_depth -= 1
             propagated_class_globals = self._global_writes.pop()
@@ -2290,7 +2315,27 @@ class _Walker:
         self.invalidate(body.mutated, state)
         state.found = _merge([state, body]).found
         if class_globals:
-            if self._exc_scopes:
+            # Literal-only class writes cannot fail between assignment and class creation.
+            safe_literal_globals = all(
+                isinstance(stmt, (ast.Global, ast.Pass))
+                or (
+                    isinstance(stmt, ast.Assign)
+                    and all(
+                        isinstance(target, ast.Name) and target.id in class_globals
+                        for target in stmt.targets
+                    )
+                    and _is_literal_expression(stmt.value)
+                )
+                or (
+                    isinstance(stmt, ast.AnnAssign)
+                    and isinstance(stmt.target, ast.Name)
+                    and stmt.target.id in class_globals
+                    and stmt.value is not None
+                    and _is_literal_expression(stmt.value)
+                )
+                for stmt in node.body
+            )
+            if self._exc_scopes and not safe_literal_globals:
                 for name in class_globals:
                     state.symbols[name] = UNRESOLVED
                     state.aliases.pop(name, None)
@@ -2298,11 +2343,15 @@ class _Walker:
             else:
                 _copy_shared_bindings(class_globals - overwritten_globals, body, state)
                 for name in overwritten_globals:
-                    state.symbols[name] = UNRESOLVED
-                    state.aliases.pop(name, None)
-                    state.value_aliases.pop(name, None)
-                    if name in _CONVENTIONAL:
-                        state.found[f"assigned:{_CONVENTIONAL[name]}"] = UNRESOLVED
+                    snapshot = global_write_snapshots.get(name)
+                    if snapshot is not None:
+                        _copy_shared_bindings({name}, snapshot, state)
+                    else:
+                        state.symbols[name] = UNRESOLVED
+                        state.aliases.pop(name, None)
+                        state.value_aliases.pop(name, None)
+                        if name in _CONVENTIONAL:
+                            state.found[f"assigned:{_CONVENTIONAL[name]}"] = UNRESOLVED
         if ended:
             return True
         for stmt in node.body:
@@ -2359,6 +2408,8 @@ class _Walker:
         state.found = _merge([state, trial]).found
         shared = {n for node in ast.walk(fn) if isinstance(node, ast.Global) for n in node.names}
         shared |= _propagated_nonlocals(fn) | escaped_globals
+        # Escaping only means the function could run later. Its trial walk is not
+        # evidence that its global assignments have already happened.
         for name in shared:
             state.symbols[name] = UNRESOLVED
             state.aliases.pop(name, None)
@@ -2633,7 +2684,7 @@ class _Walker:
             return True
         entry = state.copy()
         all_breaks: list[_State] = []
-        for _ in range(3):
+        for _ in range(8):
             body = entry.copy()
             self.loop_breaks.append([])
             self.loop_continues.append([])
@@ -3654,6 +3705,15 @@ class _Walker:
             state.value_aliases.pop(name, None)
         self._record_exc_point(state)
         return False
+
+
+def _is_literal_expression(node: ast.AST) -> bool:
+    """Whether an expression can be evaluated without executing user code."""
+    try:
+        ast.literal_eval(node)
+    except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+        return False
+    return True
 
 
 def _direct_globals(stmts: list[ast.stmt]) -> set[str]:
