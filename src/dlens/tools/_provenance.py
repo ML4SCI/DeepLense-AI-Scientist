@@ -71,6 +71,7 @@ def make_provenance(
     architecture: ArchitectureSpec,
     training_config: TrainingConfig,
     rng_isolation: bool = False,
+    augment_mode: str = "batch",
 ) -> ProvenanceRecord:
     """Capture reproducibility metadata without recording process secrets."""
     return ProvenanceRecord(
@@ -81,6 +82,7 @@ def make_provenance(
         device=device,
         seed=seed,
         rng_isolation=rng_isolation,
+        augment_mode=augment_mode,
         backend=backend,
         # Pydantic keeps the caller's instances, so copy them (deep, for the
         # depths/widths lists) to stop later edits from changing the record.

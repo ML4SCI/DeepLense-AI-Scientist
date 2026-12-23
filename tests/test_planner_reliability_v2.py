@@ -82,11 +82,9 @@ def test_build_states_all_probes_are_valid_and_internally_consistent():
         )
         assert ar.per_class == oracle.per_class, f"{name}: per_class contradicts confusion_matrix"
 
-        evaluated = [kv for kv in oracle.per_class.items() if kv[1]["support"] > 0]
-        worst = min(evaluated, key=lambda kv: kv[1]["recall"])[0]
         assert ar.summary == (
             f"accuracy={ar.accuracy:.3f}, macro_auc={ar.macro_auc:.3f}; "
-            f"weakest recall on class '{worst}'."
+            + oracle.summary.split("; ", 1)[1]
         ), (name, ar.summary)
 
 
@@ -210,8 +208,8 @@ def test_helper_edge_cases_and_bounds():
     zero_cm = [[10, 0], [10, 0]]
     pc = _per_class_from_confusion(zero_cm, ["a", "b"])
     assert pc == compute_analysis(_infer_from_confusion(zero_cm), ["a", "b"]).per_class
-    assert _summary_from_metrics(0.5, None, pc) == "accuracy=0.500; weakest recall on class 'b'."
-    assert _summary_from_metrics(0.5, None, {}) == "accuracy=0.500; weakest recall on class '-'."
+    assert _summary_from_metrics(0.5, None, zero_cm, ["a", "b"]) == "accuracy=0.500; weakest recall on class 'b'."
+    assert _summary_from_metrics(0.5, None, [], []) == "accuracy=0.500; weakest recall on class '-'."
 
     st_2cls = _set_metrics(traj, train_acc=0.6, val_acc=0.5, auc=None, confusion=zero_cm, per_class={})
     ar = st_2cls["runs"][0]["analysis_result"]
@@ -235,8 +233,7 @@ def test_summary_weakest_class_ignores_classes_without_samples(
     confusion: list[list[int]], expected: str
 ):
     names = ["a", "b", "c"]
-    pc = _per_class_from_confusion(confusion, names)
-    summary = _summary_from_metrics(0.5, None, pc)
+    summary = _summary_from_metrics(0.5, None, confusion, names)
     assert summary == f"accuracy=0.500; weakest recall on class '{expected}'."
     oracle = compute_analysis(_infer_from_confusion(confusion), names)
     assert oracle.summary.endswith(f"weakest recall on class '{expected}'.")
@@ -438,3 +435,15 @@ def test_main_exits_0_and_counts_attempts_when_some_trials_fail(
     summary = json.loads(out.read_text(encoding="utf-8"))["states"]["overfit"]["summary"]
     assert (summary["n"], summary["attempted"]) == (1, 2)
     assert summary["action_entropy_bits"] == 0.0
+
+
+def test_summary_weakest_class_uses_unrounded_recall():
+    confusion = [[200, 1], [1, 199]]
+    names = ["cdm", "axion"]
+    pc = _per_class_from_confusion(confusion, names)
+
+    summary = _summary_from_metrics(399 / 401, None, confusion, names)
+
+    assert pc["cdm"]["recall"] == 0.995
+    assert pc["axion"]["recall"] == 0.995
+    assert summary.endswith("weakest recall on class 'axion'.")

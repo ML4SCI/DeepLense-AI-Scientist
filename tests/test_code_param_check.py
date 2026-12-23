@@ -18,7 +18,7 @@ from dlens.agents._simulation_codegen import SimulationCodegenAgent
 from dlens.agents._two_stage_codegen import TwoStageSimulationAgent
 from dlens.schemas._codegen import SimSpec
 from dlens.schemas._lens_params import LensParameterSet
-from dlens.tools._code_param_check import compare_code_to_params
+from dlens.tools._code_param_check import _numbers_match, compare_code_to_params
 from dlens.tools._sandbox import LocalSandbox
 
 _PARAMS = LensParameterSet.model_validate(GOOD_PARAMS)
@@ -3679,6 +3679,26 @@ def test_scalar_default_with_the_validated_value_when_the_def_ran_passes():
     assert comp.passed, comp.messages
 
 
+def test_numbers_match_keeps_an_absolute_floor_below_one():
+    # The tolerance is relative to max(1.0, |expected|), so a parameter below 1
+    # keeps an absolute tolerance of 1e-6. Most lens parameters are below 1
+    # (background_rms ~1e-2, psf_fwhm 0.15, R_sersic 0.3, e1/e2 ~0.1), so a
+    # literal written to six decimals has to stay inside it.
+    assert _numbers_match(0.1, 0.1000005)
+    assert _numbers_match(0.0123456, 0.012346)
+    assert not _numbers_match(0.1, 0.10001)
+    # The floor caps the tolerance from above too: at 0.1 the tolerance
+    # is 1e-6, so a 1.5e-6 difference must not match.
+    assert not _numbers_match(0.1, 0.1000015)
+
+
+def test_sub_unit_literal_written_to_six_decimals_is_not_diverged():
+    params = copy.deepcopy(GOOD_PARAMS)
+    params["kwargs_lens"] = [dict(params["kwargs_lens"][0], e1=0.123456789)]
+    program = render_offline_program(params).replace("'e1': 0.123456789", "'e1': 0.123457", 1)
+    comp = compare_code_to_params(program, LensParameterSet.model_validate(params))
+    assert comp.passed, comp.messages
+    assert not comp.diverged
 def test_omitted_optional_profile_keys_check_against_zero_default():
     omitted = copy.deepcopy(GOOD_PARAMS)
     omitted["kwargs_lens"][0].pop("center_x")
@@ -3780,3 +3800,29 @@ def test_omitted_optional_and_unexpected_extra_keys_report_unresolved():
         assert not comp.passed
         assert expected_field in comp.unresolved
         assert comp.diverged == []
+
+
+_AUG_RENDER = "image = image_model.image("
+
+
+def _augmented_program(lines: list[str]) -> str:
+    code = _IMAGE_MODEL_PROGRAM.replace(_AUG_RENDER, "\n".join([*lines, _AUG_RENDER]), 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    return code
+
+
+@pytest.mark.parametrize("lines", [
+    ['t = 3.0', 't += (t := 0.5)', "kwargs_lens = [{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"],
+    ['t = 3.0', 'def update():', '    global t', '    t += (t := 0.5)', 'update()', "kwargs_lens = [{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"],
+    ['from mylib import *', 't += (t := 0.5)', "kwargs_lens = [{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"],
+    ['d = kwargs_lens[0]', "d['theta_E'] += (d := {'x': 1}) and 1.5"],
+    ['orig = kwargs_lens', "kwargs_lens[0]['theta_E'] += (kwargs_lens := [{'theta_E': 1.0}]) and 1.5", 'kwargs_lens = orig'],
+    ['d = kwargs_lens[0]', "d |= (d := {}) or {'theta_E': 2.5}"],
+])
+def test_augmented_assignment_reads_target_first(lines: list[str]) -> None:
+    assert not compare_code_to_params(_augmented_program(lines), _PARAMS).passed
+
+
+def test_augmented_assignment_walrus_correct_value_passes() -> None:
+    lines = ["t = 0.5", "t += (t := 0.5)", "kwargs_lens = [{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"]
+    assert compare_code_to_params(_augmented_program(lines), _PARAMS).passed

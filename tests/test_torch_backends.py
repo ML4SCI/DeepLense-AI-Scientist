@@ -1832,3 +1832,233 @@ def test_check_device_imports_torch_only_when_it_has_to(monkeypatch):
     assert backends.check_device("cpu") is None
     with pytest.raises(ValueError, match="device must be cpu, cuda, cuda:<index> or mps"):
         backends.check_device("gpu")
+# --------------------------------------------------------------------------- #
+# augment_mode: one flip/rotation per batch (default) or per image (#744)
+# --------------------------------------------------------------------------- #
+
+
+def _one_bright_pixel_dataset(tmp_path: Path, shape=(8, 8), n_per: int = 16) -> DatasetRef:
+    """Identical images with one bright off-centre pixel: each flip/rotation moves it."""
+    image = np.zeros(shape, dtype=np.float32)
+    image[0, 1] = 1.0
+    for c in ("a", "b"):
+        for i in range(n_per):
+            np.save(tmp_path / f"{c}_{i:04d}.npy", image)
+    return DatasetRef(
+        root=str(tmp_path), class_names=["a", "b"], image_shape=shape, num_samples=2 * n_per
+    )
+
+
+def _tiny_cnn(shape) -> ArchitectureSpec:
+    return ArchitectureSpec(
+        name="cnn_tiny", family=ArchFamily.CNN, input_shape=shape, channels=1,
+        num_classes=2, depths=[1, 1], widths=[8, 16],
+    )
+
+
+def _train_recording_batches(monkeypatch, backend, ds, arch, cfg):
+    """Train, and return the result and every training batch the model received."""
+    import dlens.tools._torch_backends as tb
+
+    batches: list[torch.Tensor] = []
+    real_build = tb._build_resnet
+
+    def recording_build(a, dropout=0.0):
+        model = real_build(a, dropout=dropout)
+        model.register_forward_pre_hook(
+            lambda m, args: batches.append(args[0].detach().cpu().clone()) if m.training else None
+        )
+        return model
+
+    with monkeypatch.context() as mp:
+        mp.setattr(tb, "_build_resnet", recording_build)
+        return backend.train(ds, arch, cfg), batches
+
+
+def _bright_positions(batch: torch.Tensor) -> set[tuple[int, int]]:
+    return {
+        tuple(int(v) for v in np.unravel_index(int(x[0].argmax()), tuple(x[0].shape)))
+        for x in batch
+    }
+
+
+def test_augment_mode_batch_is_the_default_and_shares_one_transform(tmp_path: Path, monkeypatch):
+    ds = _one_bright_pixel_dataset(tmp_path)
+    backend = TorchTrainBackend(output_root=str(tmp_path / "out"), device="cpu", seed=0)
+    assert backend.augment_mode == "batch"
+
+    tr, batches = _train_recording_batches(
+        monkeypatch, backend, ds, _tiny_cnn((8, 8)), _cfg(batch_size=16, augment=True)
+    )
+
+    assert batches and all(len(_bright_positions(b)) == 1 for b in batches)
+    assert tr.provenance is not None and tr.provenance.augment_mode == "batch"
+    # Default payloads stay as they were before the option existed.
+    assert "augment_mode" not in tr.provenance.model_dump()
+    ckpt = torch.load(tr.weights_path, map_location="cpu", weights_only=False)
+    assert "augment_mode" not in ckpt["provenance"]
+
+
+@pytest.mark.parametrize("rng_isolation", [False, True])
+def test_augment_mode_sample_transforms_each_image(
+    tmp_path: Path, monkeypatch, rng_isolation: bool
+):
+    ds = _one_bright_pixel_dataset(tmp_path)
+    backend = TorchTrainBackend(
+        output_root=str(tmp_path / "out"), device="cpu", seed=0,
+        rng_isolation=rng_isolation, augment_mode="sample",
+    )
+
+    tr, batches = _train_recording_batches(
+        monkeypatch, backend, ds, _tiny_cnn((8, 8)), _cfg(batch_size=16, augment=True)
+    )
+
+    assert batches and all(tuple(b.shape) == (16, 1, 8, 8) for b in batches)
+    assert all(len(_bright_positions(b)) > 1 for b in batches)
+    assert tr.provenance is not None and tr.provenance.augment_mode == "sample"
+    ckpt = torch.load(tr.weights_path, map_location="cpu", weights_only=False)
+    assert ckpt["provenance"]["augment_mode"] == "sample"
+
+
+@pytest.mark.parametrize("rng_isolation", [False, True])
+def test_augment_mode_batch_keeps_todays_draws_and_weights(
+    tmp_path: Path, monkeypatch, rng_isolation: bool
+):
+    from dlens.tools._torch_backends import _derive_stream_seed
+
+    ds = _tiny_dataset(tmp_path, n_per=6)
+    arch, cfg = _cnn(), _cfg(dropout=0.3, augment=True, early_stop_patience=1)
+
+    def _obs(tag: str, **kwargs):
+        backend = TorchTrainBackend(
+            output_root=str(tmp_path / tag), device="cpu", seed=0,
+            rng_isolation=rng_isolation, **kwargs,
+        )
+        return _observe_backend_train(monkeypatch, backend, ds, arch, cfg)
+
+    default, explicit = _obs("default"), _obs("batch", augment_mode="batch")
+    _assert_state_dicts_equal(explicit["final_sd"], default["final_sd"])
+    assert explicit["aug_decisions"] == default["aug_decisions"]
+
+    # One flip, one flip and one rotation per batch, drawn as before #744.
+    if rng_isolation:
+        gen = torch.Generator(device="cpu").manual_seed(_derive_stream_seed(0, "augmentation"))
+        expected = [
+            tuple(int(torch.randint(0, high, (1,), generator=gen)) for high in (2, 2, 4))
+            for _ in default["aug_decisions"]
+        ]
+    else:
+        ref = _legacy_reference_train(ds, arch, cfg, seed=0)
+        _assert_state_dicts_equal(default["final_sd"], ref["final_sd"])
+        expected = ref["aug_decisions"]
+    assert default["aug_decisions"] and default["aug_decisions"] == expected
+
+
+def test_augment_mode_sample_with_rng_isolation_reproduces_with_the_same_seed(
+    tmp_path: Path, monkeypatch
+):
+    ds = _one_bright_pixel_dataset(tmp_path)
+    arch, cfg = _tiny_cnn((8, 8)), _cfg(batch_size=16, augment=True)
+
+    def _run(tag: str, seed: int):
+        backend = TorchTrainBackend(
+            output_root=str(tmp_path / tag), device="cpu", seed=seed,
+            rng_isolation=True, augment_mode="sample",
+        )
+        tr, batches = _train_recording_batches(monkeypatch, backend, ds, arch, cfg)
+        ckpt = torch.load(tr.weights_path, map_location="cpu", weights_only=False)
+        return ckpt["state_dict"], batches
+
+    sd_a, batches_a = _run("a", 0)
+    sd_b, batches_b = _run("b", 0)
+    _, batches_other = _run("c", 1)
+
+    _assert_state_dicts_equal(sd_b, sd_a)
+    assert batches_a and len(batches_b) == len(batches_a)
+    assert all(torch.equal(b, a) for a, b in zip(batches_a, batches_b))
+    assert any(not torch.equal(c, a) for a, c in zip(batches_a, batches_other))
+
+
+def test_augment_mode_sample_draws_from_the_isolated_augmentation_stream(
+    tmp_path: Path, monkeypatch
+):
+    from dlens.tools._torch_backends import _derive_stream_seed
+
+    ds, arch = _one_bright_pixel_dataset(tmp_path), _tiny_cnn((8, 8))
+
+    def _batches(tag: str, augment: bool):
+        backend = TorchTrainBackend(
+            output_root=str(tmp_path / tag), device="cpu", seed=0,
+            rng_isolation=True, augment_mode="sample",
+        )
+        cfg = _cfg(batch_size=16, augment=augment)
+        return _train_recording_batches(monkeypatch, backend, ds, arch, cfg)[1]
+
+    # Every image is identical, so one unaugmented image is the input to every transform.
+    image = _batches("plain", augment=False)[0][0]
+    batches = _batches("augmented", augment=True)
+
+    gen = torch.Generator(device="cpu").manual_seed(_derive_stream_seed(0, "augmentation"))
+    assert batches
+    for batch in batches:
+        hflip, vflip, turns = (
+            torch.randint(0, high, (len(batch),), generator=gen).tolist() for high in (2, 2, 4)
+        )
+        for i, actual in enumerate(batch):
+            expected = torch.flip(image, dims=[2]) if hflip[i] else image
+            expected = torch.flip(expected, dims=[1]) if vflip[i] else expected
+            assert torch.equal(actual, torch.rot90(expected, k=turns[i], dims=[1, 2]))
+
+
+@pytest.mark.parametrize(("shape", "n_orientations"), [((8, 8), 8), ((8, 12), 4)])
+def test_augment_mode_sample_uses_every_orientation_about_equally(
+    tmp_path: Path, monkeypatch, shape, n_orientations: int
+):
+    ds = _one_bright_pixel_dataset(tmp_path, shape=shape, n_per=128)
+    backend = TorchTrainBackend(
+        output_root=str(tmp_path / "out"), device="cpu", seed=0,
+        rng_isolation=True, augment_mode="sample",
+    )
+
+    _, batches = _train_recording_batches(
+        monkeypatch, backend, ds, _tiny_cnn(shape), _cfg(batch_size=64, epochs=4, augment=True)
+    )
+
+    # 1024 images; the bright pixel lands somewhere different for each orientation.
+    images = torch.cat(batches)
+    _, counts = images.flatten(1).argmax(dim=1).unique(return_counts=True)
+    assert len(images) == 1024 and len(counts) == n_orientations
+    share = counts / len(images) * n_orientations  # 1.0 means equally often
+    assert share.min() > 0.65 and share.max() < 1.35
+
+
+def test_augment_mode_sample_keeps_non_square_images_their_shape(tmp_path: Path, monkeypatch):
+    ds = _one_bright_pixel_dataset(tmp_path, shape=(8, 12))
+    backend = TorchTrainBackend(
+        output_root=str(tmp_path / "out"), device="cpu", seed=0, augment_mode="sample"
+    )
+
+    _, batches = _train_recording_batches(
+        monkeypatch, backend, ds, _tiny_cnn((8, 12)), _cfg(batch_size=16, augment=True)
+    )
+
+    assert batches and all(tuple(b.shape[-2:]) == (8, 12) for b in batches)
+    assert all(len(_bright_positions(b)) > 1 for b in batches)
+
+
+def test_augment_mode_sample_without_augment_leaves_images_unchanged(tmp_path: Path, monkeypatch):
+    ds = _one_bright_pixel_dataset(tmp_path)
+    backend = TorchTrainBackend(
+        output_root=str(tmp_path / "out"), device="cpu", seed=0, augment_mode="sample"
+    )
+
+    _, batches = _train_recording_batches(
+        monkeypatch, backend, ds, _tiny_cnn((8, 8)), _cfg(batch_size=16, augment=False)
+    )
+
+    assert batches and all(_bright_positions(b) == {(0, 1)} for b in batches)
+
+
+def test_augment_mode_rejects_unknown_value(tmp_path: Path):
+    with pytest.raises(ValueError, match="augment_mode"):
+        TorchTrainBackend(output_root=str(tmp_path), augment_mode="per_image")
