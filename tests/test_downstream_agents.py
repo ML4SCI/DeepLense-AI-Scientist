@@ -1400,3 +1400,14 @@ def test_compute_analysis_weakest_class_uses_unrounded_recall():
     assert analysis.summary.endswith(
         "weakest recall on class 'axion'."
     )
+
+
+def test_load_images_names_the_truncated_second_file(tmp_path: Path):
+    np.save(tmp_path / "cdm_0.npy", np.zeros((4, 4), dtype=np.float32))
+    bad_file = tmp_path / "cdm_1.npy"
+    np.save(bad_file, np.zeros((4, 4), dtype=np.float32))
+    bad_file.write_bytes(bad_file.read_bytes()[:-10])
+
+    ref = _ref(root=str(tmp_path), class_names=["cdm"], image_shape=(4, 4), num_samples=2)
+    with pytest.raises(ValueError, match=bad_file.name):
+        _load_images(ref)

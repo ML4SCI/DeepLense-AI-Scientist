@@ -1918,3 +1918,24 @@ def test_opt_in_architecture_end_to_end_recalc_and_reuse_validation(tmp_path: Pa
     assert parsed.architecture == "c4_equiv_matched"
     parsed_def = ev._parse_args(["out_dir"])
     assert parsed_def.architecture == "cnn_medium_s4"
+
+
+def test_load_and_verify_train_dir_names_a_truncated_file(tmp_path: Path):
+    train_dir = tmp_path / "train"
+    _make_synthetic_train(train_dir, per_class=2)
+    bad_file = train_dir / "cdm_00001.npy"
+    bad_file.write_bytes(bad_file.read_bytes()[:-10])
+
+    with pytest.raises(ValueError, match=bad_file.name):
+        ev.load_and_verify_train_dir(train_dir, set(), expected_per_class=2)
+
+
+def test_load_images_from_dir_names_a_truncated_file(tmp_path: Path):
+    train_dir = tmp_path / "train"
+    _make_synthetic_train(train_dir, per_class=2)
+    ref = ev.build_dataset_ref(str(train_dir), list(ev.CLASSES))
+    bad_file = train_dir / "cdm_00001.npy"
+    bad_file.write_bytes(bad_file.read_bytes()[:-10])
+
+    with pytest.raises(ValueError, match=bad_file.name):
+        ev._load_images_from_dir(ref)

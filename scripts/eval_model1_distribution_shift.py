@@ -247,6 +247,13 @@ def _resolve_manifest_conditions(manifest: dict[str, Any]) -> tuple[str, ...]:
     return SUPPORTED_CONDITION_SETS[conds]
 
 
+def _load_npy_checked(path: Path | str) -> np.ndarray:
+    try:
+        return np.load(path, allow_pickle=False)
+    except (ValueError, EOFError) as exc:
+        raise ValueError(f"{path}: {exc}") from exc
+
+
 def load_and_verify_benchmark(
     benchmark_dir: str | Path,
     *,
@@ -384,7 +391,7 @@ def load_and_verify_benchmark(
                 )
 
         if verify_pixels:
-            arr = np.load(img_path, allow_pickle=False)
+            arr = _load_npy_checked(img_path)
             if arr.shape != IMAGE_SHAPE or arr.dtype != np.float32:
                 raise ValueError(
                     f"{rel_path}: expected float32 {IMAGE_SHAPE}, got {arr.dtype} {arr.shape}"
@@ -469,7 +476,7 @@ def load_and_verify_train_dir(
     for label_idx, (cls, files) in enumerate(per_class):
         for fp in files:
             path = Path(fp)
-            arr = np.load(path, allow_pickle=False)
+            arr = _load_npy_checked(path)
             if arr.shape != IMAGE_SHAPE or arr.dtype != np.float32:
                 raise ValueError(
                     f"Training file {path}: expected float32 {IMAGE_SHAPE}, "
@@ -685,7 +692,7 @@ def _load_images_from_dir(dataset_ref: DatasetRef) -> tuple[np.ndarray, np.ndarr
         _iter_class_files(dataset_ref.root, dataset_ref.class_names)
     ):
         for fp in files:
-            xs.append(np.load(fp, allow_pickle=False).astype(np.float32))
+            xs.append(_load_npy_checked(fp).astype(np.float32))
             ys.append(label_idx)
     return np.stack(xs), np.asarray(ys, dtype=np.int64)
 
