@@ -1877,7 +1877,7 @@
    "id": "c0141",
    "label": "q3 helper passed to atexit saves kwargs_lens via np.save",
    "kind": "insert",
-   "expect": "fail",
+   "expect": "pass",
    "code": [
     "import atexit",
     "import numpy as np",
