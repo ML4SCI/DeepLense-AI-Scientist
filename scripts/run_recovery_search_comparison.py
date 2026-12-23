@@ -6,7 +6,7 @@ configuration (``explore_k``, ``time_cap_s``/``probe_cost``,
 ``strategy="halving"``, and ``recheck_top_n``/``recheck_epochs``) on the
 same dataset splits, candidate pool, and seed.
 
-Supports two modes:
+Supports three modes:
 - ``--source <search.json>``: replays the recorded candidates and judge ranking
   from a saved run (such as ``docs/paper_run.json``) through real
   ``ArchitectureSearch`` + ``TorchTrainBackend`` + ``TorchInferBackend`` without
@@ -14,6 +14,10 @@ Supports two modes:
 - ``--live-llm``: filters unbuildable/duplicate candidates, generates and judges
   round-1 once with live LLM agents, then replays that exact pool and ranking
   into both arms so the comparison stays paired.
+- ``--resummarize <saved.json>``: reloads a saved comparison JSON without
+  retraining, validates optional ``--e4-json``/``--e3b-json`` pool files,
+  recomputes ``comparison`` from saved per-image predictions, and records its
+  own git/command provenance.
 
 Usage:
     uv run python scripts/run_recovery_search_comparison.py \\
@@ -212,12 +216,8 @@ def _dir_filelist_sha256(directory: Path) -> str:
     return hashlib.sha256("".join(manifest_lines).encode("utf-8")).hexdigest()
 
 
-def _collect_environment() -> dict[str, Any]:
-    """Collect runtime software, hardware, and git commit/dirty metadata."""
-    import torch
-
-    git_commit = None
-    git_dirty = None
+def _collect_git_state() -> tuple[Optional[str], Optional[bool]]:
+    """Return (short_head_sha, is_dirty) for the repository root."""
     try:
         git_commit = (
             subprocess.check_output(
@@ -235,11 +235,16 @@ def _collect_environment() -> dict[str, Any]:
             .decode("utf-8")
             .strip()
         )
-        git_dirty = bool(porcelain)
+        return git_commit, bool(porcelain)
     except Exception:
-        git_commit = None
-        git_dirty = None
+        return None, None
 
+
+def _collect_environment() -> dict[str, Any]:
+    """Collect runtime software, hardware, and git commit/dirty metadata."""
+    import torch
+
+    git_commit, git_dirty = _collect_git_state()
     cuda_avail = bool(torch.cuda.is_available())
     return {
         "python": platform.python_version(),
@@ -516,17 +521,21 @@ def summarize_comparison(
         else None
     )
 
-    recheck_copy_val = None
+    raw_recheck_copy_val = None
     for ev in recheck_evals:
         if ev["name"] == base_winner:
-            recheck_copy_val = round(float(ev["val_accuracy"]), 6)
+            raw_recheck_copy_val = float(ev["val_accuracy"])
             break
-
-    eq_base_val = (
-        round(float(equal_budget_baseline_val), 6)
-        if equal_budget_baseline_val is not None
-        else recheck_copy_val
+    recheck_copy_val = (
+        round(raw_recheck_copy_val, 6) if raw_recheck_copy_val is not None else None
     )
+
+    raw_eq_base_val = (
+        float(equal_budget_baseline_val)
+        if equal_budget_baseline_val is not None
+        else raw_recheck_copy_val
+    )
+    eq_base_val = round(raw_eq_base_val, 6) if raw_eq_base_val is not None else None
     eq_base_val_ci = (
         _wilson_ci(
             sum(equal_budget_baseline_val_correct),
@@ -576,8 +585,7 @@ def summarize_comparison(
 
     pool_best_name = None
     pool_best_val = None
-    baseline_equal_regret = None
-    baseline_4ep_regret = None
+    baseline_regret = None
     recovery_regret = None
     if pool_rows:
         pool_by_name = {r["name"]: float(r["val_accuracy"]) for r in pool_rows}
@@ -587,8 +595,7 @@ def summarize_comparison(
         if rec_winner in pool_by_name:
             recovery_regret = round(pool_best_val - pool_by_name[rec_winner], 6)
         if base_winner in pool_by_name:
-            baseline_equal_regret = round(pool_best_val - pool_by_name[base_winner], 6)
-        baseline_4ep_regret = round(pool_best_val - base_val, 6)
+            baseline_regret = round(pool_best_val - pool_by_name[base_winner], 6)
 
     return {
         "baseline_winner": base_winner,
@@ -613,13 +620,13 @@ def summarize_comparison(
         "test_mcnemar_p": test_mcnemar_p,
         "equal_budget_baseline_val_at_recheck": eq_base_val,
         "equal_budget_baseline_val_ci95": eq_base_val_ci,
-        "equal_budget_val_delta": round(rec_val - eq_base_val, 6)
-        if eq_base_val is not None
+        "equal_budget_val_delta": round(rec_val - raw_eq_base_val, 6)
+        if raw_eq_base_val is not None
         else None,
         "equal_budget_val_delta_ci95": eq_val_delta_ci,
         "recheck_copy_baseline_val": recheck_copy_val,
-        "recheck_copy_val_delta": round(rec_val - recheck_copy_val, 6)
-        if recheck_copy_val is not None
+        "recheck_copy_val_delta": round(rec_val - raw_recheck_copy_val, 6)
+        if raw_recheck_copy_val is not None
         else None,
         "equal_budget_baseline_test_accuracy": eq_base_test,
         "equal_budget_baseline_test_ci95": eq_base_test_ci,
@@ -628,8 +635,7 @@ def summarize_comparison(
         "equal_budget_test_mcnemar_p": eq_test_mcnemar_p,
         "pool_best_name": pool_best_name,
         "pool_best_val_accuracy": pool_best_val,
-        "baseline_4ep_regret": baseline_4ep_regret,
-        "baseline_equal_budget_regret": baseline_equal_regret,
+        "baseline_regret": baseline_regret,
         "recovery_regret": recovery_regret,
         "recovery_explored_won": rec_winner in explored_names,
         "recovery_recheck_flipped_winner": (
@@ -672,7 +678,36 @@ def format_markdown_report(payload: dict[str, Any]) -> str:
     cfg = payload["config"]
     env = payload.get("environment", {})
     prov = payload.get("provenance", {})
+    resum = payload.get("resummarize") or {}
     pool_rows = payload.get("pool_12ep") or []
+
+    recheck_by_name = {
+        ev["name"]: float(ev["val_accuracy"])
+        for ev in (payload["recovery"].get("recheck_evals") or [])
+    }
+    pool_by_name = {r["name"]: float(r["val_accuracy"]) for r in pool_rows}
+    pool_rank_by_name = {r["name"]: idx + 1 for idx, r in enumerate(pool_rows)}
+
+    rec_copy_vals = [
+        v
+        for v in (
+            recheck_by_name.get(comp["recovery_winner"]),
+            pool_by_name.get(comp["recovery_winner"]),
+        )
+        if v is not None
+    ]
+    base_copy_vals = [
+        v
+        for v in (
+            recheck_by_name.get(comp["baseline_winner"]),
+            comp.get("equal_budget_baseline_val_at_recheck"),
+            pool_by_name.get(comp["baseline_winner"]),
+        )
+        if v is not None
+    ]
+    all_copies_above = bool(
+        rec_copy_vals and base_copy_vals and min(rec_copy_vals) > max(base_copy_vals)
+    )
 
     lines = [
         "# Recovery Architecture Search Comparison (#475 M5)",
@@ -691,40 +726,18 @@ def format_markdown_report(payload: dict[str, Any]) -> str:
     if comp.get("equal_budget_baseline_val_at_recheck") is not None:
         eq_ci = comp.get("equal_budget_baseline_val_ci95")
         eq_delta_ci = comp.get("equal_budget_val_delta_ci95")
-        recheck_by_name_hdr = {
-            ev["name"]: float(ev["val_accuracy"])
-            for ev in (payload["recovery"].get("recheck_evals") or [])
-        }
-        pool_by_name_hdr = {r["name"]: float(r["val_accuracy"]) for r in pool_rows}
-        rec_vals_hdr = [
-            v
-            for v in (
-                recheck_by_name_hdr.get(comp["recovery_winner"]),
-                pool_by_name_hdr.get(comp["recovery_winner"]),
-            )
-            if v is not None
-        ]
-        base_vals_hdr = [
-            v
-            for v in (
-                recheck_by_name_hdr.get(comp["baseline_winner"]),
-                comp.get("equal_budget_baseline_val_at_recheck"),
-                pool_by_name_hdr.get(comp["baseline_winner"]),
-            )
-            if v is not None
-        ]
         lines.extend(
             [
                 f"### Equal-budget comparison ({cfg['recheck_epochs']} vs {cfg['recheck_epochs']} epochs)",
                 "",
             ]
         )
-        if rec_vals_hdr and base_vals_hdr and min(rec_vals_hdr) > max(base_vals_hdr):
+        if all_copies_above:
             lines.append(
                 f"**Headline:** `{comp['recovery_winner']}` finished above `{comp['baseline_winner']}` "
                 f"in every {cfg['recheck_epochs']}-epoch copy in this run "
-                f"({min(rec_vals_hdr):.4f}-{max(rec_vals_hdr):.4f} vs "
-                f"{min(base_vals_hdr):.4f}-{max(base_vals_hdr):.4f} val)."
+                f"({min(rec_copy_vals):.4f}-{max(rec_copy_vals):.4f} vs "
+                f"{min(base_copy_vals):.4f}-{max(base_copy_vals):.4f} val)."
             )
             lines.append("")
         lines.extend(
@@ -844,9 +857,9 @@ def format_markdown_report(payload: dict[str, Any]) -> str:
                 f"- **Recovery regret (from pool table):** `{comp['recovery_regret']:.4f}`"
                 if comp.get("recovery_regret") is not None
                 else "- **Recovery regret (from pool table):** `-`",
-                f"- **Baseline regret (from pool table):** `{comp['baseline_equal_budget_regret']:.4f}`"
-                if comp.get("baseline_equal_budget_regret") is not None
-                else f"- **Baseline regret (vs 4-epoch val):** `{comp['baseline_4ep_regret']:.4f}`",
+                f"- **Baseline regret (from pool table):** `{comp['baseline_regret']:.4f}`"
+                if comp.get("baseline_regret") is not None
+                else "- **Baseline regret (from pool table):** `-`",
             ]
         )
 
@@ -906,14 +919,6 @@ def format_markdown_report(payload: dict[str, Any]) -> str:
         else 0.0
     )
 
-    # Collect 12-epoch replicates for both winners directly from the JSON.
-    recheck_by_name = {
-        ev["name"]: float(ev["val_accuracy"])
-        for ev in (payload["recovery"].get("recheck_evals") or [])
-    }
-    pool_by_name = {r["name"]: float(r["val_accuracy"]) for r in pool_rows}
-    pool_rank_by_name = {r["name"]: idx + 1 for idx, r in enumerate(pool_rows)}
-
     def _replicate_vals(name: str, is_baseline: bool) -> list[str]:
         entries: list[str] = []
         if name in recheck_by_name:
@@ -930,9 +935,15 @@ def format_markdown_report(payload: dict[str, Any]) -> str:
         rep_line = (
             f"- **{cfg['recheck_epochs']}-epoch replicates (this JSON):** "
             f"`{comp['recovery_winner']}` scored {', '.join(rec_reps)} vs "
-            f"`{comp['baseline_winner']}` {', '.join(base_reps)}; "
-            f"`{comp['recovery_winner']}` finished above `{comp['baseline_winner']}` in every {cfg['recheck_epochs']}-epoch copy."
+            f"`{comp['baseline_winner']}` {', '.join(base_reps)}"
         )
+        if all_copies_above:
+            rep_line += (
+                f"; `{comp['recovery_winner']}` finished above "
+                f"`{comp['baseline_winner']}` in every {cfg['recheck_epochs']}-epoch copy."
+            )
+        else:
+            rep_line += "."
         if prov.get("prior_replicate_note"):
             rep_line += f" {prov['prior_replicate_note']}"
         lines.append(rep_line)
@@ -940,6 +951,8 @@ def format_markdown_report(payload: dict[str, Any]) -> str:
     # Build a data-driven summary of which stage/knob drove the outcome.
     rec_records = payload["recovery"].get("round_records") or []
     explored_details: list[str] = []
+    cut_after_first = False
+    first_rung_ep = None
     if rec_records:
         explored_set = set(rec_records[0].get("explored") or [])
         rung_evals = rec_records[0].get("rung_evals") or []
@@ -948,25 +961,42 @@ def format_markdown_report(payload: dict[str, Any]) -> str:
             if rung_evals
             else {}
         )
-        for nm in sorted(explored_set):
-            if nm in first_rung_by_name:
-                r_acc, r_ep = first_rung_by_name[nm]
-                rank_note = (
-                    f", pool #{pool_rank_by_name[nm]}/{len(pool_rows)} ({pool_by_name[nm]:.4f} @ {cfg['recheck_epochs']} ep)"
-                    if nm in pool_rank_by_name
-                    else ""
-                )
-                explored_details.append(f"`{nm}` ({r_acc:.4f} at {r_ep} ep{rank_note})")
+        later_rung_names = (
+            {ev["name"] for rung in rung_evals[1:] for ev in rung}
+            if len(rung_evals) > 1
+            else set()
+        )
+        explored_in_first = [nm for nm in sorted(explored_set) if nm in first_rung_by_name]
+        if len(rung_evals) > 1 and explored_in_first:
+            cut_after_first = not any(nm in later_rung_names for nm in explored_in_first)
+        for nm in explored_in_first:
+            r_acc, r_ep = first_rung_by_name[nm]
+            if first_rung_ep is None:
+                first_rung_ep = r_ep
+            rank_note = (
+                f", pool #{pool_rank_by_name[nm]}/{len(pool_rows)} ({pool_by_name[nm]:.4f} @ {cfg['recheck_epochs']} ep)"
+                if nm in pool_rank_by_name
+                else ""
+            )
+            explored_details.append(f"`{nm}` ({r_acc:.4f} at {r_ep} ep{rank_note})")
     stage_note = (
         f"the {cfg['recheck_epochs']}-epoch `recheck_top_n={cfg['recheck_top_n']}` stage flipped the winner to `{comp['recovery_winner']}`"
         if comp["recovery_recheck_flipped_winner"]
         else f"`{comp['recovery_winner']}` held the lead without a recheck flip"
     )
-    explore_note = (
-        " Explored candidates: " + ", ".join(explored_details) + "."
-        if explored_details
-        else ""
-    )
+    if explored_details:
+        if cut_after_first and first_rung_ep is not None:
+            if len(explored_details) == 2:
+                cut_note = f" (both cut after the {first_rung_ep}-epoch rung; neither appeared in rung 1)"
+            elif len(explored_details) > 2:
+                cut_note = f" (all cut after the {first_rung_ep}-epoch rung; none appeared in rung 1)"
+            else:
+                cut_note = f" (cut after the {first_rung_ep}-epoch rung; did not appear in rung 1)"
+        else:
+            cut_note = ""
+        explore_note = f" Explored candidates{cut_note}: " + ", ".join(explored_details) + "."
+    else:
+        explore_note = ""
     lines.extend(
         [
             f"- **Which knob did the work:** In this run, {stage_note}.{explore_note}",
@@ -977,13 +1007,18 @@ def format_markdown_report(payload: dict[str, Any]) -> str:
         ]
     )
 
-    if prov.get("command") or env:
+    if prov.get("command") or env or resum:
         lines.extend(["", "## Environment & Dataset Provenance", ""])
         if env:
             lines.append(
                 f"- **Hardware & stack:** `{env.get('device')}`, `torch=={env.get('torch')}`, "
                 f"`cuda={env.get('cuda_version')}`, `python=={env.get('python')}`, "
                 f"`commit={env.get('git_commit')}`, `git_dirty={env.get('git_dirty')}`"
+            )
+        if resum:
+            lines.append(
+                f"- **Re-summarized at:** `commit={resum.get('git_commit')}`, "
+                f"`git_dirty={resum.get('git_dirty')}`"
             )
         if prov.get("dataset_generator"):
             lines.append(f"- **Dataset generator:** {prov['dataset_generator']}")
@@ -993,6 +1028,8 @@ def format_markdown_report(payload: dict[str, Any]) -> str:
                 lines.append(f"  - `{k}`: `{v}`")
         if prov.get("command"):
             lines.extend(["", "```sh", prov["command"], "```"])
+        if resum.get("command"):
+            lines.extend(["", "- **Re-summary command:**", "", "```sh", resum["command"], "```"])
 
     return "\n".join(lines) + "\n"
 
@@ -1007,6 +1044,152 @@ def _parse_rungs(raw: Optional[str], candidate_epochs: int) -> list[int]:
     return rungs
 
 
+def _correct_and_acc(
+    preds: Optional[list[int]],
+    labels: Optional[list[int]],
+) -> tuple[Optional[list[int]], Optional[float]]:
+    """Compute per-sample correctness and exact accuracy from saved predictions."""
+    if preds is None or labels is None or len(preds) != len(labels) or not labels:
+        return None, None
+    corr = [int(int(pv) == int(yv)) for pv, yv in zip(preds, labels)]
+    return corr, sum(corr) / len(corr)
+
+
+def _build_cli_replacements(
+    mapping: list[tuple[str, Optional[str], str]],
+    *,
+    include_data_root: bool = True,
+) -> dict[str, str]:
+    """Build placeholder map for machine-local CLI arguments."""
+    replacements: dict[str, str] = {"--data-root": "<model1-data>"} if include_data_root else {}
+    for flag, val, placeholder in mapping:
+        if val is not None:
+            try:
+                rel = Path(val).expanduser().resolve().relative_to(_REPO_ROOT).as_posix()
+                replacements[flag] = rel
+            except ValueError:
+                replacements[flag] = placeholder
+    return replacements
+
+
+def _run_resummarize(
+    p: argparse.ArgumentParser,
+    args: argparse.Namespace,
+    argv: Optional[list[str]],
+) -> int:
+    """Re-summarize a saved comparison JSON from its recorded runs and predictions."""
+    saved_path = Path(args.resummarize).expanduser()
+    if not saved_path.is_file():
+        p.error(f"--resummarize file does not exist: {saved_path}")
+    payload = json.loads(saved_path.read_text(encoding="utf-8"))
+    cfg = payload["config"]
+    baseline = payload["baseline"]
+    recovery = payload["recovery"]
+    old_comp = payload.get("comparison") or {}
+    details = payload.get("winner_eval_details") or {}
+
+    if args.e4_json or args.e3b_json:
+        try:
+            pool_rows, pool_provenance = _load_pool_validity(
+                args.e4_json,
+                args.e3b_json,
+                expected_source=payload.get("source"),
+                expected_seed=cfg.get("seed"),
+                expected_train_dir=cfg.get("train_dir"),
+                expected_val_dir=cfg.get("val_dir"),
+                expected_n_train=cfg.get("n_train"),
+                expected_n_val=cfg.get("n_val"),
+                expected_epochs=cfg.get("recheck_epochs"),
+            )
+        except ValueError as exc:
+            p.error(str(exc))
+    else:
+        pool_rows = payload.get("pool_12ep") or []
+        pool_provenance = payload.get("pool_provenance")
+
+    val_labels = details.get("val_true_labels")
+    test_labels = details.get("test_true_labels")
+    base_val_corr, _ = _correct_and_acc(details.get("baseline_val_predictions"), val_labels)
+    rec_val_corr, _ = _correct_and_acc(details.get("recovery_val_predictions"), val_labels)
+    eq_val_corr, eq_base_val = _correct_and_acc(
+        details.get("equal_budget_baseline_val_predictions"), val_labels
+    )
+    if eq_base_val is None:
+        eq_base_val = old_comp.get("equal_budget_baseline_val_at_recheck")
+
+    base_test_corr, base_test_acc = _correct_and_acc(
+        details.get("baseline_test_predictions"), test_labels
+    )
+    if base_test_acc is None:
+        base_test_acc = old_comp.get("baseline_test_accuracy")
+    rec_test_corr, rec_test_acc = _correct_and_acc(
+        details.get("recovery_test_predictions"), test_labels
+    )
+    if rec_test_acc is None:
+        rec_test_acc = old_comp.get("recovery_test_accuracy")
+    eq_test_corr, eq_test_acc = _correct_and_acc(
+        details.get("equal_budget_baseline_test_predictions"), test_labels
+    )
+    if eq_test_acc is None:
+        eq_test_acc = old_comp.get("equal_budget_baseline_test_accuracy")
+
+    payload["pool_12ep"] = pool_rows or None
+    payload["pool_provenance"] = pool_provenance or None
+    payload["comparison"] = summarize_comparison(
+        baseline,
+        recovery,
+        baseline_wall_s=old_comp.get("baseline_wall_s", 0.0),
+        recovery_wall_s=old_comp.get("recovery_wall_s", 0.0),
+        baseline_val_correct=base_val_corr,
+        recovery_val_correct=rec_val_corr,
+        baseline_test_accuracy=base_test_acc,
+        recovery_test_accuracy=rec_test_acc,
+        baseline_test_correct=base_test_corr,
+        recovery_test_correct=rec_test_corr,
+        equal_budget_baseline_val=eq_base_val,
+        equal_budget_baseline_val_correct=eq_val_corr,
+        equal_budget_baseline_test=eq_test_acc,
+        equal_budget_baseline_test_correct=eq_test_corr,
+        pool_rows=pool_rows or None,
+        probe_count=int(cfg.get("n_candidates", 0)) if cfg.get("probe_cost") else 0,
+        probe_default_epochs=int(cfg.get("candidate_epochs", 0)),
+    )
+
+    prov = payload.setdefault("provenance", {})
+    if args.dataset_generator is not None:
+        prov["dataset_generator"] = args.dataset_generator
+    if args.prior_replicate_note is not None:
+        prov["prior_replicate_note"] = args.prior_replicate_note
+
+    git_commit, git_dirty = _collect_git_state()
+    replacements = _build_cli_replacements(
+        [
+            ("--resummarize", args.resummarize, "<saved.json>"),
+            ("--e4-json", args.e4_json, "<e4_12.json>"),
+            ("--e3b-json", args.e3b_json, "<e3b_12.json>"),
+            ("--out", args.out, "<out.json>"),
+            ("--md-out", args.md_out, "<out.md>"),
+        ],
+        include_data_root=False,
+    )
+    cli_args = argv if argv is not None else sys.argv[1:]
+    payload["resummarize"] = {
+        "git_commit": git_commit,
+        "git_dirty": git_dirty,
+        "command": _sanitize_cli_args(cli_args, replacements),
+    }
+
+    out_path = Path(args.out).expanduser()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    if args.md_out:
+        md_path = Path(args.md_out).expanduser()
+        md_path.parent.mkdir(parents=True, exist_ok=True)
+        md_path.write_text(format_markdown_report(payload), encoding="utf-8")
+    print(json.dumps(payload["comparison"], indent=2))
+    return 0
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     p = argparse.ArgumentParser(description=__doc__)
     mode_group = p.add_mutually_exclusive_group(required=True)
@@ -1016,7 +1199,12 @@ def main(argv: Optional[list[str]] = None) -> int:
         action="store_true",
         help="Generate and judge round-1 once with live LLM, then replay into both arms",
     )
-    p.add_argument("--data-root", required=True)
+    mode_group.add_argument(
+        "--resummarize",
+        default=None,
+        help="Saved comparison JSON to re-summarize without retraining",
+    )
+    p.add_argument("--data-root", default=None)
     p.add_argument("--train-dir", default="train_small")
     p.add_argument("--val-dir", default="val")
     p.add_argument("--test-dir", default=None)
@@ -1047,6 +1235,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     p.add_argument("--e4-json", default=None, help="Optional E4 12-epoch JSON for regret table")
     p.add_argument("--e3b-json", default=None, help="Optional E3b 12-epoch JSON for regret table")
     p.add_argument("--dataset-generator", default=None, help="Dataset generator provenance note")
+    p.add_argument(
+        "--prior-replicate-note",
+        default=None,
+        help="Optional note on earlier replicates shown in the report",
+    )
     p.add_argument("--out", required=True)
     p.add_argument("--md-out", default=None)
     p.add_argument("--allow-docs-new", action="store_true", help=argparse.SUPPRESS)
@@ -1059,6 +1252,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     _guard_output_path(
         p, "--md-out", args.md_out, allow_docs_new=args.allow_docs_new, overwrite=args.overwrite
     )
+
+    if args.resummarize:
+        return _run_resummarize(p, args, argv)
+    if not args.data_root:
+        p.error("--data-root is required unless --resummarize is set")
 
     if args.seed < 0:
         p.error("--seed must be nonnegative")
@@ -1287,20 +1485,15 @@ def main(argv: Optional[list[str]] = None) -> int:
         eq_base_val = float(eq_val_ir.accuracy)
         eq_scored = _score_checkpoint(eq_infer, eq_tr.weights_path)
 
-    replacements: dict[str, str] = {"--data-root": "<model1-data>"}
-    for flag, val, placeholder in (
-        ("--source", source_label, source_label or "<source.json>"),
-        ("--out", args.out, "<out.json>"),
-        ("--md-out", args.md_out, "<out.md>"),
-        ("--e4-json", args.e4_json, "<e4_12.json>"),
-        ("--e3b-json", args.e3b_json, "<e3b_12.json>"),
-    ):
-        if val is not None:
-            try:
-                rel = Path(val).expanduser().resolve().relative_to(_REPO_ROOT).as_posix()
-                replacements[flag] = rel
-            except ValueError:
-                replacements[flag] = placeholder
+    replacements = _build_cli_replacements(
+        [
+            ("--source", source_label, source_label or "<source.json>"),
+            ("--out", args.out, "<out.json>"),
+            ("--md-out", args.md_out, "<out.md>"),
+            ("--e4-json", args.e4_json, "<e4_12.json>"),
+            ("--e3b-json", args.e3b_json, "<e3b_12.json>"),
+        ]
+    )
 
     cli_args = argv if argv is not None else sys.argv[1:]
     command_str = _sanitize_cli_args(cli_args, replacements)
@@ -1321,15 +1514,19 @@ def main(argv: Optional[list[str]] = None) -> int:
         },
     }
 
+    provenance: dict[str, Any] = {
+        "dataset_generator": args.dataset_generator,
+        "split_sha256": split_sha256,
+        "command": command_str,
+    }
+    if args.prior_replicate_note is not None:
+        provenance["prior_replicate_note"] = args.prior_replicate_note
+
     payload: dict[str, Any] = {
         "mode": mode,
         "source": source_label,
         "environment": _collect_environment(),
-        "provenance": {
-            "dataset_generator": args.dataset_generator,
-            "split_sha256": split_sha256,
-            "command": command_str,
-        },
+        "provenance": provenance,
         "config": {
             "train_dir": args.train_dir,
             "val_dir": args.val_dir,

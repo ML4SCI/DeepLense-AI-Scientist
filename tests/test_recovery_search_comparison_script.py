@@ -532,7 +532,7 @@ def test_pool_validity_regret_and_provenance_checks(tmp_path, monkeypatch):
     comp = report["comparison"]
     assert comp["pool_best_name"] == "cand_explored"
     assert comp["recovery_regret"] == pytest.approx(0.0)
-    assert comp["baseline_equal_budget_regret"] == pytest.approx(0.25)
+    assert comp["baseline_regret"] == pytest.approx(0.25)
     assert report["pool_provenance"]["e4"]["epochs"] == 8
     assert report["pool_provenance"]["e3b"]["n_val"] == 6
     md_text = out_md.read_text(encoding="utf-8")
@@ -562,3 +562,275 @@ def test_pool_validity_regret_and_provenance_checks(tmp_path, monkeypatch):
                 str(tmp_path / "bad_pool.json"),
             ]
         )
+
+
+def test_format_markdown_matches_committed_docs_and_key_sections():
+    from scripts import run_recovery_search_comparison as script
+
+    repo_root = Path(__file__).resolve().parent.parent
+    json_path = repo_root / "docs" / "recovery_search_comparison.json"
+    md_path = repo_root / "docs" / "RECOVERY_SEARCH_RESULTS.md"
+    payload = json.loads(json_path.read_text(encoding="utf-8"))
+    committed_md = md_path.read_text(encoding="utf-8")
+
+    rendered = script.format_markdown_report(payload)
+    assert rendered == committed_md
+    assert "finished above `resnet_small_s4` in every 12-epoch copy" in rendered
+    assert "stage flipped the winner to `cnn_medium_s4`" in rendered
+    assert "both cut after the 2-epoch rung; neither appeared in rung 1" in rendered
+    assert "`resnet_large_s4` (0.3333 at 2 ep, pool #2/10 (0.7556 @ 12 ep))" in rendered
+    assert "`resnet_tiny_s3` (0.3272 at 2 ep, pool #9/10 (0.3839 @ 12 ep))" in rendered
+    assert "exact McNemar p < 0.0001" in rendered
+    assert script._fmt_p(5.8e-22) == "p < 0.0001"
+    assert script._fmt_p(0.0123) == "p = 0.0123"
+
+
+def test_overlapping_recheck_copies_omit_above_in_every_copy_claims():
+    from scripts import run_recovery_search_comparison as script
+
+    payload = {
+        "mode": "replay-source",
+        "source": "docs/paper_run.json",
+        "config": {
+            "n_candidates": 4,
+            "top_k": 2,
+            "max_rounds": 1,
+            "train_dir": "train_small",
+            "val_dir": "val",
+            "test_dir": None,
+            "n_train": 100,
+            "n_val": 100,
+            "candidate_epochs": 4,
+            "halving_rungs": [2, 4],
+            "recheck_epochs": 12,
+            "explore_k": 1,
+            "time_cap_s": 60.0,
+            "probe_cost": True,
+            "recheck_top_n": 2,
+        },
+        "baseline": {"rounds": [], "winner": {"name": "base_m"}, "winner_eval": {"val_accuracy": 0.70}},
+        "recovery": {
+            "rounds": [],
+            "round_records": [],
+            "recheck_evals": [
+                {"name": "rec_m", "val_accuracy": 0.78},
+                {"name": "base_m", "val_accuracy": 0.71},
+            ],
+            "winner": {"name": "rec_m"},
+            "winner_eval": {"val_accuracy": 0.78},
+        },
+        "pool_12ep": [
+            {"name": "base_m", "judge_rank": 1, "status": "shortlisted", "val_accuracy": 0.79, "epochs": 12},
+            {"name": "rec_m", "judge_rank": 2, "status": "shortlisted", "val_accuracy": 0.72, "epochs": 12},
+        ],
+        "comparison": {
+            "baseline_winner": "base_m",
+            "recovery_winner": "rec_m",
+            "winner_changed": True,
+            "baseline_val_accuracy": 0.70,
+            "recovery_val_accuracy": 0.78,
+            "val_accuracy_delta": 0.08,
+            "equal_budget_baseline_val_at_recheck": 0.75,
+            "equal_budget_val_delta": 0.03,
+            "pool_best_name": "base_m",
+            "pool_best_val_accuracy": 0.79,
+            "recovery_regret": 0.07,
+            "baseline_regret": 0.0,
+            "recovery_explored_won": False,
+            "recovery_recheck_flipped_winner": True,
+            "baseline_evals": 2,
+            "recovery_evals": 3,
+            "recovery_recheck_evals": 2,
+            "recovery_timed_out_evals": 0,
+            "baseline_candidate_epochs": 8,
+            "recovery_candidate_epochs": 30,
+            "baseline_wall_s": 10.0,
+            "recovery_wall_s": 20.0,
+        },
+    }
+    md_text = script.format_markdown_report(payload)
+    assert "**Headline:**" not in md_text
+    assert "finished above" not in md_text
+    assert "in every 12-epoch copy" not in md_text
+
+
+@pytest.mark.parametrize(
+    ("field", "bad_value"),
+    [
+        ("source", "other_source.json"),
+        ("seed", 99),
+        ("train_dir", "other_train"),
+        ("val_dir", "other_val"),
+        ("n_train", 999),
+        ("n_val", 999),
+        ("epochs", 10),
+    ],
+)
+def test_pool_provenance_mismatch_raises_for_all_fields(tmp_path, field, bad_value):
+    from scripts import run_recovery_search_comparison as script
+
+    pool_file = tmp_path / "e4.json"
+    record = {
+        "mode": "e4",
+        "source": "docs/paper_run.json",
+        "epochs": 12,
+        "seed": 0,
+        "train_dir": "train_small",
+        "val_dir": "val",
+        "n_train": 1800,
+        "n_val": 1800,
+        "results": [{"name": "m1", "val_accuracy": 0.8}],
+    }
+    record[field] = bad_value
+    pool_file.write_text(json.dumps(record), encoding="utf-8")
+
+    with pytest.raises(ValueError, match=field):
+        script._load_pool_validity(
+            str(pool_file),
+            None,
+            expected_source="docs/paper_run.json",
+            expected_seed=0,
+            expected_train_dir="train_small",
+            expected_val_dir="val",
+            expected_n_train=1800,
+            expected_n_val=1800,
+            expected_epochs=12,
+        )
+
+
+def test_resummarize_recomputes_exact_counts_and_records_provenance(tmp_path):
+    from scripts import run_recovery_search_comparison as script
+
+    # 9 samples so integer ratios differ from 6-decimal rounded differences
+    val_labels = [0] * 9
+    base_val_preds = [0] * 6 + [1] * 3  # 6/9
+    rec_val_preds = [0] * 8 + [1] * 1   # 8/9
+    eq_val_preds = [0] * 5 + [1] * 4    # 5/9 -> delta 8/9 - 5/9 = 3/9 = 0.333333
+    test_labels = [0] * 9
+    base_test_preds = [0] * 6 + [1] * 3  # 6/9
+    rec_test_preds = [0] * 7 + [1] * 2   # 7/9 -> delta 1/9 = 0.111111
+    eq_test_preds = [0] * 5 + [1] * 4    # 5/9 -> delta 2/9 = 0.222222
+
+    e4_json = tmp_path / "e4.json"
+    e4_json.write_text(
+        json.dumps(
+            {
+                "mode": "e4",
+                "source": "docs/paper_run.json",
+                "epochs": 12,
+                "seed": 0,
+                "train_dir": "train_small",
+                "val_dir": "val",
+                "n_train": 9,
+                "n_val": 9,
+                "results": [
+                    {"name": "rec_m", "judge_rank": 2, "val_accuracy": 8 / 9},
+                    {"name": "base_m", "judge_rank": 1, "val_accuracy": 5 / 9},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    saved_json = tmp_path / "saved.json"
+    saved_payload = {
+        "mode": "replay-source",
+        "source": "docs/paper_run.json",
+        "environment": {
+            "python": "3.12.10",
+            "torch": "2.11.0",
+            "cuda_version": "12.8",
+            "device": "Test GPU",
+            "git_commit": "orig123",
+            "git_dirty": False,
+        },
+        "provenance": {
+            "dataset_generator": "old gen",
+            "split_sha256": {"train_small": "aaa", "val": "bbb"},
+            "command": "uv run python scripts/run_recovery_search_comparison.py --source docs/paper_run.json",
+        },
+        "config": {
+            "train_dir": "train_small",
+            "val_dir": "val",
+            "test_dir": "test",
+            "n_train": 9,
+            "n_val": 9,
+            "n_test": 9,
+            "seed": 0,
+            "n_candidates": 2,
+            "top_k": 1,
+            "max_rounds": 1,
+            "candidate_epochs": 4,
+            "explore_k": 0,
+            "explore_seed": 0,
+            "time_cap_s": 60.0,
+            "probe_cost": True,
+            "halving_eta": 2,
+            "halving_rungs": [2, 4],
+            "recheck_top_n": 2,
+            "recheck_epochs": 12,
+            "equal_budget_baseline": True,
+        },
+        "baseline": {
+            "rounds": [],
+            "winner": {"name": "base_m"},
+            "winner_eval": {"val_accuracy": 6 / 9},
+        },
+        "recovery": {
+            "rounds": [],
+            "round_records": [],
+            "recheck_evals": [
+                {"name": "rec_m", "val_accuracy": 8 / 9},
+                {"name": "base_m", "val_accuracy": 6 / 9},
+            ],
+            "winner": {"name": "rec_m"},
+            "winner_eval": {"val_accuracy": 8 / 9},
+        },
+        "winner_eval_details": {
+            "baseline_val_predictions": base_val_preds,
+            "recovery_val_predictions": rec_val_preds,
+            "equal_budget_baseline_val_predictions": eq_val_preds,
+            "val_true_labels": val_labels,
+            "baseline_test_predictions": base_test_preds,
+            "recovery_test_predictions": rec_test_preds,
+            "equal_budget_baseline_test_predictions": eq_test_preds,
+            "test_true_labels": test_labels,
+        },
+        "comparison": {"baseline_wall_s": 12.0, "recovery_wall_s": 24.0},
+    }
+    saved_json.write_text(json.dumps(saved_payload), encoding="utf-8")
+
+    out_json = tmp_path / "resum.json"
+    out_md = tmp_path / "resum.md"
+    rc = script.main(
+        [
+            "--resummarize",
+            str(saved_json),
+            "--e4-json",
+            str(e4_json),
+            "--dataset-generator",
+            "new gen",
+            "--prior-replicate-note",
+            "Earlier note.",
+            "--out",
+            str(out_json),
+            "--md-out",
+            str(out_md),
+        ]
+    )
+    assert rc == 0
+    resum = json.loads(out_json.read_text(encoding="utf-8"))
+    assert resum["environment"]["git_commit"] == "orig123"
+    assert resum["provenance"]["command"].endswith("--source docs/paper_run.json")
+    assert resum["provenance"]["dataset_generator"] == "new gen"
+    assert resum["provenance"]["prior_replicate_note"] == "Earlier note."
+    assert resum["resummarize"]["git_commit"] is not None
+    assert "--resummarize '<saved.json>'" in resum["resummarize"]["command"] or "--resummarize <saved.json>" in resum["resummarize"]["command"]
+    assert resum["comparison"]["test_accuracy_delta"] == pytest.approx(round(1 / 9, 6))
+    assert resum["comparison"]["equal_budget_test_delta"] == pytest.approx(round(2 / 9, 6))
+    assert resum["comparison"]["equal_budget_val_delta"] == pytest.approx(round(3 / 9, 6))
+    assert resum["comparison"]["baseline_regret"] == pytest.approx(round(3 / 9, 6))
+    md_text = out_md.read_text(encoding="utf-8")
+    assert "Re-summarized at:" in md_text
+    assert "Re-summary command:" in md_text
+    assert "Earlier note." in md_text
