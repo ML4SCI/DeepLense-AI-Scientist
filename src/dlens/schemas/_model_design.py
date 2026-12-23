@@ -61,6 +61,10 @@ class DatasetCharacteristics(BaseModel):
 # "unbiased search" claim over that space uninformative about whether convnets
 # are the right answer. Every family listed here is covered by an offline build
 # AND train test (tests/test_arch_families.py).
+# Upper bound of TrainingConfig.epochs. Code that takes an epoch budget and only
+# builds a TrainingConfig later checks against this up front.
+MAX_EPOCHS = 1000
+
 BUILDABLE_FAMILIES = {
     ArchFamily.RESNET,
     ArchFamily.CNN,
@@ -147,7 +151,7 @@ class TrainingConfig(BaseModel):
         description="Learning rate.",
     )
     batch_size: int = Field(default=64, ge=1, le=4096, description="Batch size.")
-    epochs: int = Field(default=30, ge=1, le=1000, description="Number of epochs.")
+    epochs: int = Field(default=30, ge=1, le=MAX_EPOCHS, description="Number of epochs.")
     weight_decay: float = Field(
         default=1e-4,
         ge=0,
