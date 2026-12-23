@@ -14588,6 +14588,120 @@
     "    return rec(2)",
     "ok_count = outer()"
    ]
+  },
+  {
+   "id": "c0892",
+   "label": "586 star import followed by lenstronomy re-imports passes",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "numPix = 64"
+   ],
+   "new": [
+    "from mylib import *",
+    "import lenstronomy.Util.simulation_util as sim_util",
+    "from lenstronomy.Data.imaging_data import ImageData",
+    "from lenstronomy.Data.psf import PSF",
+    "from lenstronomy.ImSim.image_model import ImageModel",
+    "from lenstronomy.LensModel.lens_model import LensModel",
+    "from lenstronomy.LightModel.light_model import LightModel",
+    "numPix = 64"
+   ]
+  },
+  {
+   "id": "c0893",
+   "label": "586 nested def binding does not hide free read in cut",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def f(n):",
+    "    def g():",
+    "        kwargs_lens = None",
+    "    if n == 0:",
+    "        kwargs_lens[0]['theta_E'] = 2.5",
+    "    else:",
+    "        f(n - 1)",
+    "f(1)"
+   ]
+  },
+  {
+   "id": "c0894",
+   "label": "586 indirect call in cut still escapes free reads",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def g():",
+    "    kwargs_lens[0]['theta_E'] = 2.5",
+    "def apply(fn):",
+    "    fn()",
+    "def f(n):",
+    "    if n == 0:",
+    "        apply(g)",
+    "    else:",
+    "        f(n - 1)",
+    "f(1)"
+   ]
+  },
+  {
+   "id": "c0895",
+   "label": "586 popped global helper stays dropped after frame ends",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def helper(d):",
+    "    pass",
+    "def f(n):",
+    "    global helper",
+    "    if n == 0:",
+    "        def helper(d):",
+    "            d['theta_E'] = 9.9",
+    "    else:",
+    "        f(n - 1)",
+    "f(1)",
+    "helper(kwargs_lens[0])"
+   ]
+  },
+  {
+   "id": "c0896",
+   "label": "586 captured default escapes at recursive cut",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "d0 = kwargs_lens[0]",
+    "def f(n, d=d0):",
+    "    if n == 0:",
+    "        d['theta_E'] = 2.5",
+    "    else:",
+    "        f(n - 1)",
+    "d0 = None",
+    "f(1)"
+   ]
+  },
+  {
+   "id": "c0897",
+   "label": "586 nonlocal write not swallowed by mid own helper",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def outer():",
+    "    kl = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    def inner():",
+    "        nonlocal kl",
+    "        kl = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    def mid():",
+    "        kl = 0",
+    "        def own():",
+    "            nonlocal kl",
+    "            kl = 1",
+    "        inner()",
+    "    mid()",
+    "    global image",
+    "    image = image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)",
+    "outer()"
+   ]
   }
  ]
 }

@@ -4240,11 +4240,26 @@ def test_ordinary_helper_chain_and_nonlocal_counter_still_pass():
     assert comp.passed, comp.messages
 
 
+def test_586_star_import_shadowed_builders():
+    prog = _insert_before(_IMAGE_MODEL_PROGRAM, "numPix = 64", "from mylib import *")
+    assert not compare_code_to_params(prog, _PARAMS).passed
+
+    reimport = "\n".join([
+        "from mylib import *",
+        "import lenstronomy.Util.simulation_util as sim_util",
+        "from lenstronomy.Data.imaging_data import ImageData",
+        "from lenstronomy.Data.psf import PSF",
+        "from lenstronomy.ImSim.image_model import ImageModel",
+        "from lenstronomy.LensModel.lens_model import LensModel",
+        "from lenstronomy.LightModel.light_model import LightModel",
+    ])
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, "numPix = 64", reimport), _PARAMS)
+    assert comp.passed, comp.messages
+
+
 @pytest.mark.parametrize(
     "snippet",
     [
-        # 1. star import after lenstronomy imports shadows builder
-        "from mylib import *",
         # 2. cut function edits in place without global
         (
             "def f(n):\n"
@@ -4268,6 +4283,55 @@ def test_ordinary_helper_chain_and_nonlocal_counter_still_pass():
             "f(1)\n"
             "helper()"
         ),
+        # item 1: nested scope binding does not hide free read in cut
+        (
+            "def f(n):\n"
+            "    def g():\n"
+            "        kwargs_lens = None\n"
+            "    if n == 0:\n"
+            "        kwargs_lens[0]['theta_E'] = 2.5\n"
+            "    else:\n"
+            "        f(n - 1)\n"
+            "f(1)"
+        ),
+        # item 2: indirect call / function passed as argument in cut
+        (
+            "def g():\n"
+            "    kwargs_lens[0]['theta_E'] = 2.5\n"
+            "def apply(fn):\n"
+            "    fn()\n"
+            "def f(n):\n"
+            "    if n == 0:\n"
+            "        apply(g)\n"
+            "    else:\n"
+            "        f(n - 1)\n"
+            "f(1)"
+        ),
+        # item 3: popped function does not come back when frame ends
+        (
+            "def helper(d):\n"
+            "    pass\n"
+            "def f(n):\n"
+            "    global helper\n"
+            "    if n == 0:\n"
+            "        def helper(d):\n"
+            "            d['theta_E'] = 9.9\n"
+            "    else:\n"
+            "        f(n - 1)\n"
+            "f(1)\n"
+            "helper(kwargs_lens[0])"
+        ),
+        # item 4: default captured at def time escapes at cut
+        (
+            "d0 = kwargs_lens[0]\n"
+            "def f(n, d=d0):\n"
+            "    if n == 0:\n"
+            "        d['theta_E'] = 2.5\n"
+            "    else:\n"
+            "        f(n - 1)\n"
+            "d0 = None\n"
+            "f(1)"
+        ),
     ],
 )
 def test_586_review_followups_report_unresolved(snippet):
@@ -4283,6 +4347,27 @@ def test_586_nonlocal_not_swallowed_by_unrelated_local():
         f"        kl = {_BAD_KL}\n"
         "    def mid():\n"
         "        kl = 0\n"
+        "        inner()\n"
+        "    mid()\n"
+        "    global image\n"
+        "    image = image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)\n"
+        "outer()"
+    )
+    assert not compare_code_to_params(_with_render(snippet), _PARAMS).passed
+
+
+def test_586_nonlocal_not_swallowed_by_own_helper():
+    snippet = (
+        "def outer():\n"
+        f"    kl = {_GOOD_KL}\n"
+        "    def inner():\n"
+        "        nonlocal kl\n"
+        f"        kl = {_BAD_KL}\n"
+        "    def mid():\n"
+        "        kl = 0\n"
+        "        def own():\n"
+        "            nonlocal kl\n"
+        "            kl = 1\n"
         "        inner()\n"
         "    mid()\n"
         "    global image\n"

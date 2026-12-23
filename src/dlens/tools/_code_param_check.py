@@ -1102,47 +1102,37 @@ def _direct_nonlocals(stmts: list[ast.stmt]) -> set[str]:
 def _reachable_shared_writes(
     fn: ast.FunctionDef | ast.AsyncFunctionDef,
     functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
-) -> tuple[set[str], set[str], set[str]]:
-    """Return ``(globals, nonlocals, free_reads)`` reachable from ``fn`` through direct or transitive calls."""
+) -> tuple[set[str], set[tuple[str, int]], set[str], set[int]]:
+    """Return ``(globals, nonlocals, free_reads, reached_fn_ids)`` reachable from ``fn``."""
     g_names: set[str] = set()
-    nl_names: set[str] = set()
+    nl_names: set[tuple[str, int]] = set()
     free_reads: set[str] = set()
     seen: set[int] = {id(fn)}
     todo: list[ast.FunctionDef | ast.AsyncFunctionDef] = [fn]
     while todo:
         cur = todo.pop()
-        a = cur.args
-        cur_locals = {p.arg for p in (*a.posonlyargs, *a.args, *a.kwonlyargs)}
-        if a.vararg:
-            cur_locals.add(a.vararg.arg)
-        if a.kwarg:
-            cur_locals.add(a.kwarg.arg)
-        for node in ast.walk(cur):
-            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
-                cur_locals.add(node.id)
+        cur_locals = _direct_local_bindings(cur)
         for node in ast.walk(cur):
             if isinstance(node, ast.Global):
                 g_names.update(node.names)
             elif isinstance(node, ast.Nonlocal):
-                nl_names.update(node.names)
-            elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id not in cur_locals:
-                free_reads.add(node.id)
-            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-                callee = functions.get(node.func.id)
+                nl_names.update((name, id(cur)) for name in node.names)
+            elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                if node.id not in cur_locals:
+                    free_reads.add(node.id)
+                callee = functions.get(node.id)
                 if callee is not None and id(callee) not in seen:
                     seen.add(id(callee))
                     todo.append(callee)
-    return g_names, nl_names, free_reads
+    return g_names, nl_names, free_reads, seen
 
 
 def _propagated_nonlocals(
     fn: ast.FunctionDef | ast.AsyncFunctionDef,
-    *,
-    include_owned: bool = False,
-) -> set[str]:
-    """Names declared ``nonlocal`` in ``fn`` or nested defs that resolve outside ``fn``."""
-    direct: set[str] = set()
-    nested: set[str] = set()
+) -> set[tuple[str, int]]:
+    """``(name, id(declaring_scope))`` pairs declared ``nonlocal`` in ``fn`` or nested defs resolving outside ``fn``."""
+    direct: set[tuple[str, int]] = set()
+    nested: set[tuple[str, int]] = set()
     stack: list[ast.AST] = list(fn.body)
     while stack:
         node = stack.pop()
@@ -1151,10 +1141,11 @@ def _propagated_nonlocals(
         elif isinstance(node, ast.ClassDef):
             continue
         elif isinstance(node, ast.Nonlocal):
-            direct.update(node.names)
+            direct.update((name, id(fn)) for name in node.names)
         else:
             stack.extend(ast.iter_child_nodes(node))
-    return direct | (nested if include_owned else nested - _direct_local_bindings(fn))
+    local_names = _direct_local_bindings(fn)
+    return direct | {(name, decl_id) for name, decl_id in nested if name not in local_names}
 
 
 def _is_modeled_loop_iter_call(call: ast.Call, bound_names: frozenset[str]) -> bool:
@@ -1502,7 +1493,7 @@ class _Walker:
         self._isolated_scope_depth = 0
         self._walrus_iso_depth = 0
         self._global_writes: list[set[str]] = []
-        self._nonlocal_writes: list[set[str]] = []
+        self._nonlocal_writes: list[set[tuple[str, int]]] = []
 
     def _alloc(self) -> int:
         self._next_obj_id += 1
@@ -2346,7 +2337,7 @@ class _Walker:
         saved = dict(self.functions)
         body = state.copy()
         class_globals = _direct_globals(node.body)
-        class_nonlocals = _direct_nonlocals(node.body)
+        class_nonlocals = {(name, id(node)) for name in _direct_nonlocals(node.body)}
         self._isolated_scope_depth += 1
         self._global_writes.append(set(class_globals))
         self._nonlocal_writes.append(set(class_nonlocals))
@@ -2375,7 +2366,7 @@ class _Walker:
         self._defs += 1
         self.invalidate(body.mutated, state)
         state.found = _merge([state, body]).found
-        class_shared = class_globals | class_nonlocals
+        class_shared = class_globals | {name for name, _ in class_nonlocals}
         if class_shared:
             # Literal-only class writes cannot fail between assignment and class creation.
             safe_literal_globals = all(
@@ -2465,7 +2456,7 @@ class _Walker:
         self.invalidate(trial.mutated, state)
         state.found = _merge([state, trial]).found
         shared = {n for node in ast.walk(fn) if isinstance(node, ast.Global) for n in node.names}
-        shared |= _propagated_nonlocals(fn) | escaped_globals
+        shared |= {name for name, _ in _propagated_nonlocals(fn)} | escaped_globals
         # Escaping only means the function could run later. Its trial walk is not
         # evidence that its global assignments have already happened.
         for name in shared:
@@ -3722,17 +3713,22 @@ class _Walker:
         """
         if fn.name in self.active or len(self.active) >= _MAX_CALL_DEPTH:
             self._escape_call_args(call, state, built)
-            cut_globals, cut_nonlocals, cut_reads = _reachable_shared_writes(fn, self.functions)
-            escaped: set[int] = set()
+            cut_globals, cut_nonlocals, cut_reads, cut_reached = _reachable_shared_writes(fn, self.functions)
+            escaped_ids: set[int] = set()
             for name in cut_reads:
-                escaped.update(self._expr_tracked_ids(ast.Name(id=name, ctx=ast.Load()), state, built, include_self=True))
-            if escaped:
-                self.invalidate(escaped, state)
+                escaped_ids.update(
+                    self._expr_tracked_ids(ast.Name(id=name, ctx=ast.Load()), state, built, include_self=True)
+                )
+            for fn_id in cut_reached:
+                for ids in self._default_ids.get(fn_id, {}).values():
+                    escaped_ids.update(ids)
+            if escaped_ids:
+                self.invalidate(escaped_ids, state)
             if self._global_writes:
                 self._global_writes[-1].update(cut_globals)
             if self._nonlocal_writes:
                 self._nonlocal_writes[-1].update(cut_nonlocals)
-            for name in cut_globals | cut_nonlocals:
+            for name in cut_globals | {n for n, _ in cut_nonlocals}:
                 self.functions.pop(name, None)
                 state.symbols[name] = UNRESOLVED
                 state.aliases.pop(name, None)
@@ -3868,11 +3864,12 @@ class _Walker:
             else:
                 local.aliases.pop(a.kwarg.arg, None)
         fn_globals = frozenset(n for node in ast.walk(fn) if isinstance(node, ast.Global) for n in node.names)
-        fn_nonlocals = frozenset(_propagated_nonlocals(fn))
+        fn_nonlocal_pairs = _propagated_nonlocals(fn)
+        fn_nonlocals = frozenset(name for name, _ in fn_nonlocal_pairs)
         fn_locals = frozenset(_direct_local_bindings(fn))
         shared = set(fn_globals | fn_nonlocals)
         self._global_writes.append(set(fn_globals))
-        self._nonlocal_writes.append(set(fn_nonlocals))
+        self._nonlocal_writes.append(set(fn_nonlocal_pairs))
         saved_functions = dict(self.functions)
         self.active.append(fn.name)
         self._call_frames.append((fn_globals, fn_nonlocals, fn_locals, self._isolated_scope_depth))
@@ -3886,16 +3883,28 @@ class _Walker:
         if self._global_writes:
             self._global_writes[-1].update(propagated_globals)
         propagated_nonlocals = self._nonlocal_writes.pop()
-        owned_nonlocals = fn_locals & _propagated_nonlocals(fn, include_owned=True)
+        nested_scopes = {
+            id(n)
+            for n in ast.walk(fn)
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n is not fn
+        }
+        propagated_nonlocals = {
+            (name, decl_id)
+            for name, decl_id in propagated_nonlocals
+            if not (name in fn_locals and decl_id in nested_scopes)
+        }
         if self._nonlocal_writes:
-            self._nonlocal_writes[-1].update(propagated_nonlocals - owned_nonlocals)
-        shared |= propagated_globals | (propagated_nonlocals - owned_nonlocals)
+            self._nonlocal_writes[-1].update(propagated_nonlocals)
+        shared |= propagated_globals | {name for name, _ in propagated_nonlocals}
         saved_shared_fns = {
             name: self.functions[name]
             for name in shared
             if name in self.functions
         }
+        dropped_shared_fns = {name for name in shared if name not in self.functions}
         self.functions = saved_functions
+        for name in dropped_shared_fns:
+            self.functions.pop(name, None)
         self.functions.update(saved_shared_fns)
         if functions_changed:
             self._defs += 1
