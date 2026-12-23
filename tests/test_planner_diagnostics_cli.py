@@ -9,6 +9,7 @@ import json
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
@@ -18,6 +19,13 @@ from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStra
 from dlens.prompts._planner import (
     DIAGNOSTIC_PLANNER_INSTRUCTIONS,
     PLANNER_SYSTEM_PROMPT,
+)
+from dlens.schemas._dataset_plan import (
+    DatasetClassSpec,
+    DatasetManifest,
+    DatasetPlan,
+    DatasetPlanStatus,
+    SubstructureType,
 )
 from dlens.schemas._downstream import DatasetRef, InferResult, TrainResult
 from dlens.schemas._experiment import ExperimentState
@@ -516,3 +524,181 @@ def test_run_experiment_loop_requires_run_manifest_flag(
         asyncio.run(run_experiment_loop.main())
 
     assert exc_info.value.code == 2
+
+
+_MANIFEST_CLASSES = ["no_sub", "cdm", "axion"]
+
+
+def _write_npy_dataset(root: Path, shape: tuple[int, int] = (8, 8), per_class: int = 2) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    for name in _MANIFEST_CLASSES:
+        for i in range(per_class):
+            np.save(root / f"{name}_{i}.npy", np.zeros(shape, dtype=np.float32))
+
+
+def _write_dataset_manifest(
+    folder: Path,
+    *,
+    status: DatasetPlanStatus = DatasetPlanStatus.COMPLETED,
+    class_names: list[str] | None = None,
+    image_shape: tuple[int, int] = (8, 8),
+    seed: int = 11,
+) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    manifest = DatasetManifest(
+        plan_id=f"plan-{folder.name}",
+        status=status,
+        created_at="2026-12-23T00:00:00+00:00",
+        updated_at="2026-12-23T00:00:00+00:00",
+        output_dir=str(folder),
+        plan=DatasetPlan(
+            classes=[DatasetClassSpec(substructure_type=SubstructureType.CDM, num_images=6)]
+        ),
+        class_names=class_names or list(_MANIFEST_CLASSES),
+        class_mapping={},
+        image_shape=image_shape,
+        total_requested=6,
+        total_generated=6,
+        per_class_requested={},
+        per_class_generated={},
+        backend="test",
+        seed=seed,
+        seed_rule=f"rule-{seed}",
+    )
+    path = folder / "manifest.json"
+    path.write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
+    return path
+
+
+def _run_loop_with_manifests(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    extra_args: list[str],
+    backends: list[_FakeTorchTrainBackend],
+) -> int:
+    class _TrackedTrainBackend(_FakeTorchTrainBackend):
+        def __init__(self, output_root: str) -> None:
+            super().__init__(output_root)
+            backends.append(self)
+
+    monkeypatch.setattr(run_experiment_loop, "TorchTrainBackend", _TrackedTrainBackend)
+    monkeypatch.setattr(run_experiment_loop, "TorchInferBackend", _FakeTorchInferBackend)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run_experiment_loop.py",
+            "--data-root",
+            str(tmp_path / "data"),
+            "--out-json",
+            str(tmp_path / "traj.json"),
+            "--strategy",
+            "random",
+            "--max-iterations",
+            "2",
+            "--epochs",
+            "1",
+            "--write-run-manifest",
+            *extra_args,
+        ],
+    )
+    return asyncio.run(run_experiment_loop.main())
+
+
+@pytest.fixture
+def manifest_data(tmp_path: Path) -> Path:
+    data_root = tmp_path / "data"
+    _write_npy_dataset(data_root / "train_small")
+    _write_npy_dataset(data_root / "val")
+    return data_root
+
+
+@pytest.mark.parametrize(
+    ("flag", "folder", "manifest_kwargs", "message"),
+    [
+        (
+            "--train-manifest",
+            "train_small",
+            {"status": DatasetPlanStatus.FAILED},
+            "not completed",
+        ),
+        ("--train-manifest", "elsewhere", {}, "describes folder"),
+        (
+            "--train-manifest",
+            "train_small",
+            {"class_names": ["no_sub", "cdm", "vortex"]},
+            "class names",
+        ),
+        ("--train-manifest", "train_small", {"image_shape": (16, 16)}, "image_shape"),
+        ("--val-manifest", "train_small", {}, "describes folder"),
+        (
+            "--val-manifest",
+            "val",
+            {"status": DatasetPlanStatus.RUNNING},
+            "not completed",
+        ),
+        ("--val-manifest", "val", {"image_shape": (16, 16)}, "image_shape"),
+    ],
+)
+def test_run_experiment_loop_refuses_dataset_manifest_for_other_data(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    manifest_data: Path,
+    flag: str,
+    folder: str,
+    manifest_kwargs: dict,
+    message: str,
+):
+    manifest_path = _write_dataset_manifest(manifest_data / folder, **manifest_kwargs)
+    backends: list[_FakeTorchTrainBackend] = []
+
+    with pytest.raises(SystemExit) as exc_info:
+        _run_loop_with_manifests(
+            tmp_path, monkeypatch, [flag, str(manifest_path)], backends
+        )
+
+    assert exc_info.value.code == 2
+    assert backends == []
+    err = capsys.readouterr().err
+    assert flag in err
+    assert message in err
+    assert not (tmp_path / "traj.json").exists()
+    assert not (tmp_path / "traj.run_manifest.json").exists()
+
+
+def test_run_experiment_loop_accepts_matching_dataset_manifests(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    manifest_data: Path,
+):
+    # Class order differs from --classes on purpose: names are compared as a set.
+    _write_dataset_manifest(
+        manifest_data / "train_small",
+        class_names=["axion", "no_sub", "cdm"],
+        seed=11,
+    )
+    val_manifest = _write_dataset_manifest(manifest_data / "val", seed=22)
+
+    backends: list[_FakeTorchTrainBackend] = []
+    rc = _run_loop_with_manifests(
+        tmp_path,
+        monkeypatch,
+        [
+            "--train-manifest",
+            str(manifest_data / "train_small"),
+            "--val-manifest",
+            str(val_manifest),
+        ],
+        backends,
+    )
+
+    assert rc == 0
+    assert len(backends) == 1 and backends[0].calls >= 1
+    manifest = json.loads((tmp_path / "traj.run_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["datasets"]["training"]["seed"] == 11
+    assert manifest["datasets"]["training"]["seed_rule"] == "rule-11"
+    assert manifest["datasets"]["validation"]["seed"] == 22
+    stages = {record["stage"]: record["path"] for record in manifest["stage_records"]}
+    assert Path(stages["training_dataset"]) == Path("data/train_small/manifest.json")
+    assert Path(stages["validation_dataset"]) == Path("data/val/manifest.json")
