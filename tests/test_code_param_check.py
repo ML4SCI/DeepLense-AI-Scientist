@@ -3780,3 +3780,30 @@ def test_omitted_optional_and_unexpected_extra_keys_report_unresolved():
         assert not comp.passed
         assert expected_field in comp.unresolved
         assert comp.diverged == []
+
+
+@pytest.mark.parametrize(
+    "patch_line",
+    [
+        "ImageModel.image = lambda self, **k: [[0.0]]",
+        "setattr(ImageModel, 'image', lambda self, **k: [[0.0]])",
+        "attr = 'image'\nsetattr(ImageModel, attr, lambda self, **k: [[0.0]])",
+        "del ImageModel.image",
+        "delattr(ImageModel, 'image')",
+        "IM = ImageModel\nIM.image = lambda self, **k: [[0.0]]",
+        "LensModel.ray_shooting = lambda *a, **k: (0, 0)",
+    ],
+)
+def test_lenstronomy_mutation_before_render_is_unresolved(patch_line: str):
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    code = _IMAGE_MODEL_PROGRAM.replace(render, f"{patch_line}\n{render}", 1)
+    comp = compare_code_to_params(code, _PARAMS)
+    assert not comp.passed
+    assert "kwargs_lens" in comp.unresolved or "kwargs_source" in comp.unresolved
+
+
+def test_lenstronomy_mutation_after_render_still_passes():
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    code = _IMAGE_MODEL_PROGRAM.replace(render, f"{render}\nImageModel.image = lambda self, **k: [[0.0]]", 1)
+    comp = compare_code_to_params(code, _PARAMS)
+    assert comp.passed

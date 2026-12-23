@@ -12994,6 +12994,19 @@
     "cx, cy = 0.0, 0.0",
     "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': cx, 'center_y': cy}]"
    ]
+  },
+  {
+   "id": "c0880",
+   "label": "747 ImageModel.image monkey-patched before render",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "ImageModel.image = lambda self, **k: [[0.0]]",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ]
   }
  ]
 }

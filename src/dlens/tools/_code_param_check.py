@@ -1146,6 +1146,13 @@ def _same_snapshot(a: tuple[Any, ...], b: tuple[Any, ...]) -> bool:
     return len(a) == len(b) and all(x[0] is y[0] and x[1] == y[1] and x[2] == y[2] for x, y in zip(a, b))
 
 
+def _root_name(node: ast.AST) -> str | None:
+    """Return the root identifier name of a Name or Attribute chain, or None."""
+    while isinstance(node, ast.Attribute):
+        node = node.value
+    return node.id if isinstance(node, ast.Name) else None
+
+
 class _State:
     """The names bound on one control-flow path, and what that path built and rendered."""
 
@@ -1153,19 +1160,26 @@ class _State:
                  found: dict[str, Any] | None = None,
                  mutated: set[int] | None = None,
                  aliases: dict[str, set[int]] | None = None,
-                 value_aliases: dict[str, set[int]] | None = None) -> None:
+                 value_aliases: dict[str, set[int]] | None = None,
+                 lenstronomy_targets: set[str] | None = None,
+                 mutated_lenstronomy: bool = False) -> None:
         self.symbols: dict[str, Any] = dict(symbols or {})
         self.found: dict[str, Any] = dict(found or {})
         self.mutated: set[int] = set(mutated or ())
         self.aliases: dict[str, set[int]] = {k: set(v) for k, v in (aliases or {}).items()}
         self.value_aliases: dict[str, set[int]] = {k: set(v) for k, v in (value_aliases or {}).items()}
+        self.lenstronomy_targets: set[str] = set(lenstronomy_targets or ())
+        self.mutated_lenstronomy: bool = mutated_lenstronomy
         # For each escaped function walked on this path, the names it reads and what each held at
         # that time (see _snapshot): it is walked again only once one of them has changed
         # (see run_escaped).
         self.walked: dict[int, tuple[tuple[str, ...], tuple[Any, ...]]] = {}
 
     def copy(self) -> _State:
-        out = _State(self.symbols, self.found, self.mutated, self.aliases, self.value_aliases)
+        out = _State(
+            self.symbols, self.found, self.mutated, self.aliases, self.value_aliases,
+            self.lenstronomy_targets, self.mutated_lenstronomy,
+        )
         out.walked = dict(self.walked)
         return out
 
@@ -1173,6 +1187,8 @@ class _State:
         self.symbols, self.found = other.symbols, other.found
         self.mutated, self.aliases = other.mutated, other.aliases
         self.value_aliases = other.value_aliases
+        self.lenstronomy_targets = other.lenstronomy_targets
+        self.mutated_lenstronomy = other.mutated_lenstronomy
         self.walked = other.walked
 
 
@@ -1187,6 +1203,8 @@ def _merge(paths: list[_State]) -> _State:
             same = values[0] is not _ABSENT and all(v == values[0] for v in values[1:])
             out[key] = _merge_equal(values) if same else UNRESOLVED
     merged.mutated = set().union(*(p.mutated for p in paths))
+    merged.lenstronomy_targets = set().union(*(p.lenstronomy_targets for p in paths))
+    merged.mutated_lenstronomy = any(p.mutated_lenstronomy for p in paths)
     for key in {k for p in paths for k in (*p.symbols, *p.aliases)}:
         ids: set[int] = set()
         for p in paths:
@@ -2050,6 +2068,8 @@ class _Walker:
             for el in target.elts:
                 self.delete(el, state)
         elif isinstance(target, (ast.Subscript, ast.Attribute)):
+            if isinstance(target, ast.Attribute) and _root_name(target.value) in state.lenstronomy_targets:
+                state.mutated_lenstronomy = True
             self.invalidate(self._mutable_target_ids(target.value, state), state)
 
     def block(self, stmts: list[ast.stmt], state: _State) -> bool:
@@ -2124,13 +2144,28 @@ class _Walker:
             value = _resolve(node.value, state.symbols, self._alloc, built_now, state.mutated, self.bound_names)
             alias_ids = self._expr_aliases(node.value, state) if value == UNRESOLVED else set()
             value_alias_ids = self._expr_value_aliases(node.value, state) - _all_tracked_ids(value)
+            is_lenstronomy_alias = _root_name(node.value) in state.lenstronomy_targets
             for target in node.targets:
+                if isinstance(target, ast.Name):
+                    if is_lenstronomy_alias:
+                        state.lenstronomy_targets.add(target.id)
+                    else:
+                        state.lenstronomy_targets.discard(target.id)
+                if isinstance(target, ast.Attribute) and _root_name(target.value) in state.lenstronomy_targets:
+                    state.mutated_lenstronomy = True
                 self.bind(target, value, state, alias_ids=alias_ids, value_alias_ids=value_alias_ids)
         elif isinstance(node, ast.AnnAssign):
             if node.value is not None:  # a bare annotation binds nothing
                 value = _resolve(node.value, state.symbols, self._alloc, built_now, state.mutated, self.bound_names)
                 alias_ids = self._expr_aliases(node.value, state) if value == UNRESOLVED else set()
                 value_alias_ids = self._expr_value_aliases(node.value, state) - _all_tracked_ids(value)
+                if isinstance(node.target, ast.Name):
+                    if _root_name(node.value) in state.lenstronomy_targets:
+                        state.lenstronomy_targets.add(node.target.id)
+                    else:
+                        state.lenstronomy_targets.discard(node.target.id)
+                if isinstance(node.target, ast.Attribute) and _root_name(node.target.value) in state.lenstronomy_targets:
+                    state.mutated_lenstronomy = True
                 self.bind(node.target, value, state, alias_ids=alias_ids, value_alias_ids=value_alias_ids)
         elif isinstance(node, ast.AugAssign):
             if isinstance(node.op, _CONTAINER_AUG_OPS):
@@ -2154,6 +2189,8 @@ class _Walker:
                     state,
                 )
             elif isinstance(node.target, (ast.Subscript, ast.Attribute)):
+                if isinstance(node.target, ast.Attribute) and _root_name(node.target.value) in state.lenstronomy_targets:
+                    state.mutated_lenstronomy = True
                 mut_ids = self._mutable_target_ids(node.target.value, state, built_now)
                 direct_val = _resolve(
                     node.target, state.symbols, built=built_now, mutated=state.mutated, bound=self.bound_names
@@ -2199,12 +2236,19 @@ class _Walker:
         elif isinstance(node, ast.Import):
             for alias in node.names:
                 name = alias.asname or alias.name.split(".")[0]
+                if alias.name == "lenstronomy" or alias.name.startswith("lenstronomy."):
+                    state.lenstronomy_targets.add(name)
                 self.bind(ast.Name(id=name, ctx=ast.Store()), UNRESOLVED, state)
         elif isinstance(node, ast.ImportFrom):
+            is_lenstronomy = node.module == "lenstronomy" or (
+                node.module is not None and node.module.startswith("lenstronomy.")
+            )
             for alias in node.names:
                 if alias.name == "*":
                     continue
                 name = alias.asname or alias.name
+                if is_lenstronomy:
+                    state.lenstronomy_targets.add(name)
                 self.bind(ast.Name(id=name, ctx=ast.Store()), UNRESOLVED, state)
         return False
 
@@ -2946,6 +2990,8 @@ class _Walker:
                     else:
                         self.bind(el, part, state)
         elif isinstance(target, (ast.Subscript, ast.Attribute)):
+            if isinstance(target, ast.Attribute) and _root_name(target.value) in state.lenstronomy_targets:
+                state.mutated_lenstronomy = True
             self.invalidate(self._mutable_target_ids(target.value, state), state)
             # Storing a tracked object on an attribute or subscript escapes it into an
             # untracked container/object whose subsequent reads aren't followed.
@@ -3276,6 +3322,10 @@ class _Walker:
     def _model_image_call(self, call: ast.Call, state: _State, built: dict[int, Any] | None) -> None:
         """Record a render call, <receiver>.image(...)."""
         found = state.found
+        if state.mutated_lenstronomy:
+            found["rendered"] = UNRESOLVED
+            self._record_exc_point(state)
+            return
         recv_val = _resolve(call.func.value, state.symbols, self._alloc, built, state.mutated, self.bound_names)
         args = _arguments(
             call, state.symbols, _PARAMETERS["image"], self._alloc, built, state.mutated, self.bound_names
@@ -3305,6 +3355,8 @@ class _Walker:
             if mut_ids:
                 self.invalidate(mut_ids, state)
                 modeled = True
+        if name in ("setattr", "delattr") and call.args and _root_name(call.args[0]) in state.lenstronomy_targets:
+            state.mutated_lenstronomy = True
         return modeled
 
     def _model_method_call(
