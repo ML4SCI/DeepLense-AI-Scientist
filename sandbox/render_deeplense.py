@@ -53,7 +53,7 @@ def _validate_seed(seed: Any) -> int | None:
 
 
 def _validate_source_redshift(config: dict[str, Any]) -> None:
-    """Reject Model_II/III sources behind z=1.0 before rendering (#740).
+    """Reject Model_II/III sources behind z=1.0 before rendering (#558, #740).
 
     Duplicate of _validate_source_redshift in src/dlens/tools/_sim_backends.py
     (no dlens package in the container); keep the message in sync.

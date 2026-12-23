@@ -259,3 +259,25 @@ def test_render_stack_rejects_z_source_above_1_same_message(model, z_source):
         f"at 1.0); got z_source={z_source}"
     )
     assert str(exc_info.value) == expected
+
+
+@pytest.mark.parametrize(
+    ("model", "z_source"),
+    [("Model_II", 1.5), ("Model_III", 1.5), ("Model_II", math.nextafter(1.0, 2.0))],
+)
+def test_host_and_container_reject_z_source_above_1_identical_message(model, z_source):
+    """Host and container validators raise the identical message (#558, #740)."""
+    host_config = SimConfig(
+        substructure_type=SubstructureType.NO_SUBSTRUCTURE,
+        model_config_name=SimModelConfig(model),
+        z_source=z_source,
+    )
+    with pytest.raises(ValueError) as host_exc:
+        _sim_backends._validate_source_redshift(host_config)
+
+    with pytest.raises(ValueError) as container_exc:
+        render_deeplense.render_stack(
+            _base_payload(model_config_name=model, z_source=z_source)
+        )
+
+    assert str(container_exc.value) == str(host_exc.value)

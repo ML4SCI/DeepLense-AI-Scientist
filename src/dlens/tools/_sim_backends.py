@@ -132,12 +132,12 @@ def deeplense_available() -> bool:
 
 
 def _validate_source_redshift(config: SimConfig) -> None:
-    """Reject Model_II/III sources behind z=1.0 before rendering (#558).
+    """Reject Model_II/III sources behind z=1.0 before rendering (#558, #740).
 
     simple_sim_2() fixes the lens model's source redshift at 1.0, and
     lenstronomy rejects any source behind it. Shared by the in-process and
-    Docker backends so both fail the same way (#740); keep the message in
-    sync with sandbox/render_deeplense.py.
+    Docker backends so both fail the same way; keep the message in sync
+    with sandbox/render_deeplense.py.
     """
     if (
         config.model_config_name in (SimModelConfig.MODEL_II, SimModelConfig.MODEL_III)
