@@ -807,6 +807,11 @@ def test_script_on_an_image_dir_with_axion_object_arrays(tmp_path, capsys):
             [],
             "--image-dir needs --ring-radius-arcsec",
         ),
+        (
+            "image_dir",
+            ["--ring-radius-arcsec", "0.4", "--device", "gpu"],
+            "device must be cpu, cuda, cuda:<index> or mps",
+        ),
     ],
 )
 def test_script_parse_args_rejects_invalid_cli_flags(
