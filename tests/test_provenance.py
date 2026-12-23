@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 
@@ -364,8 +365,14 @@ def test_provenance_records_augment_mode_and_loads_legacy_payload():
     assert record.augment_mode == "sample"
 
     legacy_payload = record.model_dump(mode="json")
-    del legacy_payload["augment_mode"]
+    assert legacy_payload.pop("augment_mode") == "sample"
     assert ProvenanceRecord.model_validate(legacy_payload).augment_mode == "batch"
 
     with pytest.raises(ValidationError):
         ProvenanceRecord.model_validate({**legacy_payload, "augment_mode": "per_image"})
+
+
+def test_augment_mode_is_not_in_the_train_agent_output_schema():
+    from dlens.agents._train import TrainReport
+
+    assert "augment_mode" not in json.dumps(TrainReport.model_json_schema())

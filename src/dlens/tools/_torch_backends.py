@@ -352,6 +352,10 @@ class TorchTrainBackend:
         applies it to the whole batch. ``"sample"`` draws one per image, as the SR
         dataset does. For non-square images, ``"sample"`` rotates only by 0 or 180
         degrees so every image in the batch keeps the same shape.
+
+        Without ``rng_isolation``, ``"sample"`` also changes the data order and
+        dropout draws, because it consumes the shared RNG differently. Compare the
+        two modes with ``rng_isolation=True``.
         """
         return self._augment_mode
 

@@ -1824,6 +1824,10 @@ def test_augment_mode_batch_is_the_default_and_shares_one_transform(tmp_path: Pa
 
     assert batches and all(len(_bright_positions(b)) == 1 for b in batches)
     assert tr.provenance is not None and tr.provenance.augment_mode == "batch"
+    # Default payloads stay as they were before the option existed.
+    assert "augment_mode" not in tr.provenance.model_dump()
+    ckpt = torch.load(tr.weights_path, map_location="cpu", weights_only=False)
+    assert "augment_mode" not in ckpt["provenance"]
 
 
 @pytest.mark.parametrize("rng_isolation", [False, True])
@@ -1904,6 +1908,59 @@ def test_augment_mode_sample_with_rng_isolation_reproduces_with_the_same_seed(
     assert batches_a and len(batches_b) == len(batches_a)
     assert all(torch.equal(b, a) for a, b in zip(batches_a, batches_b))
     assert any(not torch.equal(c, a) for a, c in zip(batches_a, batches_other))
+
+
+def test_augment_mode_sample_draws_from_the_isolated_augmentation_stream(
+    tmp_path: Path, monkeypatch
+):
+    from dlens.tools._torch_backends import _derive_stream_seed
+
+    ds, arch = _one_bright_pixel_dataset(tmp_path), _tiny_cnn((8, 8))
+
+    def _batches(tag: str, augment: bool):
+        backend = TorchTrainBackend(
+            output_root=str(tmp_path / tag), device="cpu", seed=0,
+            rng_isolation=True, augment_mode="sample",
+        )
+        cfg = _cfg(batch_size=16, augment=augment)
+        return _train_recording_batches(monkeypatch, backend, ds, arch, cfg)[1]
+
+    # Every image is identical, so one unaugmented image is the input to every transform.
+    image = _batches("plain", augment=False)[0][0]
+    batches = _batches("augmented", augment=True)
+
+    gen = torch.Generator(device="cpu").manual_seed(_derive_stream_seed(0, "augmentation"))
+    assert batches
+    for batch in batches:
+        hflip, vflip, turns = (
+            torch.randint(0, high, (len(batch),), generator=gen).tolist() for high in (2, 2, 4)
+        )
+        for i, actual in enumerate(batch):
+            expected = torch.flip(image, dims=[2]) if hflip[i] else image
+            expected = torch.flip(expected, dims=[1]) if vflip[i] else expected
+            assert torch.equal(actual, torch.rot90(expected, k=turns[i], dims=[1, 2]))
+
+
+@pytest.mark.parametrize(("shape", "n_orientations"), [((8, 8), 8), ((8, 12), 4)])
+def test_augment_mode_sample_uses_every_orientation_about_equally(
+    tmp_path: Path, monkeypatch, shape, n_orientations: int
+):
+    ds = _one_bright_pixel_dataset(tmp_path, shape=shape, n_per=128)
+    backend = TorchTrainBackend(
+        output_root=str(tmp_path / "out"), device="cpu", seed=0,
+        rng_isolation=True, augment_mode="sample",
+    )
+
+    _, batches = _train_recording_batches(
+        monkeypatch, backend, ds, _tiny_cnn(shape), _cfg(batch_size=64, epochs=4, augment=True)
+    )
+
+    # 1024 images; the bright pixel lands somewhere different for each orientation.
+    images = torch.cat(batches)
+    _, counts = images.flatten(1).argmax(dim=1).unique(return_counts=True)
+    assert len(images) == 1024 and len(counts) == n_orientations
+    share = counts / len(images) * n_orientations  # 1.0 means equally often
+    assert share.min() > 0.65 and share.max() < 1.35
 
 
 def test_augment_mode_sample_keeps_non_square_images_their_shape(tmp_path: Path, monkeypatch):
