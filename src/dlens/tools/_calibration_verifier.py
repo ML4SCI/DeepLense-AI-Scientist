@@ -7,7 +7,7 @@ Covers top-label ECE and the multiclass Brier score, recomputed with
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from numbers import Real
 from pathlib import Path
@@ -27,6 +27,7 @@ from dlens.tools._calibration import (
 
 ECE = "top_label_ece"
 BRIER = "multiclass_brier"
+_BRIER_FORMULA = "mean_i sum_c (p_ic - y_ic)^2"  # as build_calibration_report writes it
 
 # The validators raise ValueError, but malformed values can also escape as the other two.
 _INVALID_EVIDENCE = (ValueError, TypeError, OverflowError)
@@ -108,6 +109,28 @@ def load_calibration_evidence(path: str | Path) -> CalibrationEvidence:
             reason=f"the probability artifact is not usable: {exc}"
         )
     return CalibrationEvidence(artifact["probabilities"], artifact["true_labels"])
+
+
+def claims_from_calibration_report(
+    report: Mapping[str, Any],
+) -> tuple[CalibrationClaim, CalibrationClaim]:
+    """The ECE and Brier claims in a ``build_calibration_report`` summary.
+
+    Temperature-scaled metrics are left out: the artifact holds unscaled probabilities.
+    """
+    summary = report.get("summary") or {}
+    formula = summary.get("brier_formula")
+    return (
+        CalibrationClaim(
+            summary.get("ece_definition"),
+            summary.get("ece"),
+            summary.get("num_bins"),
+            summary.get("binning"),
+        ),
+        CalibrationClaim(
+            BRIER if formula == _BRIER_FORMULA else formula, summary.get("brier_score")
+        ),
+    )
 
 
 def _recompute(
