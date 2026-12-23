@@ -2118,6 +2118,16 @@ class _Walker:
                 cases.append((case.body, path))
             return self.branches([*cases, ([], state.copy())], state)  # or no case matches
         built_now: dict[int, Any] = {}
+        # Python reads an augmented target before it evaluates the right-hand side,
+        # which may rebind the target (t += (t := 0.5)).
+        old_value, old_mut_ids = UNRESOLVED, set()
+        if isinstance(node, ast.AugAssign):
+            if isinstance(node.target, ast.Name):
+                # A name not seen bound (say, from a star import) has an unknown old value.
+                old_value = state.symbols.get(node.target.id, UNRESOLVED)
+                old_mut_ids = self._mutable_target_ids(node.target, state, {})
+            elif isinstance(node.target, (ast.Subscript, ast.Attribute)):
+                old_mut_ids = self._mutable_target_ids(node.target.value, state, {})
         if self.calls(node, state, built_now):
             return True
         if isinstance(node, ast.Assign):
@@ -2143,18 +2153,23 @@ class _Walker:
                 # x += v is x = x + v for numbers, but mutates containers in place (list +=, list *=, dict |=);
                 # NumPy arrays inside kwargs_data mutate in place on any augmented arithmetic operator.
                 mut_ids = self._mutable_target_ids(node.target, state, built_now)
+                mut_ids |= old_mut_ids
                 if not isinstance(node.op, _CONTAINER_AUG_OPS):
                     mut_ids &= self._data_value_ids
                 if mut_ids:
                     self.invalidate(mut_ids, state)
-                current = ast.BinOp(left=ast.Name(id=node.target.id, ctx=ast.Load()), op=node.op, right=node.value)
+                # A placeholder keeps the old value apart from reads of the name on the right.
+                symbols, left = state.symbols.copy(), "<augmented target>"
+                symbols[left] = old_value
+                current = ast.BinOp(left=ast.Name(id=left, ctx=ast.Load()), op=node.op, right=node.value)
                 self.bind(
                     node.target,
-                    _resolve(current, state.symbols, self._alloc, built_now, state.mutated, self.bound_names),
+                    _resolve(current, symbols, self._alloc, built_now, state.mutated, self.bound_names),
                     state,
                 )
             elif isinstance(node.target, (ast.Subscript, ast.Attribute)):
                 mut_ids = self._mutable_target_ids(node.target.value, state, built_now)
+                mut_ids |= old_mut_ids
                 direct_val = _resolve(
                     node.target, state.symbols, built=built_now, mutated=state.mutated, bound=self.bound_names
                 )

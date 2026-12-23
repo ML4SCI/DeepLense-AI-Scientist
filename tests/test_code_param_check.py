@@ -3800,3 +3800,29 @@ def test_omitted_optional_and_unexpected_extra_keys_report_unresolved():
         assert not comp.passed
         assert expected_field in comp.unresolved
         assert comp.diverged == []
+
+
+_AUG_RENDER = "image = image_model.image("
+
+
+def _augmented_program(lines: list[str]) -> str:
+    code = _IMAGE_MODEL_PROGRAM.replace(_AUG_RENDER, "\n".join([*lines, _AUG_RENDER]), 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    return code
+
+
+@pytest.mark.parametrize("lines", [
+    ['t = 3.0', 't += (t := 0.5)', "kwargs_lens = [{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"],
+    ['t = 3.0', 'def update():', '    global t', '    t += (t := 0.5)', 'update()', "kwargs_lens = [{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"],
+    ['from mylib import *', 't += (t := 0.5)', "kwargs_lens = [{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"],
+    ['d = kwargs_lens[0]', "d['theta_E'] += (d := {'x': 1}) and 1.5"],
+    ['orig = kwargs_lens', "kwargs_lens[0]['theta_E'] += (kwargs_lens := [{'theta_E': 1.0}]) and 1.5", 'kwargs_lens = orig'],
+    ['d = kwargs_lens[0]', "d |= (d := {}) or {'theta_E': 2.5}"],
+])
+def test_augmented_assignment_reads_target_first(lines: list[str]) -> None:
+    assert not compare_code_to_params(_augmented_program(lines), _PARAMS).passed
+
+
+def test_augmented_assignment_walrus_correct_value_passes() -> None:
+    lines = ["t = 0.5", "t += (t := 0.5)", "kwargs_lens = [{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"]
+    assert compare_code_to_params(_augmented_program(lines), _PARAMS).passed
