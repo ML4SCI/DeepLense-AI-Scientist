@@ -1,0 +1,191 @@
+"""Opt-in check of reported calibration metrics against probabilities and labels.
+
+Covers top-label ECE and the multiclass Brier score, recomputed with
+``dlens.tools._calibration``. Nothing here runs unless a caller asks for it.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Sequence
+from dataclasses import dataclass
+from numbers import Real
+from pathlib import Path
+from typing import Any, Literal, Optional
+
+import numpy as np
+
+from dlens.agents._experiment_loop import best_run_by_val_accuracy
+from dlens.schemas._experiment import ExperimentState
+from dlens.tools._calibration import (
+    compute_ece,
+    compute_multiclass_brier,
+    compute_reliability_diagram,
+    load_probabilities_artifact,
+    validate_probabilities_and_labels,
+)
+
+ECE = "top_label_ece"
+BRIER = "multiclass_brier"
+
+# The validators raise ValueError, but malformed values can also escape as the other two.
+_INVALID_EVIDENCE = (ValueError, TypeError, OverflowError)
+
+
+@dataclass(frozen=True)
+class CalibrationClaim:
+    """A reported metric and its definition; an ECE claim must state all of it."""
+
+    metric_type: Optional[str]
+    reported: Optional[float]
+    num_bins: Optional[int] = None
+    binning: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class CalibrationEvidence:
+    """Validated probabilities and labels, or the ``reason`` there are none."""
+
+    probabilities: Optional[np.ndarray] = None
+    true_labels: Optional[np.ndarray] = None
+    reason: Optional[str] = None
+    backend: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class CalibrationVerification:
+    """Outcome for one claim.
+
+    An unverifiable result has a ``reason``, no ``recomputed`` value, and the
+    definition the claim stated rather than one that was computed.
+    """
+
+    status: Literal["verified", "mismatch", "unverifiable"]
+    metric_type: Optional[str]
+    reported: Optional[float]
+    recomputed: Optional[float]
+    tolerance: float
+    num_bins: Optional[int] = None
+    binning: Optional[str] = None
+    reason: Optional[str] = None
+    backend: Optional[str] = None
+
+
+def build_calibration_evidence(state: ExperimentState) -> CalibrationEvidence:
+    """Evidence from the run ``best_run_by_val_accuracy`` selects."""
+    best = best_run_by_val_accuracy(state)
+    if best is None:
+        return CalibrationEvidence(reason="no run has a usable validation accuracy")
+    infer = best.infer_result
+    backend = None if infer.backend == "unknown" else infer.backend
+    if infer.probabilities is None:
+        reason = "the best run records no probabilities"
+    elif infer.true_labels is None:
+        reason = "the best run records no true labels"
+    else:
+        try:
+            probs, labels = validate_probabilities_and_labels(
+                infer.probabilities, infer.true_labels, num_classes=infer.num_classes
+            )
+        except _INVALID_EVIDENCE as exc:
+            reason = f"the best run's probabilities or labels are invalid: {exc}"
+        else:
+            if len(probs) == infer.num_samples:
+                return CalibrationEvidence(probs, labels, backend=backend)
+            reason = (
+                f"the best run records {len(probs)} probability rows "
+                f"for {infer.num_samples} samples"
+            )
+    return CalibrationEvidence(reason=reason, backend=backend)
+
+
+def load_calibration_evidence(path: str | Path) -> CalibrationEvidence:
+    """Evidence from a saved ``*_probabilities.json`` artifact."""
+    try:
+        artifact = load_probabilities_artifact(path)
+    except (OSError, *_INVALID_EVIDENCE) as exc:
+        return CalibrationEvidence(
+            reason=f"the probability artifact is not usable: {exc}"
+        )
+    return CalibrationEvidence(artifact["probabilities"], artifact["true_labels"])
+
+
+def _recompute(
+    claim: CalibrationClaim, evidence: CalibrationEvidence
+) -> tuple[float, dict[str, Any]]:
+    """The metric as the claim defines it; ``ValueError`` if that is not possible."""
+    probs, labels = evidence.probabilities, evidence.true_labels
+    if claim.metric_type == BRIER:
+        return compute_multiclass_brier(probs, labels), {"metric_type": BRIER}
+    if claim.metric_type != ECE:
+        raise ValueError(
+            f"unsupported metric definition {claim.metric_type!r}; "
+            f"only {ECE!r} and {BRIER!r} can be recomputed"
+        )
+    diagram = compute_reliability_diagram(probs, labels, num_bins=claim.num_bins)
+    if claim.binning != diagram["binning"]:
+        raise ValueError(
+            f"incompatible ECE binning {claim.binning!r}; "
+            f"only {diagram['binning']!r} can be recomputed"
+        )
+    return compute_ece(probs, labels, num_bins=claim.num_bins), {
+        key: diagram[key] for key in ("metric_type", "num_bins", "binning")
+    }
+
+
+def _verify_claim(
+    claim: CalibrationClaim, evidence: CalibrationEvidence, tolerance: float
+) -> CalibrationVerification:
+    reported, recomputed = claim.reported, None
+    definition = {
+        "metric_type": claim.metric_type,
+        "num_bins": claim.num_bins,
+        "binning": claim.binning,
+    }
+    reason = evidence.reason
+    if reason is None:
+        if reported is None:
+            reason = "the report left this field empty"
+        elif (
+            not isinstance(reported, Real)
+            or isinstance(reported, bool)
+            or not math.isfinite(reported)
+        ):
+            reason = "the reported value is not a finite number"
+        else:
+            try:
+                recomputed, definition = _recompute(claim, evidence)
+            except _INVALID_EVIDENCE as exc:
+                reason = str(exc)
+
+    if recomputed is None:
+        status = "unverifiable"
+    # Same float-noise allowance as verify_report_document.
+    elif abs(reported - recomputed) <= tolerance + 1e-12:
+        status = "verified"
+    else:
+        status = "mismatch"
+    return CalibrationVerification(
+        status=status,
+        reported=reported,
+        recomputed=recomputed,
+        tolerance=tolerance,
+        reason=reason,
+        backend=evidence.backend,
+        **definition,
+    )
+
+
+def verify_calibration_claims(
+    claims: Sequence[CalibrationClaim],
+    evidence: CalibrationEvidence,
+    tolerance: float = 5e-5,
+) -> tuple[CalibrationVerification, ...]:
+    """Recompute each claim from ``evidence``; one result per claim, in order.
+
+    A claim matches when the absolute difference is at most ``tolerance`` (the
+    default accepts rounding to four decimals).
+    """
+    if not (math.isfinite(tolerance) and tolerance >= 0):
+        raise ValueError(f"tolerance must be finite and >= 0, got {tolerance}")
+    return tuple(_verify_claim(claim, evidence, tolerance) for claim in claims)
