@@ -478,3 +478,17 @@ def test_cli_passes_checkpoints_dir_and_keeps_training_by_default(monkeypatch, t
     assert m5.main([*base, "--checkpoints-dir", str(tmp_path / "ck")]) == 0
     assert seen[0]["checkpoints_dir"] is None
     assert seen[1]["checkpoints_dir"] == tmp_path / "ck"
+
+
+def test_main_rejects_an_invalid_device_before_creating_the_output(tmp_path, capsys):
+    raw = _raw_root(tmp_path)
+    train, _ = _staged(tmp_path, raw)
+    out = tmp_path / "out"
+    with pytest.raises(SystemExit) as exc_info:
+        m5.main([
+            "--raw-root", str(raw), "--train-dir", str(train), "--out-dir", str(out),
+            "--device", "gpu",
+        ])
+    assert exc_info.value.code == 2
+    assert "device must be cpu, cuda, cuda:<index> or mps" in capsys.readouterr().err
+    assert not out.exists()
