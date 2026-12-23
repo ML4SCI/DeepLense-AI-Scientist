@@ -19,7 +19,7 @@
       "test": "a01aebcd1ac87c6b137da840b514611e50df2ab8b7b163166b99f21940736270"
     },
     "command": "uv run python scripts/run_recovery_search_comparison.py --source docs/paper_run.json --data-root <model1-data> --train-dir train_small --val-dir val --test-dir test --top-k 4 --max-rounds 1 --candidate-epochs 4 --explore-k 2 --explore-seed 0 --halving-rungs 2,4 --recheck-top-n 2 --recheck-epochs 12 --probe-cost --time-cap-s 60.0 --equal-budget-baseline --e4-json <e4_12.json> --e3b-json <e3b_12.json> --dataset-generator scripts/gen_model1_dataset.py outside Docker in a Python 3.10 venv with sandbox/Dockerfile pins (DeepLenseSim a0c0191, pyHalo 64582db, lenstronomy 1.9.2, numpy 1.26.4, scipy 1.13.1, astropy 5.3.4): 1,200/class (seeds 20261221/20261222/20261223) split 50/50 via prepare_deeplense_dataset.py (--val-frac 0.5 --seed 0) into train_small (1,800) and val (1,800), plus 600/class held-out test (seeds 777/778/779) --out <out.json> --md-out <out.md>",
-    "prior_replicate_note": "In an earlier replicate on the same train_small/val files (commit 64322bc), cnn_medium_s4 scored 0.7022 vs resnet_small_s4 0.6689 (equal-budget retrain) and 0.6744 (recheck), for an equal-budget delta of +0.0333 (95% CI [+0.0050, +0.0617])."
+    "prior_replicate_note": "In an earlier replicate on the same train_small/val files (commit 64322bc in #689), cnn_medium_s4 scored 0.7022 vs resnet_small_s4 0.6689 (equal-budget retrain) and 0.6744 (recheck), for an equal-budget delta of +0.0333 (95% CI [+0.0050, +0.0617])."
   },
   "config": {
     "train_dir": "train_small",
@@ -16149,7 +16149,7 @@
       0.784333,
       0.821041
     ],
-    "test_accuracy_delta": 0.122777,
+    "test_accuracy_delta": 0.122778,
     "test_delta_ci95": [
       0.097778,
       0.146667
@@ -16160,7 +16160,7 @@
       0.62823,
       0.67224
     ],
-    "equal_budget_val_delta": 0.137777,
+    "equal_budget_val_delta": 0.137778,
     "equal_budget_val_delta_ci95": [
       0.111667,
       0.163889
@@ -16180,8 +16180,7 @@
     "equal_budget_test_mcnemar_p": 0.0,
     "pool_best_name": "cnn_medium_s4",
     "pool_best_val_accuracy": 0.806111,
-    "baseline_4ep_regret": 0.133333,
-    "baseline_equal_budget_regret": 0.151667,
+    "baseline_regret": 0.151667,
     "recovery_regret": 0.0,
     "recovery_explored_won": false,
     "recovery_recheck_flipped_winner": true,
@@ -16215,5 +16214,10 @@
       "n_train": 1800,
       "n_val": 1800
     }
+  },
+  "resummarize": {
+    "git_commit": "2831c79",
+    "git_dirty": false,
+    "command": "uv run python scripts/run_recovery_search_comparison.py --resummarize docs/recovery_search_comparison.json --e4-json '<e4_12.json>' --e3b-json '<e3b_12.json>' --prior-replicate-note 'In an earlier replicate on the same train_small/val files (commit 64322bc in #689), cnn_medium_s4 scored 0.7022 vs resnet_small_s4 0.6689 (equal-budget retrain) and 0.6744 (recheck), for an equal-budget delta of +0.0333 (95% CI [+0.0050, +0.0617]).' --out '<out.json>' --md-out '<out.md>'"
   }
 }
