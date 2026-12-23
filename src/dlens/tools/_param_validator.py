@@ -135,11 +135,10 @@ class ValidationRanges:
     # heuristic: how far a source's light is taken to reach from its centre, in units
     # of its size (R_sersic or sigma); the PSF fwhm is added on top.
     source_margin_sizes: float = 3.0
-    # heuristic: the check treats a lens with a theta_E as an SIS, so the margin grows by
-    # these factors times |e| * theta_E (ellipticity) and |gamma - 2| * theta_E (EPL
-    # slope). 1.0 rejects no visible render in the calibration (docs/PARAMETER_EXTRACTION.md).
+    # heuristic: the check traces an elliptical lens as a round one, so the margin grows by
+    # this factor times |e| times the lens's deflection. 1.0 rejects no visible render in
+    # the calibration (docs/PARAMETER_EXTRACTION.md).
     source_margin_ellipticity: float = 1.0
-    source_margin_epl_slope: float = 1.0
     profile_params: dict[str, list[str]] = field(default_factory=lambda: PROFILE_PARAMS)
     required_params: dict[str, list[str]] = field(default_factory=lambda: REQUIRED_PARAMS)
     component_profiles: dict[str, list[str]] = field(default_factory=lambda: COMPONENT_PROFILES)
@@ -293,18 +292,25 @@ def _nfw_deflection(r: float, rs: float, alpha_rs: float) -> float:
     return alpha_rs * shape(max(r / rs, 1e-6)) / shape(1.0)
 
 
+def _epl_deflection(r: float, theta_e: float, slope: float) -> float:
+    """Deflection (arcsec) of a round EPL lens at radius r: theta_E * (r / theta_E)^(2 - slope).
+
+    Slope 2 is the SIS. The slope is held to lenstronomy's domain, 1 to 3.
+    """
+    return theta_e * max(r / theta_e, 1e-6) ** (2.0 - min(max(slope, 1.0), 3.0))
+
+
 def _source_in_field(params: LensParameterSet, src: dict[str, float], half: float,
                      margin: float, r: ValidationRanges) -> bool:
     """Whether the lensed source can put light in the image, the square ``[-half, half]^2``.
 
     Traces a grid of image positions x back to the source plane, beta = x - alpha(x),
     and asks whether one lands within ``margin`` (the source's own extent plus the
-    PSF) of the source centre. As in ``_tangential_stretch`` a lens with a theta_E is
-    an SIS, whose deflection is theta_E toward its centre; NFW and SHEAR use their own
-    formulas. What the SIS leaves out, the ellipticity and an EPL slope other than 2,
-    shifts beta by about |e| * theta_E and |gamma - 2| * theta_E, so the margin grows
-    with both (``source_margin_*`` in ``ValidationRanges``) and the check errs toward
-    passing.
+    PSF) of the source centre. A lens with a theta_E is traced as a round power law
+    (an SIS unless it is an EPL with another slope); NFW and SHEAR use their own
+    formulas. The ellipticity this leaves out shifts beta by about |e| times the
+    deflection, so the margin grows with that (``source_margin_ellipticity`` in
+    ``ValidationRanges``) and the check errs toward passing.
     """
     sx, sy = src.get("center_x", 0.0), src.get("center_y", 0.0)
     lenses, nfws, shears = [], [], []
@@ -312,11 +318,15 @@ def _source_in_field(params: LensParameterSet, src: dict[str, float], half: floa
     for name, kw in zip(params.lens_model_list, params.kwargs_lens):
         theta_e = kw.get("theta_E", 0.0)
         if theta_e > 0:
-            lenses.append((theta_e, kw.get("center_x", 0.0), kw.get("center_y", 0.0)))
-            margin += theta_e * (
-                r.source_margin_ellipticity * math.hypot(kw.get("e1", 0.0), kw.get("e2", 0.0))
-                + r.source_margin_epl_slope * abs(kw.get("gamma", 2.0) - 2.0))
-            reach += theta_e
+            slope = kw.get("gamma", 2.0) if name == "EPL" else 2.0
+            cx, cy = kw.get("center_x", 0.0), kw.get("center_y", 0.0)
+            tolerance = r.source_margin_ellipticity * math.hypot(kw.get("e1", 0.0), kw.get("e2", 0.0))
+            lenses.append((theta_e, slope, tolerance, cx, cy))
+            if slope > 2.0:
+                reach = math.inf  # the deflection has no upper bound near the centre
+            else:
+                corner = max(math.hypot(half + abs(cx), half + abs(cy)), theta_e)
+                reach += (1.0 + tolerance) * _epl_deflection(corner, theta_e, slope)
         elif name == "NFW" and kw.get("Rs", 0.0) > 0:
             nfws.append((kw["Rs"], kw.get("alpha_Rs", 0.0), kw.get("center_x", 0.0), kw.get("center_y", 0.0)))
             reach += 1.02 * abs(kw.get("alpha_Rs", 0.0))  # the NFW deflection peaks just above alpha_Rs
@@ -335,13 +345,15 @@ def _source_in_field(params: LensParameterSet, src: dict[str, float], half: floa
     for i in range(_FIELD_NODES + 1):
         for j in range(_FIELD_NODES + 1):
             x, y = x_lo + i * dx, y_lo + j * dy
-            bx, by = x, y
-            for theta_e, cx, cy in lenses:
+            bx, by, slack = x, y, near
+            for theta_e, slope, tolerance, cx, cy in lenses:
                 dist = math.hypot(x - cx, y - cy)
                 # On the centre itself the direction is undefined, but not the size.
                 ux, uy = ((x - cx) / dist, (y - cy) / dist) if dist > 0 else (1.0, 0.0)
-                bx -= theta_e * ux
-                by -= theta_e * uy
+                alpha = _epl_deflection(dist, theta_e, slope)
+                bx -= alpha * ux
+                by -= alpha * uy
+                slack += tolerance * _epl_deflection(max(dist, theta_e), theta_e, slope)
             for rs, alpha_rs, cx, cy in nfws:
                 dist = math.hypot(x - cx, y - cy)
                 if dist > 0:
@@ -351,7 +363,7 @@ def _source_in_field(params: LensParameterSet, src: dict[str, float], half: floa
             for g1, g2, ra_0, dec_0 in shears:
                 bx -= g1 * (x - ra_0) + g2 * (y - dec_0)
                 by -= g2 * (x - ra_0) - g1 * (y - dec_0)
-            if math.hypot(bx - sx, by - sy) <= near:
+            if math.hypot(bx - sx, by - sy) <= slack:
                 return True
     return False
 
