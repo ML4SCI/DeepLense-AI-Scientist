@@ -953,6 +953,7 @@ def format_markdown_report(payload: dict[str, Any]) -> str:
     explored_details: list[str] = []
     cut_after_first = False
     first_rung_ep = None
+    second_rung_ep = None
     if rec_records:
         explored_set = set(rec_records[0].get("explored") or [])
         rung_evals = rec_records[0].get("rung_evals") or []
@@ -966,6 +967,10 @@ def format_markdown_report(payload: dict[str, Any]) -> str:
             if len(rung_evals) > 1
             else set()
         )
+        if len(rung_evals) > 1 and rung_evals[1]:
+            second_rung_ep = rung_evals[1][0].get("epochs_completed")
+        if second_rung_ep is None and len(cfg.get("halving_rungs") or []) > 1:
+            second_rung_ep = cfg["halving_rungs"][1]
         explored_in_first = [nm for nm in sorted(explored_set) if nm in first_rung_by_name]
         if len(rung_evals) > 1 and explored_in_first:
             cut_after_first = not any(nm in later_rung_names for nm in explored_in_first)
@@ -986,12 +991,17 @@ def format_markdown_report(payload: dict[str, Any]) -> str:
     )
     if explored_details:
         if cut_after_first and first_rung_ep is not None:
+            next_rung_desc = (
+                f"the {second_rung_ep}-epoch rung"
+                if second_rung_ep is not None
+                else "the next rung"
+            )
             if len(explored_details) == 2:
-                cut_note = f" (both cut after the {first_rung_ep}-epoch rung; neither appeared in rung 1)"
+                cut_note = f" (both cut after the {first_rung_ep}-epoch rung; neither reached {next_rung_desc})"
             elif len(explored_details) > 2:
-                cut_note = f" (all cut after the {first_rung_ep}-epoch rung; none appeared in rung 1)"
+                cut_note = f" (all cut after the {first_rung_ep}-epoch rung; none reached {next_rung_desc})"
             else:
-                cut_note = f" (cut after the {first_rung_ep}-epoch rung; did not appear in rung 1)"
+                cut_note = f" (cut after the {first_rung_ep}-epoch rung; did not reach {next_rung_desc})"
         else:
             cut_note = ""
         explore_note = f" Explored candidates{cut_note}: " + ", ".join(explored_details) + "."

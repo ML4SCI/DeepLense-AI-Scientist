@@ -577,7 +577,7 @@ def test_format_markdown_matches_committed_docs_and_key_sections():
     assert rendered == committed_md
     assert "finished above `resnet_small_s4` in every 12-epoch copy" in rendered
     assert "stage flipped the winner to `cnn_medium_s4`" in rendered
-    assert "both cut after the 2-epoch rung; neither appeared in rung 1" in rendered
+    assert "both cut after the 2-epoch rung; neither reached the 4-epoch rung" in rendered
     assert "`resnet_large_s4` (0.3333 at 2 ep, pool #2/10 (0.7556 @ 12 ep))" in rendered
     assert "`resnet_tiny_s3` (0.3272 at 2 ep, pool #9/10 (0.3839 @ 12 ep))" in rendered
     assert "exact McNemar p < 0.0001" in rendered
@@ -834,3 +834,22 @@ def test_resummarize_recomputes_exact_counts_and_records_provenance(tmp_path):
     assert "Re-summarized at:" in md_text
     assert "Re-summary command:" in md_text
     assert "Earlier note." in md_text
+
+    # Re-summarizing the committed 1,800-sample JSON must preserve comparison unchanged
+    # (catches regressions to rounded subtraction or reading old comparison values).
+    committed_json = Path(__file__).resolve().parent.parent / "docs" / "recovery_search_comparison.json"
+    committed_payload = json.loads(committed_json.read_text(encoding="utf-8"))
+    committed_out = tmp_path / "committed_resum.json"
+    rc_committed = script.main(
+        [
+            "--resummarize",
+            str(committed_json),
+            "--out",
+            str(committed_out),
+        ]
+    )
+    assert rc_committed == 0
+    resum_committed = json.loads(committed_out.read_text(encoding="utf-8"))
+    assert resum_committed["comparison"] == committed_payload["comparison"]
+    assert resum_committed["comparison"]["equal_budget_val_delta"] == 0.137778
+    assert resum_committed["comparison"]["test_accuracy_delta"] == 0.122778
