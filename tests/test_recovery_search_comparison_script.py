@@ -582,7 +582,7 @@ def test_format_markdown_matches_committed_docs_and_key_sections():
     assert "`resnet_tiny_s3` (0.3272 at 2 ep, pool #9/10 (0.3839 @ 12 ep))" in rendered
     assert "exact McNemar p < 0.0001" in rendered
     assert script._fmt_p(5.8e-22) == "p < 0.0001"
-    assert script._fmt_p(0.0123) == "p = 0.0123"
+    assert script._fmt_p(0.0123) == "p=0.0123"
 
 
 def test_overlapping_recheck_copies_omit_above_in_every_copy_claims():
