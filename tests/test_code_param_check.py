@@ -4238,3 +4238,71 @@ def test_ordinary_helper_chain_and_nonlocal_counter_still_pass():
     )
     comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
     assert comp.passed, comp.messages
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        # 1. star import after lenstronomy imports shadows builder
+        "from mylib import *",
+        # 2. cut function edits in place without global
+        (
+            "def f(n):\n"
+            "    if n == 0:\n"
+            "        kwargs_lens[0]['theta_E'] = 2.5\n"
+            "    else:\n"
+            "        f(n - 1)\n"
+            "f(1)"
+        ),
+        # 3. cut function rebinds global helper
+        (
+            "def helper():\n"
+            "    pass\n"
+            "def f(n):\n"
+            "    global helper\n"
+            "    if n == 0:\n"
+            "        def helper():\n"
+            "            kwargs_lens[0]['theta_E'] = 9.9\n"
+            "    else:\n"
+            "        f(n - 1)\n"
+            "f(1)\n"
+            "helper()"
+        ),
+    ],
+)
+def test_586_review_followups_report_unresolved(snippet):
+    assert not compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS).passed
+
+
+def test_586_nonlocal_not_swallowed_by_unrelated_local():
+    snippet = (
+        "def outer():\n"
+        f"    kl = {_GOOD_KL}\n"
+        "    def inner():\n"
+        "        nonlocal kl\n"
+        f"        kl = {_BAD_KL}\n"
+        "    def mid():\n"
+        "        kl = 0\n"
+        "        inner()\n"
+        "    mid()\n"
+        "    global image\n"
+        "    image = image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)\n"
+        "outer()"
+    )
+    assert not compare_code_to_params(_with_render(snippet), _PARAMS).passed
+
+
+def test_ordinary_nested_nonlocal_still_passes():
+    snippet = (
+        "def mid():\n"
+        f"    kl = {_GOOD_KL}\n"
+        "    def inner():\n"
+        "        nonlocal kl\n"
+        f"        kl = {_GOOD_KL}\n"
+        "    inner()\n"
+        "    global image\n"
+        "    image = image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)\n"
+        "mid()"
+    )
+    comp = compare_code_to_params(_with_render(snippet), _PARAMS)
+    assert comp.passed, comp.messages
