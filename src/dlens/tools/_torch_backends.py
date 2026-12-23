@@ -140,6 +140,49 @@ def _device(torch):
     return torch.device("cpu")
 
 
+def check_device(device: str | None) -> None:
+    """Reject a device string that is mistyped or not available on this machine.
+
+    ``None`` keeps automatic selection (CUDA, then MPS, then CPU) exactly as it
+    is. The accepted values are the ones the scripts' help texts name: ``cpu``,
+    ``mps``, ``cuda`` and ``cuda:<index>``. ``cpu:0`` is refused because torch
+    trains on it and then cannot restore a checkpoint tagged with it. Torch is
+    imported only once a non-CPU device actually has to be checked.
+    """
+    if device is None:
+        return
+    text = str(device).strip()
+    if text == "cpu":
+        return
+    if text != "mps" and text != "cuda" and not (
+        text.startswith("cuda:") and text.split(":", 1)[1].isdigit()
+    ):
+        raise ValueError(f"device must be cpu, cuda, cuda:<index> or mps, got {device!r}")
+    torch = _require_torch()
+    if text == "mps":
+        available = (
+            hasattr(torch, "backends")
+            and hasattr(torch.backends, "mps")
+            and torch.backends.mps.is_available()
+        )
+        if not available:
+            raise ValueError(
+                f"device {text!r} was requested, but MPS isn't available on this machine"
+            )
+        return
+    if not (hasattr(torch, "cuda") and torch.cuda.is_available()):
+        raise ValueError(
+            f"device {text!r} was requested, but CUDA isn't available on this machine"
+        )
+    if text != "cuda":
+        index = int(text.split(":", 1)[1])
+        count = torch.cuda.device_count()
+        if index >= count:
+            raise ValueError(
+                f"device {text!r} was requested, but only {count} CUDA device(s) are visible"
+            )
+
+
 def build_model(arch: ArchitectureSpec, dropout: float = 0.0):
     """Build a real torch model from the spec (only BUILDABLE_FAMILIES).
 
@@ -321,6 +364,7 @@ class TorchTrainBackend:
         seed: int = 0,
         rng_isolation: bool = False,
     ) -> None:
+        check_device(device)
         self._output_root = output_root
         self._device_override = device
         # Training seed. Default 0 reproduces the original single-seed runs (incl.
@@ -641,6 +685,7 @@ class TorchInferBackend:
     name = "torch"
 
     def __init__(self, device: str | None = None) -> None:
+        check_device(device)
         self._device_override = device
 
     def infer(self, weights_path: str, dataset: DatasetRef) -> InferResult:
