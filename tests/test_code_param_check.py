@@ -5339,10 +5339,6 @@ def test_wrapped_or_unpacked_output_paths_fail_closed(label, snippet):
 
 
 def test_eight_pass_loop_fixed_point_chain_rejects_rebound_parameter():
-    import inspect
-
-    from dlens.tools._code_param_check import _Walker
-
     snippet = '''import numpy as np
 x4 = x5 = x6 = x7 = x8 = image
 unrelated = np.arange(numPix * numPix).reshape(numPix, numPix)
@@ -5356,7 +5352,30 @@ np.save("output.npy", x8)
 '''
     comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM + snippet, _PARAMS)
     assert not comp.passed, comp.messages
-    assert "for _ in range(8):" in inspect.getsource(_Walker.loop)
+
+
+def test_loop_fixed_point_propagates_five_name_chain_before_stabilizing():
+    import ast
+
+    from dlens.tools._code_param_check import _State, _Walker
+
+    walker = _Walker()
+    state = _State(last_render_ids=frozenset())
+    iterations = 0
+
+    def propagate_one_name_per_iteration(body, loop_state):
+        nonlocal iterations
+        iterations += 1
+        # Model a five-name provenance chain settling one name at a time.
+        loop_state.last_render_ids = frozenset(range(min(iterations, 5)))
+        return False
+
+    walker.block = propagate_one_name_per_iteration
+    node = ast.parse("for _ in range(8):\n    pass\n").body[0]
+    walker.loop(node, state)
+
+    assert iterations > 3
+    assert state.last_render_ids == frozenset(range(5))
 
 
 def test_twenty_name_loop_fixed_point_chain_rejects_rebound_parameter():
