@@ -3737,7 +3737,7 @@ def test_literal_class_global_write_keeps_parameter_provenance():
     assert comp.passed, comp.messages
 
 
-def test_loop_fixed_point_propagates_five_parameter_names_before_stabilizing():
+def test_loop_fixed_point_propagates_five_name_chain_before_stabilizing():
     import ast
 
     from dlens.tools._code_param_check import _State, _Walker
