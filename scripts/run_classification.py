@@ -287,6 +287,12 @@ async def main() -> int:
     out = args.out_json or os.path.join(args.data_root, "pipeline_results.json")
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
 
+    if os.path.isdir(out):
+        p.error(
+            f"argument --out-json: {out} is a directory; "
+            f"pass a file path such as {os.path.join(out, 'results.json')}"
+        )
+
     train_ref = _ref(train_path, classes)
     val_ref = _ref(val_path, classes)
     llm = OpenAIModel(model_name=args.model)
