@@ -22,10 +22,32 @@ def _sha256_file(path: Path) -> str:
 
     return digest.hexdigest()
 
+def _check_cross_split_path(
+    path: Path,
+    split_name: str,
+    split_root: Path,
+    other_splits: dict[str, Path],
+) -> None:
+    """Raise ValueError if ``path`` resolves into or encloses another split."""
+    resolved = path.resolve()
+    rel = path.relative_to(split_root).as_posix()
 
-def _iter_npy_files(directory: Path):
+    for other_name, other_dir in other_splits.items():
+        if resolved.is_relative_to(other_dir) or other_dir.is_relative_to(resolved):
+            raise ValueError(
+                f"split '{split_name}' reaches into split '{other_name}' "
+                f"through {split_name}/{rel}"
+            )
+
+def _iter_npy_files(
+    directory: Path,
+    *,
+    split_name: str | None = None,
+    other_splits: dict[str, Path] | None = None,
+):
     """Yield .npy files recursively, following directory symlinks safely."""
     visited_directories = set()
+    check_other = split_name is not None and other_splits is not None
 
     for root, dirnames, filenames in os.walk(
         directory,
@@ -49,6 +71,9 @@ def _iter_npy_files(directory: Path):
         for dirname in dirnames:
             child = Path(root) / dirname
 
+            if check_other:
+                _check_cross_split_path(child, split_name, directory, other_splits)
+
             if child.resolve() not in visited_directories:
                 safe_directories.append(dirname)
 
@@ -62,6 +87,9 @@ def _iter_npy_files(directory: Path):
 
             if path.is_symlink() and not path.exists():
                 raise ValueError(f"Dangling .npy symlink found: {path}")
+
+            if check_other:
+                _check_cross_split_path(path, split_name, directory, other_splits)
 
             if path.is_file():
                 yield path
@@ -111,11 +139,18 @@ def audit_dataset_splits(splits: dict[str, str | Path]) -> dict:
 
     files_by_hash = defaultdict(list)
     scanned_files = {}
+    resolved_roots = {name: directory.resolve() for name, directory in resolved_splits.items()}
 
     for split_name, directory in resolved_splits.items():
         file_count = 0
-
-        for path in _iter_npy_files(directory):
+        other_splits = {
+            name: root for name, root in resolved_roots.items() if name != split_name
+        }
+        for path in _iter_npy_files(
+            directory,
+            split_name=split_name,
+            other_splits=other_splits,
+        ):
             digest = _sha256_file(path)
 
             files_by_hash[digest].append(

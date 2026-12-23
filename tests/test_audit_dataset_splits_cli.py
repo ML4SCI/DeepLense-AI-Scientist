@@ -1,5 +1,6 @@
 import subprocess
 import sys
+import pytest
 from pathlib import Path
 
 
@@ -182,3 +183,27 @@ def test_cli_overlapping_directories_return_two(tmp_path):
 
     assert result.returncode == 2
     assert "identical or nested" in result.stderr
+
+
+def test_cli_cross_split_symlink_returns_two(tmp_path):
+    train = tmp_path / "train"
+    val = tmp_path / "val"
+    write_file(train / "a.npy", b"train-content")
+    write_file(val / "b.npy", b"val-content")
+
+    link = train / "link"
+    try:
+        link.symlink_to(val, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks are not supported in this environment")
+
+    result = run_cli(
+        "--split",
+        f"train={train}",
+        "--split",
+        f"val={val}",
+    )
+
+    assert result.returncode == 2
+    assert "train" in result.stderr
+    assert "val" in result.stderr
