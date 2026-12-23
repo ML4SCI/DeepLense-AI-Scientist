@@ -478,3 +478,76 @@ def test_cli_passes_checkpoints_dir_and_keeps_training_by_default(monkeypatch, t
     assert m5.main([*base, "--checkpoints-dir", str(tmp_path / "ck")]) == 0
     assert seen[0]["checkpoints_dir"] is None
     assert seen[1]["checkpoints_dir"] == tmp_path / "ck"
+
+
+class _TrainingReached(Exception):
+    """Stop a clean run at the training backend constructor."""
+
+
+def _stop_training(*args, **kwargs):
+    raise _TrainingReached
+
+
+def _split_with_content_overlap(tmp_path, validation_class):
+    raw = _raw_root(tmp_path)
+    train, split = _staged(tmp_path, raw)
+    digest = m5.canonical_train_digest(train)
+    training_file = train / split["cdm"]["staged"][-1].name
+    validation_file = split[validation_class]["val"][-1]
+    assert training_file.name != validation_file.name
+    validation_file.write_bytes(training_file.read_bytes())
+    # Counts, filenames, raw/staged equality and the expected training digest still pass.
+    assert m5.verify_train_dir(train, split, digest) == digest
+    return raw, train, training_file, validation_file, digest
+
+
+@pytest.mark.parametrize("validation_class", ["cdm", "axion"], ids=["same-class", "cross-class"])
+def test_fresh_run_rejects_content_overlap_before_training(tmp_path, monkeypatch, validation_class):
+    raw, train, training_file, validation_file, digest = _split_with_content_overlap(
+        tmp_path, validation_class)
+    before = {p: p.read_bytes() for p in raw.rglob("*.npy")}
+    out = tmp_path / "new-parent" / "out"
+    monkeypatch.setattr(m5, "TorchTrainBackend", _stop_training)
+
+    with pytest.raises(ValueError) as caught:
+        m5.run(raw_root=raw, train_dir=train, out_dir=out, seeds=[0],
+               **{**_RUN_KW, "expected_digest": digest})
+
+    message = str(caught.value)
+    assert training_file.name in message
+    assert validation_file.name in message
+    assert m5.sha256_file(training_file) in message
+    assert not out.parent.exists()
+    assert {p: p.read_bytes() for p in raw.rglob("*.npy")} == before
+
+
+def test_fresh_run_with_distinct_content_reaches_training(tmp_path, monkeypatch):
+    raw = _raw_root(tmp_path)
+    train, _ = _staged(tmp_path, raw)
+    digest = m5.canonical_train_digest(train)
+    monkeypatch.setattr(m5, "TorchTrainBackend", _stop_training)
+    with pytest.raises(_TrainingReached):
+        m5.run(raw_root=raw, train_dir=train, out_dir=tmp_path / "out", seeds=[0],
+               **{**_RUN_KW, "expected_digest": digest})
+
+
+@pytest.mark.parametrize("validation_class", ["cdm", "axion"], ids=["same-class", "cross-class"])
+def test_reuse_rejects_content_overlap_with_both_filenames(
+    trained, tmp_path, monkeypatch, validation_class,
+):
+    # The shared trained fixture is read-only; corrupt only this test's own validation data.
+    raw, train, training_file, validation_file, digest = _split_with_content_overlap(
+        tmp_path, validation_class)
+    cdir = _write_parent(tmp_path / "parent", {"train": train}, _trained_ckpts(trained))
+    out = tmp_path / "new-parent" / "out"
+    monkeypatch.setattr(m5, "TorchTrainBackend", _stop_training)
+
+    with pytest.raises(ValueError) as caught:
+        m5.run(raw_root=raw, train_dir=train, out_dir=out, seeds=[0, 1], checkpoints_dir=cdir,
+               **{**_RUN_KW, "expected_digest": digest})
+
+    message = str(caught.value)
+    assert training_file.name in message
+    assert validation_file.name in message
+    assert m5.sha256_file(training_file) in message
+    assert not out.parent.exists()
