@@ -173,3 +173,14 @@ def test_docker_sandbox_passes_seed_and_index_only_when_requested(monkeypatch, t
     assert not any(arg.startswith("DLENS_INDEX=") for arg in cmds[-1])
 
 
+
+
+def test_docker_job_root_expands_env_and_home(monkeypatch, tmp_path):
+    from dlens.tools._sandbox import _docker_job_root
+
+    monkeypatch.setenv("DLENS_TEST_BASE", str(tmp_path))
+    monkeypatch.setenv("DLENS_SANDBOX_DIR", "$DLENS_TEST_BASE/jobs")
+    assert _docker_job_root() == str(tmp_path / "jobs")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("DLENS_SANDBOX_DIR", "~/jobs")
+    assert _docker_job_root() == str(tmp_path / "jobs")
