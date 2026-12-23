@@ -21,7 +21,7 @@ from dlens.agents._base import BaseAgentConfig, DLensBaseAgent, OutputSchema
 from dlens.agents._models import OpenAIModel
 from dlens.prompts._codegen import CODEGEN_SYSTEM_PROMPT, CODEGEN_SYSTEM_PROMPT_UNGROUNDED
 from dlens.schemas._codegen import CodegenResult, SimSpec, ValidationResult
-from dlens.tools._sandbox import ExecResult, Sandbox, get_sandbox
+from dlens.tools._sandbox import ExecResult, Sandbox, _validate_timeout, get_sandbox
 
 # Code generation needs a capable model; local Ollama models hallucinate here.
 # gpt-5.2 matches the paper protocol and works on chat completions (the Responses
@@ -206,6 +206,8 @@ class SimulationCodegenAgent(DLensBaseAgent):
     ) -> None:
         if isinstance(max_retries, bool) or max_retries < 1:
             raise ValueError(f"max_retries must be >= 1, got {max_retries!r}")
+        # Fail before any model call is paid for, not when the sandbox first runs.
+        _validate_timeout(timeout)
         if config is None:
             config = BaseAgentConfig(
                 name="SimulationCodegenAgent",
