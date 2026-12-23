@@ -1,3 +1,4 @@
+"""Tests for agent retry configuration validation."""
 
 import asyncio
 import json
@@ -37,7 +38,7 @@ AGENTS = [
     TrainAgent,
 ]
 
-INVALID_RETRIES = [-1, True, False, 1.5, "2"]
+INVALID_RETRIES = [-1, True, False, 1.5, "2", None]
 
 
 def make_invalid_model():
@@ -62,9 +63,7 @@ def make_invalid_model():
 def test_invalid_retries_raise_before_model_call(agent_class, retries):
     model, calls = make_invalid_model()
 
-    expected = (
-        f"retries must be a non-negative integer, got {retries!r}"
-    )
+    expected = f"retries must be a non-negative integer, got {retries!r}"
 
     with pytest.raises(ValueError, match=re.escape(expected)):
         agent_class(model=model, retries=retries)
@@ -81,21 +80,28 @@ def test_invalid_retries_raise_before_model_call(agent_class, retries):
     [
         (0, 1),
         (2, 3),
-        (None, 3),
     ],
-    ids=["zero-retries", "two-retries", "default-retries"],
+    ids=["zero-retries", "two-retries"],
 )
-def test_valid_retries_preserve_model_call_count(
-    agent_class, retries, expected_calls
-):
+def test_valid_retries_preserve_model_call_count(agent_class, retries, expected_calls):
     model, calls = make_invalid_model()
-
-    if retries is None:
-        agent = agent_class(model=model)
-    else:
-        agent = agent_class(model=model, retries=retries)
+    agent = agent_class(model=model, retries=retries)
 
     with pytest.raises(UnexpectedModelBehavior):
         asyncio.run(agent.arun("test"))
 
     assert len(calls) == expected_calls
+
+
+@pytest.mark.parametrize(
+    "agent_class",
+    [ModelDesignAgent, ExperimentPlanner],
+)
+def test_default_retries_preserve_model_call_count(agent_class):
+    model, calls = make_invalid_model()
+    agent = agent_class(model=model)
+
+    with pytest.raises(UnexpectedModelBehavior):
+        asyncio.run(agent.arun("test"))
+
+    assert len(calls) == 3

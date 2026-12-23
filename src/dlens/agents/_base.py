@@ -55,14 +55,9 @@ class DLensBaseAgent:
 
         if "retries" in agent_kwargs:
             retries = agent_kwargs["retries"]
-            if retries is not None and (
-                isinstance(retries, bool)
-                or not isinstance(retries, int)
-                or retries < 0
-            ):
+            if isinstance(retries, bool) or not isinstance(retries, int) or retries < 0:
                 raise ValueError(
-                    "retries must be a non-negative integer, "
-                    f"got {retries!r}"
+                    f"retries must be a non-negative integer, got {retries!r}"
                 )
         self._agent = Agent(
             model=config.model,
@@ -177,8 +172,8 @@ class DLensBaseAgent:
                         logger.info(f"[TEXT]\n{event.part.content}\n")
                 elif isinstance(event.part, BaseToolCallPart):
                     logger.info(
-                        f"[TOOL CALL INVOKED]\nTool: {event.part.tool_name}\n"
-                    )
+    f"[TOOL CALL INVOKED]\nTool: {event.part.tool_name}\n"
+)
                     if self.config.debug:
                         logger.info(
                             f"[TOOL CALL ARGUMENTS] {event.part.args_as_json_str()}\n"
