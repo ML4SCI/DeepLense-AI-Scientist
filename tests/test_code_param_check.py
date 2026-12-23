@@ -3687,6 +3687,9 @@ def test_numbers_match_keeps_an_absolute_floor_below_one():
     assert _numbers_match(0.1, 0.1000005)
     assert _numbers_match(0.0123456, 0.012346)
     assert not _numbers_match(0.1, 0.10001)
+    # The floor caps the tolerance from above too: at 0.1 the tolerance
+    # is 1e-6, so a 1.5e-6 difference must not match.
+    assert not _numbers_match(0.1, 0.1000015)
 
 
 def test_sub_unit_literal_written_to_six_decimals_is_not_diverged():
