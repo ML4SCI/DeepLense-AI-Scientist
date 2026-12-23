@@ -15,6 +15,7 @@ from __future__ import annotations
 from contextlib import ExitStack, contextmanager
 import hashlib
 import math
+import re
 import time
 import uuid
 from pathlib import Path
@@ -140,22 +141,28 @@ def _device(torch):
     return torch.device("cpu")
 
 
+# Exactly the `cuda:<index>` spellings torch accepts: no leading zeros and no
+# non-ASCII digits, which `str.isdigit()` would let through.
+_CUDA_DEVICE = re.compile(r"cuda:(?:0|[1-9][0-9]*)")
+
+
 def check_device(device: str | None) -> None:
     """Reject a device string that is mistyped or not available on this machine.
 
     ``None`` keeps automatic selection (CUDA, then MPS, then CPU) exactly as it
     is. The accepted values are the ones the scripts' help texts name: ``cpu``,
-    ``mps``, ``cuda`` and ``cuda:<index>``. ``cpu:0`` is refused because torch
+    ``mps``, ``cuda`` and ``cuda:<index>``, compared exactly as given (torch does
+    not strip either). ``cpu:0`` is refused because torch
     trains on it and then cannot restore a checkpoint tagged with it. Torch is
     imported only once a non-CPU device actually has to be checked.
     """
     if device is None:
         return
-    text = str(device).strip()
-    if text == "cpu":
+    if device == "cpu":
         return
+    text = device
     if text != "mps" and text != "cuda" and not (
-        text.startswith("cuda:") and text.split(":", 1)[1].isdigit()
+        isinstance(text, str) and _CUDA_DEVICE.fullmatch(text)
     ):
         raise ValueError(f"device must be cpu, cuda, cuda:<index> or mps, got {device!r}")
     torch = _require_torch()
