@@ -3761,6 +3761,36 @@ def test_loop_fixed_point_propagates_five_name_chain_before_stabilizing():
     assert all(name in state.symbols for name in names)
 
 
+def _loop_parameter_chain(name_count: int, runtime_iterations: int) -> str:
+    names = [f"p{i}" for i in range(name_count)]
+    return (
+        "p0 = 2.5\n"
+        + " = ".join(names[1:]) + " = 1.0\n"
+        + f"for _ in range({runtime_iterations}):\n"
+        + "".join(f"    {names[i]} = {names[i - 1]}\n" for i in range(name_count - 1, 0, -1))
+        + "kwargs_lens = [{'theta_E': " + names[-1]
+        + ", 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]\n"
+    )
+
+
+def test_eight_pass_loop_fixed_point_chain_rejects_rebound_parameter():
+    code = _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, _loop_parameter_chain(8, 8))
+    comp = compare_code_to_params(code, _PARAMS)
+    assert not comp.passed, comp.messages
+    assert "kwargs_lens[0].theta_E" in comp.unresolved or any(
+        item.field == "kwargs_lens[0].theta_E" for item in comp.diverged
+    )
+
+
+def test_twenty_name_loop_fixed_point_chain_rejects_rebound_parameter():
+    code = _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, _loop_parameter_chain(20, 20))
+    comp = compare_code_to_params(code, _PARAMS)
+    assert not comp.passed, comp.messages
+    assert "kwargs_lens[0].theta_E" in comp.unresolved or any(
+        item.field == "kwargs_lens[0].theta_E" for item in comp.diverged
+    )
+
+
 def test_omitted_optional_profile_keys_check_against_zero_default():
     omitted = copy.deepcopy(GOOD_PARAMS)
     omitted["kwargs_lens"][0].pop("center_x")

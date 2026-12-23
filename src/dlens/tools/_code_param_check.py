@@ -2684,7 +2684,10 @@ class _Walker:
             return True
         entry = state.copy()
         all_breaks: list[_State] = []
+        converged = False
+        before_last = entry.copy()
         for _ in range(8):
+            before_last = entry.copy()
             body = entry.copy()
             self.loop_breaks.append([])
             self.loop_continues.append([])
@@ -2703,8 +2706,82 @@ class _Walker:
             if (joined.symbols == entry.symbols and joined.found == entry.found
                     and joined.mutated == entry.mutated and joined.aliases == entry.aliases
                     and joined.value_aliases == entry.value_aliases):
+                converged = True
+                entry = joined
                 break
             entry = joined
+        if not converged:
+            dependencies: dict[str, set[str]] = {}
+            for statement in node.body:
+                for child in ast.walk(statement):
+                    if isinstance(child, ast.Assign):
+                        targets, value = child.targets, child.value
+                    elif isinstance(child, ast.AnnAssign) and child.value is not None:
+                        targets, value = [child.target], child.value
+                    elif isinstance(child, ast.AugAssign):
+                        targets, value = [child.target], child.value
+                    elif isinstance(child, ast.NamedExpr):
+                        targets, value = [child.target], child.value
+                    else:
+                        continue
+                    sources = {
+                        name.id
+                        for name in ast.walk(value)
+                        if isinstance(name, ast.Name) and isinstance(name.ctx, ast.Load)
+                    }
+                    for target in targets:
+                        for name in ast.walk(target):
+                            if isinstance(name, ast.Name) and isinstance(
+                                name.ctx, ast.Store
+                            ):
+                                dependencies.setdefault(name.id, set()).update(sources)
+                                if isinstance(child, ast.AugAssign):
+                                    dependencies[name.id].add(name.id)
+            unsettled = {
+                name
+                for name in set(before_last.symbols) | set(entry.symbols)
+                if before_last.symbols.get(name, _MISSING)
+                != entry.symbols.get(name, _MISSING)
+            }
+            changed = True
+            while changed:
+                changed = False
+                for target, sources in dependencies.items():
+                    if target not in unsettled and sources & unsettled:
+                        unsettled.add(target)
+                        changed = True
+
+            class _LoopStores(ast.NodeVisitor):
+                def __init__(self) -> None:
+                    self.names: set[str] = set()
+
+                def visit_Name(self, name: ast.Name) -> None:
+                    if isinstance(name.ctx, ast.Store):
+                        self.names.add(name.id)
+
+                def visit_FunctionDef(self, function: ast.FunctionDef) -> None:
+                    self.names.add(function.name)
+
+                visit_AsyncFunctionDef = visit_FunctionDef
+
+                def visit_ClassDef(self, class_node: ast.ClassDef) -> None:
+                    self.names.add(class_node.name)
+
+                def visit_Lambda(self, _: ast.Lambda) -> None:
+                    return
+
+            stores = _LoopStores()
+            stores.visit(node.target) if isinstance(node, (ast.For, ast.AsyncFor)) else None
+            for statement in node.body:
+                stores.visit(statement)
+            for candidate in [entry, *all_breaks]:
+                for name in unsettled & stores.names:
+                    if name in candidate.symbols:
+                        candidate.symbols[name] = UNRESOLVED
+                    candidate.aliases.pop(name, None)
+                    candidate.value_aliases.pop(name, None)
+                    if name in _CONVENTIONAL:
+                        candidate.found[f"assigned:{_CONVENTIONAL[name]}"] = UNRESOLVED
         # A break exits the loop directly and skips orelse; normal completion runs orelse.
         post: list[_State] = list(all_breaks)
         always_true = (
