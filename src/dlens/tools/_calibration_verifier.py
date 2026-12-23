@@ -32,15 +32,25 @@ _BRIER_FORMULA = "mean_i sum_c (p_ic - y_ic)^2"  # as build_calibration_report w
 # The validators raise ValueError, but malformed values can also escape as the other two.
 _INVALID_EVIDENCE = (ValueError, TypeError, OverflowError)
 
+# The run_metadata fields that identify the run behind a set of probabilities.
+_PROVENANCE_KEYS = ("training_run_id", "checkpoint_sha256", "seed")
+
 
 @dataclass(frozen=True)
 class CalibrationClaim:
-    """A reported metric and its definition; an ECE claim must state all of it."""
+    """A reported metric and its definition; an ECE claim must state all of it.
+
+    ``num_samples``, ``num_classes`` and ``run_metadata`` describe the evidence the
+    report was built from, where it says so.
+    """
 
     metric_type: Optional[str]
     reported: Optional[float]
     num_bins: Optional[int] = None
     binning: Optional[str] = None
+    num_samples: Optional[int] = None
+    num_classes: Optional[int] = None
+    run_metadata: Optional[Mapping[str, Any]] = None
 
 
 @dataclass(frozen=True)
@@ -51,6 +61,7 @@ class CalibrationEvidence:
     true_labels: Optional[np.ndarray] = None
     reason: Optional[str] = None
     backend: Optional[str] = None
+    run_metadata: Optional[Mapping[str, Any]] = None
 
 
 @dataclass(frozen=True)
@@ -59,6 +70,7 @@ class CalibrationVerification:
 
     An unverifiable result has a ``reason``, no ``recomputed`` value, and the
     definition the claim stated rather than one that was computed.
+    ``num_samples`` counts the evidence's samples, or is None without usable evidence.
     """
 
     status: Literal["verified", "mismatch", "unverifiable"]
@@ -70,6 +82,7 @@ class CalibrationVerification:
     binning: Optional[str] = None
     reason: Optional[str] = None
     backend: Optional[str] = None
+    num_samples: Optional[int] = None
 
 
 def build_calibration_evidence(state: ExperimentState) -> CalibrationEvidence:
@@ -92,7 +105,16 @@ def build_calibration_evidence(state: ExperimentState) -> CalibrationEvidence:
             reason = f"the best run's probabilities or labels are invalid: {exc}"
         else:
             if len(probs) == infer.num_samples:
-                return CalibrationEvidence(probs, labels, backend=backend)
+                train = best.train_result
+                provenance = train.provenance if train else None
+                metadata = {
+                    "training_run_id": train.run_id if train else None,
+                    "checkpoint_sha256": train.weights_sha256 if train else None,
+                    "seed": provenance.seed if provenance else None,
+                }
+                return CalibrationEvidence(
+                    probs, labels, backend=backend, run_metadata=metadata
+                )
             reason = (
                 f"the best run records {len(probs)} probability rows "
                 f"for {infer.num_samples} samples"
@@ -108,7 +130,11 @@ def load_calibration_evidence(path: str | Path) -> CalibrationEvidence:
         return CalibrationEvidence(
             reason=f"the probability artifact is not usable: {exc}"
         )
-    return CalibrationEvidence(artifact["probabilities"], artifact["true_labels"])
+    return CalibrationEvidence(
+        artifact["probabilities"],
+        artifact["true_labels"],
+        run_metadata=artifact["run_metadata"],
+    )
 
 
 def claims_from_calibration_report(
@@ -120,17 +146,51 @@ def claims_from_calibration_report(
     """
     summary = report.get("summary") or {}
     formula = summary.get("brier_formula")
+    source = {
+        "num_samples": summary.get("num_samples"),
+        "num_classes": summary.get("num_classes"),
+        "run_metadata": (report.get("provenance") or {}).get("run_metadata"),
+    }
     return (
         CalibrationClaim(
             summary.get("ece_definition"),
             summary.get("ece"),
             summary.get("num_bins"),
             summary.get("binning"),
+            **source,
         ),
         CalibrationClaim(
-            BRIER if formula == _BRIER_FORMULA else formula, summary.get("brier_score")
+            BRIER if formula == _BRIER_FORMULA else formula,
+            summary.get("brier_score"),
+            **source,
         ),
     )
+
+
+def _incompatibility(
+    claim: CalibrationClaim, evidence: CalibrationEvidence
+) -> Optional[str]:
+    """Why ``evidence`` is not what the claim was computed from, if they conflict.
+
+    A field that either side leaves out is no conflict: not every writer records all.
+    """
+    # zip stops early on a malformed shape, which the metric functions then report.
+    for name, claimed, actual in zip(
+        ("samples", "classes"),
+        (claim.num_samples, claim.num_classes),
+        np.shape(evidence.probabilities),
+    ):
+        if claimed is not None and claimed != actual:
+            return f"the report covers {claimed} {name}, but the evidence contains {actual}"
+    claimed_run, actual_run = claim.run_metadata or {}, evidence.run_metadata or {}
+    for key in _PROVENANCE_KEYS:
+        claimed, actual = claimed_run.get(key), actual_run.get(key)
+        if claimed is not None and actual is not None and claimed != actual:
+            return (
+                f"the report and the evidence have different {key} values: "
+                f"{claimed!r} and {actual!r}"
+            )
+    return None
 
 
 def _recompute(
@@ -165,7 +225,9 @@ def _verify_claim(
         "num_bins": claim.num_bins,
         "binning": claim.binning,
     }
-    reason = evidence.reason
+    num_samples = None if evidence.probabilities is None else len(evidence.probabilities)
+    # Evidence from another run says nothing about the claim, so this comes first.
+    reason = evidence.reason or _incompatibility(claim, evidence)
     if reason is None:
         if reported is None:
             reason = "the report left this field empty"
@@ -195,6 +257,7 @@ def _verify_claim(
         tolerance=tolerance,
         reason=reason,
         backend=evidence.backend,
+        num_samples=num_samples,
         **definition,
     )
 
@@ -207,7 +270,8 @@ def verify_calibration_claims(
     """Recompute each claim from ``evidence``; one result per claim, in order.
 
     A claim matches when the absolute difference is at most ``tolerance`` (the
-    default accepts rounding to four decimals).
+    default accepts rounding to four decimals). A claim whose sample count, class
+    count or run provenance conflicts with ``evidence`` is unverifiable.
     """
     if not (math.isfinite(tolerance) and tolerance >= 0):
         raise ValueError(f"tolerance must be finite and >= 0, got {tolerance}")

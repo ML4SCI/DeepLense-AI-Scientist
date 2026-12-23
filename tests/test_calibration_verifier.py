@@ -5,13 +5,22 @@ from __future__ import annotations
 import asyncio
 import json
 import math
+from dataclasses import replace
 
+import numpy as np
 import pytest
 from pydantic_ai.messages import ModelResponse, ToolCallPart
 from pydantic_ai.models.function import FunctionModel
 
 from dlens.agents._report import ReportAgent
-from dlens.schemas._downstream import AnalysisResult, InferResult
+from dlens.schemas._downstream import (
+    AnalysisResult,
+    ArchitectureSpec,
+    InferResult,
+    ProvenanceRecord,
+    TrainingConfig,
+    TrainResult,
+)
 from dlens.schemas._experiment import ExperimentRun, ExperimentState
 from dlens.schemas._report import ReportDocument
 from dlens.tools import _calibration_verifier as verifier
@@ -25,6 +34,7 @@ from dlens.tools._calibration_verifier import (
     BRIER,
     ECE,
     CalibrationClaim,
+    CalibrationEvidence,
     build_calibration_evidence,
     claims_from_calibration_report,
     load_calibration_evidence,
@@ -322,6 +332,158 @@ def test_unusable_artifact_file_is_unverifiable(tmp_path, content, reason):
 def test_non_list_labels_in_artifact_are_unverifiable(tmp_path):
     result = _verify(_ece(0.1), _artifact_evidence(tmp_path, true_labels=5))
     _assert_unverifiable(result, "the probability artifact is not usable")
+
+
+# --------------------------------------------------------------------------- #
+# Report and evidence must belong together
+# --------------------------------------------------------------------------- #
+
+RUN = {"training_run_id": "train_a", "checkpoint_sha256": "a" * 64, "seed": 0}
+OTHER_RUN = {"training_run_id": "train_b", "checkpoint_sha256": "b" * 64, "seed": 1}
+OTHER_PROBS = [[0.6, 0.4], [0.2, 0.8], [0.9, 0.1], [0.3, 0.7], [0.55, 0.45]]
+
+
+def _run_state_evidence(tmp_path, run_metadata, **infer):
+    run = _run(**infer)
+    provenance = ProvenanceRecord(
+        python_version="3",
+        device="cpu",
+        backend="torch",
+        seed=run_metadata.get("seed"),
+        architecture=ArchitectureSpec(name="cnn", family="cnn", input_shape=(8, 8)),
+        training_config=TrainingConfig(loss="cross_entropy"),
+    )
+    run.train_result = TrainResult(
+        run_id=run_metadata["training_run_id"],
+        weights_path="w.pt",
+        backend="torch",
+        num_classes=2,
+        weights_sha256=run_metadata.get("checkpoint_sha256"),
+        provenance=provenance,
+    )
+    return build_calibration_evidence(_state(run))
+
+
+def _run_artifact_evidence(tmp_path, run_metadata, **overrides):
+    return _artifact_evidence(tmp_path, run_metadata=run_metadata, **overrides)
+
+
+@pytest.fixture(
+    params=[_run_state_evidence, _run_artifact_evidence], ids=["state", "artifact"]
+)
+def run_evidence(request, tmp_path):
+    """Builds evidence that carries run provenance through either source."""
+    return lambda metadata, **kw: request.param(tmp_path, metadata, **kw)
+
+
+def _report_claims(tmp_path, **overrides):
+    """Claims from the report built from an artifact with these fields."""
+    artifact = load_probabilities_artifact(_write_artifact(tmp_path, **overrides))
+    report = build_calibration_report(artifact, bootstrap_replicates=0)
+    return claims_from_calibration_report(json.loads(json.dumps(report)))
+
+
+@pytest.mark.parametrize("key", list(RUN))
+# Unchecked, the same probabilities would be verified and the others a mismatch.
+@pytest.mark.parametrize("probabilities", [PROBS, OTHER_PROBS], ids=["same", "other"])
+def test_evidence_from_another_run_is_unverifiable(
+    tmp_path, run_evidence, key, probabilities
+):
+    claims = _report_claims(tmp_path, run_metadata=RUN)
+    evidence = run_evidence({**RUN, key: OTHER_RUN[key]}, probabilities=probabilities)
+    results = verify_calibration_claims(claims, evidence)
+    assert len(results) == 2
+    for result in results:
+        _assert_unverifiable(result, f"different {key} values")
+        assert result.num_samples == 5
+
+
+def test_different_sample_count_is_unverifiable(tmp_path, run_evidence):
+    claims = _report_claims(
+        tmp_path, run_metadata=RUN, probabilities=PROBS * 40, true_labels=LABELS * 40
+    )
+    evidence = run_evidence(RUN, probabilities=PROBS * 20, true_labels=LABELS * 20)
+    for result in verify_calibration_claims(claims, evidence):
+        _assert_unverifiable(
+            result, "the report covers 200 samples, but the evidence contains 100"
+        )
+        assert result.num_samples == 100
+
+
+def test_different_class_count_is_unverifiable(tmp_path, run_evidence):
+    claims = _report_claims(
+        tmp_path,
+        run_metadata=RUN,
+        dataset={"class_names": ["a", "b", "c"]},
+        probabilities=[[*row, 0.0] for row in PROBS],
+    )
+    for result in verify_calibration_claims(claims, run_evidence(RUN)):
+        _assert_unverifiable(
+            result, "the report covers 3 classes, but the evidence contains 2"
+        )
+
+
+def test_matching_provenance_keeps_the_metric_comparison(tmp_path, run_evidence):
+    ece, brier = _report_claims(tmp_path, run_metadata=RUN)
+    wrong = replace(brier, reported=brier.reported + 0.01)
+    results = verify_calibration_claims([ece, brier, wrong], run_evidence(RUN))
+    assert [r.status for r in results] == ["verified", "verified", "mismatch"]
+
+
+@pytest.mark.parametrize(
+    "reported_run, evidence_run",
+    [
+        (None, None),
+        ({}, {}),
+        (RUN, {}),
+        ({}, RUN),
+        ({"training_run_id": "train_a", "seed": None}, RUN),
+    ],
+)
+def test_missing_provenance_is_not_a_conflict(tmp_path, reported_run, evidence_run):
+    claims = _report_claims(tmp_path, run_metadata=reported_run)
+    evidence = _run_artifact_evidence(tmp_path, evidence_run)
+    results = verify_calibration_claims(claims, evidence)
+    assert [r.status for r in results] == ["verified"] * 2
+
+
+def test_missing_field_does_not_hide_a_conflict_in_another(tmp_path, run_evidence):
+    claims = _report_claims(tmp_path, run_metadata={"seed": 0})
+    evidence = run_evidence({"training_run_id": "train_a", "seed": 1})
+    for result in verify_calibration_claims(claims, evidence):
+        _assert_unverifiable(result, "different seed values: 0 and 1")
+
+
+def test_every_result_records_the_evidence_sample_count(evidence_for):
+    claims = [_brier(compute_multiclass_brier(PROBS, LABELS)), _brier(1.9), _brier(None)]
+    results = verify_calibration_claims(claims, evidence_for())
+    assert [r.status for r in results] == ["verified", "mismatch", "unverifiable"]
+    assert [r.num_samples for r in results] == [5, 5, 5]
+
+
+def test_missing_evidence_has_no_sample_count(tmp_path, evidence_for):
+    # Not taken from the count the report states.
+    for claim in _report_claims(tmp_path):
+        assert claim.num_samples == 5
+        result = _verify(claim, evidence_for(probabilities=None))
+        _assert_unverifiable(result, "probabilities")
+        assert result.num_samples is None
+
+
+@pytest.mark.parametrize(
+    "probabilities, num_samples", [(None, None), (np.array([0.5]), 1)]
+)
+def test_malformed_hand_built_evidence_is_unverifiable(probabilities, num_samples):
+    evidence = CalibrationEvidence(probabilities, np.array([0]))
+    result = _verify(_brier(0.1), evidence)
+    _assert_unverifiable(result, "2-D")
+    assert result.num_samples == num_samples
+
+
+def test_hand_built_evidence_may_use_plain_lists():
+    claim = replace(_brier(compute_multiclass_brier(PROBS, LABELS)), num_samples=5)
+    result = _verify(claim, CalibrationEvidence(PROBS, LABELS))
+    assert (result.status, result.num_samples) == ("verified", 5)
 
 
 # --------------------------------------------------------------------------- #
