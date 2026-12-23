@@ -59,8 +59,9 @@ labels after conversion:
 
 ## Image Conversion and Baseline Check
 
-Built the image from `sandbox/`, saved it to a tar archive, and converted it as
-the non-root user `dlens`:
+Built the image from `sandbox/`, saved it to a tar archive (running `chown
+dlens:dlens dlens-lenstronomy.tar` first if Docker ran as root), and converted
+it as the non-root user `dlens`:
 
 ```bash
 docker build -t dlens-lenstronomy:latest sandbox/
@@ -105,7 +106,8 @@ driver script and written out before calling `write_job()`).
 Each array task reads `DLENS_SEED` and `DLENS_INDEX` from the environment,
 derives its per-image seed with `image_seed(seed, index)` from
 `/opt/dlens/render_deeplense.py` (which computes
-`np.random.SeedSequence([seed, index]).generate_state(4)`), renders one image,
+`np.random.SeedSequence([seed, index]).generate_state(4)`, matching
+`SeedSequence([DLENS_SEED, DLENS_INDEX + i])` with `i = 0`), renders one image,
 and writes it to `DLENS_OUTPUT`.
 
 ```python
@@ -157,7 +159,8 @@ if __name__ == "__main__":
 ### Driver (`write_job()` and `check_sbatch()`)
 
 Run as `dlens` from a minimal Python 3.12 venv with `pydantic>=2.12.5` and
-`numpy>=1.26`, replacing `<repo>` with the checkout path:
+`numpy>=1.26`, with `prog.py` in the current working directory and `<repo>`
+replaced by the checkout path:
 
 ```python
 """Generate the Slurm smoke-test job via the untouched dlens.tools._slurm helper."""
@@ -310,7 +313,9 @@ docker run --rm --network=none \
 ```
 
 Verification script run as `dlens` to check presence, finiteness, pairwise
-uniqueness, and `np.array_equal` against both reference stacks:
+uniqueness, and `np.array_equal` against both reference stacks (it exits `0`
+after printing JSON even if arrays differ, so any measured differences are
+reported):
 
 ```python
 """Verify Slurm array outputs against single N-image reference stacks."""
