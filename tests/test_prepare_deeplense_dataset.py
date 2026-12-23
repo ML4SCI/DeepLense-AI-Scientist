@@ -1,3 +1,5 @@
+import errno
+import importlib.util
 import os
 import random
 import subprocess
@@ -448,3 +450,137 @@ def test_val_count_is_not_cut_short_by_float_rounding(tmp_path):
     assert result.returncode == 0, result.stderr
     assert "no_sub: 71 train / 29 val" in result.stdout
     assert len(list((out / "val").glob("*.npy"))) == 29
+
+
+def load_script():
+    spec = importlib.util.spec_from_file_location("prepare_deeplense_dataset", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def run_main(monkeypatch, src, out):
+    argv = [str(SCRIPT), "--src", str(src), "--out", str(out),
+            "--classes", "no_sub", "--val-frac", "0.2"]
+    monkeypatch.setattr(sys, "argv", argv)
+    load_script().main()
+
+
+def fail_link_on_call(n, error_number):
+    real_link = os.link
+    calls = []
+
+    def fake_link(src, dst, *args, **kwargs):
+        calls.append(dst)
+        if len(calls) == n:
+            raise OSError(
+                error_number, os.strerror(error_number), str(src), None, str(dst)
+            )
+        return real_link(src, dst, *args, **kwargs)
+
+    return fake_link
+
+
+def fail_mkdir_for(path, error_number):
+    real_mkdir = Path.mkdir
+
+    def fake_mkdir(self, *args, **kwargs):
+        if self == path:
+            raise OSError(error_number, os.strerror(error_number), str(self))
+        return real_mkdir(self, *args, **kwargs)
+
+    return fake_mkdir
+
+
+@pytest.mark.parametrize(
+    ("target", "make_fault", "failed_path", "error_number"),
+    [
+        pytest.param(
+            (os, "link"),
+            lambda out, error_number: fail_link_on_call(1, error_number),
+            Path("val", "no_sub_00000.npy"),
+            errno.EXDEV,
+            id="link-exdev-first",
+        ),
+        pytest.param(
+            (os, "link"),
+            lambda out, error_number: fail_link_on_call(4, error_number),
+            Path("train", "no_sub_00001.npy"),
+            errno.EPERM,
+            id="link-eperm-after-three",
+        ),
+        pytest.param(
+            (Path, "mkdir"),
+            lambda out, error_number: fail_mkdir_for(out / "val", error_number),
+            Path("val"),
+            errno.ENOSPC,
+            id="mkdir-val",
+        ),
+        pytest.param(
+            (Path, "mkdir"),
+            lambda out, error_number: fail_mkdir_for(out / "train", error_number),
+            Path("train"),
+            errno.ENOSPC,
+            id="mkdir-train",
+        ),
+    ],
+)
+def test_failed_output_is_removed_and_rerun_succeeds(
+    tmp_path, monkeypatch, capsys, target, make_fault, failed_path, error_number
+):
+    src = tmp_path / "raw"
+    src.mkdir()
+    sources = [src / f"no_sub_{i}.npy" for i in range(10)]
+    for source in sources:
+        source.write_bytes(b"data")
+    out = tmp_path / "parent" / "out"
+
+    with monkeypatch.context() as m:
+        m.setattr(*target, make_fault(out, error_number))
+        with pytest.raises(SystemExit) as excinfo:
+            run_main(m, src, out)
+
+    assert excinfo.value.code == 2
+    err = capsys.readouterr().err
+    assert str(out / failed_path) in err
+    assert os.strerror(error_number) in err
+    assert ("same filesystem as --src" in err) == (error_number == errno.EXDEV)
+    assert not out.exists()
+    assert out.parent.is_dir()
+    for source in sources:
+        assert source.read_bytes() == b"data"
+        assert source.stat().st_nlink == 1
+
+    run_main(monkeypatch, src, out)
+    assert "done ->" in capsys.readouterr().out
+    assert len(list((out / "train").glob("*.npy"))) == 8
+    assert len(list((out / "val").glob("*.npy"))) == 2
+    source_identities = {(s.stat().st_dev, s.stat().st_ino) for s in sources}
+    linked = snapshot(out)
+    assert len(linked) == len(sources)
+    assert set(linked.values()) == source_identities
+
+
+def test_existing_output_is_refused_in_process_and_left_unchanged(
+    tmp_path, monkeypatch, capsys
+):
+    src = tmp_path / "raw"
+    src.mkdir()
+    for i in range(5):
+        (src / f"no_sub_{i}.npy").touch()
+    out = tmp_path / "out"
+    (out / "train").mkdir(parents=True)
+    os.link(src / "no_sub_0.npy", out / "train" / "no_sub_00000.npy")
+    marker = out / "existing.txt"
+    marker.write_text("keep me", encoding="utf-8")
+    original = snapshot(out)
+    entries = sorted(out.rglob("*"))
+
+    with pytest.raises(SystemExit) as excinfo:
+        run_main(monkeypatch, src, out)
+
+    assert excinfo.value.code == 2
+    assert "fresh output directory" in capsys.readouterr().err
+    assert snapshot(out) == original
+    assert sorted(out.rglob("*")) == entries
+    assert marker.read_text(encoding="utf-8") == "keep me"
