@@ -335,3 +335,42 @@ def test_runner_leaves_no_seed_json_when_the_backend_fails(tmp_path: Path):
         execute_simulation(_cfg(), backend=_Failing(), output_root=tmp_path,
                            make_preview=False, seed=5)
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("seed", [np.int64(5), np.int32(5), np.uint32(5)],
+                         ids=["int64", "int32", "uint32"])
+def test_runner_keeps_a_run_seeded_with_a_numpy_integer(tmp_path: Path, seed):
+    # A seed from np.arange(...) or rng.integers(...) used to render every image,
+    # fail writing seed.json, and have the whole run deleted.
+    plain = execute_simulation(_cfg(), backend=MockBackend(), output_root=tmp_path / "a",
+                               make_preview=False, seed=5)
+    run = execute_simulation(_cfg(), backend=MockBackend(), output_root=tmp_path / "b",
+                             make_preview=False, seed=seed)
+    assert sorted(p.name for p in Path(run.output_dir).iterdir()) == sorted(
+        run.filenames + ["metadata.json", "seed.json"]
+    )
+    record = json.loads((Path(run.output_dir) / "seed.json").read_text())
+    assert record == {"seed": 5, "image_seed": IMAGE_SEED_RULE}
+    for a, b in zip(plain.filenames, run.filenames):
+        assert np.array_equal(np.load(Path(plain.output_dir) / a),
+                              np.load(Path(run.output_dir) / b))
+
+
+def test_runner_passes_a_numpy_seed_to_the_backend_as_an_int(tmp_path: Path):
+    backend = _RecordingBackend()
+    execute_simulation(_cfg(), backend=backend, output_root=tmp_path, make_preview=False,
+                       seed=np.int64(5))
+    assert backend.calls == [{"seed": 5}]
+    assert type(backend.calls[0]["seed"]) is int
+
+
+@pytest.mark.parametrize("seed", [True, False, -1, np.int64(-1), 5.0, "5"])
+def test_runner_rejects_a_bad_seed_before_rendering(tmp_path: Path, seed):
+    # True and "5" used to be rendered and written to seed.json as-is; the others
+    # failed with whatever error the backend's seeding raised.
+    backend = _RecordingBackend()
+    with pytest.raises(ValueError, match="seed must be a non-negative integer"):
+        execute_simulation(_cfg(), backend=backend, output_root=tmp_path,
+                           make_preview=False, seed=seed)
+    assert backend.calls == []
+    assert list(tmp_path.iterdir()) == []

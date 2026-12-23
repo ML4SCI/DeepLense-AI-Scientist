@@ -44,6 +44,7 @@ mean and std.
 from __future__ import annotations
 
 import math
+import numbers
 from collections.abc import Callable
 from typing import Any, Optional
 
@@ -214,7 +215,23 @@ def annulus_mask(
     if radius_px < 0 or halfwidth_px <= 0:
         raise ValueError("radius_px must be >= 0 and halfwidth_px > 0")
     h, w = shape
-    cy, cx = center if center is not None else ((h - 1) / 2, (w - 1) / 2)
+    if center is None:
+        cy, cx = (h - 1) / 2, (w - 1) / 2
+    else:
+        try:
+            cy, cx = center
+            valid = all(
+                isinstance(v, numbers.Real)
+                and not isinstance(v, bool)
+                and math.isfinite(v)
+                for v in (cy, cx)
+            )
+        except (TypeError, ValueError):
+            valid = False
+        if not valid:
+            raise ValueError(
+                f"center must be a pair of two finite numbers, got {center!r}"
+            )
     yy, xx = np.indices((h, w), dtype=np.float64)
     return np.abs(np.hypot(yy - cy, xx - cx) - radius_px) <= halfwidth_px
 
@@ -227,6 +244,8 @@ def annulus_share(attribution: Any, mask: np.ndarray) -> dict[str, Optional[floa
     ``area_fraction``: see the module docstring.
     """
     a = np.abs(np.asarray(attribution, dtype=np.float64))
+    if mask.dtype != bool:
+        raise ValueError(f"mask must have dtype bool, got {mask.dtype}")
     if a.shape != mask.shape:
         raise ValueError(f"attribution shape {a.shape} != mask shape {mask.shape}")
     if not np.isfinite(a).all():
@@ -245,12 +264,14 @@ def annulus_share(attribution: Any, mask: np.ndarray) -> dict[str, Optional[floa
 def randomized_model(build: Callable[[], Any], seed: int):
     """Build a freshly initialised copy of the architecture, in eval mode.
 
-    ``build`` constructs the model (e.g. ``lambda: build_model(arch)``); the torch
-    RNG is seeded inside a forked RNG state, so the caller's RNG is untouched.
+    ``build`` constructs the model (e.g. ``lambda: build_model(arch)``);
+    the CPU default generator is seeded inside a forked RNG state. This
+    preserves the caller's CPU RNG state without globally reseeding
+    accelerator generators.
     """
     torch = _require_torch()
     with torch.random.fork_rng(devices=[]):
-        torch.manual_seed(seed)
+        torch.default_generator.manual_seed(seed)
         model = build()
     return model.eval()
 
@@ -297,6 +318,8 @@ def load_image(path: Any, shape: tuple[int, int]) -> np.ndarray:
 
     item = load_npy(str(path))
     if item.dtype == object:
+        if item.ndim != 1 or item.shape[0] == 0:
+            raise ValueError(f"{path}: object array has no image (shape {item.shape})")
         item = np.asarray(item[0])
     if item.shape != tuple(shape):
         raise ValueError(f"{path}: expected shape {tuple(shape)}, got {item.shape}")

@@ -81,7 +81,10 @@ async def main() -> int:
     parser.add_argument("--live", action="store_true", help="Use the model from env (API) for planner + report.")
     parser.add_argument("--max-iterations", type=int, default=3)
     args = parser.parse_args()
-
+    if args.max_iterations < 1:
+        parser.error(
+            f"argument --max-iterations: must be at least 1 (got {args.max_iterations})"
+        )
     banner("AI-Scientist pipeline — end to end")
     if args.live:
         print(f"  Mode: LIVE — {ModelSettings.from_env().describe()}")

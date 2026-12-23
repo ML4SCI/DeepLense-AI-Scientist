@@ -144,12 +144,15 @@ def compute_analysis(infer: InferResult, class_names: Optional[list[str]] = None
         cm[t, p] += 1
 
     per_class: dict[str, dict[str, float]] = {}
+    unrounded_recalls: dict[str, float] = {}
     for c in range(k):
         tp = int(cm[c, c])
         fp = int(cm[:, c].sum() - tp)
         fn = int(cm[c, :].sum() - tp)
         precision = tp / (tp + fp) if (tp + fp) else 0.0
         recall = tp / (tp + fn) if (tp + fn) else 0.0
+        if tp + fn > 0:
+            unrounded_recalls[names[c]] = recall
         f1 = 2 * precision * recall / (precision + recall) if (precision + recall) else 0.0
         per_class[names[c]] = {
             "precision": round(precision, 4),
@@ -162,8 +165,11 @@ def compute_analysis(infer: InferResult, class_names: Optional[list[str]] = None
     macro_auc = _macro_auc(probs, y, k) if probs is not None else None
 
     # Recall is undefined for a class with no samples, so it can't be the weakest.
-    evaluated = [(name, m) for name, m in per_class.items() if m["support"] > 0]
-    worst = min(evaluated, key=lambda kv: kv[1]["recall"])[0] if evaluated else "-"
+    worst = (
+        min(unrounded_recalls, key=unrounded_recalls.__getitem__)
+        if unrounded_recalls
+        else "-"
+    )
     summary = (
         f"accuracy={accuracy:.3f}"
         + (f", macro_auc={macro_auc:.3f}" if macro_auc is not None else "")

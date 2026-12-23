@@ -284,6 +284,61 @@ def test_run_calibration_rejects_same_output_path_and_negative_replicates(tmp_pa
         run_calibration.main(["--probabilities-json", str(prob_path), "--bootstrap-replicates", "-1"])
 
 
+@pytest.mark.parametrize("alias_kind", ["hard_link", "case_alias"])
+def test_run_calibration_rejects_output_alias_before_loading_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, alias_kind: str,
+):
+    prob_path = _write_probabilities_artifact(tmp_path / "probs.json")
+    original_bytes = prob_path.read_bytes()
+    if alias_kind == "hard_link":
+        out_path = tmp_path / "report.json"
+        try:
+            out_path.hardlink_to(prob_path)
+        except (OSError, NotImplementedError) as exc:
+            pytest.skip(f"hard links unavailable: {exc}")
+    else:
+        out_path = prob_path.with_name(prob_path.name.upper())
+        if not out_path.exists():
+            pytest.skip("filesystem is case-sensitive")
+    assert out_path.samefile(prob_path)
+
+    def unexpected_work(*args, **kwargs):
+        pytest.fail("output alias must be rejected before loading or computing")
+
+    monkeypatch.setattr(run_calibration, "load_probabilities_artifact", unexpected_work)
+    monkeypatch.setattr(run_calibration, "build_calibration_report", unexpected_work)
+    with pytest.raises(
+        ValueError,
+        match=r"^Output calibration report path must differ from --probabilities-json\.$",
+    ):
+        run_calibration.main([
+            "--probabilities-json", str(prob_path), "--out", str(out_path),
+            "--bootstrap-replicates", "0",
+        ])
+    assert prob_path.read_bytes() == original_bytes
+    assert out_path.read_bytes() == original_bytes
+    assert out_path.samefile(prob_path)
+
+
+@pytest.mark.parametrize("existing_output", [False, True])
+def test_run_calibration_separate_output_preserves_source(tmp_path: Path, existing_output: bool):
+    prob_path = _write_probabilities_artifact(tmp_path / "probs.json")
+    original_bytes = prob_path.read_bytes()
+    out_path = tmp_path / "report.json"
+    if existing_output:
+        out_path.write_text('{"old_report": true}', encoding="utf-8")
+        assert not out_path.samefile(prob_path)
+
+    assert run_calibration.main([
+        "--probabilities-json", str(prob_path), "--out", str(out_path),
+        "--bootstrap-replicates", "0",
+    ]) == 0
+    assert prob_path.read_bytes() == original_bytes
+    report = json.loads(out_path.read_text(encoding="utf-8"))
+    assert report["report_type"] == "calibration"
+    assert report["summary"]["num_samples"] == 45
+
+
 def test_run_calibration_help():
     help_text = run_calibration.build_parser().format_help()
     assert "--probabilities-json" in help_text
@@ -312,3 +367,14 @@ def test_run_calibration_rejects_negative_seed(tmp_path: Path, capsys, extra_arg
     assert exc_info.value.code == 2
     assert "--seed must be >= 0" in capsys.readouterr().err
     assert not out_path.exists()
+
+
+def test_run_calibration_rejects_predictions_that_contradict_probabilities(tmp_path: Path):
+    prob_path = _write_probabilities_artifact(tmp_path / "p_probabilities.json")
+    payload = json.loads(prob_path.read_text(encoding="utf-8"))
+    payload["predictions"][0] = (payload["predictions"][0] + 1) % 3
+    prob_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="below the row maximum"):
+        run_calibration.main(["--probabilities-json", str(prob_path)])
+    assert not (tmp_path / "p_calibration.json").exists()

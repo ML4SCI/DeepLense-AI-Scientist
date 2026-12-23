@@ -8,6 +8,7 @@ import copy
 import math
 
 import pytest
+from pydantic import ValidationError
 
 from dlens.agents._param_extraction import ExtractedParameters, ParamExtractionAgent
 from dlens.agents._scripted_codegen import make_scripted_codegen_model
@@ -19,7 +20,7 @@ from dlens.agents._scripted_param_extraction import (
 from dlens.agents._simulation_codegen import SimulationCodegenAgent
 from dlens.agents._two_stage_codegen import TwoStageSimulationAgent, params_to_codegen_notes
 from dlens.schemas._codegen import SimSpec
-from dlens.schemas._lens_params import LensParameterSet
+from dlens.schemas._lens_params import InstrumentBlock, LensParameterSet, PSFBlock
 from dlens.tools._param_validator import ValidationRanges, validate_parameters
 from dlens.tools._sandbox import LocalSandbox
 
@@ -154,6 +155,29 @@ def test_validator_snr_overflow_returns_failed_result(block, field):
     assert res.checks["snr"] is False
     assert res.snr_estimate is None
     assert any("SNR estimation overflowed" in msg for msg in res.messages)
+
+
+@pytest.mark.parametrize("changes", [
+    # deltaPix**2 underflows, so the blur width that _blurred_centre divides by is 0.
+    pytest.param({"kwargs_psf": {"psf_type": "NONE"}, "kwargs_data": {"deltaPix": 1e-170}},
+                 id="psf-none-pixel-scale-underflow"),
+    # The peak and the background both reach 0, so the SNR's noise term is 0.
+    pytest.param({"kwargs_data": {"exposure_time": 5e-324}, "kwargs_source": {"R_sersic": 5e-324}},
+                 id="exposure-and-source-radius-underflow"),
+    pytest.param({"kwargs_data": {"exposure_time": 1e-170, "background_rms": 1e-170},
+                  "kwargs_source": {"amp": 0.0}},
+                 id="zero-amplitude-background-underflow"),
+])
+def test_validator_snr_division_by_zero_returns_failed_result(changes):
+    bad = copy.deepcopy(GOOD_PARAMS)
+    for block, values in changes.items():
+        target = bad[block][0] if block == "kwargs_source" else bad[block]
+        target.update(values)
+    res = validate_parameters(LensParameterSet.model_validate(bad))
+    assert res.passed is False
+    assert res.checks["snr"] is False
+    assert res.snr_estimate is None
+    assert any("SNR estimation divided by zero" in msg for msg in res.messages)
 
 
 def test_validator_rejects_nonfinite_snr_from_finite_inputs():
@@ -690,3 +714,65 @@ def test_required_keys_are_all_named_in_the_extraction_prompt():
     for name, required in REQUIRED_PARAMS.items():
         assert set(required) <= prompted[name], name
         assert set(required) <= set(PROFILE_PARAMS[name]), name
+
+
+# --------------------------------------------------------------------------- #
+# Schema: unknown fields are rejected, not silently dropped (#734)
+# --------------------------------------------------------------------------- #
+
+
+def test_instrument_block_rejects_misspelled_fields():
+    # ``exposure``/``bkg_rms`` used to be dropped, which skipped the SNR check.
+    with pytest.raises(ValidationError, match="exposure"):
+        InstrumentBlock(numPix=64, deltaPix=0.08, exposure=5400.0)
+    with pytest.raises(ValidationError, match="bkg_rms"):
+        LensParameterSet.model_validate(
+            {**copy.deepcopy(GOOD_PARAMS),
+             "kwargs_data": {"numPix": 64, "deltaPix": 0.08, "bkg_rms": 0.01}}
+        )
+
+
+def test_psf_block_rejects_sigma():
+    # lenstronomy 1.9.2 has no ``sigma`` argument; Gaussian PSFs take ``fwhm``.
+    with pytest.raises(ValidationError, match="sigma"):
+        PSFBlock(fwhm=0.15, sigma=0.1)
+    blended = copy.deepcopy(GOOD_PARAMS)
+    blended["kwargs_psf"] = {**blended["kwargs_psf"], "sigma": 0.1}
+    with pytest.raises(ValidationError, match="sigma"):
+        LensParameterSet.model_validate(blended)
+
+
+def test_lens_parameter_set_rejects_unknown_top_level_field():
+    with pytest.raises(ValidationError, match="axion_mass_ev"):
+        LensParameterSet.model_validate({**copy.deepcopy(GOOD_PARAMS), "axion_mass_ev": 1e-23})
+
+
+def test_good_params_still_validate_with_extra_forbid():
+    params = LensParameterSet.model_validate(copy.deepcopy(GOOD_PARAMS))
+    assert params.kwargs_data.exposure_time == 5400.0
+    assert params.kwargs_psf.fwhm == 0.15
+
+
+def test_extraction_agent_retries_on_misspelled_field():
+    # First response misspells ``exposure_time``; the schema error must make the
+    # agent retry, and the valid second response is returned.
+    from pydantic_ai import ModelResponse, ToolCallPart
+    from pydantic_ai.models.function import FunctionModel
+
+    misspelled = copy.deepcopy(GOOD_PARAMS)
+    misspelled["kwargs_data"] = {"numPix": 64, "deltaPix": 0.08,
+                                 "exposure": 5400.0, "background_rms": 0.01}
+    calls = []
+
+    def respond(messages, info):
+        calls.append(messages)
+        payload = misspelled if len(calls) == 1 else GOOD_PARAMS
+        return ModelResponse(parts=[ToolCallPart(
+            info.output_tools[0].name,
+            {"reasoning": "scripted", "params": payload},
+        )])
+
+    agent = ParamExtractionAgent(model=FunctionModel(respond))
+    out = asyncio.run(agent.extract("canonical DeepLense configuration")).output
+    assert len(calls) == 2
+    assert out.params.kwargs_data.exposure_time == 5400.0

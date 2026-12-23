@@ -6,6 +6,9 @@ import asyncio
 
 import pytest
 from pydantic import ValidationError
+from pydantic_ai import ModelResponse, ToolCallPart
+from pydantic_ai.exceptions import UnexpectedModelBehavior
+from pydantic_ai.models.function import FunctionModel
 
 from dlens.agents._model_design import ModelDesignAgent, ModelDesignReport
 from dlens.agents._scripted_model_design import make_scripted_model_design_model
@@ -172,3 +175,48 @@ def test_agent_designs_model_offline():
         assert result.output.training_config.loss == "cross_entropy"
 
     asyncio.run(run())
+
+
+def _fake_llm_saying(*names, **arch_fields):
+    """A fake LLM that answers with each name in turn (the last one repeats).
+
+    ``arch_fields`` (e.g. ``depths``/``widths``) are also set on every answer.
+    """
+    ch = DatasetCharacteristics(image_shape=(150, 150), num_classes=3, num_samples=30)
+    calls = []
+
+    def respond(messages, info):
+        base = recommend_baseline(ch)
+        name = names[min(len(calls), len(names) - 1)]
+        calls.append(name)
+        base["architecture"]["name"] = name
+        base["architecture"].update(arch_fields)
+        out = {"message": "m", "reasoning": "r", **base}
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, out)])
+
+    return ch, FunctionModel(respond), calls
+
+
+def test_unknown_preset_name_gets_a_retry():
+    ch, model, calls = _fake_llm_saying("resnet50", "resnet34")
+    result = asyncio.run(ModelDesignAgent(model=model).design(ch))
+    assert result.output.architecture.name == "resnet34"
+    assert calls == ["resnet50", "resnet34"]
+
+
+def test_unknown_preset_name_fails_after_retries():
+    ch, model, calls = _fake_llm_saying("resnet50")
+
+    with pytest.raises(UnexpectedModelBehavior, match="retries"):
+        asyncio.run(ModelDesignAgent(model=model).design(ch))
+
+    assert len(calls) == 3
+
+
+def test_custom_name_with_explicit_depths_is_accepted():
+    # With depths/widths, build_model ignores the name, so any name is fine.
+    ch, model, calls = _fake_llm_saying("my_custom_net", depths=[1, 1], widths=[16, 32])
+    result = asyncio.run(ModelDesignAgent(model=model).design(ch))
+    assert result.output.architecture.name == "my_custom_net"
+    assert result.output.architecture.depths == [1, 1]
+    assert calls == ["my_custom_net"]

@@ -1223,6 +1223,47 @@ def test_loop_stops_when_the_new_name_is_not_a_preset(start, params, name):
     assert "resnet18, resnet34" in last.rationale
 
 
+@pytest.mark.parametrize("target_family", ["resnet", "cnn"])
+def test_loop_stops_when_family_switch_leaves_unknown_preset(target_family):
+    # Switching from a non-preset family (e.g. vit) to resnet/cnn without
+    # changing name would silently fall back to resnet18's blocks.
+    start = ArchitectureSpec(
+        name="vit_small",
+        family=ArchFamily.VIT,
+        input_shape=(8, 8),
+        channels=1,
+        num_classes=2,
+    )
+    state, train = _run_design_change(start, {"family": target_family})
+    assert [(a.family, a.name) for a in train.calls] == [(ArchFamily.VIT, "vit_small")]
+    assert len(state.runs) == 1
+    last = state.runs[-1].planner_decision
+    assert last.action == PlannerAction.REPORT
+    assert last.source == "loop_guard"
+    assert "[loop guard]" in last.rationale
+    assert "unknown preset 'vit_small'" in last.rationale
+    assert "resnet18, resnet34" in last.rationale
+
+
+def test_loop_still_trains_when_family_switch_keeps_valid_preset():
+    state, train = _run_design_change(_arch("resnet34"), {"family": "cnn"})
+    assert [(a.family, a.name) for a in train.calls[:2]] == [
+        (ArchFamily.RESNET, "resnet34"),
+        (ArchFamily.CNN, "resnet34"),
+    ]
+    assert len(state.runs) >= 2
+
+
+def test_loop_keeps_training_a_custom_named_start_that_switches_family():
+    # my_baseline already used build_model's fallback, so this is not a new fallback.
+    state, train = _run_design_change(_arch("my_baseline"), {"family": "cnn"})
+    assert [(a.family, a.name) for a in train.calls[:2]] == [
+        (ArchFamily.RESNET, "my_baseline"),
+        (ArchFamily.CNN, "my_baseline"),
+    ]
+    assert len(state.runs) >= 2
+
+
 @pytest.mark.parametrize("name", ["resnet18", "ResNet18"])
 def test_loop_still_trains_when_the_new_name_is_a_preset(name):
     # build_model lowercases the name, so the guard has to as well.
@@ -1926,3 +1967,16 @@ def test_shadow_planner_skips_post_planner_guard_and_normal_stop(
     dumped = state.model_dump(mode="json")["runs"][0]
     for key in ("shadow_planner_decision", "shadow_guard_kind", "shadow_planner_error"):
         assert key not in dumped
+
+
+def test_loop_patience_counts_only_consecutive_stalls():
+    # Stall, gain, stall, gain: the gain at iteration 2 resets the counter,
+    # so patience=2 is never reached and the run ends at the budget.
+    state = _run_scripted(
+        train_accs=[0.99] * 5,
+        val_accs=[0.80, 0.79, 0.85, 0.84, 0.90],
+        decisions=_DECISIONS * 3,
+        val_ref=_ref3(n=1000), patience=2, max_iterations=5,
+    )
+    assert len(state.runs) == 5
+    assert "not improved" not in state.runs[-1].planner_decision.rationale

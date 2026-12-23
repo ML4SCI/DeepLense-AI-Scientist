@@ -195,9 +195,15 @@ def test_annulus_mask_geometry():
 def test_annulus_mask_custom_center_and_bad_values():
     mask = annulus_mask((HW, HW), 0, 0.5, center=(3, 4))
     assert list(zip(*np.nonzero(mask))) == [(3, 4)]
+    np.testing.assert_array_equal(
+        annulus_mask((HW, HW), 0, 0.5, center=(np.int64(3), np.float32(4))), mask
+    )
     for r, w in [(-1, 1), (5, 0), (float("nan"), 1), (5, True)]:
         with pytest.raises(ValueError):
             annulus_mask((HW, HW), r, w)
+    for center in [(float("nan"), 4), (3, float("inf")), (3,), (3, 4, 5), "34", (True, 4)]:
+        with pytest.raises(ValueError, match="center"):
+            annulus_mask((HW, HW), 0, 0.5, center=center)
 
 
 def test_annulus_share_values():
@@ -217,6 +223,9 @@ def test_annulus_share_rejects_bad_maps():
         annulus_share(np.ones((4, 4)), mask)
     with pytest.raises(ValueError, match="non-finite"):
         annulus_share(np.full((HW, HW), np.nan), mask)
+    for bad_mask in (mask.astype(int), mask.astype(float)):
+        with pytest.raises(ValueError, match="bool"):
+            annulus_share(np.ones((HW, HW)), bad_mask)
 
 
 def test_ig_is_zero_where_the_input_equals_the_baseline():
@@ -262,6 +271,45 @@ def test_randomized_model_is_seeded_and_leaves_the_rng_alone():
     assert not a.training
 
 
+def test_randomized_model_does_not_seed_accelerators(monkeypatch):
+    calls: list[tuple[str, int]] = []
+    monkeypatch.setattr(
+        torch.cuda, "manual_seed_all", lambda seed: calls.append(("cuda", seed))
+    )
+    if hasattr(torch, "mps") and hasattr(torch.mps, "manual_seed"):
+        monkeypatch.setattr(
+            torch.mps, "manual_seed", lambda seed: calls.append(("mps", seed))
+        )
+
+    randomized_model(lambda: build_model(_spec(ArchFamily.CNN)), seed=7)
+    assert calls == []
+
+
+def test_randomized_model_restores_cpu_rng_on_build_error():
+    torch.manual_seed(123)
+    state = torch.get_rng_state()
+
+    def failing_build():
+        torch.randn(4)
+        raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError, match="boom"):
+        randomized_model(failing_build, seed=7)
+
+    assert torch.equal(torch.get_rng_state(), state)
+
+
+@pytest.mark.skipif(
+    not (hasattr(torch.backends, "mps") and torch.backends.mps.is_available()),
+    reason="MPS not available",
+)
+def test_randomized_model_leaves_mps_rng_alone():
+    torch.mps.manual_seed(123)
+    mps_state = torch.mps.get_rng_state()
+    randomized_model(lambda: build_model(_spec(ArchFamily.CNN)), seed=7)
+    assert torch.equal(torch.mps.get_rng_state(), mps_state)
+
+
 def test_map_similarity():
     a = _image(6)
     assert map_similarity(a, -a) == pytest.approx(1.0)  # absolute values
@@ -293,6 +341,37 @@ def test_seed_from_digest_never_hits_a_small_training_seed(tmp_path):
     assert seed > 10**6  # fixed digest, so this is deterministic
     with pytest.raises(ValueError):
         seed_from_digest("abc")
+
+
+@pytest.mark.parametrize("shape", [(0,), ()])
+def test_load_image_rejects_object_array_without_an_image_naming_the_file(tmp_path, shape):
+    path = tmp_path / "axion_1.npy"
+    np.save(path, np.empty(shape, dtype=object), allow_pickle=True)
+
+    with pytest.raises(ValueError) as raised:
+        load_image(path, (HW, HW))
+
+    assert str(raised.value) == f"{path}: object array has no image (shape {shape})"
+
+
+def test_load_image_rejects_axion_file_with_empty_image(tmp_path):
+    packed = np.empty(2, dtype=object)
+    packed[:] = [np.zeros((0, 5)), 1e-23]
+    path = tmp_path / "axion_1.npy"
+    np.save(path, packed, allow_pickle=True)
+
+    with pytest.raises(ValueError) as raised:
+        load_image(path, (HW, HW))
+
+    assert str(raised.value) == f"{path}: expected shape ({HW}, {HW}), got (0, 5)"
+
+
+def test_load_image_reads_plain_numeric_files_unchanged(tmp_path):
+    image = _image(10)
+    path = tmp_path / "cdm_1.npy"
+    np.save(path, image)
+
+    np.testing.assert_array_equal(load_image(path, (HW, HW)), image)
 
 
 def test_load_image_reads_axion_object_arrays(tmp_path):

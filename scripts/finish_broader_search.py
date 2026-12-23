@@ -110,6 +110,21 @@ async def main() -> int:
         p.error("--test-root is required for --stage tune")
     if args.seed < 0:
         p.error("--seed must be >= 0")
+    classes = [c.strip() for c in args.classes.split(",")]
+    if not all(classes) or len(set(classes)) != len(classes):
+        p.error("--classes must contain unique, nonempty class names")
+
+    for flag, value in (
+        ("--candidate-epochs", args.candidate_epochs),
+        ("--tune-epochs", args.tune_epochs),
+    ):
+        if not 1 <= value <= 1000:
+            p.error(f"argument {flag}: must be between 1 and 1000 (got {value})")
+    if args.tune_iterations < 1:
+        p.error(
+            f"argument --tune-iterations: must be at least 1 "
+            f"(got {args.tune_iterations})"
+        )
     if args.stage == "tune" and not os.path.isdir(os.path.expanduser(args.test_root)):
         p.error(f"--test-root {args.test_root} is not an existing directory")
 
@@ -120,7 +135,6 @@ async def main() -> int:
     from dlens.tools._training import require_distinct_dirs
 
     root = os.path.expanduser(args.data_root)
-    classes = [c.strip() for c in args.classes.split(",")]
     train_path = os.path.join(root, args.train_dir)
     val_path = os.path.join(root, args.val_dir)
     require_distinct_dirs(p, "--train-dir", train_path, "--val-dir", val_path)

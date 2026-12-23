@@ -114,6 +114,12 @@ async def main() -> int:
     out = args.out_json or os.path.join(args.data_root, "paper_run.json")
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
 
+    if os.path.isdir(out):
+        p.error(
+            f"argument --out-json: {out} is a directory; "
+            f"pass a file path such as {os.path.join(out, 'results.json')}"
+        )
+
     train_path = os.path.join(args.data_root, args.train_dir)
     val_path = os.path.join(args.data_root, args.val_dir)
     require_distinct_dirs(p, "--train-dir", train_path, "--val-dir", val_path)

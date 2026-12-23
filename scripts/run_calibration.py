@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -98,7 +99,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     prob_path = Path(args.probabilities_json)
     out_path = Path(args.out) if args.out else default_calibration_output_path(prob_path)
-    if out_path.resolve() == prob_path.resolve():
+    if out_path.resolve() == prob_path.resolve() or (
+        out_path.exists() and os.path.samefile(out_path, prob_path)
+    ):
         raise ValueError(
             "Output calibration report path must differ from --probabilities-json."
         )

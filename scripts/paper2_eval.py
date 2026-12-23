@@ -117,6 +117,12 @@ async def main() -> int:
 
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
 
+    if os.path.isdir(args.out):
+        p.error(
+            f"argument --out: {args.out} is a directory; "
+            f"pass a file path such as {os.path.join(args.out, 'results.json')}"
+        )
+
     if args.prompts == "canonical":
         from dlens.data.sim_prompts import SYNTHETIC_PROMPTS
         prompts = [{"name": q["name"], "category": "canonical",

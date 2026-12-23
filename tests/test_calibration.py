@@ -578,3 +578,44 @@ def test_validate_probabilities_payload_longest_prefix_class_matching():
     reverse["sample_filenames"] = ["no_sub_0.npy", "cdm_1.npy", "cdm_2.npy"]
     with pytest.raises(ValueError, match="does not match true_labels"):
         validate_probabilities_payload(reverse)
+
+def _two_row_payload(predictions: list[int] | None) -> dict:
+    payload = {
+        "schema_version": 2,
+        "dataset": {"class_names": ["cdm", "axion"], "split": "val"},
+        "sample_filenames": ["cdm_0.npy", "axion_0.npy"],
+        "true_labels": [0, 1],
+        "probabilities": [[0.9, 0.1], [0.1, 0.9]],
+    }
+    if predictions is not None:
+        payload["predictions"] = predictions
+    return payload
+
+
+def test_validate_probabilities_payload_rejects_predictions_below_row_max():
+    with pytest.raises(ValueError, match=r"predictions\[0\]=1 \('axion'\).*0\.1.*0\.9"):
+        validate_probabilities_payload(_two_row_payload([1, 0]))
+
+
+@pytest.mark.parametrize("predictions", [[0, 1], None])
+def test_validate_probabilities_payload_accepts_matching_or_missing_predictions(predictions):
+    parsed = validate_probabilities_payload(_two_row_payload(predictions))
+    assert parsed["true_labels"].tolist() == [0, 1]
+
+
+@pytest.mark.parametrize("tied_pred", [0, 1])
+def test_validate_probabilities_payload_accepts_either_class_on_a_tie(tied_pred: int):
+    payload = _two_row_payload([0, 1])
+    payload["sample_filenames"].append("cdm_1.npy")
+    payload["true_labels"].append(0)
+    payload["probabilities"].append([0.5, 0.5])
+    payload["predictions"].append(tied_pred)
+    validate_probabilities_payload(payload)
+
+
+def test_validate_probabilities_payload_accepts_argmax_predictions():
+    probs, labels = _make_synthetic_dataset(30, seed=11)
+    payload = _artifact_payload(probs, labels)
+    payload["predictions"] = probs.argmax(axis=1).tolist()
+    parsed = validate_probabilities_payload(payload)
+    np.testing.assert_array_equal(parsed["probabilities"], probs)
