@@ -706,250 +706,73 @@ def _numpy_save_usage_errors(
 
 
 def _numpy_save_path_info(tree: ast.Module) -> tuple[frozenset[str], frozenset[int]]:
-    """Find variables and expressions that statically represent filesystem paths."""
-    os_modules = set()
-    environ_names = set()
-    getenv_names = set()
-    pathlib_modules = set()
+    """Return only destinations proven to be one literal string binding."""
+    stores: dict[str, list[ast.AST]] = {}
+    literal_bindings: dict[str, ast.Constant] = {}
+    handled_store_ids: set[int] = set()
 
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for item in node.names:
-                if item.name == "os":
-                    os_modules.add(item.asname or "os")
-                elif item.name == "pathlib":
-                    pathlib_modules.add(item.asname or "pathlib")
-        elif isinstance(node, ast.ImportFrom):
-            if node.module == "os":
-                for item in node.names:
-                    bound = item.asname or item.name
-                    if item.name == "environ":
-                        environ_names.add(bound)
-                    elif item.name == "getenv":
-                        getenv_names.add(bound)
+    def bind_name(target: ast.Name, value: ast.AST | None) -> None:
+        name = target.id
+        handled_store_ids.add(id(target))
+        marker = value if isinstance(value, ast.AST) else ast.Constant(None)
+        stores.setdefault(name, []).append(marker)
+        if isinstance(value, ast.Constant) and isinstance(value.value, str):
+            literal_bindings[name] = value
 
-    path_constructors = {"Path", "PurePath", "PurePosixPath", "PureWindowsPath"}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module == "pathlib":
-            for item in node.names:
-                if item.name in path_constructors:
-                    path_constructors.add(item.asname or item.name)
-
-    def is_environ(node):
-        return (
-            isinstance(node, ast.Attribute)
-            and node.attr == "environ"
-            and isinstance(node.value, ast.Name)
-            and node.value.id in os_modules
-        ) or (isinstance(node, ast.Name) and node.id in environ_names)
-
-    def is_path_expr(node, known):
-        if isinstance(node, ast.Constant):
-            return isinstance(node.value, (str, bytes))
-
-        if isinstance(node, ast.Name):
-            return node.id in known
-
-        if isinstance(node, ast.Subscript) and is_environ(node.value):
-            return (
-                isinstance(node.slice, ast.Constant)
-                and node.slice.value == "DLENS_OUTPUT"
-            )
-
-        if isinstance(node, ast.Call):
-            func = node.func
-
-            if (
-                isinstance(func, ast.Attribute)
-                and func.attr == "getcwd"
-                and isinstance(func.value, ast.Name)
-                and func.value.id in os_modules
-            ):
-                return True
-
-            if (
-                isinstance(func, ast.Attribute)
-                and func.attr in {"cwd", "home"}
-                and isinstance(func.value, ast.Name)
-                and func.value.id in pathlib_modules
-            ):
-                return True
-
-            if (
-                isinstance(func, ast.Name)
-                and func.id in getenv_names
-                and node.args
-                and isinstance(node.args[0], ast.Constant)
-                and node.args[0].value == "DLENS_OUTPUT"
-            ):
-                return True
-
-            if (
-                isinstance(func, ast.Attribute)
-                and func.attr == "getenv"
-                and isinstance(func.value, ast.Name)
-                and func.value.id in os_modules
-                and node.args
-                and isinstance(node.args[0], ast.Constant)
-                and node.args[0].value == "DLENS_OUTPUT"
-            ):
-                return True
-
-            if (
-                isinstance(func, ast.Attribute)
-                and func.attr == "get"
-                and is_environ(func.value)
-                and node.args
-                and isinstance(node.args[0], ast.Constant)
-                and node.args[0].value == "DLENS_OUTPUT"
-            ):
-                return True
-
-            is_path_constructor = (
-                isinstance(func, ast.Name) and func.id in path_constructors
-            ) or (
-                isinstance(func, ast.Attribute)
-                and func.attr in path_constructors
-                and isinstance(func.value, ast.Name)
-                and func.value.id in pathlib_modules
-            )
-            if is_path_constructor and node.args:
-                return is_path_expr(node.args[0], known)
-
-            if (
-                isinstance(func, ast.Attribute)
-                and func.attr in {"resolve", "absolute"}
-                and not node.args
-            ):
-                return isinstance(func.value, ast.Call) or (
-                    isinstance(func.value, ast.Name) and func.value.id in known
-                )
-
-            is_path_join = (
-                isinstance(func, ast.Attribute)
-                and func.attr
-                in {"join", "abspath", "normpath", "realpath", "expanduser"}
-                and isinstance(func.value, ast.Attribute)
-                and func.value.attr == "path"
-                and isinstance(func.value.value, ast.Name)
-                and func.value.value.id in os_modules
-            )
-            if is_path_join and node.args:
-                return all(is_path_expr(arg, known) for arg in node.args)
-
-        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
-            return is_path_expr(node.left, known) and is_path_expr(node.right, known)
-
-        return False
-
-    bindings = {}
-    allowed_targets = set()
-
-    def target_names(target):
+    def names_in_target(target: ast.AST) -> list[ast.Name]:
         if isinstance(target, ast.Name):
             return [target]
         if isinstance(target, (ast.Tuple, ast.List)):
-            return [name for item in target.elts for name in target_names(item)]
+            return [name for item in target.elts for name in names_in_target(item)]
         return []
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign):
-            targets, value = node.targets, node.value
+            for target in node.targets:
+                for name in names_in_target(target):
+                    bind_name(name, node.value if isinstance(target, ast.Name) else None)
+        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)):
+            for name in names_in_target(node.target):
+                bind_name(name, node.value if isinstance(node.target, ast.Name) else None)
+        elif isinstance(node, ast.AugAssign):
+            for name in names_in_target(node.target):
+                bind_name(name, None)
         elif (
-            isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None
+            isinstance(node, ast.Name)
+            and isinstance(node.ctx, ast.Store)
+            and id(node) not in handled_store_ids
         ):
-            targets, value = [node.target], node.value
-        else:
-            continue
+            # Targets handled above are counted there; all others (loop, with, match,
+            # exception, and destructuring targets) make the binding ambiguous.
+            stores.setdefault(node.id, []).append(ast.Constant(None))
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            stores.setdefault(node.name, []).append(ast.Constant(None))
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            args = node.args
+            for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs):
+                stores.setdefault(arg.arg, []).append(ast.Constant(None))
+            if args.vararg:
+                stores.setdefault(args.vararg.arg, []).append(ast.Constant(None))
+            if args.kwarg:
+                stores.setdefault(args.kwarg.arg, []).append(ast.Constant(None))
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            for item in node.names:
+                bound = item.asname or (item.name.split('.')[0] if isinstance(node, ast.Import) else item.name)
+                stores.setdefault(bound, []).append(ast.Constant(None))
 
-        for target in targets:
-            for name_node in target_names(target):
-                bindings.setdefault(name_node.id, []).append(value)
-                allowed_targets.add(id(name_node))
-
-    # A name written somewhere else may be rebound to a file object or unknown value.
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
-            if id(node) not in allowed_targets:
-                bindings.setdefault(node.id, []).append(None)
-
-    known = set()
-    for _ in range(len(bindings) + 1):
-        added = False
-        for name, values in bindings.items():
-            if (
-                name not in known
-                and values
-                and all(
-                    value is not None and is_path_expr(value, known) for value in values
-                )
-            ):
-                known.add(name)
-                added = True
-        if not added:
-            break
-
-    # Follow direct helper calls where a path variable is passed as a parameter.
-    functions = {
-        node.name: node
-        for node in ast.walk(tree)
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    trusted_names = frozenset(
+        name for name, values in stores.items()
+        if len(values) == 1 and name in literal_bindings
+    )
+    trusted_expr_ids = {
+        id(node) for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
     }
-    calls = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Name)
-        and node.func.id in functions
-    ]
-
-    for _ in range(len(functions) + 1):
-        added = False
-        for name, fn in functions.items():
-            sites = [call for call in calls if call.func.id == name]
-            if not sites:
-                continue
-
-            params = [
-                arg.arg
-                for arg in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)
-            ]
-            for index, param in enumerate(params):
-                actuals = []
-                for call in sites:
-                    actual = None
-                    if index < len(call.args) and not isinstance(
-                        call.args[index], ast.Starred
-                    ):
-                        actual = call.args[index]
-                    else:
-                        actual = next(
-                            (kw.value for kw in call.keywords if kw.arg == param),
-                            None,
-                        )
-                    if actual is None:
-                        actual = None
-                    actuals.append(actual)
-
-                if (
-                    param not in known
-                    and actuals
-                    and all(
-                        value is not None and is_path_expr(value, known)
-                        for value in actuals
-                    )
-                ):
-                    known.add(param)
-                    added = True
-
-        if not added:
-            break
-
-    safe_expression_ids = {
-        id(node) for node in ast.walk(tree) if is_path_expr(node, known)
-    }
-    return frozenset(known), frozenset(safe_expression_ids)
-
+    trusted_expr_ids.update(
+        id(node) for node in ast.walk(tree)
+        if isinstance(node, ast.Name) and node.id in trusted_names
+    )
+    return trusted_names, frozenset(trusted_expr_ids)
 
 def _numpy_save_output_info(tree: ast.Module) -> tuple[frozenset[str], frozenset[int]]:
     """Identify aliases of DLENS_OUTPUT or the sandbox's literal output.npy."""
@@ -1274,6 +1097,9 @@ def _numpy_output_write_errors(
     subprocess_modules: set[str] = set()
     pathlib_modules: set[str] = set()
     logging_modules: set[str] = set()
+    warnings_modules: set[str] = set()
+    json_modules: set[str] = set()
+    warning_functions: set[str] = set()
     sys_modules: set[str] = set()
     logger_names: set[str] = set()
     logging_getters: set[str] = set()
@@ -1304,11 +1130,17 @@ def _numpy_output_write_errors(
                     logging_modules.add(item.asname or "logging")
                 elif item.name == "sys":
                     sys_modules.add(item.asname or "sys")
+                elif item.name == "warnings":
+                    warnings_modules.add(item.asname or "warnings")
+                elif item.name == "json":
+                    json_modules.add(item.asname or "json")
         elif isinstance(node, ast.ImportFrom):
             for item in node.names:
                 bound = item.asname or item.name
                 if node.module == "logging" and item.name == "getLogger":
                     logging_getters.add(bound)
+                if node.module == "warnings" and item.name == "warn":
+                    warning_functions.add(bound)
                 if item.name == "*" and node.module in {"os", "subprocess"}:
                     wildcard_process_imports.add(node.module)
                 if node.module == "pathlib" and item.name in path_constructors:
@@ -1358,6 +1190,11 @@ def _numpy_output_write_errors(
                     logger_names.update(
                         target.id for target in targets if isinstance(target, ast.Name)
                     )
+
+    user_defined_call_names = {
+        node.name for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+    }
 
     parents: dict[ast.AST, ast.AST] = {}
     for parent in ast.walk(tree):
@@ -1657,13 +1494,25 @@ def _numpy_output_write_errors(
         # but must otherwise go directly to a tracked save.
         def path_consumer_is_allowed() -> bool:
             if isinstance(func, ast.Name):
-                return (
-                    func.id in {"str", "print"}
+                safe_names = (
+                    {"str", "print"}
                     | path_constructors
                     | save_aliases
                     | safe_path_helpers
+                    | warning_functions
                 )
+                if func.id in safe_names:
+                    return True
+                exception_names = {
+                    "BaseException", "Exception", "RuntimeError", "OSError",
+                    "ValueError", "TypeError", "IOError", "FileNotFoundError",
+                }
+                return func.id in exception_names and func.id not in user_defined_call_names
             if isinstance(func, ast.Attribute):
+                if func.attr == "warn" and isinstance(func.value, ast.Name) and func.value.id in warnings_modules:
+                    return True
+                if func.attr == "dumps" and isinstance(func.value, ast.Name) and func.value.id in json_modules:
+                    return True
                 if func.attr == "fspath" and isinstance(func.value, ast.Name) and func.value.id in os_modules:
                     return True
                 if func.attr == "format" and isinstance(func.value, ast.Constant) and isinstance(func.value.value, str):
@@ -4032,6 +3881,16 @@ class _Walker:
                 cases.append((case.body, path))
             return self.branches([*cases, ([], state.copy())], state)  # or no case matches
         built_now: dict[int, Any] = {}
+        # Python reads an augmented target before it evaluates the right-hand side,
+        # which may rebind the target (t += (t := 0.5)).
+        old_value, old_mut_ids = UNRESOLVED, set()
+        if isinstance(node, ast.AugAssign):
+            if isinstance(node.target, ast.Name):
+                # A name not seen bound (say, from a star import) has an unknown old value.
+                old_value = state.symbols.get(node.target.id, UNRESOLVED)
+                old_mut_ids = self._mutable_target_ids(node.target, state, {})
+            elif isinstance(node.target, (ast.Subscript, ast.Attribute)):
+                old_mut_ids = self._mutable_target_ids(node.target.value, state, {})
         if self.calls(node, state, built_now):
             return True
         if isinstance(node, ast.Assign):
@@ -4066,20 +3925,28 @@ class _Walker:
                 # x += v is x = x + v for numbers, but mutates containers in place (list +=, list *=, dict |=);
                 # NumPy arrays inside kwargs_data mutate in place on any augmented arithmetic operator.
                 mut_ids = self._mutable_target_ids(node.target, state, built_now)
+                mut_ids |= old_mut_ids
                 if not isinstance(node.op, _CONTAINER_AUG_OPS):
                     mut_ids &= self._data_value_ids
                 if mut_ids:
                     self.invalidate(mut_ids, state)
-                current = ast.BinOp(left=ast.Name(id=node.target.id, ctx=ast.Load()), op=node.op, right=node.value)
-                render_provenance = self._render_provenance(current, state, built_now)
+                # A placeholder keeps the old target apart from reads on the right.
+                symbols, left = state.symbols.copy(), "<augmented target>"
+                symbols[left] = old_value
+                current = ast.BinOp(left=ast.Name(id=left, ctx=ast.Load()), op=node.op, right=node.value)
+                render_current = ast.BinOp(
+                    left=ast.Name(id=node.target.id, ctx=ast.Load()), op=node.op, right=node.value
+                )
+                render_provenance = self._render_provenance(render_current, state, built_now)
                 self.bind(
                     node.target,
-                    _resolve(current, state.symbols, self._alloc, built_now, state.mutated, self.bound_names),
+                    _resolve(current, symbols, self._alloc, built_now, state.mutated, self.bound_names),
                     state,
                 )
                 self._bind_render_provenance(node.target, render_provenance, state)
             elif isinstance(node.target, (ast.Subscript, ast.Attribute)):
                 mut_ids = self._mutable_target_ids(node.target.value, state, built_now)
+                mut_ids |= old_mut_ids
                 direct_val = _resolve(
                     node.target, state.symbols, built=built_now, mutated=state.mutated, bound=self.bound_names
                 )
@@ -4577,16 +4444,24 @@ class _Walker:
         converged = False
         before_last = entry.copy()
         loop_save_start = len(state.save_events)
+        loop_global_writes: set[str] = set()
         for _ in range(3):
             before_last = entry.copy()
             body = entry.copy()
             self.loop_breaks.append([])
             self.loop_continues.append([])
-            if isinstance(node, ast.While):
-                ended = self.calls(node.test, body) or self.block(node.body, body)
-            else:
-                self._bind_loop_target(node.target, node.iter, body)
-                ended = self.block(node.body, body)
+            self._global_writes.append(set())
+            try:
+                if isinstance(node, ast.While):
+                    ended = self.calls(node.test, body) or self.block(node.body, body)
+                else:
+                    self._bind_loop_target(node.target, node.iter, body)
+                    ended = self.block(node.body, body)
+            finally:
+                iteration_globals = self._global_writes.pop()
+                loop_global_writes.update(iteration_globals)
+                if self._global_writes:
+                    self._global_writes[-1].update(iteration_globals)
             breaks = self.loop_breaks.pop()
             continues = self.loop_continues.pop()
             all_breaks.extend(breaks)
@@ -4611,11 +4486,37 @@ class _Walker:
                 break
             entry = joined
 
+        loop_nodes = [*node.body]
+        if isinstance(node, ast.While):
+            loop_nodes.append(node.test)
+        else:
+            loop_nodes.append(node.iter)
+        loop_writes: set[str] = set()
+        for statement in loop_nodes:
+            for child in ast.walk(statement):
+                if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Store):
+                    loop_writes.add(child.id)
+                elif isinstance(child, (ast.MatchAs, ast.MatchStar)) and child.name:
+                    loop_writes.add(child.name)
+                elif isinstance(child, ast.MatchMapping) and child.rest:
+                    loop_writes.add(child.rest)
+                elif isinstance(child, ast.ExceptHandler) and child.name:
+                    loop_writes.add(child.name)
+                elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                    loop_writes.add(child.name)
+                elif isinstance(child, (ast.Import, ast.ImportFrom)):
+                    for alias in child.names:
+                        loop_writes.add(
+                            alias.asname or (alias.name.split('.')[0] if isinstance(child, ast.Import) else alias.name)
+                        )
+        if isinstance(node, (ast.For, ast.AsyncFor)):
+            loop_writes.update(
+                child.id for child in ast.walk(node.target)
+                if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Store)
+            )
         if not converged:
-            # If the bounded analysis stops before a fixed point, only names whose
-            # provenance still changes on the final iteration are unresolved. Every
-            # save recorded by the loop is unresolved because later iterations remain
-            # unanalysed.
+            # If the bounded analysis stops before a fixed point, every stored name
+            # may still change, including globals written by called helpers.
             dependencies: dict[str, set[str]] = {}
             for statement in node.body:
                 for child in ast.walk(statement):
@@ -4666,9 +4567,10 @@ class _Walker:
                 # fail-closed fallback for every render-bearing target in the loop.
                 if not unsettled:
                     unsettled = set(dependencies) & names
+                for name in loop_writes | loop_global_writes:
+                    candidate.render_values[name] = UNRESOLVED
                 for name in unsettled:
-                    if name in candidate.render_values:
-                        candidate.render_values[name] = UNRESOLVED
+                    candidate.render_values[name] = UNRESOLVED
                 candidate.save_events = candidate.save_events[:loop_save_start] + [
                     (event[0], UNRESOLVED, False, event[3])
                     for event in candidate.save_events[loop_save_start:]
@@ -6130,6 +6032,11 @@ def _numbers_match(expected: float, actual: Any) -> bool:
     if not isinstance(actual, (int, float)) or isinstance(actual, bool):
         return False
     try:
+        # Relative to max(1.0, |expected|), which has two effects: a parameter below 1
+        # keeps an absolute tolerance of 1e-6, so a literal written to six decimals
+        # still matches; and an expected value below 1e-6 is compared absolutely, so
+        # 5e-7 matches 0.0. The same floor is what lets a constant-folded zero such as
+        # 0.3 - 0.1 - 0.2 match 0.0, which the omitted-default path in #730 relies on.
         return abs(float(actual) - float(expected)) <= _REL_TOL * max(1.0, abs(float(expected)))
     except OverflowError:
         return False

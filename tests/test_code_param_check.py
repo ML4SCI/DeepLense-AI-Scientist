@@ -18,7 +18,7 @@ from dlens.agents._simulation_codegen import SimulationCodegenAgent
 from dlens.agents._two_stage_codegen import TwoStageSimulationAgent
 from dlens.schemas._codegen import SimSpec
 from dlens.schemas._lens_params import LensParameterSet
-from dlens.tools._code_param_check import compare_code_to_params
+from dlens.tools._code_param_check import _numbers_match, compare_code_to_params
 from dlens.tools._sandbox import LocalSandbox
 
 _PARAMS = LensParameterSet.model_validate(GOOD_PARAMS)
@@ -3685,6 +3685,26 @@ def test_scalar_default_with_the_validated_value_when_the_def_ran_passes():
     assert comp.passed, comp.messages
 
 
+def test_numbers_match_keeps_an_absolute_floor_below_one():
+    # The tolerance is relative to max(1.0, |expected|), so a parameter below 1
+    # keeps an absolute tolerance of 1e-6. Most lens parameters are below 1
+    # (background_rms ~1e-2, psf_fwhm 0.15, R_sersic 0.3, e1/e2 ~0.1), so a
+    # literal written to six decimals has to stay inside it.
+    assert _numbers_match(0.1, 0.1000005)
+    assert _numbers_match(0.0123456, 0.012346)
+    assert not _numbers_match(0.1, 0.10001)
+    # The floor caps the tolerance from above too: at 0.1 the tolerance
+    # is 1e-6, so a 1.5e-6 difference must not match.
+    assert not _numbers_match(0.1, 0.1000015)
+
+
+def test_sub_unit_literal_written_to_six_decimals_is_not_diverged():
+    params = copy.deepcopy(GOOD_PARAMS)
+    params["kwargs_lens"] = [dict(params["kwargs_lens"][0], e1=0.123456789)]
+    program = render_offline_program(params).replace("'e1': 0.123456789", "'e1': 0.123457", 1)
+    comp = compare_code_to_params(program, LensParameterSet.model_validate(params))
+    assert comp.passed, comp.messages
+    assert not comp.diverged
 def test_omitted_optional_profile_keys_check_against_zero_default():
     omitted = copy.deepcopy(GOOD_PARAMS)
     omitted["kwargs_lens"][0].pop("center_x")
@@ -5049,9 +5069,10 @@ np.save("output.npy", processed)
 """,
     ],
 )
+@pytest.mark.xfail(strict=True, reason="documented in-place and np.where limitations remain corpus false passes")
 def test_documented_in_place_and_where_limitations_remain_unchanged(snippet):
     comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM + snippet, _PARAMS)
-    assert comp.passed, comp.messages
+    assert not comp.passed, comp.messages
 
 
 def test_unchanged_render_container_remains_saveable_after_review_fixes():
@@ -5336,3 +5357,201 @@ def test_wrapped_or_unpacked_output_paths_fail_closed(label, snippet):
     )
     comp = compare_code_to_params(code, _PARAMS)
     assert not comp.passed, f"{label}: {comp.messages}"
+
+
+_AUG_RENDER = "image = image_model.image("
+
+
+def _augmented_program(lines: list[str]) -> str:
+    code = _IMAGE_MODEL_PROGRAM.replace(_AUG_RENDER, "\n".join([*lines, _AUG_RENDER]), 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    return code
+
+
+@pytest.mark.parametrize("lines", [
+    ['t = 3.0', 't += (t := 0.5)', "kwargs_lens = [{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"],
+    ['t = 3.0', 'def update():', '    global t', '    t += (t := 0.5)', 'update()', "kwargs_lens = [{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"],
+    ['from mylib import *', 't += (t := 0.5)', "kwargs_lens = [{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"],
+    ['d = kwargs_lens[0]', "d['theta_E'] += (d := {'x': 1}) and 1.5"],
+    ['orig = kwargs_lens', "kwargs_lens[0]['theta_E'] += (kwargs_lens := [{'theta_E': 1.0}]) and 1.5", 'kwargs_lens = orig'],
+    ['d = kwargs_lens[0]', "d |= (d := {}) or {'theta_E': 2.5}"],
+])
+def test_augmented_assignment_reads_target_first(lines: list[str]) -> None:
+    assert not compare_code_to_params(_augmented_program(lines), _PARAMS).passed
+
+
+def test_augmented_assignment_walrus_correct_value_passes() -> None:
+    lines = ["t = 0.5", "t += (t := 0.5)", "kwargs_lens = [{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"]
+    assert compare_code_to_params(_augmented_program(lines), _PARAMS).passed
+
+
+def test_saved_array_unsettled_loop_helper_global_chain_rejects_save():
+    code = _IMAGE_MODEL_PROGRAM + '''
+import os
+import numpy as np
+OUT = os.environ["DLENS_OUTPUT"]
+U = np.arange(numPix * numPix).reshape(numPix, numPix)
+x0 = x1 = x2 = x3 = image
+def step():
+    global x0, x1, x2, x3
+    x3 = x2
+    x2 = x1
+    x1 = x0
+    x0 = U
+for _ in range(5):
+    step()
+np.save(OUT, x3)
+'''
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+def test_saved_array_unsettled_loop_target_chain_rejects_save():
+    code = _IMAGE_MODEL_PROGRAM + '''
+import os
+import numpy as np
+OUT = os.environ["DLENS_OUTPUT"]
+U = np.arange(numPix * numPix).reshape(numPix, numPix)
+x0 = x1 = x2 = x3 = x4 = x5 = image
+for _ in range(8):
+    x5 = x4
+    for x4 in (x3,):
+        pass
+    x3 = x2
+    x2 = x1
+    x1 = x0
+    x0 = U
+np.save(OUT, x5)
+'''
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+def test_saved_array_unsettled_while_helper_chain_rejects_save():
+    code = _IMAGE_MODEL_PROGRAM + '''
+import os
+import numpy as np
+OUT = os.environ["DLENS_OUTPUT"]
+U = np.arange(numPix * numPix).reshape(numPix, numPix)
+x0 = x1 = x2 = x3 = image
+def step():
+    global x0, x1, x2, x3
+    x3 = x2
+    x2 = x1
+    x1 = x0
+    x0 = U
+i = 0
+while i < 5:
+    step()
+    i += 1
+np.save(OUT, x3)
+'''
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+def test_saved_array_unsettled_long_helper_chain_rejects_save():
+    code = _IMAGE_MODEL_PROGRAM + '''
+import os
+import numpy as np
+OUT = os.environ["DLENS_OUTPUT"]
+U = np.arange(numPix * numPix).reshape(numPix, numPix)
+x0 = x1 = x2 = x3 = x4 = x5 = x6 = x7 = image
+def step():
+    global x0, x1, x2, x3, x4, x5, x6, x7
+    x7 = x6
+    x6 = x5
+    x5 = x4
+    x4 = x3
+    x3 = x2
+    x2 = x1
+    x1 = x0
+    x0 = U
+for _ in range(8):
+    step()
+np.save(OUT, x7)
+'''
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+def test_saved_array_unsettled_loop_preserves_render_image():
+    code = _IMAGE_MODEL_PROGRAM + '''
+import numpy as np
+unrelated = np.arange(numPix * numPix).reshape(numPix, numPix)
+for _ in range(8):
+    unrelated = unrelated + 1
+np.save("output.npy", image)
+'''
+    comp = compare_code_to_params(code, _PARAMS)
+    assert comp.passed, comp.messages
+
+
+def test_saved_array_noise_loop_preserves_provenance():
+    code = _IMAGE_MODEL_PROGRAM + '''
+import numpy as np
+processed = image
+for _ in range(3):
+    processed = processed + np.random.normal(0.0, 0.01, size=processed.shape)
+np.save("output.npy", processed)
+'''
+    comp = compare_code_to_params(code, _PARAMS)
+    assert comp.passed, comp.messages
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        '''def save(arr, path):\n    np.save(path, arr)\nsave(image, "backup.npy")\nsave(U, OUT)''',
+        '''if (p := OUT):\n    np.save(p, U)''',
+        '''def save(p, a):\n    np.save(file=p, arr=a)\nsave(*[OUT, U])''',
+        '''def save(p, a):\n    np.save(file=p, arr=a)\nsave(os.environ["DLENS_" + "OUTPUT"], U)''',
+        '''p = "tmp.npy"\ndef save(p, a):\n    np.save(p, a)\nsave(OUT, U)''',
+        '''def save(p, a):\n    np.save(p, a)\ns = save\ns(OUT, U)''',
+        '''(lambda p, a: np.save(p, a))(OUT, U)''',
+        '''def get_path():\n    return OUT\nnp.save(get_path(), U)''',
+        '''for p in [OUT]:\n    np.save(p, U)''',
+        '''np.save(Path("output.npy").resolve(), U)''',
+        '''np.save(Path("output.npy").absolute(), U)''',
+        '''np.save(Path(".") / "output", U)''',
+        '''np.save(Path("") / "output", U)''',
+        '''def Path(value):\n    return value\nnp.save(Path("output.npy"), U)''',
+        '''np.save(b"output.npy", U)''',
+    ],
+)
+def test_saved_array_destination_ambiguity_fails_closed(snippet: str):
+    code = _IMAGE_MODEL_PROGRAM + "\nimport os, numpy as np\nfrom pathlib import Path\nOUT = os.environ['DLENS_OUTPUT']\nU = np.arange(numPix * numPix).reshape(numPix, numPix)\n" + snippet
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "warnings.warn('wrote ' + OUT)",
+        "print(json.dumps({'output': OUT}))",
+        "if not os.path.exists(out):\n    raise RuntimeError(f'Output was not written: {out}')",
+        "try:\n    np.save(OUT, image)\nexcept Exception as exc:\n    raise RuntimeError('could not save ' + out) from exc",
+    ],
+)
+def test_saved_output_read_only_diagnostics_pass(snippet: str):
+    code = _IMAGE_MODEL_PROGRAM + "\nimport os, json, warnings, numpy as np\nOUT = os.environ['DLENS_OUTPUT']\nout = OUT\n" + snippet
+    comp = compare_code_to_params(code, _PARAMS)
+    assert comp.passed, comp.messages
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        '''from os import replace as move
+move(*["tmp.npy", OUT])''',
+        '''from shutil import copyfile as cp
+cp(src="tmp.npy", dst=OUT)''',
+        '''def save(p, a):
+    np.save(p, a)
+save(p=OUT, a=U)''',
+    ],
+)
+def test_saved_array_writer_aliases_and_keyword_destinations_fail_closed(snippet):
+    code = (
+        _IMAGE_MODEL_PROGRAM
+        + '\nimport os, numpy as np\nOUT = os.environ["DLENS_OUTPUT"]\n'
+        + 'U = np.arange(numPix * numPix).reshape(numPix, numPix)\n'
+        + snippet
+    )
+    assert not compare_code_to_params(code, _PARAMS).passed
