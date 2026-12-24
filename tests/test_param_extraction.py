@@ -21,7 +21,7 @@ from dlens.agents._simulation_codegen import SimulationCodegenAgent
 from dlens.agents._two_stage_codegen import TwoStageSimulationAgent, params_to_codegen_notes
 from dlens.schemas._codegen import SimSpec
 from dlens.schemas._lens_params import InstrumentBlock, LensParameterSet, PSFBlock
-from dlens.tools._param_validator import ValidationRanges, validate_parameters
+from dlens.tools._param_validator import ValidationRanges, _epl_deflection, _nfw_deflection, validate_parameters
 from dlens.tools._sandbox import LocalSandbox
 
 
@@ -776,3 +776,212 @@ def test_extraction_agent_retries_on_misspelled_field():
     out = asyncio.run(agent.extract("canonical DeepLense configuration")).output
     assert len(calls) == 2
     assert out.params.kwargs_data.exposure_time == 5400.0
+
+
+# --------------------------------------------------------------------------- #
+# Source light inside the image (#600)
+# --------------------------------------------------------------------------- #
+# GOOD_PARAMS renders a 64 x 0.08" image, which spans +/-2.56 arcsec around (0, 0).
+# Every geometry below was rendered with lenstronomy 1.14.2: the rejected ones peak
+# below 0.1 background sigma, the accepted ones above 6.
+
+_WIDE = {"numPix": 150, "deltaPix": 0.05}  # spans +/-3.75 arcsec
+
+
+def _with_geometry(lens=None, source=None, data=None) -> dict:
+    params = copy.deepcopy(GOOD_PARAMS)
+    params["kwargs_lens"][0].update(lens or {})
+    params["kwargs_source"][0].update(source or {})
+    params["kwargs_data"].update(data or {})
+    params["kwargs_psf"]["pixel_size"] = params["kwargs_data"]["deltaPix"]
+    return params
+
+
+def _at(x, y) -> dict:
+    return {"center_x": x, "center_y": y}
+
+
+@pytest.mark.parametrize("geometry", [
+    pytest.param({"lens": {"theta_E": 12.0}}, id="ring-outside"),
+    pytest.param({"source": _at(40.0, 40.0)}, id="source-far-outside"),
+    pytest.param({"lens": _at(40.0, 40.0), "source": _at(40.0, 40.0)}, id="lens-and-source-outside"),
+    # 3" from the lens, beyond theta_E = 1: its one image sits at 4".
+    pytest.param({"source": _at(3.0, 0.0)}, id="source-just-outside"),
+    pytest.param({"lens": {"e1": 0.3}, "source": _at(4.5, 0.0)}, id="elliptical-lens"),
+    pytest.param({"source": _at(0.0, 4.8), "data": _WIDE}, id="150px"),
+])
+def test_validator_rejects_a_source_whose_light_misses_the_image(geometry):
+    res = validate_parameters(LensParameterSet.model_validate(_with_geometry(**geometry)))
+    assert res.passed is False
+    assert res.checks["source_in_field"] is False
+    # The SNR estimate does not see this: only the new check fails.
+    assert [name for name, passed in res.checks.items() if not passed] == ["source_in_field"]
+
+
+@pytest.mark.parametrize("geometry", [
+    pytest.param({}, id="good-params"),
+    pytest.param({"lens": {"theta_E": 2.5}}, id="large-ring"),
+    pytest.param({"source": _at(0.8, -0.3)}, id="source-inside-ring"),
+    pytest.param({"lens": _at(2.0, 2.0)}, id="off-centre-lens"),
+    pytest.param({"lens": {"theta_E": 5.0}, "source": _at(2.0, 3.0)}, id="counter-image"),
+    pytest.param({"lens": {"theta_E": 0.2, **_at(0.6, 0.0)}, "source": _at(-1.8, 0.0)}, id="near-edge"),
+    # An elliptical lens with the source near the edge, where the SIS is roughest.
+    pytest.param({"lens": {"e1": 0.3}, "source": _at(-2.0, 0.0)}, id="elliptical-near-edge"),
+    # Renders at 17 sigma, though the two images of an SIS would both miss the field.
+    pytest.param({"lens": {"theta_E": 3.65, "e1": 0.28, "e2": 0.32, **_at(-0.27, -5.05)},
+                  "source": _at(3.07, 0.09), "data": _WIDE}, id="strongly-elliptical"),
+    pytest.param({"source": _at(0.0, 2.6), "data": _WIDE}, id="150px-near-edge"),
+    pytest.param({"lens": {"e1": 0.3}, "source": _at(2.6, 0.0), "data": _WIDE}, id="150px-elliptical-near-edge"),
+])
+def test_validator_accepts_a_source_whose_light_reaches_the_image(geometry):
+    res = validate_parameters(LensParameterSet.model_validate(_with_geometry(**geometry)))
+    assert res.checks["source_in_field"] is True, res.messages
+
+
+def test_validator_source_check_without_a_theta_e_lens():
+    params = copy.deepcopy(GOOD_PARAMS)
+    params["lens_model_list"] = ["NFW"]
+    params["kwargs_lens"] = [{"Rs": 5.0, "alpha_Rs": 1.0}]
+    assert validate_parameters(LensParameterSet.model_validate(params)).checks["source_in_field"] is True
+    params["kwargs_source"][0].update(_at(10.0, 0.0))
+    assert validate_parameters(LensParameterSet.model_validate(params)).checks["source_in_field"] is False
+    # The source is 4" out, but a strong NFW bends its light into the image (44 sigma).
+    params["kwargs_lens"] = [{"Rs": 1.7, "alpha_Rs": 3.6, **_at(0.45, -2.95)}]
+    params["kwargs_source"][0].update(_at(0.0, -4.0))
+    assert validate_parameters(LensParameterSet.model_validate(params)).checks["source_in_field"] is True
+
+
+@pytest.mark.parametrize("radius, deflection", [
+    (0.001, 0.0168240507), (0.3, 1.3041787949), (1.7, 2.3), (5.0, 2.1104810268), (40.0, 0.8059848473),
+])
+def test_nfw_deflection_matches_lenstronomy(radius, deflection):
+    # Reference: lenstronomy 1.14.2, NFW().derivatives(radius, 0, Rs=1.7, alpha_Rs=2.3)[0].
+    assert _nfw_deflection(radius, 1.7, 2.3) == pytest.approx(deflection, rel=1e-8)
+
+
+@pytest.mark.parametrize("slope, radius, deflection", [
+    (1.5, 0.1, 0.1732050808), (1.5, 6.0, 1.3416407865), (2.0, 6.0, 0.3), (2.5, 0.1, 0.5196152423), (2.5, 6.0, 0.0670820393),
+])
+def test_epl_deflection_matches_lenstronomy(slope, radius, deflection):
+    # Reference: lenstronomy 1.14.2, EPL().derivatives(radius, 0, theta_E=0.3, gamma=slope, e1=0, e2=0)[0].
+    assert _epl_deflection(radius, 0.3, slope) == pytest.approx(deflection, rel=1e-6)
+
+
+def _with_lenses(names, lenses, source) -> LensParameterSet:
+    params = _with_geometry(source=source)
+    params["lens_model_list"], params["kwargs_lens"] = names, copy.deepcopy(lenses)
+    return LensParameterSet.model_validate(params)
+
+
+def _source_check(params, ranges=None) -> bool:
+    return validate_parameters(params, ranges).checks["source_in_field"]
+
+
+_SHALLOW_EPL = {"theta_E": 0.3, "gamma": 1.5, "e1": 0.0, "e2": 0.0, **_at(8.5, 0.0)}
+
+
+def test_validator_source_check_follows_a_shallow_epl():
+    # A slope below 2 bends light more the further it is from the lens: this lens is 6"
+    # outside the image and still brings the source in (42 sigma). An SIS would not (0 sigma).
+    params = _with_lenses(["EPL"], [_SHALLOW_EPL], {"amp": 60.0, "R_sersic": 0.05, "n_sersic": 1.0,
+                                                    "e1": 0.0, "e2": 0.0, **_at(3.6, 0.0)})
+    params.kwargs_psf.fwhm = 0.1
+    assert _source_check(params) is True
+    params.kwargs_lens[0]["gamma"] = 2.0
+    assert _source_check(params) is False
+
+
+def _epl_set(lens, source) -> LensParameterSet:
+    params = _with_lenses(["EPL"], [{"e1": 0.0, "e2": 0.0, **lens}],
+                          {"n_sersic": 1.0, "e1": 0.0, "e2": 0.0, **source})
+    params.kwargs_data.deltaPix = params.kwargs_psf.pixel_size = 0.1
+    params.kwargs_psf.fwhm = 0.12
+    return params
+
+
+def test_validator_source_check_reaches_a_lens_far_outside():
+    # 34 sigma: the deflection grows with the distance to the lens, here 8" from the centre,
+    # so the search area has to allow for where the lens sits.
+    assert _source_check(_epl_set({"theta_E": 0.6, "gamma": 1.4, **_at(8.0, 0.0)},
+                                  {"amp": 20.0, "R_sersic": 0.07, **_at(3.6, 0.0)})) is True
+
+
+@pytest.mark.parametrize("slope", [0.9, -400.0, 400.0])
+def test_validator_source_check_passes_an_epl_slope_it_does_not_trace(slope):
+    # Slope 0.9 renders at 38 sigma; the extreme slopes must not overflow.
+    assert _source_check(_epl_set({"theta_E": 0.8, "gamma": slope, **_at(0.0, 4.0)},
+                                  {"amp": 10.0, "R_sersic": 0.08, **_at(0.0, 4.6)})) is True
+
+
+def test_validator_source_check_follows_a_steep_epl():
+    # A slope above 2 bends light more than theta_E close to the lens, so the image can sit
+    # further than theta_E from its source (23 sigma). An SIS would put it outside.
+    lens = {"theta_E": 3.8, "gamma": 2.6, "e1": 0.1, "e2": 0.0, **_at(1.2, -1.7)}
+    assert _source_check(_with_lenses(["EPL"], [lens], _at(1.1, -5.0))) is True
+
+
+def test_validator_source_check_allows_for_ellipticity():
+    # 35 sigma, and only the ellipticity margin keeps it.
+    params = LensParameterSet.model_validate(_with_geometry(
+        lens={"theta_E": 5.866794066449155, "e1": 0.2994511393601538, "e2": 0.09258448756289969,
+              **_at(6.403560604397106, 6.40257715739195)},
+        source=_at(-1.7926136429539086, 0.7143824913690278), data={"numPix": 100, "deltaPix": 0.1}))
+    assert _source_check(params) is True
+    assert _source_check(params, ValidationRanges(source_margin_ellipticity=0.0)) is False
+
+
+def test_validator_ellipticity_margin_grows_with_the_deflection():
+    # 57 sigma. Far from a shallow lens the deflection is several theta_E, and so is
+    # the shift the ellipticity causes: |e| * theta_E alone would reject this.
+    lens = {"theta_E": 1.6, "gamma": 1.3, "e1": 0.45, "e2": -0.16, **_at(11.4, 0.5)}
+    assert _source_check(_with_lenses(["EPL"], [lens], _at(2.6, 1.0))) is True
+
+
+def test_validator_source_check_follows_the_shear():
+    # 46 sigma: the light reaches the image only through the shear, and only with this sign.
+    sie = {"theta_E": 0.8, "e1": 0.1, "e2": 0.0, **_at(0.8, -1.9)}
+    source = _at(3.6, 1.4)
+    shear, flipped = {"gamma1": -0.3, "gamma2": -0.3}, {"gamma1": 0.3, "gamma2": 0.3}
+    assert _source_check(_with_lenses(["SIE", "SHEAR"], [sie, shear], source)) is True
+    assert _source_check(_with_lenses(["SIE", "SHEAR"], [sie, flipped], source)) is False
+    assert _source_check(_with_lenses(["SIE"], [sie], source)) is False
+
+
+def test_validator_source_check_uses_every_lens():
+    # Neither lens alone brings this source's light into the image; both together do (55 sigma).
+    sie = {"theta_E": 2.7, "e1": 0.1, "e2": 0.0, **_at(-1.8, 3.8)}
+    sis = {"theta_E": 3.6, **_at(-3.7, -1.8)}
+    source = _at(-4.1, 1.5)
+    assert _source_check(_with_lenses(["SIE", "SIS"], [sie, sis], source)) is True
+    assert _source_check(_with_lenses(["SIE"], [sie], source)) is False
+    assert _source_check(_with_lenses(["SIS"], [sis], source)) is False
+
+
+def test_validator_source_check_needs_one_source_in_view():
+    params = _with_geometry(source=_at(40.0, 40.0))
+    params["source_model_list"] = ["SERSIC_ELLIPSE", "SERSIC_ELLIPSE"]
+    params["kwargs_source"].append({**params["kwargs_source"][0], **_at(0.05, 0.05)})
+    assert validate_parameters(LensParameterSet.model_validate(params)).checks["source_in_field"] is True
+    params["kwargs_source"][1].update(_at(-30.0, 0.0))
+    res = validate_parameters(LensParameterSet.model_validate(params))
+    assert res.snr_estimate is None  # not estimated for several sources, but still checked
+    assert res.checks["source_in_field"] is False
+    message = next(m for m in res.messages if "source light" in m)
+    assert "kwargs_source[0] at (40, 40)" in message and "kwargs_source[1] at (-30, 0)" in message
+
+
+@pytest.mark.parametrize("field", ["exposure_time", "background_rms"])
+def test_validator_source_check_runs_when_the_snr_is_skipped(field):
+    params = _with_geometry(source=_at(40.0, 40.0), data={field: None})
+    res = validate_parameters(LensParameterSet.model_validate(params))
+    assert res.snr_estimate is None and "snr" not in res.checks
+    assert res.checks["source_in_field"] is False
+    # The message names what the extraction retry has to fix.
+    message = next(m for m in res.messages if "source light" in m)
+    assert "kwargs_source[0] at (40, 40)" in message and "= 2.56 arcsec" in message
+
+
+def test_validator_source_margin_is_configurable():
+    params = LensParameterSet.model_validate(_with_geometry(source=_at(3.0, 0.0)))
+    wide = validate_parameters(params, ValidationRanges(source_margin_sizes=10.0))
+    assert wide.checks["source_in_field"] is True

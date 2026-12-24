@@ -130,6 +130,17 @@ real-image statistics above; `1.9.2` = introspected lenstronomy;
 | SHEAR \|γ\| = sqrt(γ1² + γ2²) | < 1 | physics: external shear has det A = 1 − \|γ\|², which is <= 0 over the whole field at \|γ\| >= 1; bounds \|γ\| rather than each component, so the check does not depend on the shear angle. A tighter maximum is still open (a methodology choice, like #142) |
 | lens mass profile | at least one of SIE, SIS, EPL, NFW | physics: SHEAR alone has no mass and cannot form a strong lens (NFW counts, though it has no theta_E) |
 | n_sersic | 0.36–8 | floor: lenstronomy numerics; upper **heuristic**; recipe fixes n=1 (lens.py:196) |
+| source light in the image | within 3 × (R_sersic or sigma) + PSF fwhm of a source centre, plus 1 × \|e\| × the lens's deflection (`source_margin_*`) | **heuristic**; traces image positions back to the source plane with each theta_E lens as a round power law (SIS, or the EPL's own slope; NFW and SHEAR exact). Calibrated per setup below on at least 600 random geometries each, rendered noiseless with lenstronomy 1.14.2 (64/100/150 px, 0.05–0.1", Gaussian PSF fwhm 0.15", supersampling 2); visible means a peak of at least 3 × `background_rms` (0.01). Source sizes were 0.03–0.5" and amplitudes 0.25–490, set so that the estimated SNR is 15–59. The check does not look at brightness, so this holds inside the SNR band: a far brighter source can still be visible from outside the margin |
+| — SIE, \|e\| = 0.1 | | **heuristic**; flags 384 of 482 invisible sets, wrongly rejects 0 of 118 visible ones |
+| — SIE, \|e\| 0.3–0.5 | | **heuristic**; flags 298 of 463 invisible sets, wrongly rejects 0 of 137 visible ones |
+| — SIE, n = 4 Sersic or Gaussian source | | **heuristic**; flags 385 of 482 invisible sets, wrongly rejects 0 of 118 visible ones |
+| — EPL, slope 1.4–2.6, \|e\| up to 0.1 | | **heuristic**; flags 777 of 960 invisible sets, wrongly rejects 0 of 240 visible ones. Known limit, for all EPL rows: in a targeted search at slopes 2.1–2.6, 5 of about 11,000 rejected sets were faintly visible counter-images (3.0–4.5σ). A slope outside 1–3 is not traced and passes |
+| — EPL, slope 1.4–2.6, \|e\| up to 0.5 | | **heuristic**; flags 315 of 481 invisible sets, wrongly rejects 0 of 119 visible ones |
+| — EPL 1–8" outside the image, slope 1.4–2.6, \|e\| up to 0.1 | | **heuristic**; flags 318 of 549 invisible sets, wrongly rejects 0 of 651 visible ones |
+| — EPL 1–8" outside the image, slope 1.4–2.6, \|e\| up to 0.5 | | **heuristic**; flags 129 of 273 invisible sets, wrongly rejects 0 of 327 visible ones |
+| — SIE + SHEAR, \|γ\| up to 0.3 | | **heuristic**; flags 372 of 467 invisible sets, wrongly rejects 0 of 133 visible ones |
+| — two lenses, SIE + SIS | | **heuristic**; flags 394 of 492 invisible sets, wrongly rejects 0 of 108 visible ones |
+| — NFW only | | **heuristic**; flags 418 of 477 invisible sets, wrongly rejects 0 of 123 visible ones |
 | numPix | 16–1024 | guard around recipe 150 (lens.py:231) and 64 (lens.py:295) |
 | deltaPix | 0.01–0.5" | spans recipe 0.05 (lens.py:232) + 1.9.2 configs: HST 0.08, Euclid 0.101, LSST 0.2, DES 0.263 (margins **heuristic**; no Roman config exists in 1.9.2) |
 | PSF | fwhm>0, pixel_size==deltaPix | 1.9.2 API; recipe fwhm=0.087 (lens.py:233) |
