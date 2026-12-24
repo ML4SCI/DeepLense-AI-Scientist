@@ -12994,6 +12994,210 @@
     "cx, cy = 0.0, 0.0",
     "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': cx, 'center_y': cy}]"
    ]
+  },
+  {
+   "id": "c0880",
+   "label": "augmented assignment reads its target before a walrus",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "t = 3.0",
+    "t += (t := 0.5)",
+    "kwargs_lens = [{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+   ]
+  },
+  {
+   "id": "c0881",
+   "label": "augmented assignment with a walrus on a global",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "t = 3.0",
+    "def update():",
+    "    global t",
+    "    t += (t := 0.5)",
+    "update()",
+    "kwargs_lens = [{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+   ]
+  },
+  {
+   "id": "c0882",
+   "label": "augmented assignment to a name from a star import",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "from mylib import *",
+    "t += (t := 0.5)",
+    "kwargs_lens = [{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+   ]
+  },
+  {
+   "id": "c0883",
+   "label": "augmented subscript whose walrus rebinds the container",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "d = kwargs_lens[0]",
+    "d['theta_E'] += (d := {'x': 1}) and 1.5"
+   ]
+  },
+  {
+   "id": "c0884",
+   "label": "augmented nested subscript whose walrus rebinds the list",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "orig = kwargs_lens",
+    "kwargs_lens[0]['theta_E'] += (kwargs_lens := [{'theta_E': 1.0}]) and 1.5",
+    "kwargs_lens = orig"
+   ]
+  },
+  {
+   "id": "c0885",
+   "label": "in-place dict union whose walrus rebinds the target",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "d = kwargs_lens[0]",
+    "d |= (d := {}) or {'theta_E': 2.5}"
+   ]
+  },
+  {
+   "id": "c0886",
+   "label": "chain that stops early",
+   "kind": "replace",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "wrong = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "image = image_model.image(kwargs_lens=wrong, kwargs_source=kwargs_source)",
+    "x = 1 > 2 > image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "expect": "fail"
+  },
+  {
+   "id": "c0887",
+   "label": "chained identity between equal literals",
+   "kind": "replace",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "x = 1000 is 1000 is not (kwargs_lens := [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}])",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "expect": "fail"
+  },
+  {
+   "id": "c0888",
+   "label": "chained is not between equal literals",
+   "kind": "replace",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "wrong = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "image = image_model.image(kwargs_lens=wrong, kwargs_source=kwargs_source)",
+    "x = 1000 is not 1000 is not image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "expect": "fail"
+  },
+  {
+   "id": "c0889",
+   "label": "if on identity between equal literals",
+   "kind": "replace",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "if 1000 is 1000:",
+    "    kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "expect": "fail"
+  },
+  {
+   "id": "c0890",
+   "label": "chain the check cannot decide",
+   "kind": "replace",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "wrong = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "image = image_model.image(kwargs_lens=wrong, kwargs_source=kwargs_source)",
+    "x = len(sys.argv) > 99 > image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "expect": "fail"
+  },
+  {
+   "id": "c0891",
+   "label": "true comparison after an unknown one",
+   "kind": "replace",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "wrong = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "image = image_model.image(kwargs_lens=wrong, kwargs_source=kwargs_source)",
+    "x = len(sys.argv) > 99 < 100 != image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "expect": "fail"
+  },
+  {
+   "id": "c0892",
+   "label": "chain with mixed operators",
+   "kind": "replace",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "wrong = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "image = image_model.image(kwargs_lens=wrong, kwargs_source=kwargs_source)",
+    "x = 1 == 2 != image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "expect": "fail"
+  },
+  {
+   "id": "c0893",
+   "label": "walrus that may run in a chain",
+   "kind": "replace",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "wrong = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "x = len(sys.argv) == 1 != (kwargs_lens := wrong)",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "expect": "fail"
+  },
+  {
+   "id": "c0894",
+   "label": "walrus that never runs in a chain",
+   "kind": "replace",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "wrong = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "x = 1 > 2 > (kwargs_lens := wrong)",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "expect": "pass"
+  },
+  {
+   "id": "c0895",
+   "label": "second operand of a chain always runs",
+   "kind": "replace",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "x = None is not image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source) is not None"
+   ],
+   "expect": "pass"
   }
  ]
 }

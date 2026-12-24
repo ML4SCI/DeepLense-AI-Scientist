@@ -1472,3 +1472,122 @@ def test_resume_repairs_corrupted_truncated_and_wrong_shape_chunk_files(tmp_path
     assert (out_dir / "no_sub_00001.npy").read_bytes() == orig_no_sub
     assert (out_dir / "cdm_00000.npy").read_bytes() == orig_cdm
     assert (out_dir / "axion_00003.npy").read_bytes() == orig_axion
+
+
+def test_resume_regenerates_non_real_numeric_chunk_files(tmp_path: Path):
+    plan = _three_class_plan(
+        count=4, max_chunk_size=2, model_config_name=SimModelConfig.MODEL_II, seed=91
+    )
+    manifest = execute_dataset_plan(
+        plan, backend=MockBackend(), output_root=tmp_path, plan_id="non_real_dtype_repair"
+    )
+    out_dir = Path(manifest.output_dir)
+    shape = manifest.image_shape
+    assert shape is not None
+
+    orig_no_sub = (out_dir / "no_sub_00001.npy").read_bytes()
+    orig_cdm = (out_dir / "cdm_00000.npy").read_bytes()
+    orig_axion = (out_dir / "axion_00003.npy").read_bytes()
+
+    # Chunk 0: complex64, chunk 2: complex128, chunk 5: timedelta64.
+    np.save(out_dir / "no_sub_00001.npy", np.zeros(shape, dtype=np.complex64), allow_pickle=False)
+    np.save(out_dir / "cdm_00000.npy", np.zeros(shape, dtype=np.complex128), allow_pickle=False)
+    np.save(
+        out_dir / "axion_00003.npy",
+        np.zeros(shape, dtype="timedelta64[s]"),
+        allow_pickle=False,
+    )
+
+    calls: list[tuple[str, int, int | None]] = []
+
+    class RecordingMock:
+        name = "mock"
+
+        def generate(self, config, *, seed=None):
+            calls.append((config.substructure_type.value, config.num_images, seed))
+            return MockBackend().generate(config, seed=seed)
+
+    repaired = resume_dataset_plan(out_dir, backend=RecordingMock())
+    assert repaired.status == DatasetPlanStatus.COMPLETED
+    assert repaired.total_generated == 12
+    assert calls == [
+        ("no_sub", 2, chunk_seed(91, 0)),
+        ("cdm", 2, chunk_seed(91, 2)),
+        ("vortex", 2, chunk_seed(91, 5)),
+    ]
+    assert (out_dir / "no_sub_00001.npy").read_bytes() == orig_no_sub
+    assert (out_dir / "cdm_00000.npy").read_bytes() == orig_cdm
+    assert (out_dir / "axion_00003.npy").read_bytes() == orig_axion
+
+
+def test_resume_rejects_missing_image_shape_with_completed_chunk(tmp_path: Path):
+    plan = _three_class_plan(
+        count=4, max_chunk_size=2, model_config_name=SimModelConfig.MODEL_II, seed=44
+    )
+    manifest = execute_dataset_plan(
+        plan, backend=MockBackend(), output_root=tmp_path, plan_id="missing_shape"
+    )
+    out_dir = Path(manifest.output_dir)
+    manifest_path = out_dir / "manifest.json"
+    cdm_path = out_dir / "cdm_00000.npy"
+    shape = manifest.image_shape
+    assert shape is not None
+
+    np.save(
+        cdm_path,
+        np.zeros((shape[0] + 3, shape[1] + 3), dtype=np.float32),
+        allow_pickle=False,
+    )
+    original_files = sorted(p.name for p in out_dir.iterdir())
+    cdm_snapshot = cdm_path.read_bytes()
+
+    for status, mark_first_failed in (("running", True), ("completed", False)):
+        edited = json.loads(manifest_path.read_text(encoding="utf-8"))
+        edited["image_shape"] = None
+        edited["status"] = status
+        if mark_first_failed:
+            edited["chunks"][0]["status"] = "failed"
+        manifest_path.write_text(json.dumps(edited, indent=2), encoding="utf-8")
+        snapshot_bytes = manifest_path.read_bytes()
+
+        with pytest.raises(ValueError, match="image_shape is missing"):
+            resume_dataset_plan(out_dir, backend=MockBackend())
+
+        assert sorted(p.name for p in out_dir.iterdir()) == original_files
+        assert manifest_path.read_bytes() == snapshot_bytes
+        assert cdm_path.read_bytes() == cdm_snapshot
+
+
+def test_resume_allows_missing_image_shape_after_failed_first_chunk(tmp_path: Path):
+    plan = _three_class_plan(
+        count=4, max_chunk_size=2, model_config_name=SimModelConfig.MODEL_II, seed=92
+    )
+    expected = execute_dataset_plan(
+        plan, backend=MockBackend(), output_root=tmp_path / "full", plan_id="expected_run"
+    )
+    expected_dir = Path(expected.output_dir)
+
+    class FailFirstMock:
+        name = "mock"
+
+        def generate(self, config, *, seed=None):
+            raise RuntimeError("boom on chunk 0")
+
+    interrupted_root = tmp_path / "interrupted"
+    with pytest.raises(RuntimeError, match="boom on chunk 0"):
+        execute_dataset_plan(
+            plan, backend=FailFirstMock(), output_root=interrupted_root, plan_id="failed_first"
+        )
+
+    out_dir = next(interrupted_root.glob("*/manifest.json")).parent
+    raw = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert raw["image_shape"] is None
+    assert raw["status"] == "failed"
+    assert all(chunk["status"] != "completed" for chunk in raw["chunks"])
+
+    resumed = resume_dataset_plan(out_dir, backend=MockBackend())
+    assert resumed.status == DatasetPlanStatus.COMPLETED
+    assert resumed.image_shape == expected.image_shape
+    assert resumed.total_generated == expected.total_generated
+    for name in sorted(p.name for p in expected_dir.glob("*.npy")):
+        assert (out_dir / name).read_bytes() == (expected_dir / name).read_bytes()

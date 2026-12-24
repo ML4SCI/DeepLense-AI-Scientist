@@ -8,6 +8,9 @@ ExperimentRun from the stage outputs.
 from __future__ import annotations
 
 import asyncio
+import glob
+import warnings
+from fnmatch import fnmatchcase
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -438,6 +441,43 @@ def test_loaders_assign_each_file_to_longest_class_prefix(
     assert images.dtype == (np.float64 if loader is load_dataset else np.float32)
 
 
+@pytest.fixture
+def case_insensitive_dataset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    def case_insensitive_glob(pattern: str) -> list[str]:
+        return [
+            str(path)
+            for path in tmp_path.iterdir()
+            if fnmatchcase(path.name.lower(), Path(pattern).name.lower())
+        ]
+
+    monkeypatch.setattr(glob, "glob", case_insensitive_glob)
+    np.save(tmp_path / "no_sub_0.npy", np.zeros((2, 2)))
+    np.save(tmp_path / "cdm_0.npy", np.ones((2, 2)))
+    return tmp_path
+
+
+def test_build_dataset_ref_requires_exact_class_prefix(case_insensitive_dataset: Path):
+    root = str(case_insensitive_dataset)
+    with pytest.raises(ValueError, match=r"No \.npy samples found.*for class\(es\) \['CDM'\]"):
+        build_dataset_ref(root, ["no_sub", "CDM"])
+
+    assert build_dataset_ref(root, ["no_sub", "cdm"]).num_samples == 2
+
+
+@pytest.mark.parametrize("loader", [load_dataset, _load_images])
+def test_loader_requires_exact_class_prefix(case_insensitive_dataset: Path, loader):
+    ref = DatasetRef(root=str(case_insensitive_dataset), class_names=["no_sub", "CDM"],
+                     image_shape=(2, 2))
+    images, labels = loader(ref)
+    assert labels.tolist() == [0]
+    np.testing.assert_array_equal(images.reshape(-1, 2, 2), np.zeros((1, 2, 2)))
+
+    ref = build_dataset_ref(ref.root, ["no_sub", "cdm"])
+    images, labels = loader(ref)
+    assert labels.tolist() == [0, 1]
+    np.testing.assert_array_equal(images.reshape(-1, 2, 2), [np.zeros((2, 2)), np.ones((2, 2))])
+
+
 @pytest.mark.parametrize("loader", [load_dataset, _load_images])
 @pytest.mark.parametrize("shapes", [[(3, 2)], [(2, 3), (4, 3)]], ids=["transposed", "mixed"])
 def test_loader_reports_mismatched_image_shape(tmp_path: Path, loader, shapes):
@@ -449,6 +489,82 @@ def test_loader_reports_mismatched_image_shape(tmp_path: Path, loader, shapes):
         loader(ref)
 
     assert f"a_{len(shapes) - 1}.npy: expected shape (2, 3), got {shapes[-1]}" in str(exc.value)
+
+
+@pytest.mark.parametrize("loader", [load_dataset, _load_images])
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_loaders_reject_complex_images(tmp_path: Path, loader, dtype):
+    ref = DatasetRef(root=str(tmp_path), class_names=["a"], image_shape=(2, 2))
+    np.save(tmp_path / "a_0.npy", np.full((2, 2), 1j, dtype=dtype))
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(ValueError) as exc:
+            loader(ref)
+
+    assert f"a_0.npy: expected a real numeric image, got {np.dtype(dtype)}" in str(exc.value)
+
+
+def test_loaders_reject_complex_image_in_axion_object_array(tmp_path: Path):
+    ref = DatasetRef(root=str(tmp_path), class_names=["axion"], image_shape=(2, 2))
+    obj = np.empty(2, dtype=object)
+    obj[0], obj[1] = np.full((2, 2), 1j, dtype=np.complex64), 1e-23
+    np.save(tmp_path / "axion_0.npy", obj, allow_pickle=True)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(ValueError) as exc:
+            _load_images(ref)
+
+    assert "axion_0.npy: expected a real numeric image, got complex64" in str(exc.value)
+
+
+def test_loaders_reject_axion_object_array_with_scalar_complex_image(tmp_path: Path):
+    ref = DatasetRef(root=str(tmp_path), class_names=["axion"], image_shape=(2, 2))
+    obj = np.empty(2, dtype=object)
+    obj[0], obj[1] = np.complex128(1j), 1e-23
+    np.save(tmp_path / "axion_0.npy", obj, allow_pickle=True)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(ValueError) as exc:
+            _load_images(ref)
+
+    assert "axion_0.npy: expected a real numeric image, got complex128" in str(exc.value)
+
+
+@pytest.mark.parametrize("loader", [load_dataset, _load_images])
+@pytest.mark.parametrize(
+    "array",
+    [
+        np.ones((2, 2), dtype=bool),
+        np.full((2, 2), "x", dtype="<U4"),
+        np.zeros((2, 2), dtype="datetime64[ns]"),
+        np.zeros((2, 2), dtype=[("x", "f4")]),
+    ],
+    ids=["bool", "string", "datetime64", "structured"],
+)
+def test_loaders_reject_non_real_dtypes(tmp_path: Path, loader, array):
+    ref = DatasetRef(root=str(tmp_path), class_names=["a"], image_shape=(2, 2))
+    np.save(tmp_path / "a_0.npy", array)
+
+    with pytest.raises(ValueError) as exc:
+        loader(ref)
+
+    assert f"a_0.npy: expected a real numeric image, got {array.dtype}" in str(exc.value)
+
+
+def test_loaders_read_valid_axion_object_arrays(tmp_path: Path):
+    ref = DatasetRef(root=str(tmp_path), class_names=["axion"], image_shape=(2, 2))
+    image = np.arange(4, dtype=np.float32).reshape(2, 2)
+    obj = np.empty(2, dtype=object)
+    obj[0], obj[1] = image.astype(np.float64), 1e-23
+    np.save(tmp_path / "axion_0.npy", obj, allow_pickle=True)
+
+    x, y = _load_images(ref)
+
+    assert y.tolist() == [0]
+    np.testing.assert_array_equal(x, image[None, None, :, :])
 
 
 def test_real_backends_chain(tmp_path: Path):
@@ -1266,3 +1382,21 @@ def test_centroid_infer_checks_image_shape(tmp_path: Path):
 
     with pytest.raises(ValueError, match=r"\(6, 6\).*64"):
         infer.infer(legacy_path, val_diff_pixels)
+
+
+def test_compute_analysis_weakest_class_uses_unrounded_recall():
+    result = InferResult(
+        run_id="recall-rounding",
+        num_samples=401,
+        num_classes=2,
+        true_labels=[0] * 201 + [1] * 200,
+        predictions=[0] * 200 + [1] + [0] + [1] * 199,
+    )
+
+    analysis = compute_analysis(result, ["cdm", "axion"])
+
+    assert analysis.per_class["cdm"]["recall"] == 0.995
+    assert analysis.per_class["axion"]["recall"] == 0.995
+    assert analysis.summary.endswith(
+        "weakest recall on class 'axion'."
+    )

@@ -1861,6 +1861,79 @@ def test_format_dataset_plan_shows_per_class_cosmology_override():
     ) in box
 
 
+
+# The approval box notes a vortex axion_mass outside the DeepLenseSim range
+# [1e-24, 1e-22] eV, read from ValidationRanges (#728). Nothing is rejected.
+
+
+@pytest.mark.parametrize(
+    ("axion_mass", "note"),
+    [
+        (
+            1e-26,
+            "  Note:          axion_mass=1e-26 eV is below the DeepLenseSim range "
+            "[1e-24, 1e-22] eV: most of the vortex falls outside the image.\n",
+        ),
+        (
+            1e-21,
+            "  Note:          axion_mass=1e-21 eV is above the DeepLenseSim range "
+            "[1e-24, 1e-22] eV: the vortex renders the same as at 1e-22 eV.\n",
+        ),
+        (1e-24, None),
+        (1e-23, None),
+        (1e-22, None),
+    ],
+)
+def test_format_plan_notes_vortex_axion_mass_outside_range(axion_mass, note):
+    cfg = SimConfig(substructure_type=SubstructureType.VORTEX, axion_mass=axion_mass)
+    box = format_plan(cfg)
+    substructure = (
+        f"  Substructure:  Axion vortex (axion_mass={axion_mass} eV, "
+        "vortex_mass=3.00e+10 M_sun)\n"
+    )
+    if note is None:
+        assert "Note:" not in box
+        assert substructure + "  Configuration:" in box
+    else:
+        assert substructure + note + "  Configuration:" in box
+
+
+def test_format_dataset_plan_notes_out_of_range_vortex_axion_override():
+    plan = DatasetPlan.model_validate(
+        {
+            "axion_mass": 1e-23,
+            "classes": [
+                {"substructure_type": "no_sub", "num_images": 2},
+                {"substructure_type": "vortex", "num_images": 2},
+                {
+                    "substructure_type": "vortex",
+                    "num_images": 2,
+                    "axion_mass": 1e-26,
+                    "class_name": "axion_light",
+                },
+            ],
+        }
+    )
+    lines = format_dataset_plan(plan, backend_name="mock").splitlines()
+    notes = [i for i, line in enumerate(lines) if "Note:" in line]
+    assert len(notes) == 1
+    assert lines[notes[0] - 1].startswith("    - vortex -> axion_light:")
+    assert lines[notes[0]] == (
+        "      Note: axion_mass=1e-26 eV is below the DeepLenseSim range "
+        "[1e-24, 1e-22] eV: most of the vortex falls outside the image."
+    )
+
+
+def test_format_dataset_plan_without_vortex_has_no_axion_note():
+    plan = DatasetPlan.model_validate(
+        {
+            "axion_mass": 1e-26,
+            "classes": [{"substructure_type": "cdm", "num_images": 2}],
+        }
+    )
+    assert "Note:" not in format_dataset_plan(plan, backend_name="mock")
+
+
 # The single-run plan box names the backend that will run it (#655).
 
 

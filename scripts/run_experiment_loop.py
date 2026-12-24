@@ -20,18 +20,53 @@ import asyncio
 import json
 import os
 import time
+from pathlib import Path
 
 from dlens.agents._experiment_loop import ExperimentLoop
 from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStrategy
 from dlens.agents._models import OpenAIModel
 from dlens.agents._random_planner import RandomSearchPlannerStrategy
 from dlens.agents._tree_planner import TreeSearchPlannerStrategy
+from dlens.schemas._dataset_plan import DatasetManifest
+from dlens.schemas._downstream import DatasetRef
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
 from dlens.tools._training import build_dataset_ref as _ref
 from dlens.tools._training import require_distinct_dirs
 from dlens.tools._dataset_plan import load_manifest
 from dlens.tools._run_manifest import build_run_manifest, write_run_manifest
+
+
+def _load_matching_manifest(
+    p: argparse.ArgumentParser, flag: str, manifest_arg: str, data_ref: DatasetRef
+) -> DatasetManifest:
+    """Load a dataset manifest and refuse it unless it describes ``data_ref`` (#782).
+
+    The run manifest copies the seed from this file, so it must be a completed
+    dataset for the same folder, class names and image size that is trained on.
+    """
+    try:
+        manifest = load_manifest(manifest_arg)
+        manifest_ref = manifest.to_dataset_ref()
+    except (OSError, ValueError) as exc:
+        p.error(f"{flag} {manifest_arg} can't be used: {exc}")
+
+    target = Path(manifest_arg)
+    manifest_dir = (target if target.is_dir() else target.parent).resolve()
+    data_dir = Path(data_ref.root).resolve()
+    if manifest_dir != data_dir:
+        p.error(f"{flag} describes folder {manifest_dir}, not {data_dir}")
+    if set(manifest_ref.class_names) != set(data_ref.class_names):
+        p.error(
+            f"{flag} class names {sorted(manifest_ref.class_names)} don't match "
+            f"{sorted(data_ref.class_names)}"
+        )
+    if tuple(manifest_ref.image_shape) != tuple(data_ref.image_shape):
+        p.error(
+            f"{flag} image_shape {tuple(manifest_ref.image_shape)} doesn't match "
+            f"{tuple(data_ref.image_shape)} in {data_dir}"
+        )
+    return manifest
 
 
 async def main() -> int:
@@ -60,12 +95,18 @@ async def main() -> int:
     p.add_argument(
         "--train-manifest",
         default=None,
-        help="Optional dataset manifest path or directory for training data.",
+        help=(
+            "Optional dataset manifest path or directory for training data. "
+            "Must be a completed manifest for the --train-dir folder."
+        ),
     )
     p.add_argument(
         "--val-manifest",
         default=None,
-        help="Optional dataset manifest path or directory for validation data.",
+        help=(
+            "Optional dataset manifest path or directory for validation data. "
+            "Must be a completed manifest for the --val-dir folder."
+        ),
     )
     p.add_argument(
         "--write-run-manifest",
@@ -87,12 +128,20 @@ async def main() -> int:
         ),
     )
     args = p.parse_args()
+    if not os.path.isdir(args.data_root):
+        p.error(f"--data-root does not exist or is not a directory: {args.data_root}")
+    if not 1 <= args.epochs <= 1000:
+        p.error(f"argument --epochs: must be between 1 and 1000 (got {args.epochs})")
+    if args.max_iterations < 1:
+        p.error("--max-iterations must be >= 1")
     if (args.train_manifest or args.val_manifest) and not args.write_run_manifest:
         p.error("--train-manifest and --val-manifest require --write-run-manifest")
     random_search = args.strategy == "random"
     tree_search = args.strategy == "tree"
     if (random_search or tree_search) and args.planner_diagnostics:
         p.error("--planner-diagnostics requires the ReAct planner")
+    if (random_search or tree_search) and args.shadow_planner:
+        p.error("--shadow-planner requires the ReAct planner")
     if not (random_search or tree_search) and args.planner_seed is not None:
         p.error("--planner-seed requires --strategy random or tree")
     if not tree_search and (args.tree_branching is not None or args.tree_max_depth is not None):
@@ -112,6 +161,11 @@ async def main() -> int:
         "tree": "experiment_loop_tree.json",
     }.get(args.strategy, "experiment_loop_trajectory.json")
     out = args.out_json or os.path.join(args.data_root, filename)
+    if os.path.isdir(out):
+        p.error(
+            f"argument --out-json: {out} is a directory; "
+            f"pass a file path such as {os.path.join(out, filename)}"
+        )
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
 
     train_path = os.path.join(args.data_root, args.train_dir)
@@ -125,10 +179,14 @@ async def main() -> int:
 
     if args.write_run_manifest:
         if args.train_manifest:
-            train_manifest = load_manifest(args.train_manifest)
+            train_manifest = _load_matching_manifest(
+                p, "--train-manifest", args.train_manifest, train_ref
+            )
 
         if args.val_manifest:
-            val_manifest = load_manifest(args.val_manifest)
+            val_manifest = _load_matching_manifest(
+                p, "--val-manifest", args.val_manifest, val_ref
+            )
 
     # Iteration-0 config: what overfit in the baseline run (no regularization).
     arch = ArchitectureSpec(

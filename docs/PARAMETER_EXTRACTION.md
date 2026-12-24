@@ -161,7 +161,10 @@ U(-0.35, 0.35)" (lens.py:193).
 Unchanged: `write_job()` emits program + sbatch script, all site specifics in
 `SlurmJobConfig`, never submits (no submit function exists); `check_sbatch()`
 dry-runs via `sbatch --test-only` where available. Still untested on a real
-cluster — I have no access.
+cluster — I have no access. A single-node WSL 2 smoke test (`.sif` conversion,
+unprivileged Apptainer, and an 8-task seed-alignment run) is recorded in
+[SLURM_SMOKE_TEST.md](SLURM_SMOKE_TEST.md); that run does not substitute for a
+real multi-node cluster test.
 
 ## Still pending from Michael / Lucca
 

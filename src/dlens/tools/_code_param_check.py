@@ -977,10 +977,12 @@ def _truth(node: ast.AST, symbols: dict[str, Any], bound: frozenset[str] = froze
                 return a == b
             if isinstance(op, ast.NotEq):
                 return a != b
-            if isinstance(op, ast.Is):
-                return a is b
-            if isinstance(op, ast.IsNot):
-                return a is not b
+            if isinstance(op, (ast.Is, ast.IsNot)):
+                # Identity is only certain against None/True/False: two equal
+                # literals (1000 is 1000) may or may not be the same object.
+                if not any(v is None or isinstance(v, bool) for v in (a, b)):
+                    return None
+                return (a is b) if isinstance(op, ast.Is) else (a is not b)
             if isinstance(op, ast.Lt):
                 return a < b
             if isinstance(op, ast.LtE):
@@ -2118,6 +2120,16 @@ class _Walker:
                 cases.append((case.body, path))
             return self.branches([*cases, ([], state.copy())], state)  # or no case matches
         built_now: dict[int, Any] = {}
+        # Python reads an augmented target before it evaluates the right-hand side,
+        # which may rebind the target (t += (t := 0.5)).
+        old_value, old_mut_ids = UNRESOLVED, set()
+        if isinstance(node, ast.AugAssign):
+            if isinstance(node.target, ast.Name):
+                # A name not seen bound (say, from a star import) has an unknown old value.
+                old_value = state.symbols.get(node.target.id, UNRESOLVED)
+                old_mut_ids = self._mutable_target_ids(node.target, state, {})
+            elif isinstance(node.target, (ast.Subscript, ast.Attribute)):
+                old_mut_ids = self._mutable_target_ids(node.target.value, state, {})
         if self.calls(node, state, built_now):
             return True
         if isinstance(node, ast.Assign):
@@ -2143,18 +2155,23 @@ class _Walker:
                 # x += v is x = x + v for numbers, but mutates containers in place (list +=, list *=, dict |=);
                 # NumPy arrays inside kwargs_data mutate in place on any augmented arithmetic operator.
                 mut_ids = self._mutable_target_ids(node.target, state, built_now)
+                mut_ids |= old_mut_ids
                 if not isinstance(node.op, _CONTAINER_AUG_OPS):
                     mut_ids &= self._data_value_ids
                 if mut_ids:
                     self.invalidate(mut_ids, state)
-                current = ast.BinOp(left=ast.Name(id=node.target.id, ctx=ast.Load()), op=node.op, right=node.value)
+                # A placeholder keeps the old value apart from reads of the name on the right.
+                symbols, left = state.symbols.copy(), "<augmented target>"
+                symbols[left] = old_value
+                current = ast.BinOp(left=ast.Name(id=left, ctx=ast.Load()), op=node.op, right=node.value)
                 self.bind(
                     node.target,
-                    _resolve(current, state.symbols, self._alloc, built_now, state.mutated, self.bound_names),
+                    _resolve(current, symbols, self._alloc, built_now, state.mutated, self.bound_names),
                     state,
                 )
             elif isinstance(node.target, (ast.Subscript, ast.Attribute)):
                 mut_ids = self._mutable_target_ids(node.target.value, state, built_now)
+                mut_ids |= old_mut_ids
                 direct_val = _resolve(
                     node.target, state.symbols, built=built_now, mutated=state.mutated, bound=self.bound_names
                 )
@@ -3042,6 +3059,33 @@ class _Walker:
                     self._isolated_scope_depth = saved_iso
                 walrus_state.take(_merge([walrus_state, after]))
             return False
+        if isinstance(node, ast.Compare) and len(node.ops) > 1:
+            # In a < b < c, a and b always run; each later operand runs only if
+            # every comparison before it was true.
+            operands = [node.left, *node.comparators]
+            for operand in operands[:2]:
+                if self.calls(operand, state, built, walrus_state=walrus_state):
+                    return True
+            certain = True
+            for i in range(2, len(operands)):
+                left, right = operands[i - 2], operands[i - 1]
+                truth = None
+                if isinstance(left, ast.Constant) and isinstance(right, ast.Constant):
+                    link = ast.Compare(left=left, ops=[node.ops[i - 2]], comparators=[right])
+                    truth = _truth(link, state.symbols, self.bound_names)
+                if truth is False:
+                    break
+                certain = certain and truth is True
+                if certain:
+                    if self.calls(operands[i], state, built, walrus_state=walrus_state):
+                        return True
+                else:
+                    branch = state.copy()
+                    if not self.calls(operands[i], branch, built, walrus_state=walrus_state):
+                        state.take(_merge([state, branch]))
+                    else:
+                        self.invalidate(branch.mutated, state)
+            return False
         if isinstance(node, ast.BoolOp):
             if self.calls(node.values[0], state, built, walrus_state=walrus_state):
                 return True
@@ -3825,6 +3869,11 @@ def _numbers_match(expected: float, actual: Any) -> bool:
     if not isinstance(actual, (int, float)) or isinstance(actual, bool):
         return False
     try:
+        # Relative to max(1.0, |expected|), which has two effects: a parameter below 1
+        # keeps an absolute tolerance of 1e-6, so a literal written to six decimals
+        # still matches; and an expected value below 1e-6 is compared absolutely, so
+        # 5e-7 matches 0.0. The same floor is what lets a constant-folded zero such as
+        # 0.3 - 0.1 - 0.2 match 0.0, which the omitted-default path in #730 relies on.
         return abs(float(actual) - float(expected)) <= _REL_TOL * max(1.0, abs(float(expected)))
     except OverflowError:
         return False

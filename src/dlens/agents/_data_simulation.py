@@ -29,6 +29,7 @@ from dlens.config import build_model_from_env
 from dlens.prompts._simulation import DATASET_PLAN_PROMPT_ADDENDUM, SIM_SYSTEM_PROMPT
 from dlens.schemas import DatasetManifest, DatasetPlan, SimConfig, SimOutput
 from dlens.tools._dataset_plan import estimate_dataset_plan_resources
+from dlens.tools._param_validator import ValidationRanges
 from dlens.tools._sim_backends import SimBackend, get_backend
 from dlens.tools._simulation import SimDeps, own_tool_results, register_simulation_tool
 
@@ -444,6 +445,26 @@ def _format_chunk_breakdown(num_images: int, max_chunk_size: int) -> str:
     return f"{n_chunks} {unit} ({' + '.join(parts)})"
 
 
+def _axion_mass_note(axion_mass: float) -> str | None:
+    """Say when a vortex axion_mass is outside the DeepLenseSim range (#728).
+
+    Returns ``None`` inside the range, bounds included. Nothing is rejected.
+    """
+    r = ValidationRanges()
+    lo, hi = r.axion_mass_min, r.axion_mass_max
+    if axion_mass < lo:
+        return (
+            f"axion_mass={axion_mass:g} eV is below the DeepLenseSim range "
+            f"[{lo:g}, {hi:g}] eV: most of the vortex falls outside the image."
+        )
+    if axion_mass > hi:
+        return (
+            f"axion_mass={axion_mass:g} eV is above the DeepLenseSim range "
+            f"[{lo:g}, {hi:g}] eV: the vortex renders the same as at {hi:g} eV."
+        )
+    return None
+
+
 def format_dataset_plan(
     plan: DatasetPlan,
     *,
@@ -500,6 +521,10 @@ def format_dataset_plan(
             f"    - {spec.substructure_type.value} -> {disk_name}: "
             f"{spec.num_images} images ({breakdown}){extra_str}"
         )
+        if spec.substructure_type.value == "vortex" and eff_axion is not None:
+            note = _axion_mass_note(eff_axion)
+            if note is not None:
+                lines.append(f"      Note: {note}")
     lines.extend(
         [
             f"  Total images:   {est.total_images:,} ({est.total_chunks} chunks)",
@@ -548,6 +573,11 @@ def format_plan(cfg: SimConfig | DatasetPlan, *, backend: str | None = None) -> 
         "Model_II": "Model_II (64x64 px, Euclid instrument)",
         "Model_III": "Model_III (64x64 px, HST instrument)",
     }[cfg.model_config_name.value]
+    note_line = ""
+    if cfg.substructure_type.value == "vortex" and cfg.axion_mass is not None:
+        note = _axion_mass_note(cfg.axion_mass)
+        if note is not None:
+            note_line = f"  Note:          {note}\n"
     backend_line = ""
     if backend is not None:
         shown = "mock (synthetic test images, not DeepLenseSim)" if backend == "mock" else backend
@@ -556,6 +586,7 @@ def format_plan(cfg: SimConfig | DatasetPlan, *, backend: str | None = None) -> 
     return (
         f"{bar}\n  PROPOSED SIMULATION PLAN (awaiting your approval)\n{bar}\n"
         f"  Substructure:  {sub}\n"
+        f"{note_line}"
         f"  Configuration: {model}\n"
         f"  Num images:    {cfg.num_images}\n"
         f"  Halo mass:     {cfg.halo_mass:.2e} M_sun\n"

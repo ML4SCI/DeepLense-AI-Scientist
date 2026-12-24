@@ -384,6 +384,66 @@ def test_judge_ranks_read_round_one_record():
     assert judge_ranks(search) == {"a": 2, "b": 1}
 
 
+def test_judge_ranks_skip_build_failure_from_a_real_search(monkeypatch):
+    import asyncio
+
+    import dlens.agents._architecture_search as arch
+    from dlens.agents._architecture_search import (
+        ArchitectureGenerator,
+        ArchitectureJudge,
+        ArchitectureSearch,
+    )
+    from dlens.agents._scripted_search import make_scripted_generator, make_scripted_judge
+    from dlens.schemas._downstream import DatasetRef
+    from dlens.tools._inference import MockInferBackend
+    from dlens.tools._training import MockTrainBackend
+
+    def spec(name, depths, widths):
+        return {"name": name, "family": "cnn", "input_shape": (16, 16), "channels": 1,
+                "num_classes": 2, "depths": depths, "widths": widths, "rationale": "x"}
+
+    batch = [spec("a", [1, 1], [8, 16]), spec("boom", [2, 2], [8, 16]),
+             spec("b", [1, 1], [16, 32]), spec("c", [2, 2], [16, 32]),
+             spec("d", [1, 2], [8, 16])]
+
+    def params_m(candidate):
+        if candidate.name == "boom":
+            raise RuntimeError("cannot build boom")
+        return 0.1
+
+    monkeypatch.setattr(arch, "_params_m", params_m)
+    ref = DatasetRef(root="unused", class_names=["x", "y"], image_shape=(16, 16),
+                     num_samples=8)
+    search = ArchitectureSearch(
+        generator=ArchitectureGenerator(model=make_scripted_generator([batch])),
+        judge=ArchitectureJudge(model=make_scripted_judge([3, 2, 1, 0])),
+        train_backend=MockTrainBackend(), infer_backend=MockInferBackend(),
+        num_candidates=5, top_k=2, rounds=1, candidate_epochs=2,
+    )
+    result = asyncio.run(search.search(task_description="x", train_ref=ref, val_ref=ref))
+    payload = result.model_dump(mode="json")
+
+    assert [(f["name"], f["stage"]) for f in payload["round_records"][0]["failed"]] == [
+        ("boom", "build")
+    ]
+    # The judge saw [a, b, c, d] and ranked d > c > b > a; boom was never judged.
+    assert judge_ranks(payload) == {"a": 4, "b": 3, "c": 2, "d": 1}
+
+
+def test_judge_ranks_skip_probe_failure():
+    first = {"proposed": _cands("a", "boom", "b", "c"),
+             "failed": [{"name": "boom", "stage": "probe"}],
+             "judge_ranking": [2, 1, 0]}
+    assert judge_ranks({"round_records": [first]}) == {"a": 3, "b": 2, "c": 1}
+
+
+def test_judge_ranks_keep_evaluate_failure_ranked():
+    first = {"proposed": _cands("a", "boom", "b", "c"),
+             "failed": [{"name": "boom", "stage": "evaluate"}],
+             "judge_ranking": [3, 2, 1, 0]}
+    assert judge_ranks({"round_records": [first]}) == {"a": 4, "boom": 3, "b": 2, "c": 1}
+
+
 def test_judge_ranks_repeated_index_keeps_first_position():
     search = {"proposed": _cands("a", "b", "c"), "judge_ranking": [1, 1, 0, 2]}
     assert judge_ranks(search) == {"a": 2, "b": 1, "c": 3}
