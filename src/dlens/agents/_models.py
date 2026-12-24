@@ -5,6 +5,25 @@ from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.providers.litellm import LiteLLMProvider
 
 
+def _validate_local_port(port: int | str) -> str:
+    if isinstance(port, bool):
+        valid = False
+    elif isinstance(port, int):
+        valid = 1 <= port <= 65535
+    elif isinstance(port, str) and port.isascii() and port.isdigit():
+        valid = 1 <= int(port) <= 65535
+    else:
+        valid = False
+
+    if not valid:
+        raise ValueError(
+            "port must be a whole number from 1 to 65535, "
+            f"got {port!r} (check the port argument, DLENS_MODEL_PORT or --planner-port)"
+        )
+
+    return str(port)
+
+
 # Wrapper for OpenAI model (when you want to use OpenAI API)
 # pydantic-ai v2 dropped the deprecated `OpenAIModel` alias; base on `OpenAIChatModel`.
 class OpenAIModel(OpenAIChatModel):
@@ -14,7 +33,8 @@ class OpenAIModel(OpenAIChatModel):
 
 # Wrapper for Ollama model
 class OllamaModel(OpenAIChatModel):
-    def __init__(self, model_name: str = "gpt-oss:20b", port: str = "11434"):
+    def __init__(self, model_name: str = "gpt-oss:20b", port: int | str = "11434"):
+        port = _validate_local_port(port)
         super().__init__(
             model_name=model_name,
             provider=OllamaProvider(base_url=f"http://localhost:{port}/v1"),
@@ -26,9 +46,10 @@ class LlamaCppModel(OpenAIChatModel):
     def __init__(
         self,
         model_name: str = "gpt-oss:20b",
-        port: str = "8080",
+        port: int | str = "8080",
         api_key: str | None = None,
     ):
+        port = _validate_local_port(port)
         # Pass the key explicitly: with none, the OpenAI client reads
         # OPENAI_API_KEY from the environment itself and would send the hosted
         # key to the local server.
@@ -89,7 +110,8 @@ class VLLMProvider(OpenAIProvider):
 
 
 class VLLMModel(OpenAIChatModel):
-    def __init__(self, model_name: str = "gpt-oss:20b", port: str = "8000"):
+    def __init__(self, model_name: str = "gpt-oss:20b", port: int | str = "8000"):
+        port = _validate_local_port(port)
         super().__init__(
             model_name=model_name,
             provider=VLLMProvider(base_url=f"http://localhost:{port}/v1"),
@@ -98,7 +120,8 @@ class VLLMModel(OpenAIChatModel):
 
 # Wrapper for LiteLLM model [Work in progress]
 class LiteLLMModel(OpenAIChatModel):
-    def __init__(self, model_name: str = "local-ollama", port: str = "4000"):
+    def __init__(self, model_name: str = "local-ollama", port: int | str = "4000"):
+        port = _validate_local_port(port)
         super().__init__(
             model_name=model_name,
             provider=LiteLLMProvider(
