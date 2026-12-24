@@ -29,6 +29,7 @@ import argparse
 import asyncio
 import glob
 import json
+import math
 import os
 import platform
 import shutil
@@ -36,6 +37,7 @@ import subprocess
 import sys
 import time
 from contextlib import contextmanager
+from numbers import Integral
 from typing import Optional
 
 from dlens.agents._architecture_search import (
@@ -51,7 +53,12 @@ from dlens.config import _llm_model_id, build_llm
 from dlens.schemas._downstream import DatasetRef
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.tools._analysis import compute_analysis
-from dlens.tools._seed_intervals import MIN_N_FOR_INTERVAL, SEED_METRICS, summarize_seeds
+from dlens.tools._seed_intervals import (
+    MIN_N_FOR_INTERVAL,
+    SEED_METRICS,
+    seed_interval,
+    summarize_seeds,
+)
 from dlens.tools._torch_backends import _device, TorchInferBackend, TorchTrainBackend
 from dlens.tools._training import build_dataset_ref as dataset_ref
 from dlens.tools._training import require_distinct_dirs
@@ -450,6 +457,138 @@ async def experiment_b(args, classes, train_ref, val_ref, llm, llm_id, art_root)
 # Run/seed summary (added output; manifest.json and the rest are unchanged)
 # --------------------------------------------------------------------------- #
 
+def _finite_metric_value(value) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
+
+
+def _experiment_a_paired_summary(rows: list[dict]) -> dict:
+    """Summarise candidate-minus-baseline differences at matching Experiment A seeds."""
+    candidate = "cnn_medium_s4"
+    baseline = "resnet34"
+    arms: dict[str, dict[int, dict]] = {candidate: {}, baseline: {}}
+    duplicate_seeds: dict[str, set[int]] = {candidate: set(), baseline: set()}
+    malformed_record_count = 0
+
+    for row in rows:
+        if not isinstance(row, dict):
+            malformed_record_count += 1
+            continue
+
+        architecture = row.get("architecture")
+        if not isinstance(architecture, str) or not architecture:
+            malformed_record_count += 1
+            continue
+        if architecture not in arms:
+            malformed_record_count += 1
+            continue
+
+        seed = row.get("seed")
+        if (
+            not isinstance(seed, Integral)
+            or isinstance(seed, bool)
+            or seed < 0
+        ):
+            malformed_record_count += 1
+            continue
+        seed = int(seed)
+        if seed in arms[architecture]:
+            duplicate_seeds[architecture].add(seed)
+        else:
+            arms[architecture][seed] = row
+
+    missing_arm_seeds = []
+    for seed in sorted(set(arms[candidate]) - set(arms[baseline])):
+        missing_arm_seeds.append({
+            "seed": seed,
+            "missing_architecture": baseline,
+            "reason": f"{baseline} missing or unsuccessful",
+        })
+    for seed in sorted(set(arms[baseline]) - set(arms[candidate])):
+        missing_arm_seeds.append({
+            "seed": seed,
+            "missing_architecture": candidate,
+            "reason": f"{candidate} missing or unsuccessful",
+        })
+    missing_arm_seeds.sort(key=lambda item: item["seed"])
+
+    metric_summaries = {}
+    for metric in SEED_METRICS:
+        included_seeds = []
+        differences = {}
+        excluded_seeds = []
+
+        for seed in sorted(set(arms[candidate]) & set(arms[baseline])):
+            duplicate_reasons = []
+            if seed in duplicate_seeds[candidate]:
+                duplicate_reasons.append("duplicate candidate records")
+            if seed in duplicate_seeds[baseline]:
+                duplicate_reasons.append("duplicate baseline records")
+            if duplicate_reasons:
+                excluded_seeds.append({
+                    "seed": seed,
+                    "reason": " and ".join(duplicate_reasons),
+                })
+                continue
+
+            candidate_value = arms[candidate][seed].get(metric)
+            baseline_value = arms[baseline][seed].get(metric)
+            candidate_valid = _finite_metric_value(candidate_value)
+            baseline_valid = _finite_metric_value(baseline_value)
+
+            if not candidate_valid and not baseline_valid:
+                reason = "candidate and baseline metric missing or non-finite"
+            elif not candidate_valid:
+                reason = "candidate metric missing or non-finite"
+            elif not baseline_valid:
+                reason = "baseline metric missing or non-finite"
+            else:
+                difference = candidate_value - baseline_value
+                if not math.isfinite(difference):
+                    reason = "paired difference is non-finite"
+                else:
+                    included_seeds.append(seed)
+                    differences[str(seed)] = difference
+                    continue
+
+            excluded_seeds.append({"seed": seed, "reason": reason})
+
+        interval = seed_interval([differences[str(seed)] for seed in included_seeds])
+        metric_summaries[metric] = interval | {
+            "included_seeds": included_seeds,
+            "differences": differences,
+            "excluded_seeds": excluded_seeds,
+        }
+
+    duplicate_arm_seeds = sorted(
+        set(duplicate_seeds[candidate]) | set(duplicate_seeds[baseline])
+    )
+    return {
+        "experiment": "A",
+        "candidate": candidate,
+        "baseline": baseline,
+        "difference": "cnn_medium_s4 - resnet34",
+        "metrics": metric_summaries,
+        "missing_arm_seeds": missing_arm_seeds,
+        "duplicate_arm_seeds": [
+            {
+                "seed": seed,
+                "architectures": [
+                    architecture
+                    for architecture in (candidate, baseline)
+                    if seed in duplicate_seeds[architecture]
+                ],
+                "reason": "duplicate architecture/seed records; excluded",
+            }
+            for seed in duplicate_arm_seeds
+        ],
+        "malformed_seed_record_count": malformed_record_count,
+    }
+
+
 def seed_summary(manifest: dict) -> dict:
     """Summarise Experiment A seeds and Experiment B pipeline runs.
 
@@ -469,12 +608,24 @@ def seed_summary(manifest: dict) -> dict:
             n_runs=len(finite_runs),
             n_distinct_seeds=len({seed for seed, _ in finite_runs if seed is not None}),
         )
+    experiment_a_rows = [
+        {
+            **row,
+            "seed": int(row["seed"])
+            if isinstance(row.get("seed"), Integral)
+            and not isinstance(row.get("seed"), bool)
+            else row.get("seed"),
+        }
+        for row in manifest["experiment_a"]
+        if isinstance(row, dict)
+    ]
     return {
         "method": "student_t",
         "confidence": 0.95,
         "min_n_for_interval": MIN_N_FOR_INTERVAL,
         "metrics": list(SEED_METRICS),
-        "experiment_a": summarize_seeds(manifest["experiment_a"], group_by="architecture"),
+        "experiment_a": summarize_seeds(experiment_a_rows, group_by="architecture"),
+        "experiment_a_paired": _experiment_a_paired_summary(manifest["experiment_a"]),
         "experiment_b": experiment_b,
     }
 
