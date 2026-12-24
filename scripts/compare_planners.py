@@ -29,6 +29,8 @@ Each completed arm is saved to <arm>/seed_<seed>.json immediately. These files
 survive an interrupted run. Only a complete comparison produces comparison.json.
 Epochs can change during tuning. Wall time covers the loop, including planning
 and validation, but excludes the single held-out evaluation per arm and seed.
+training_seconds covers every training call, including one that diverged and
+completed no run. diverged_training_seconds reports that part on its own.
 Intervals in comparison.json are 95% Student-t intervals across seeds (at least
 three required). Paired differences subtract random search at the same seed.
 When both ReAct arms run, paired_open_weight_minus_react also subtracts the
@@ -70,6 +72,7 @@ from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
 from dlens.tools._training import (
     MockTrainBackend,
     TrainBackend,
+    TrainingDivergedError,
     build_dataset_ref,
     require_distinct_dirs,
 )
@@ -113,13 +116,18 @@ class TimedTraining:
     def __init__(self, backend: TrainBackend):
         self.backend = backend
         self.name = backend.name
-        self.seconds: list[float] = []
+        self.seconds: list[float] = []  # one entry per completed run
+        self.diverged_seconds: list[float] = []
 
     def train(
         self, dataset: DatasetRef, architecture: ArchitectureSpec, config: TrainingConfig
     ) -> TrainResult:
         start = time.perf_counter()
-        result = self.backend.train(dataset, architecture, config)
+        try:
+            result = self.backend.train(dataset, architecture, config)
+        except TrainingDivergedError:
+            self.diverged_seconds.append(time.perf_counter() - start)
+            raise
         self.seconds.append(time.perf_counter() - start)
         return result
 
@@ -227,7 +235,8 @@ async def _run_arm(
         "provenance": provenance.model_dump(mode="json") if provenance else None,
         "training_runs": len(state.runs),
         "epochs_run": sum(run.train_result.epochs_run for run in state.runs),
-        "training_seconds": sum(timed.seconds),
+        "training_seconds": sum(timed.seconds) + sum(timed.diverged_seconds),
+        "diverged_training_seconds": sum(timed.diverged_seconds, 0.0),
         "planner_seconds": planner.planner_seconds,
         "wall_seconds": wall,
         "stopped_out_of_scope": planner.stopped_out_of_scope,
@@ -276,6 +285,7 @@ def _summary(by_seed: list[dict]) -> dict:
         "training_runs",
         "epochs_run",
         "training_seconds",
+        "diverged_training_seconds",
         "planner_seconds",
         "wall_seconds",
     )
