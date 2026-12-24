@@ -25,3 +25,16 @@ def test_main_refuses_to_overwrite_the_published_e1_artifact(monkeypatch, capsys
     assert exc.value.code == 2
     assert "refusing to overwrite the published E1 artifact" in capsys.readouterr().err
     assert E1_ARTIFACT.read_bytes() == before
+
+
+def test_build_states_works_outside_repo_root(monkeypatch, tmp_path):
+    repo_root = Path(script.__file__).resolve().parents[1]
+
+    monkeypatch.chdir(repo_root)
+    expected = script.build_states()
+
+    monkeypatch.chdir(tmp_path)
+    actual = script.build_states()
+
+    assert set(actual) == {"overfit", "healthy", "underfit", "collapsed"}
+    assert actual == expected

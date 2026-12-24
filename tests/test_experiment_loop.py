@@ -1836,24 +1836,44 @@ def test_shadow_planner_dispatch_and_context_isolation(mode):
         assert events[0][0] == "decide"
 
 
-def test_shadow_planner_non_builtin_exception_uses_generic_fallback():
-    DynamicSecretError = type("Leak_sk_dyn_secret", (Exception,), {})
+class UnexpectedModelBehavior(Exception):
+    pass
 
-    class _DynamicFailStrategy:
-        name = "dynamic-fail"
+
+@pytest.mark.parametrize(
+    ("exc_cls", "expected"),
+    [
+        pytest.param(
+            UnexpectedModelBehavior,
+            "UnexpectedModelBehavior",
+            id="custom-class",
+        ),
+        pytest.param(type("A" * 64, (Exception,), {}), "A" * 64, id="len-64"),
+        pytest.param(type("A" * 65, (Exception,), {}), "PlannerError", id="len-65"),
+        pytest.param(
+            type("a b", (Exception,), {}),
+            "PlannerError",
+            id="invalid-identifier",
+        ),
+    ],
+)
+def test_shadow_planner_records_bounded_error_class_name(exc_cls, expected):
+    class _FailingStrategy:
+        name = "failing-class-name"
 
         def __init__(self) -> None:
             self.calls = 0
 
         async def decide(self, state):
             self.calls += 1
-            raise DynamicSecretError("provider_body=sk_msg_secret")
+            raise exc_cls("shadow_message_827_private")
 
-    strategy = _DynamicFailStrategy()
+    strategy = _FailingStrategy()
+    train = _ScriptedTrain([0.8333])
     state = asyncio.run(
         ExperimentLoop(
             strategy=strategy,
-            train_backend=_ScriptedTrain([0.8333]),
+            train_backend=train,
             infer_backend=_ScriptedInfer([0.8333]),
         ).run(
             hypothesis="h", train_ref=_ref3(), val_ref=_ref3(),
@@ -1863,15 +1883,19 @@ def test_shadow_planner_non_builtin_exception_uses_generic_fallback():
     )
 
     assert strategy.calls == 1
+    assert train.n == 1
     run = state.runs[0]
     assert run.planner_decision.action == PlannerAction.REPORT
     assert run.planner_decision.source == "loop_guard"
+    assert run.planner_decision.planner_decision is None
+    assert "gap closed" in run.planner_decision.rationale
     assert run.shadow_guard_kind == "gap_closed"
     assert run.shadow_planner_decision is None
-    assert run.shadow_planner_error == "PlannerError"
-    serialized = json.dumps(state.model_dump(mode="json"))
-    assert "sk_dyn_secret" not in serialized
-    assert "sk_msg_secret" not in serialized
+    assert run.shadow_planner_error == expected
+    payload = state.model_dump(mode="json")
+    assert payload["runs"][0]["shadow_planner_error"] == expected
+    assert "shadow_planner_decision" not in payload["runs"][0]
+    assert "shadow_message_827_private" not in json.dumps(payload)
 
 
 def test_shadow_planner_preserves_normal_exception_and_cancellation():

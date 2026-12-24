@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import glob
+import warnings
 from fnmatch import fnmatchcase
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -488,6 +489,82 @@ def test_loader_reports_mismatched_image_shape(tmp_path: Path, loader, shapes):
         loader(ref)
 
     assert f"a_{len(shapes) - 1}.npy: expected shape (2, 3), got {shapes[-1]}" in str(exc.value)
+
+
+@pytest.mark.parametrize("loader", [load_dataset, _load_images])
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_loaders_reject_complex_images(tmp_path: Path, loader, dtype):
+    ref = DatasetRef(root=str(tmp_path), class_names=["a"], image_shape=(2, 2))
+    np.save(tmp_path / "a_0.npy", np.full((2, 2), 1j, dtype=dtype))
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(ValueError) as exc:
+            loader(ref)
+
+    assert f"a_0.npy: expected a real numeric image, got {np.dtype(dtype)}" in str(exc.value)
+
+
+def test_loaders_reject_complex_image_in_axion_object_array(tmp_path: Path):
+    ref = DatasetRef(root=str(tmp_path), class_names=["axion"], image_shape=(2, 2))
+    obj = np.empty(2, dtype=object)
+    obj[0], obj[1] = np.full((2, 2), 1j, dtype=np.complex64), 1e-23
+    np.save(tmp_path / "axion_0.npy", obj, allow_pickle=True)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(ValueError) as exc:
+            _load_images(ref)
+
+    assert "axion_0.npy: expected a real numeric image, got complex64" in str(exc.value)
+
+
+def test_loaders_reject_axion_object_array_with_scalar_complex_image(tmp_path: Path):
+    ref = DatasetRef(root=str(tmp_path), class_names=["axion"], image_shape=(2, 2))
+    obj = np.empty(2, dtype=object)
+    obj[0], obj[1] = np.complex128(1j), 1e-23
+    np.save(tmp_path / "axion_0.npy", obj, allow_pickle=True)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(ValueError) as exc:
+            _load_images(ref)
+
+    assert "axion_0.npy: expected a real numeric image, got complex128" in str(exc.value)
+
+
+@pytest.mark.parametrize("loader", [load_dataset, _load_images])
+@pytest.mark.parametrize(
+    "array",
+    [
+        np.ones((2, 2), dtype=bool),
+        np.full((2, 2), "x", dtype="<U4"),
+        np.zeros((2, 2), dtype="datetime64[ns]"),
+        np.zeros((2, 2), dtype=[("x", "f4")]),
+    ],
+    ids=["bool", "string", "datetime64", "structured"],
+)
+def test_loaders_reject_non_real_dtypes(tmp_path: Path, loader, array):
+    ref = DatasetRef(root=str(tmp_path), class_names=["a"], image_shape=(2, 2))
+    np.save(tmp_path / "a_0.npy", array)
+
+    with pytest.raises(ValueError) as exc:
+        loader(ref)
+
+    assert f"a_0.npy: expected a real numeric image, got {array.dtype}" in str(exc.value)
+
+
+def test_loaders_read_valid_axion_object_arrays(tmp_path: Path):
+    ref = DatasetRef(root=str(tmp_path), class_names=["axion"], image_shape=(2, 2))
+    image = np.arange(4, dtype=np.float32).reshape(2, 2)
+    obj = np.empty(2, dtype=object)
+    obj[0], obj[1] = image.astype(np.float64), 1e-23
+    np.save(tmp_path / "axion_0.npy", obj, allow_pickle=True)
+
+    x, y = _load_images(ref)
+
+    assert y.tolist() == [0]
+    np.testing.assert_array_equal(x, image[None, None, :, :])
 
 
 def test_real_backends_chain(tmp_path: Path):
@@ -1323,3 +1400,14 @@ def test_compute_analysis_weakest_class_uses_unrounded_recall():
     assert analysis.summary.endswith(
         "weakest recall on class 'axion'."
     )
+
+
+def test_load_images_names_the_truncated_second_file(tmp_path: Path):
+    np.save(tmp_path / "cdm_0.npy", np.zeros((4, 4), dtype=np.float32))
+    bad_file = tmp_path / "cdm_1.npy"
+    np.save(bad_file, np.zeros((4, 4), dtype=np.float32))
+    bad_file.write_bytes(bad_file.read_bytes()[:-10])
+
+    ref = _ref(root=str(tmp_path), class_names=["cdm"], image_shape=(4, 4), num_samples=2)
+    with pytest.raises(ValueError, match=bad_file.name):
+        _load_images(ref)

@@ -72,27 +72,56 @@ def test_run_multi_seed_accepts_nonempty_seed_lists(monkeypatch, tmp_path, seeds
 
 
 @pytest.mark.parametrize(
-    "flag",
+    ("flag", "value"),
     [
-        "--pipeline-runs",
-        "--num-candidates",
-        "--rounds",
-        "--candidate-epochs",
-        "--tune-epochs",
-        "--tune-iterations",
+        ("--pipeline-runs", "0"),
+        ("--num-candidates", "0"),
+        ("--rounds", "0"),
+        ("--candidate-epochs", "0"),
+        ("--tune-epochs", "0"),
+        ("--tune-iterations", "0"),
+        # Above TrainingConfig's limit: --candidate-epochs used to fail only
+        # after all of Experiment A.
+        ("--candidate-epochs", "1001"),
+        ("--tune-epochs", "1001"),
     ],
 )
-def test_run_multi_seed_rejects_non_positive_int_flags(monkeypatch, capsys, flag):
+def test_run_multi_seed_rejects_non_positive_int_flags(monkeypatch, capsys, flag, value):
     spec = importlib.util.spec_from_file_location(SCRIPT_PATH.stem, SCRIPT_PATH)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+
+    def _fail(*args, **kwargs):
+        raise AssertionError("must not be called when a flag is invalid")
+
+    monkeypatch.setattr(module, "build_llm", _fail)
+    monkeypatch.setattr(module, "ArchitectureSearch", _fail)
     monkeypatch.setattr(
         sys,
         "argv",
-        ["run_multi_seed.py", "--data-root", "d", "--test-root", "tr", "--val-dir", "v", "--train-dir", "t", "--artifact-root", "a", flag, "0"],
+        ["run_multi_seed.py", "--data-root", "d", "--test-root", "tr", "--val-dir", "v", "--train-dir", "t", "--artifact-root", "a", flag, value],
     )
     with pytest.raises(SystemExit) as exc_info:
         asyncio.run(module.main())
     assert exc_info.value.code == 2
-    assert f"{flag} must be >= 1" in capsys.readouterr().err
+    expected = f"{flag} must be <= 1000" if value == "1001" else f"{flag} must be >= 1"
+    assert expected in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("flag", ["--candidate-epochs", "--tune-epochs"])
+def test_run_multi_seed_accepts_epochs_at_the_training_config_limit(monkeypatch, tmp_path, flag):
+    spec = importlib.util.spec_from_file_location(SCRIPT_PATH.stem, SCRIPT_PATH)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    def stop(root, classes):
+        raise _Parsed(module)
+
+    monkeypatch.setattr(module, "dataset_ref", stop)  # the first data step after the flag checks
+    monkeypatch.setattr(sys, "argv", [
+        SCRIPT_PATH.name, "--data-root", str(tmp_path), "--test-root", "t",
+        "--artifact-root", "a", flag, "1000",
+    ])
+    with pytest.raises(_Parsed):
+        asyncio.run(module.main())
 

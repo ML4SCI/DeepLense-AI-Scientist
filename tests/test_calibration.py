@@ -619,3 +619,29 @@ def test_validate_probabilities_payload_accepts_argmax_predictions():
     payload["predictions"] = probs.argmax(axis=1).tolist()
     parsed = validate_probabilities_payload(payload)
     np.testing.assert_array_equal(parsed["probabilities"], probs)
+
+
+def test_label_equal_to_num_classes_is_rejected():
+    """A label of exactly num_classes is out of range, at either end of the batch."""
+    probs = np.array([[0.5, 0.5], [0.9, 0.1]], dtype=np.float64)
+    with pytest.raises(ValueError, match=r"outside \[0, 2\): \[2\]"):
+        validate_probabilities_and_labels(probs, [2, 0])
+    with pytest.raises(ValueError, match=r"outside \[0, 2\): \[2\]"):
+        validate_probabilities_and_labels(probs, [0, 2])
+
+
+def test_negative_label_is_rejected():
+    """A label of -1 must not reach NumPy's negative indexing, at either position."""
+    probs = np.array([[0.9, 0.1], [0.2, 0.8]], dtype=np.float64)
+    with pytest.raises(ValueError, match=r"outside \[0, 2\): \[-1\]"):
+        validate_probabilities_and_labels(probs, [-1, 1])
+    with pytest.raises(ValueError, match=r"outside \[0, 2\): \[-1\]"):
+        validate_probabilities_and_labels(probs, [1, -1])
+
+
+def test_nll_floors_a_zero_true_class_probability():
+    """A hard zero on the true class must be floored by log_eps, not become inf."""
+    probs = np.array([[0.0, 1.0], [0.5, 0.5]], dtype=np.float64)
+    nll = compute_nll(probs, [0, 1])
+    assert math.isfinite(nll)
+    assert math.isclose(nll, 14.162084148244245, rel_tol=1e-12)

@@ -504,7 +504,7 @@ def _resolve_resume_backend(
 
 
 def _is_valid_chunk_file(path: Path, expected_shape: tuple[int, int] | None) -> bool:
-    """Verify ``path`` is a readable, untruncated 2-D numeric ``.npy`` file."""
+    """Verify ``path`` is a readable, untruncated 2-D real numeric ``.npy`` file."""
     readers = {
         (1, 0): np.lib.format.read_array_header_1_0,
         (2, 0): np.lib.format.read_array_header_2_0,
@@ -518,8 +518,7 @@ def _is_valid_chunk_file(path: Path, expected_shape: tuple[int, int] | None) -> 
             data_offset = f.tell()
         if (
             dtype.hasobject
-            or not np.issubdtype(dtype, np.number)
-            or np.issubdtype(dtype, np.bool_)
+            or dtype.kind not in ("i", "u", "f")
             or len(shape) != 2
         ):
             return False
@@ -561,6 +560,13 @@ def _validate_resume_layout(
             raise ValueError(
                 f"Manifest chunk {chunk_rec.chunk_index} does not match expected plan layout."
             )
+    if manifest.image_shape is None and any(
+        chunk_rec.status == ChunkStatus.COMPLETED for chunk_rec in manifest.chunks
+    ):
+        raise ValueError(
+            "Manifest image_shape is missing while at least one chunk is marked "
+            "completed."
+        )
 
 def resume_dataset_plan(
     path: str | os.PathLike[str],

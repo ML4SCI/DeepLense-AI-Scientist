@@ -84,19 +84,80 @@ PROTECTED_DIR_NAMES = frozenset(
 )
 
 
+DEFAULT_ARCHITECTURE = "cnn_medium_s4"
+ARCHITECTURES: dict[str, dict[str, Any]] = {
+    "cnn_medium_s4": {
+        "family": ArchFamily.CNN,
+        "depths": (2, 3, 3, 4),
+        "widths": (32, 64, 128, 256),
+        "physics_informed": False,
+        "role": "frozen_reference",
+    },
+    "resnet_small_s4": {
+        "family": ArchFamily.RESNET,
+        "depths": (2, 2, 2, 2),
+        "widths": (32, 64, 128, 256),
+        "physics_informed": False,
+        "role": "primary",
+    },
+    "c4_equiv_matched": {
+        "family": ArchFamily.EQUIVARIANT,
+        "depths": (2, 3, 3, 4),
+        "widths": (16, 32, 64, 128),
+        "physics_informed": True,
+        "role": "primary",
+    },
+    "c4_equiv_small": {
+        "family": ArchFamily.EQUIVARIANT,
+        "depths": (2, 2, 2, 2),
+        "widths": (16, 32, 64, 128),
+        "physics_informed": True,
+        "role": "descriptive_extra",
+    },
+    "hybrid_matched_256": {
+        "family": ArchFamily.HYBRID,
+        "depths": (2, 2, 2, 3),
+        "widths": (32, 64, 128, 256),
+        "physics_informed": False,
+        "role": "timing_gated_optional",
+    },
+}
+DESCRIPTIVE_EXTRA_ARCHITECTURES = ("c4_equiv_small",)
+TIMING_GATED_ARCHITECTURES = ("hybrid_matched_256",)
+
+
+def build_architecture(
+    name: str = DEFAULT_ARCHITECTURE,
+    image_shape: tuple[int, int] = IMAGE_SHAPE,
+    num_classes: int = len(CLASSES),
+) -> ArchitectureSpec:
+    """Return an approved Model I ArchitectureSpec by name (#731)."""
+    if name not in ARCHITECTURES:
+        raise ValueError(
+            f"Unsupported architecture {name!r}; expected one of {sorted(ARCHITECTURES)}"
+        )
+    spec = ARCHITECTURES[name]
+    return ArchitectureSpec(
+        name=name,
+        family=spec["family"],
+        input_shape=image_shape,
+        channels=1,
+        num_classes=num_classes,
+        depths=list(spec["depths"]),
+        widths=list(spec["widths"]),
+        physics_informed=bool(spec["physics_informed"]),
+    )
+
+
 def default_cnn_architecture(
     image_shape: tuple[int, int] = IMAGE_SHAPE,
     num_classes: int = len(CLASSES),
 ) -> ArchitectureSpec:
     """Return the fixed cnn_medium_s4 specification used in Model I runs."""
-    return ArchitectureSpec(
-        name="cnn_medium_s4",
-        family=ArchFamily.CNN,
-        input_shape=image_shape,
-        channels=1,
+    return build_architecture(
+        DEFAULT_ARCHITECTURE,
+        image_shape=image_shape,
         num_classes=num_classes,
-        depths=[2, 3, 3, 4],
-        widths=[32, 64, 128, 256],
     )
 
 
@@ -184,6 +245,13 @@ def _resolve_manifest_conditions(manifest: dict[str, Any]) -> tuple[str, ...]:
     if conds not in SUPPORTED_CONDITION_SETS:
         raise ValueError(f"Unsupported manifest condition set: {conds!r}")
     return SUPPORTED_CONDITION_SETS[conds]
+
+
+def _load_npy_checked(path: Path | str) -> np.ndarray:
+    try:
+        return np.load(path, allow_pickle=False)
+    except (ValueError, EOFError) as exc:
+        raise ValueError(f"{path}: {exc}") from exc
 
 
 def load_and_verify_benchmark(
@@ -323,7 +391,7 @@ def load_and_verify_benchmark(
                 )
 
         if verify_pixels:
-            arr = np.load(img_path, allow_pickle=False)
+            arr = _load_npy_checked(img_path)
             if arr.shape != IMAGE_SHAPE or arr.dtype != np.float32:
                 raise ValueError(
                     f"{rel_path}: expected float32 {IMAGE_SHAPE}, got {arr.dtype} {arr.shape}"
@@ -408,7 +476,7 @@ def load_and_verify_train_dir(
     for label_idx, (cls, files) in enumerate(per_class):
         for fp in files:
             path = Path(fp)
-            arr = np.load(path, allow_pickle=False)
+            arr = _load_npy_checked(path)
             if arr.shape != IMAGE_SHAPE or arr.dtype != np.float32:
                 raise ValueError(
                     f"Training file {path}: expected float32 {IMAGE_SHAPE}, "
@@ -624,7 +692,7 @@ def _load_images_from_dir(dataset_ref: DatasetRef) -> tuple[np.ndarray, np.ndarr
         _iter_class_files(dataset_ref.root, dataset_ref.class_names)
     ):
         for fp in files:
-            xs.append(np.load(fp, allow_pickle=False).astype(np.float32))
+            xs.append(_load_npy_checked(fp).astype(np.float32))
             ys.append(label_idx)
     return np.stack(xs), np.asarray(ys, dtype=np.int64)
 
@@ -1051,6 +1119,7 @@ def compute_metrics_from_predictions(
     n_boot: int = 2000,
     bootstrap_seed: int = 0,
     conditions: tuple[str, ...] | None = None,
+    model_key: str = DEFAULT_ARCHITECTURE,
 ) -> dict[str, Any]:
     """Compute all benchmark metrics exclusively from saved prediction payloads."""
     if not cnn_predictions:
@@ -1121,7 +1190,7 @@ def compute_metrics_from_predictions(
             "training_seed_variation summarizes independent training seeds holding the test set fixed. "
             "The two intervals are reported separately and must not be merged."
         ),
-        "cnn_medium_s4": cnn_conditions,
+        model_key: cnn_conditions,
         "radial_brightness_baseline": radial_conditions,
     }
 
@@ -1355,6 +1424,20 @@ def recalculate_metrics(
     else:
         radial_predictions = None
 
+    manifest_arch = manifest.get("architecture")
+    if isinstance(manifest_arch, dict) and isinstance(manifest_arch.get("name"), str) and manifest_arch["name"]:
+        model_key = manifest_arch["name"]
+    elif manifest_arch is None:
+        model_key = DEFAULT_ARCHITECTURE
+    else:
+        raise ValueError(f"Malformed manifest architecture block: {manifest_arch!r}")
+    for seed, payload in cnn_predictions.items():
+        rec_model = payload.get("model")
+        if rec_model is not None and rec_model != model_key:
+            raise ValueError(
+                f"Prediction model mismatch for seed {seed}: payload has {rec_model!r}, manifest expects {model_key!r}"
+            )
+
     metrics = compute_metrics_from_predictions(
         cnn_predictions=cnn_predictions,
         radial_predictions=radial_predictions,
@@ -1362,6 +1445,7 @@ def recalculate_metrics(
         n_boot=resolved_n_boot,
         bootstrap_seed=resolved_seed,
         conditions=conditions,
+        model_key=model_key,
     )
     payload_text = json.dumps(metrics, indent=2, allow_nan=False) + "\n"
     fd, tmp_name = tempfile.mkstemp(prefix=".metrics_", suffix=".json", dir=out)
@@ -1558,8 +1642,10 @@ def _validate_reused_parent_manifest(
     seeds: list[int],
     radial_path: Path,
     cnn_paths: dict[int, Path],
+    expected_arch: ArchitectureSpec | None = None,
 ) -> dict[str, Any]:
     """Strictly verify reused checkpoints against their co-located parent eval ``manifest.json``."""
+    expected_model_name = expected_arch.name if expected_arch is not None else DEFAULT_ARCHITECTURE
     parent_manifest_path = reused_ckpt_root.parent / "manifest.json"
     if not parent_manifest_path.is_file():
         raise FileNotFoundError(
@@ -1595,6 +1681,13 @@ def _validate_reused_parent_manifest(
         raise ValueError(
             f"Reused checkpoints parent manifest training set differs from {parent_manifest_path}"
         )
+
+    if expected_arch is not None and "architecture" in parent_manifest:
+        if parent_manifest["architecture"] != expected_arch.model_dump(mode="json"):
+            raise ValueError(
+                f"Reused checkpoints parent architecture mismatch in {parent_manifest_path}: "
+                f"{parent_manifest['architecture']} != {expected_arch.model_dump(mode='json')}"
+            )
 
     parent_cfg = parent_manifest.get("training_config")
     if not isinstance(parent_cfg, dict):
@@ -1665,13 +1758,13 @@ def _validate_reused_parent_manifest(
         expected_cnn_file = f"checkpoints/{src_pt.name}"
         cnn_matches = [
             rec for rec in parent_ckpts
-            if rec["model"] == "cnn_medium_s4"
+            if rec["model"] == expected_model_name
             and not isinstance(rec.get("seed"), bool)
             and rec.get("seed") == seed
         ]
         if len(cnn_matches) != 1:
             raise ValueError(
-                f"Expected unique cnn_medium_s4 entry for seed {seed} in {parent_manifest_path}, found {len(cnn_matches)}"
+                f"Expected unique {expected_model_name} entry for seed {seed} in {parent_manifest_path}, found {len(cnn_matches)}"
             )
         if cnn_matches[0]["file"] != expected_cnn_file:
             raise ValueError(
@@ -1706,9 +1799,11 @@ def run_evaluation(
     saliency_groups: tuple[int, ...] = SALIENCY_GROUPS,
     allow_development: bool = False,
     checkpoints_dir: str | Path | None = None,
+    architecture: str = DEFAULT_ARCHITECTURE,
 ) -> dict[str, Any]:
-    """Train or reuse cnn_medium_s4 + radial baseline, score active conditions, save artifacts."""
+    """Train or reuse selected Model I architecture + radial baseline, score active conditions, save artifacts."""
     out = destination(out_dir, allow_existing=False)
+    arch = build_architecture(architecture)
     bench = load_and_verify_benchmark(
         benchmark_dir,
         expected_groups=expected_groups,
@@ -1729,7 +1824,8 @@ def run_evaluation(
         manifest_sha256=bench["manifest_sha256"],
     )
 
-    arch = default_cnn_architecture(
+    arch = build_architecture(
+        architecture,
         image_shape=tuple(train_info["dataset_ref"].image_shape),
         num_classes=len(CLASSES),
     )
@@ -1751,12 +1847,14 @@ def run_evaluation(
         if not src_rad_path.is_file():
             raise FileNotFoundError(f"Missing reused radial checkpoint: {src_rad_path}")
         src_cnn_paths = {
-            seed: (reused_ckpt_root / f"cnn_medium_s4_seed{seed}.pt").resolve()
+            seed: (reused_ckpt_root / f"{arch.name}_seed{seed}.pt").resolve()
             for seed in seeds
         }
         for seed, src_pt in src_cnn_paths.items():
             if not src_pt.is_file():
-                raise FileNotFoundError(f"Missing reused CNN checkpoint for seed {seed}: {src_pt}")
+                raise FileNotFoundError(
+                    f"Missing reused {arch.name} checkpoint for seed {seed}: {src_pt}"
+                )
         reused_parent_prov = _validate_reused_parent_manifest(
             reused_ckpt_root,
             train_records=train_info["records"],
@@ -1764,6 +1862,7 @@ def run_evaluation(
             seeds=seeds,
             radial_path=src_rad_path,
             cnn_paths=src_cnn_paths,
+            expected_arch=arch,
         )
         train_x_preloaded, train_y_preloaded = _load_images_from_dir(train_info["dataset_ref"])
         exp_rad_mean, exp_rad_std, _ = _expected_radial_stats(train_x_preloaded)
@@ -1880,11 +1979,11 @@ def run_evaluation(
                 encoding="utf-8",
             )
 
-            # 2. Train or reuse cnn_medium_s4 across all seeds.
+            # 2. Train or reuse selected architecture across all seeds.
             infer_backend = TorchInferBackend(device=device)
             with tempfile.TemporaryDirectory(prefix="dlens_shift_train_") as tr_tmp:
                 for seed in seeds:
-                    ckpt_dest = ckpt_dir / f"cnn_medium_s4_seed{seed}.pt"
+                    ckpt_dest = ckpt_dir / f"{arch.name}_seed{seed}.pt"
                     if seed in reused_cnn_sources:
                         src_pt = reused_cnn_sources[seed]
                         shutil.copy2(src_pt, ckpt_dest)
@@ -1914,7 +2013,7 @@ def run_evaluation(
 
                     ckpt_sha = _sha256_file(ckpt_dest)
                     ckpt_rec: dict[str, Any] = {
-                        "model": "cnn_medium_s4",
+                        "model": arch.name,
                         "seed": seed,
                         "file": f"checkpoints/{ckpt_dest.name}",
                         "sha256": ckpt_sha,
@@ -1935,7 +2034,7 @@ def run_evaluation(
 
                     seed_payload = {
                         "schema_version": 1,
-                        "model": "cnn_medium_s4",
+                        "model": arch.name,
                         "seed": seed,
                         "architecture": arch.model_dump(mode="json"),
                         "training_config": cfg.model_dump(mode="json"),
@@ -2020,14 +2119,42 @@ def run_evaluation(
         raise
 
 
+def _metrics_model_key(metrics: dict[str, Any]) -> str:
+    if DEFAULT_ARCHITECTURE in metrics:
+        return DEFAULT_ARCHITECTURE
+    for name in ARCHITECTURES:
+        if name in metrics:
+            return name
+    reserved = {
+        "schema_version",
+        "artifact_type",
+        "classes",
+        "conditions",
+        "n_groups",
+        "n_images_per_condition",
+        "total_eval_images",
+        "bootstrap",
+        "uncertainty_note",
+        "radial_brightness_baseline",
+    }
+    candidates = [k for k in metrics if k not in reserved]
+    if len(candidates) == 1:
+        return candidates[0]
+    raise ValueError(f"Could not determine model key in metrics: {candidates!r}")
+
+
 def _format_summary(metrics: dict[str, Any]) -> str:
+    model_key = _metrics_model_key(metrics)
+    header_label = "CNN" if model_key == DEFAULT_ARCHITECTURE else model_key
     lines = [
         f"groups={metrics['n_groups']} images/cond={metrics['n_images_per_condition']} "
         f"boot={metrics['bootstrap']['n_boot']}",
-        "condition       | CNN mean acc | delta (pp) [95% group CI] | macro-F1 | radial acc",
+        f"condition       | {header_label:>12} | delta (pp) [95% group CI] | macro-F1 | radial acc"
+        if model_key != DEFAULT_ARCHITECTURE
+        else "condition       | CNN mean acc | delta (pp) [95% group CI] | macro-F1 | radial acc",
         "----------------+--------------+---------------------------+----------+-----------",
     ]
-    cnn = metrics["cnn_medium_s4"]
+    cnn = metrics[model_key]
     rad = metrics.get("radial_brightness_baseline") or {}
     for cond in metrics["conditions"]:
         c = cnn[cond]
@@ -2079,6 +2206,15 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Optional existing checkpoints directory for read-only reuse without retraining.",
     )
     parser.add_argument("--device", default=None, help="Optional torch device override (cpu|mps|cuda).")
+    parser.add_argument(
+        "--architecture",
+        default=DEFAULT_ARCHITECTURE,
+        choices=tuple(ARCHITECTURES.keys()),
+        help=(
+            "Model I architecture preset (#731). Default 'cnn_medium_s4' preserves "
+            "existing checkpoint names and metrics.json keys identically."
+        ),
+    )
     parser.add_argument(
         "--recalculate-only",
         action="store_true",
@@ -2137,6 +2273,7 @@ def main(argv: list[str] | None = None) -> int:
         saliency_groups=saliency_groups,
         allow_development=args.allow_development,
         checkpoints_dir=args.checkpoints_dir,
+        architecture=args.architecture,
     )
     print(_format_summary(metrics))
     return 0

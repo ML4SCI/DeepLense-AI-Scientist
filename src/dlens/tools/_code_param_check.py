@@ -2243,10 +2243,12 @@ def _truth(node: ast.AST, symbols: dict[str, Any], bound: frozenset[str] = froze
                 return a == b
             if isinstance(op, ast.NotEq):
                 return a != b
-            if isinstance(op, ast.Is):
-                return a is b
-            if isinstance(op, ast.IsNot):
-                return a is not b
+            if isinstance(op, (ast.Is, ast.IsNot)):
+                # Identity is only certain against None/True/False: two equal
+                # literals (1000 is 1000) may or may not be the same object.
+                if not any(v is None or isinstance(v, bool) for v in (a, b)):
+                    return None
+                return (a is b) if isinstance(op, ast.Is) else (a is not b)
             if isinstance(op, ast.Lt):
                 return a < b
             if isinstance(op, ast.LtE):
@@ -4064,7 +4066,7 @@ class _Walker:
         return False
 
     def class_def(self, node: ast.ClassDef, state: _State) -> bool:
-        """A class body runs when the class is defined; its methods may run anywhere afterwards."""
+        """A class body runs at definition time; explicit globals escape its local namespace."""
         for expr in (*node.bases, *(k.value for k in node.keywords)):
             if self.calls(expr, state):
                 return True
@@ -4074,7 +4076,7 @@ class _Walker:
         self._isolated_scope_depth += 1
         self._global_writes.append(set(class_globals))
         try:
-            ended = self.block(node.body, body)  # class scope: what it binds is not visible outside
+            ended = self.block(node.body, body)  # class scope: local bindings stay in the class
         finally:
             self._isolated_scope_depth -= 1
             propagated_class_globals = self._global_writes.pop()
@@ -4094,8 +4096,31 @@ class _Walker:
         self._defs += 1
         self.invalidate(body.mutated, state)
         state.found = _merge([state, body]).found
+        for event in body.save_events:
+            if event not in state.save_events:
+                state.save_events.append(event)
         if class_globals:
-            if self._exc_scopes:
+            # Literal-only class writes cannot fail between assignment and class creation.
+            safe_literal_globals = all(
+                isinstance(stmt, (ast.Global, ast.Pass))
+                or (
+                    isinstance(stmt, ast.Assign)
+                    and all(
+                        isinstance(target, ast.Name) and target.id in class_globals
+                        for target in stmt.targets
+                    )
+                    and _is_literal_expression(stmt.value)
+                )
+                or (
+                    isinstance(stmt, ast.AnnAssign)
+                    and isinstance(stmt.target, ast.Name)
+                    and stmt.target.id in class_globals
+                    and stmt.value is not None
+                    and _is_literal_expression(stmt.value)
+                )
+                for stmt in node.body
+            )
+            if self._exc_scopes and not safe_literal_globals:
                 for name in class_globals:
                     state.symbols[name] = UNRESOLVED
                     state.aliases.pop(name, None)
@@ -4176,6 +4201,8 @@ class _Walker:
 
         shared = {n for node in ast.walk(fn) if isinstance(node, ast.Global) for n in node.names}
         shared |= _propagated_nonlocals(fn) | escaped_globals
+        # Escaping only means the function could run later. Its trial walk is not
+        # evidence that its global assignments have already happened.
         for name in shared:
             # Escaping does not prove that a function ran. Its global writes are
             # unknown until a direct call is analyzed, so invalidate these bindings.
@@ -4449,13 +4476,17 @@ class _Walker:
                 return self.block(node.orelse, state)
         elif self.calls(node.iter, state, in_loop_iter=True):
             return True
+
         entry = state.copy()
         all_breaks: list[_State] = []
         converged = False
         before_last = entry.copy()
         loop_save_start = len(state.save_events)
         loop_global_writes: set[str] = set()
-        for _ in range(3):
+
+        # Keep the parameter analysis' eight-pass bound while comparing all state
+        # relevant to saved-render provenance as well as parameter aliases.
+        for _ in range(8):
             before_last = entry.copy()
             body = entry.copy()
             self.loop_breaks.append([])
@@ -4472,6 +4503,7 @@ class _Walker:
                 loop_global_writes.update(iteration_globals)
                 if self._global_writes:
                     self._global_writes[-1].update(iteration_globals)
+
             breaks = self.loop_breaks.pop()
             continues = self.loop_continues.pop()
             all_breaks.extend(breaks)
@@ -4517,31 +4549,32 @@ class _Walker:
                 elif isinstance(child, (ast.Import, ast.ImportFrom)):
                     for alias in child.names:
                         loop_writes.add(
-                            alias.asname or (alias.name.split('.')[0] if isinstance(child, ast.Import) else alias.name)
+                            alias.asname
+                            or (
+                                alias.name.split(".")[0]
+                                if isinstance(child, ast.Import)
+                                else alias.name
+                            )
                         )
         if isinstance(node, (ast.For, ast.AsyncFor)):
             loop_writes.update(
-                child.id for child in ast.walk(node.target)
+                child.id
+                for child in ast.walk(node.target)
                 if isinstance(child, ast.Name) and isinstance(child.ctx, ast.Store)
             )
+
         if not converged:
-            # If the bounded analysis stops before a fixed point, every stored name
-            # may still change, including globals written by called helpers.
             dependencies: dict[str, set[str]] = {}
             for statement in node.body:
                 for child in ast.walk(statement):
                     if isinstance(child, ast.Assign):
-                        targets = child.targets
-                        value = child.value
+                        targets, value = child.targets, child.value
                     elif isinstance(child, ast.AnnAssign) and child.value is not None:
-                        targets = [child.target]
-                        value = child.value
+                        targets, value = [child.target], child.value
                     elif isinstance(child, ast.AugAssign):
-                        targets = [child.target]
-                        value = child.value
+                        targets, value = [child.target], child.value
                     elif isinstance(child, ast.NamedExpr):
-                        targets = [child.target]
-                        value = child.value
+                        targets, value = [child.target], child.value
                     else:
                         continue
                     sources = {
@@ -4551,14 +4584,68 @@ class _Walker:
                     }
                     for target in targets:
                         for name in ast.walk(target):
-                            if isinstance(name, ast.Name) and isinstance(
-                                name.ctx, ast.Store
-                            ):
+                            if isinstance(name, ast.Name) and isinstance(name.ctx, ast.Store):
                                 dependencies.setdefault(name.id, set()).update(sources)
                                 if isinstance(child, ast.AugAssign):
                                     dependencies[name.id].add(name.id)
 
-            def mark_unsettled(candidate: _State) -> None:
+            parameter_unsettled = {
+                name
+                for name in set(before_last.symbols) | set(entry.symbols)
+                if before_last.symbols.get(name, _MISSING)
+                != entry.symbols.get(name, _MISSING)
+            }
+            changed = True
+            while changed:
+                changed = False
+                for target, sources in dependencies.items():
+                    if target not in parameter_unsettled and sources & parameter_unsettled:
+                        parameter_unsettled.add(target)
+                        changed = True
+
+            class _LoopStores(ast.NodeVisitor):
+                def __init__(self) -> None:
+                    self.names: set[str] = set()
+
+                def visit_Name(self, name: ast.Name) -> None:
+                    if isinstance(name.ctx, ast.Store):
+                        self.names.add(name.id)
+
+                def visit_FunctionDef(self, function: ast.FunctionDef) -> None:
+                    self.names.add(function.name)
+
+                visit_AsyncFunctionDef = visit_FunctionDef
+
+                def visit_ClassDef(self, class_node: ast.ClassDef) -> None:
+                    self.names.add(class_node.name)
+
+                def visit_Lambda(self, _: ast.Lambda) -> None:
+                    return
+
+            stores = _LoopStores()
+            if isinstance(node, (ast.For, ast.AsyncFor)):
+                stores.visit(node.target)
+            for statement in node.body:
+                stores.visit(statement)
+            stores.names.update(loop_global_writes)
+            parameter_unsettled.update(loop_global_writes)
+            for candidate in [entry, *all_breaks]:
+                for name in parameter_unsettled & stores.names:
+                    old_symbol = candidate.symbols.get(name, _MISSING)
+                    if name in candidate.symbols:
+                        candidate.symbols[name] = UNRESOLVED
+                    possible_objects = _obj_ids(old_symbol)
+                    if possible_objects:
+                        candidate.aliases[name] = candidate.aliases.get(name, set()) | possible_objects
+                    possible_values = _all_tracked_ids(old_symbol)
+                    if possible_values:
+                        candidate.value_aliases[name] = (
+                            candidate.value_aliases.get(name, set()) | possible_values
+                        )
+                    if name in _CONVENTIONAL:
+                        candidate.found[f"assigned:{_CONVENTIONAL[name]}"] = UNRESOLVED
+
+            def mark_unsettled_render(candidate: _State) -> None:
                 names = set(before_last.render_values) | set(candidate.render_values)
                 unsettled = {
                     name
@@ -4573,22 +4660,18 @@ class _Walker:
                         if target not in unsettled and sources & unsettled:
                             unsettled.add(target)
                             changed = True
-                # If no direct provenance delta was visible, keep the conservative
-                # fail-closed fallback for every render-bearing target in the loop.
                 if not unsettled:
                     unsettled = set(dependencies) & names
-                for name in loop_writes | loop_global_writes:
-                    candidate.render_values[name] = UNRESOLVED
-                for name in unsettled:
+                for name in loop_writes | loop_global_writes | unsettled:
                     candidate.render_values[name] = UNRESOLVED
                 candidate.save_events = candidate.save_events[:loop_save_start] + [
                     (event[0], UNRESOLVED, False, event[3])
                     for event in candidate.save_events[loop_save_start:]
                 ]
 
-            mark_unsettled(entry)
+            mark_unsettled_render(entry)
             for break_state in all_breaks:
-                mark_unsettled(break_state)
+                mark_unsettled_render(break_state)
 
         # A break exits the loop directly and skips orelse; normal completion runs orelse.
         post: list[_State] = list(all_breaks)
@@ -4985,6 +5068,33 @@ class _Walker:
                     self._isolated_scope_depth = saved_iso
                 walrus_state.take(_merge([walrus_state, after]))
             return False
+        if isinstance(node, ast.Compare) and len(node.ops) > 1:
+            # In a < b < c, a and b always run; each later operand runs only if
+            # every comparison before it was true.
+            operands = [node.left, *node.comparators]
+            for operand in operands[:2]:
+                if self.calls(operand, state, built, walrus_state=walrus_state):
+                    return True
+            certain = True
+            for i in range(2, len(operands)):
+                left, right = operands[i - 2], operands[i - 1]
+                truth = None
+                if isinstance(left, ast.Constant) and isinstance(right, ast.Constant):
+                    link = ast.Compare(left=left, ops=[node.ops[i - 2]], comparators=[right])
+                    truth = _truth(link, state.symbols, self.bound_names)
+                if truth is False:
+                    break
+                certain = certain and truth is True
+                if certain:
+                    if self.calls(operands[i], state, built, walrus_state=walrus_state):
+                        return True
+                else:
+                    branch = state.copy()
+                    if not self.calls(operands[i], branch, built, walrus_state=walrus_state):
+                        state.take(_merge([state, branch]))
+                    else:
+                        self.invalidate(branch.mutated, state)
+            return False
         if isinstance(node, ast.BoolOp):
             if self.calls(node.values[0], state, built, walrus_state=walrus_state):
                 return True
@@ -5061,6 +5171,9 @@ class _Walker:
             self._comp_value_ids[id(node)] = comp_ids
             self.invalidate(comp.mutated, state)
             state.found = _merge([state, comp]).found
+            for event in comp.save_events:
+                if event not in state.save_events:
+                    state.save_events.append(event)
             for name in comp_globals:
                 state.symbols[name] = UNRESOLVED
                 state.render_values[name] = UNRESOLVED
@@ -5733,7 +5846,6 @@ class _Walker:
         fn_nonlocals = frozenset(_propagated_nonlocals(fn))
         fn_locals = frozenset(_direct_local_bindings(fn))
         shared = set(fn_globals | fn_nonlocals)
-        self._global_writes.append(set(fn_globals))
         saved_functions = dict(self.functions)
         self.active.append(fn.name)
         self._call_frames.append((fn_globals, fn_nonlocals, fn_locals, self._isolated_scope_depth))
@@ -5750,10 +5862,6 @@ class _Walker:
         self._call_frames.pop()
         self.active.pop()
         functions_changed = self.functions != saved_functions
-        propagated_globals = self._global_writes.pop()
-        if self._global_writes:
-            self._global_writes[-1].update(propagated_globals)
-        shared |= propagated_globals
         self.functions = saved_functions
         if functions_changed:
             self._defs += 1
