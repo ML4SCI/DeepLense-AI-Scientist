@@ -128,6 +128,12 @@ async def main() -> int:
         ),
     )
     args = p.parse_args()
+    if not os.path.isdir(args.data_root):
+        p.error(f"--data-root does not exist or is not a directory: {args.data_root}")
+    if not 1 <= args.epochs <= 1000:
+        p.error(f"argument --epochs: must be between 1 and 1000 (got {args.epochs})")
+    if args.max_iterations < 1:
+        p.error("--max-iterations must be >= 1")
     if (args.train_manifest or args.val_manifest) and not args.write_run_manifest:
         p.error("--train-manifest and --val-manifest require --write-run-manifest")
     random_search = args.strategy == "random"
@@ -155,6 +161,11 @@ async def main() -> int:
         "tree": "experiment_loop_tree.json",
     }.get(args.strategy, "experiment_loop_trajectory.json")
     out = args.out_json or os.path.join(args.data_root, filename)
+    if os.path.isdir(out):
+        p.error(
+            f"argument --out-json: {out} is a directory; "
+            f"pass a file path such as {os.path.join(out, filename)}"
+        )
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
 
     train_path = os.path.join(args.data_root, args.train_dir)
