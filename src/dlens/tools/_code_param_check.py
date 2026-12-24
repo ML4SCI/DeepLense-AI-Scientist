@@ -977,10 +977,12 @@ def _truth(node: ast.AST, symbols: dict[str, Any], bound: frozenset[str] = froze
                 return a == b
             if isinstance(op, ast.NotEq):
                 return a != b
-            if isinstance(op, ast.Is):
-                return a is b
-            if isinstance(op, ast.IsNot):
-                return a is not b
+            if isinstance(op, (ast.Is, ast.IsNot)):
+                # Identity is only certain against None/True/False: two equal
+                # literals (1000 is 1000) may or may not be the same object.
+                if not any(v is None or isinstance(v, bool) for v in (a, b)):
+                    return None
+                return (a is b) if isinstance(op, ast.Is) else (a is not b)
             if isinstance(op, ast.Lt):
                 return a < b
             if isinstance(op, ast.LtE):
@@ -2281,45 +2283,10 @@ class _Walker:
         saved = dict(self.functions)
         body = state.copy()
         class_globals = _direct_globals(node.body)
-        global_write_snapshots: dict[str, _State] = {}
-        unresolved_global_snapshots: set[str] = set()
-        class_bound_names: set[str] = set()
         self._isolated_scope_depth += 1
         self._global_writes.append(set(class_globals))
         try:
-            ended = False
-            for stmt in node.body:
-                statement_locals = _direct_local_bindings(
-                    ast.FunctionDef(
-                        name="<class-statement>",
-                        args=ast.arguments(
-                            posonlyargs=[],
-                            args=[],
-                            kwonlyargs=[],
-                            kw_defaults=[],
-                            defaults=[],
-                        ),
-                        body=[stmt],
-                        decorator_list=[],
-                    )
-                )
-                self._global_writes.append(set())
-                try:
-                    ended = self.statement(stmt, body)
-                finally:
-                    statement_writes = self._global_writes.pop()
-                    if self._global_writes:
-                        self._global_writes[-1].update(statement_writes)
-                for name in statement_writes:
-                    if name in class_globals:
-                        global_write_snapshots[name] = body.copy()
-                    elif name in class_bound_names or name in statement_locals:
-                        unresolved_global_snapshots.add(name)
-                    else:
-                        global_write_snapshots[name] = body.copy()
-                class_bound_names.update(statement_locals - class_globals)
-                if ended:
-                    break
+            ended = self.block(node.body, body)  # class scope: local bindings stay in the class
         finally:
             self._isolated_scope_depth -= 1
             propagated_class_globals = self._global_writes.pop()
@@ -2368,15 +2335,11 @@ class _Walker:
             else:
                 _copy_shared_bindings(class_globals - overwritten_globals, body, state)
                 for name in overwritten_globals:
-                    snapshot = global_write_snapshots.get(name)
-                    if snapshot is not None and name not in unresolved_global_snapshots:
-                        _copy_shared_bindings({name}, snapshot, state)
-                    else:
-                        state.symbols[name] = UNRESOLVED
-                        state.aliases.pop(name, None)
-                        state.value_aliases.pop(name, None)
-                        if name in _CONVENTIONAL:
-                            state.found[f"assigned:{_CONVENTIONAL[name]}"] = UNRESOLVED
+                    state.symbols[name] = UNRESOLVED
+                    state.aliases.pop(name, None)
+                    state.value_aliases.pop(name, None)
+                    if name in _CONVENTIONAL:
+                        state.found[f"assigned:{_CONVENTIONAL[name]}"] = UNRESOLVED
         if ended:
             return True
         for stmt in node.body:
@@ -3211,6 +3174,33 @@ class _Walker:
                 finally:
                     self._isolated_scope_depth = saved_iso
                 walrus_state.take(_merge([walrus_state, after]))
+            return False
+        if isinstance(node, ast.Compare) and len(node.ops) > 1:
+            # In a < b < c, a and b always run; each later operand runs only if
+            # every comparison before it was true.
+            operands = [node.left, *node.comparators]
+            for operand in operands[:2]:
+                if self.calls(operand, state, built, walrus_state=walrus_state):
+                    return True
+            certain = True
+            for i in range(2, len(operands)):
+                left, right = operands[i - 2], operands[i - 1]
+                truth = None
+                if isinstance(left, ast.Constant) and isinstance(right, ast.Constant):
+                    link = ast.Compare(left=left, ops=[node.ops[i - 2]], comparators=[right])
+                    truth = _truth(link, state.symbols, self.bound_names)
+                if truth is False:
+                    break
+                certain = certain and truth is True
+                if certain:
+                    if self.calls(operands[i], state, built, walrus_state=walrus_state):
+                        return True
+                else:
+                    branch = state.copy()
+                    if not self.calls(operands[i], branch, built, walrus_state=walrus_state):
+                        state.take(_merge([state, branch]))
+                    else:
+                        self.invalidate(branch.mutated, state)
             return False
         if isinstance(node, ast.BoolOp):
             if self.calls(node.values[0], state, built, walrus_state=walrus_state):

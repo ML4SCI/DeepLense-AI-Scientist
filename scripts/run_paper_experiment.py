@@ -110,6 +110,10 @@ async def main() -> int:
     ):
         if value < 1:
             p.error(f"{flag} must be >= 1, got {value}")
+    if not os.path.isdir(args.data_root):
+        p.error(
+            f"--data-root does not exist or is not a directory: {args.data_root}"
+        )
 
     out = args.out_json or os.path.join(args.data_root, "paper_run.json")
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)

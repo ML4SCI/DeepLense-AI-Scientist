@@ -439,67 +439,42 @@ def test_run_experiment_loop_shadow_planner_help_text(
     assert "cost" in help_text
 
 
-def test_run_experiment_loop_shadow_planner_with_random_strategy(
+@pytest.mark.parametrize("strategy", ["random", "tree"])
+def test_shadow_planner_requires_react(
+    strategy: str,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ):
-    forwarded_shadow_flags: list[bool] = []
-    real_run = ExperimentLoop.run
+    def unexpected_read(*args, **kwargs):
+        pytest.fail("dataset read before strategy validation")
 
-    async def _spied_run(self, *args, **kwargs):
-        forwarded_shadow_flags.append(kwargs.get("shadow_planner"))
-        return await real_run(self, *args, **kwargs)
+    def unexpected_train(*args, **kwargs):
+        pytest.fail("training started before strategy validation")
 
-    def _no_openai(*args, **kwargs):
-        raise AssertionError("OpenAIModel must not be constructed for --strategy random")
-
-    data_root = tmp_path / "data"
-    data_root.mkdir()
-    out_json = tmp_path / "random_traj.json"
-    ds_ref = DatasetRef(
-        root=str(data_root / "train_small"),
-        class_names=["no_sub", "cdm", "axion"],
-        image_shape=(64, 64),
-        num_samples=100,
-    )
-
-    monkeypatch.setattr(ExperimentLoop, "run", _spied_run)
-    monkeypatch.setattr(run_experiment_loop, "_ref", lambda path, classes: ds_ref)
-    monkeypatch.setattr(run_experiment_loop, "OpenAIModel", _no_openai)
-    monkeypatch.setattr(run_experiment_loop, "TorchTrainBackend", _FakeTorchTrainBackend)
-    monkeypatch.setattr(run_experiment_loop, "TorchInferBackend", _FakeTorchInferBackend)
+    output_dir = tmp_path / "out"
+    monkeypatch.setattr(run_experiment_loop, "_ref", unexpected_read)
+    monkeypatch.setattr(run_experiment_loop, "TorchTrainBackend", unexpected_train)
     monkeypatch.setattr(
         sys,
         "argv",
         [
             "run_experiment_loop.py",
             "--data-root",
-            str(data_root),
+            str(tmp_path),
             "--out-json",
-            str(out_json),
+            str(output_dir / "traj.json"),
             "--strategy",
-            "random",
-            "--planner-seed",
-            "0",
-            "--max-iterations",
-            "3",
-            "--epochs",
-            "2",
+            strategy,
             "--shadow-planner",
         ],
     )
-
-    rc = asyncio.run(run_experiment_loop.main())
-    assert rc == 0
-    assert forwarded_shadow_flags == [True]
-
-    traj = json.loads(out_json.read_text(encoding="utf-8"))
-    assert len(traj["runs"]) == 2
-    assert traj["runs"][0]["planner_decision"]["source"] == "random_search"
-    assert traj["runs"][1]["planner_decision"]["source"] == "loop_guard"
-    for run in traj["runs"]:
-        for key in ("shadow_planner_decision", "shadow_guard_kind", "shadow_planner_error"):
-            assert key not in run
+    with pytest.raises(SystemExit) as caught:
+        asyncio.run(run_experiment_loop.main())
+    assert caught.value.code == 2
+    assert "--shadow-planner requires the ReAct planner" in capsys.readouterr().err
+    assert not output_dir.exists()
+    assert list(tmp_path.iterdir()) == []
 
 
 

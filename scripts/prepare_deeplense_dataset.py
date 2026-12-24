@@ -12,9 +12,11 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import errno
 import glob
 import os
 import random
+import shutil
 from fractions import Fraction
 from pathlib import Path
 
@@ -91,10 +93,32 @@ def main() -> None:
             out.mkdir(parents=True)
         except FileExistsError:
             p.error(f"{out} already exists; choose a fresh output directory")
-        for split in ("train", "val"):
-            (out / split).mkdir()
-        for source, destination in links:
-            os.link(source, destination)
+        step = ""
+        try:
+            for split in ("train", "val"):
+                step = f"creating {out / split}"
+                (out / split).mkdir()
+            for source, destination in links:
+                step = f"linking {source} to {destination}"
+                os.link(source, destination)
+        except OSError as exc:
+            # Remove only the directory this run created, never its parents.
+            message = f"failed while {step}: {exc.strerror or exc}"
+            if exc.errno == errno.EXDEV:
+                message += (
+                    "; hard links cannot cross filesystems, "
+                    "so choose an --out on the same filesystem as --src"
+                )
+            try:
+                shutil.rmtree(out)
+            except OSError as cleanup_exc:
+                message += (
+                    f"; could not remove {out} ({cleanup_exc.strerror or cleanup_exc}),"
+                    " remove it before rerunning"
+                )
+            else:
+                message += f"; removed {out}"
+            p.error(message)
 
     for cls, train, val in counts:
         print(f"{cls}: {train} train / {val} val")

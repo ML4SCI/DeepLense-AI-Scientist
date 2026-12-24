@@ -76,15 +76,9 @@ def _validate_threshold(
 
 
 def _safe_shadow_error(exc: Exception) -> str:
-    """Return a bounded builtin exception class name or a fixed generic fallback."""
-    cls = type(exc)
-    name = getattr(cls, "__name__", "")
-    if (
-        cls.__module__ == "builtins"
-        and isinstance(name, str)
-        and name.isidentifier()
-        and len(name) <= _MAX_SHADOW_ERROR_LEN
-    ):
+    """Return a bounded exception class name or a fixed fallback."""
+    name = type(exc).__name__
+    if isinstance(name, str) and name.isidentifier() and len(name) <= _MAX_SHADOW_ERROR_LEN:
         return name
     return "PlannerError"
 

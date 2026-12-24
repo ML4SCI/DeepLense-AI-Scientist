@@ -1656,3 +1656,265 @@ def test_phase3_additive_preserves_phase2_artifacts_on_disk(tmp_path: Path):
     assert _snapshot(out7) == snap_out7
     assert (out11 / "metrics.json").is_file()
     assert (out11 / "saliency_sample_selection.json").is_file()
+
+
+def test_architecture_registry_param_counts_and_roles():
+    """Verify exact approved Model I architecture specs, roles, and param counts (#731)."""
+    pytest.importorskip("torch")
+    from dlens.tools._torch_backends import build_model
+
+    expected_params = {
+        "cnn_medium_s4": 2_538_787,
+        "resnet_small_s4": 2_796_515,
+        "c4_equiv_matched": 2_537_427,
+        "c4_equiv_small": 1_172_403,
+        "hybrid_matched_256": 2_706_851,
+    }
+    assert ev.DEFAULT_ARCHITECTURE == "cnn_medium_s4"
+    assert set(ev.ARCHITECTURES.keys()) == set(expected_params.keys())
+    assert ev.DESCRIPTIVE_EXTRA_ARCHITECTURES == ("c4_equiv_small",)
+    assert ev.TIMING_GATED_ARCHITECTURES == ("hybrid_matched_256",)
+    assert ev.default_cnn_architecture() == ev.build_architecture("cnn_medium_s4")
+
+    for name, want in expected_params.items():
+        spec = ev.build_architecture(name)
+        model = build_model(spec, dropout=0.0)
+        got = sum(p.numel() for p in model.parameters())
+        assert got == want, f"{name}: expected {want} params, got {got}"
+
+    with pytest.raises(ValueError, match="Unsupported architecture"):
+        ev.build_architecture("unknown_arch")
+    with pytest.raises(SystemExit):
+        ev._parse_args(["out", "--architecture", "unknown_arch"])
+
+
+def test_opt_in_architecture_end_to_end_recalc_and_reuse_validation(tmp_path: Path):
+    """Verify non-default architecture naming, recalc parity, reuse checks, and CLI."""
+    import shutil
+
+    pytest.importorskip("torch")
+    bench = tmp_path / "bench"
+    train_dir = tmp_path / "train"
+    _make_synthetic_benchmark(bench, n_groups=2, rng_seed=111, conditions=ev.CONDITIONS)
+    _make_synthetic_train(train_dir, per_class=4, rng_seed=222)
+
+    # 1. Default CLI preserves exact cnn_medium_s4 artifact layout.
+    out_def = tmp_path / "out_default"
+    ev.run_evaluation(
+        train_dir=train_dir,
+        benchmark_dir=bench,
+        out_dir=out_def,
+        seeds=[0],
+        epochs=1,
+        n_boot=20,
+        bootstrap_seed=7,
+        expected_groups=2,
+        expected_train_per_class=4,
+        device="cpu",
+        saliency_groups=(0, 1),
+        allow_development=True,
+    )
+    def_metrics = json.loads((out_def / "metrics.json").read_text(encoding="utf-8"))
+    assert "cnn_medium_s4" in def_metrics
+    assert (out_def / "checkpoints" / "cnn_medium_s4_seed0.pt").is_file()
+
+    # 2. Non-default primary architecture: resnet_small_s4 (1 epoch, CPU synthetic).
+    out_res = tmp_path / "out_resnet"
+    res_metrics = ev.run_evaluation(
+        train_dir=train_dir,
+        benchmark_dir=bench,
+        out_dir=out_res,
+        seeds=[0],
+        epochs=1,
+        n_boot=20,
+        bootstrap_seed=7,
+        expected_groups=2,
+        expected_train_per_class=4,
+        device="cpu",
+        saliency_groups=(0, 1),
+        allow_development=True,
+        architecture="resnet_small_s4",
+    )
+    assert "resnet_small_s4" in res_metrics
+    assert "cnn_medium_s4" not in res_metrics
+    assert (out_res / "checkpoints" / "resnet_small_s4_seed0.pt").is_file()
+    res_manifest = json.loads((out_res / "manifest.json").read_text(encoding="utf-8"))
+    assert res_manifest["architecture"]["name"] == "resnet_small_s4"
+    assert res_manifest["checkpoints"][1]["model"] == "resnet_small_s4"
+    assert "resnet_small_s4" in ev._format_summary(res_metrics)
+
+    # Recalculate-only preserves metrics.json byte-for-byte.
+    before_bytes = (out_res / "metrics.json").read_bytes()
+    ev.recalculate_metrics(out_res)
+    assert (out_res / "metrics.json").read_bytes() == before_bytes
+
+    # 3. Matching read-only reuse succeeds for resnet_small_s4.
+    out_res_reuse = tmp_path / "out_resnet_reuse"
+    reused_metrics = ev.run_evaluation(
+        train_dir=train_dir,
+        benchmark_dir=bench,
+        out_dir=out_res_reuse,
+        seeds=[0],
+        epochs=1,
+        n_boot=20,
+        bootstrap_seed=7,
+        expected_groups=2,
+        expected_train_per_class=4,
+        device="cpu",
+        saliency_groups=(0, 1),
+        allow_development=True,
+        checkpoints_dir=out_res / "checkpoints",
+        architecture="resnet_small_s4",
+    )
+    assert reused_metrics["resnet_small_s4"]["nominal"]["mean_accuracy"] == (
+        res_metrics["resnet_small_s4"]["nominal"]["mean_accuracy"]
+    )
+
+    # 4. Mismatched architecture reuse fails BEFORE creating output directory.
+    out_bad = tmp_path / "out_bad_arch_reuse"
+    with pytest.raises(FileNotFoundError):
+        ev.run_evaluation(
+            train_dir=train_dir,
+            benchmark_dir=bench,
+            out_dir=out_bad,
+            seeds=[0],
+            epochs=1,
+            expected_groups=2,
+            expected_train_per_class=4,
+            device="cpu",
+            saliency_groups=(0, 1),
+            allow_development=True,
+            checkpoints_dir=out_res / "checkpoints",
+            architecture="cnn_medium_s4",
+        )
+    assert not out_bad.exists()
+
+    # 5. Tampered parent manifest architecture field fails BEFORE output creation.
+    bad_parent = tmp_path / "bad_parent"
+    shutil.copytree(out_res, bad_parent)
+    pm = json.loads((bad_parent / "manifest.json").read_text(encoding="utf-8"))
+    pm["architecture"]["depths"] = [1, 1, 1, 1]
+    (bad_parent / "manifest.json").write_text(json.dumps(pm), encoding="utf-8")
+    out_bad2 = tmp_path / "out_bad_parent_arch"
+    with pytest.raises(ValueError, match="parent architecture mismatch"):
+        ev.run_evaluation(
+            train_dir=train_dir,
+            benchmark_dir=bench,
+            out_dir=out_bad2,
+            seeds=[0],
+            epochs=1,
+            expected_groups=2,
+            expected_train_per_class=4,
+            device="cpu",
+            saliency_groups=(0, 1),
+            allow_development=True,
+            checkpoints_dir=bad_parent / "checkpoints",
+            architecture="resnet_small_s4",
+        )
+    assert not out_bad2.exists()
+
+    # 7. Swapped checkpoints, missing checkpoint, malformed architecture block, and C4 smoke.
+    out_res2 = tmp_path / "out_resnet_2s"
+    ev.run_evaluation(
+        train_dir=train_dir,
+        benchmark_dir=bench,
+        out_dir=out_res2,
+        seeds=[0, 1],
+        epochs=1,
+        n_boot=20,
+        bootstrap_seed=7,
+        expected_groups=2,
+        expected_train_per_class=4,
+        device="cpu",
+        saliency_groups=(0, 1),
+        allow_development=True,
+        architecture="resnet_small_s4",
+    )
+    swapped = tmp_path / "swapped_res"
+    shutil.copytree(out_res2, swapped)
+    s0 = (swapped / "checkpoints" / "resnet_small_s4_seed0.pt").read_bytes()
+    s1 = (swapped / "checkpoints" / "resnet_small_s4_seed1.pt").read_bytes()
+    (swapped / "checkpoints" / "resnet_small_s4_seed0.pt").write_bytes(s1)
+    (swapped / "checkpoints" / "resnet_small_s4_seed1.pt").write_bytes(s0)
+    out_bad_swap = tmp_path / "out_bad_swap"
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        ev.run_evaluation(
+            train_dir=train_dir,
+            benchmark_dir=bench,
+            out_dir=out_bad_swap,
+            seeds=[0, 1],
+            epochs=1,
+            expected_groups=2,
+            expected_train_per_class=4,
+            device="cpu",
+            saliency_groups=(0, 1),
+            allow_development=True,
+            checkpoints_dir=swapped / "checkpoints",
+            architecture="resnet_small_s4",
+        )
+    assert not out_bad_swap.exists()
+
+    # Missing seed checkpoint fails before output creation.
+    missing_ckpt = tmp_path / "missing_res"
+    shutil.copytree(out_res2, missing_ckpt)
+    (missing_ckpt / "checkpoints" / "resnet_small_s4_seed1.pt").unlink()
+    out_bad_miss = tmp_path / "out_bad_miss"
+    with pytest.raises(FileNotFoundError, match="resnet_small_s4 checkpoint for seed 1"):
+        ev.run_evaluation(
+            train_dir=train_dir,
+            benchmark_dir=bench,
+            out_dir=out_bad_miss,
+            seeds=[0, 1],
+            epochs=1,
+            expected_groups=2,
+            expected_train_per_class=4,
+            device="cpu",
+            saliency_groups=(0, 1),
+            allow_development=True,
+            checkpoints_dir=missing_ckpt / "checkpoints",
+            architecture="resnet_small_s4",
+        )
+    assert not out_bad_miss.exists()
+
+    # Malformed manifest architecture block and mismatched prediction model rejected on recalculate.
+    bad_recalc = tmp_path / "bad_recalc"
+    shutil.copytree(out_res, bad_recalc)
+    bm = json.loads((bad_recalc / "manifest.json").read_text(encoding="utf-8"))
+    bm["architecture"] = "not-a-dict"
+    (bad_recalc / "manifest.json").write_text(json.dumps(bm), encoding="utf-8")
+    with pytest.raises(ValueError, match="Malformed manifest architecture block"):
+        ev.recalculate_metrics(bad_recalc)
+
+    bad_pred_model = tmp_path / "bad_pred_model"
+    shutil.copytree(out_res, bad_pred_model)
+    p0 = json.loads((bad_pred_model / "predictions" / "cnn_seed0.json").read_text(encoding="utf-8"))
+    p0["model"] = "cnn_medium_s4"
+    (bad_pred_model / "predictions" / "cnn_seed0.json").write_text(json.dumps(p0), encoding="utf-8")
+    with pytest.raises(ValueError, match="Prediction model mismatch"):
+        ev.recalculate_metrics(bad_pred_model)
+
+    # Parameter-matched C4 primary arm trains/infers/serializes end-to-end cleanly.
+    out_c4 = tmp_path / "out_c4"
+    c4_metrics = ev.run_evaluation(
+        train_dir=train_dir,
+        benchmark_dir=bench,
+        out_dir=out_c4,
+        seeds=[0],
+        epochs=1,
+        n_boot=20,
+        bootstrap_seed=7,
+        expected_groups=2,
+        expected_train_per_class=4,
+        device="cpu",
+        saliency_groups=(0, 1),
+        allow_development=True,
+        architecture="c4_equiv_matched",
+    )
+    assert "c4_equiv_matched" in c4_metrics
+    assert (out_c4 / "checkpoints" / "c4_equiv_matched_seed0.pt").is_file()
+
+    # 6. CLI parses --architecture cleanly.
+    parsed = ev._parse_args(["out_dir", "--architecture", "c4_equiv_matched"])
+    assert parsed.architecture == "c4_equiv_matched"
+    parsed_def = ev._parse_args(["out_dir"])
+    assert parsed_def.architecture == "cnn_medium_s4"
