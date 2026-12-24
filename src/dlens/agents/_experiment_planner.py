@@ -371,15 +371,20 @@ def _build_interventions_section(runs: list[ExperimentRun]) -> dict[str, Any]:
         else:
             change_desc = "no tracked configuration values changed"
 
-        observation = f"From iteration {prev_run.iteration} to {curr_run.iteration}: {change_desc}."
+        obs_parts = [
+            f"From iteration {prev_run.iteration} to {curr_run.iteration}: "
+            f"{change_desc}."
+        ]
 
         if curr_val is not None:
             delta_str = f" (delta {val_delta:+.4f})" if val_delta is not None else ""
-            observation += (
-                f" Subsequent observed val_accuracy was {curr_val:.4f}{delta_str}."
+            obs_parts.append(
+                f"Subsequent observed val_accuracy was {curr_val:.4f}{delta_str}."
             )
         else:
-            observation += " Subsequent observed val_accuracy was unavailable."
+            obs_parts.append("Subsequent observed val_accuracy was unavailable.")
+
+        observation = " ".join(obs_parts)
 
         transitions.append(
             {
