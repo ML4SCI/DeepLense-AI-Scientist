@@ -295,9 +295,10 @@ def _nfw_deflection(r: float, rs: float, alpha_rs: float) -> float:
 def _epl_deflection(r: float, theta_e: float, slope: float) -> float:
     """Deflection (arcsec) of a round EPL lens at radius r: theta_E * (r / theta_E)^(2 - slope).
 
-    Slope 2 is the SIS. The slope is held to lenstronomy's domain, 1 to 3.
+    Slope 2 is the SIS. Meant for slopes 1 to 3: ``_source_in_field`` does not trace others,
+    and an extreme one would overflow.
     """
-    return theta_e * max(r / theta_e, 1e-6) ** (2.0 - min(max(slope, 1.0), 3.0))
+    return theta_e * max(r / theta_e, 1e-6) ** (2.0 - slope)
 
 
 def _source_in_field(params: LensParameterSet, src: dict[str, float], half: float,
@@ -308,7 +309,8 @@ def _source_in_field(params: LensParameterSet, src: dict[str, float], half: floa
     and asks whether one lands within ``margin`` (the source's own extent plus the
     PSF) of the source centre. A lens with a theta_E is traced as a round power law
     (an SIS unless it is an EPL with another slope); NFW and SHEAR use their own
-    formulas. The ellipticity this leaves out shifts beta by about |e| times the
+    formulas. An EPL slope outside 1 to 3 is not traced, and the source counts as in view.
+    The ellipticity this leaves out shifts beta by about |e| times the
     deflection, so the margin grows with that (``source_margin_ellipticity`` in
     ``ValidationRanges``) and the check errs toward passing.
     """
@@ -319,6 +321,8 @@ def _source_in_field(params: LensParameterSet, src: dict[str, float], half: floa
         theta_e = kw.get("theta_E", 0.0)
         if theta_e > 0:
             slope = kw.get("gamma", 2.0) if name == "EPL" else 2.0
+            if not 1.0 <= slope <= 3.0:
+                return True  # not traced: err toward passing
             cx, cy = kw.get("center_x", 0.0), kw.get("center_y", 0.0)
             tolerance = r.source_margin_ellipticity * math.hypot(kw.get("e1", 0.0), kw.get("e2", 0.0))
             lenses.append((theta_e, slope, tolerance, cx, cy))

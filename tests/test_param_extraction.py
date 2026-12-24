@@ -891,6 +891,28 @@ def test_validator_source_check_follows_a_shallow_epl():
     assert _source_check(params) is False
 
 
+def _epl_set(lens, source) -> LensParameterSet:
+    params = _with_lenses(["EPL"], [{"e1": 0.0, "e2": 0.0, **lens}],
+                          {"n_sersic": 1.0, "e1": 0.0, "e2": 0.0, **source})
+    params.kwargs_data.deltaPix = params.kwargs_psf.pixel_size = 0.1
+    params.kwargs_psf.fwhm = 0.12
+    return params
+
+
+def test_validator_source_check_reaches_a_lens_far_outside():
+    # 34 sigma: the deflection grows with the distance to the lens, here 8" from the centre,
+    # so the search area has to allow for where the lens sits.
+    assert _source_check(_epl_set({"theta_E": 0.6, "gamma": 1.4, **_at(8.0, 0.0)},
+                                  {"amp": 20.0, "R_sersic": 0.07, **_at(3.6, 0.0)})) is True
+
+
+@pytest.mark.parametrize("slope", [0.9, -400.0, 400.0])
+def test_validator_source_check_passes_an_epl_slope_it_does_not_trace(slope):
+    # Slope 0.9 renders at 38 sigma; the extreme slopes must not overflow.
+    assert _source_check(_epl_set({"theta_E": 0.8, "gamma": slope, **_at(0.0, 4.0)},
+                                  {"amp": 10.0, "R_sersic": 0.08, **_at(0.0, 4.6)})) is True
+
+
 def test_validator_source_check_follows_a_steep_epl():
     # A slope above 2 bends light more than theta_E close to the lens, so the image can sit
     # further than theta_E from its source (23 sigma). An SIS would put it outside.

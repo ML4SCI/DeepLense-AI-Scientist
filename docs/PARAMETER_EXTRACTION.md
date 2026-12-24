@@ -134,7 +134,7 @@ real-image statistics above; `1.9.2` = introspected lenstronomy;
 | — SIE, \|e\| = 0.1 | | **heuristic**; flags 384 of 482 invisible sets, wrongly rejects 0 of 118 visible ones |
 | — SIE, \|e\| 0.3–0.5 | | **heuristic**; flags 298 of 463 invisible sets, wrongly rejects 0 of 137 visible ones |
 | — SIE, n = 4 Sersic or Gaussian source | | **heuristic**; flags 385 of 482 invisible sets, wrongly rejects 0 of 118 visible ones |
-| — EPL, slope 1.4–2.6, \|e\| up to 0.1 | | **heuristic**; flags 777 of 960 invisible sets, wrongly rejects 0 of 240 visible ones |
+| — EPL, slope 1.4–2.6, \|e\| up to 0.1 | | **heuristic**; flags 777 of 960 invisible sets, wrongly rejects 0 of 240 visible ones. Known limit, for all EPL rows: in a targeted search at slopes 2.1–2.6, 5 of about 11,000 rejected sets were faintly visible counter-images (3.0–4.5σ). A slope outside 1–3 is not traced and passes |
 | — EPL, slope 1.4–2.6, \|e\| up to 0.5 | | **heuristic**; flags 315 of 481 invisible sets, wrongly rejects 0 of 119 visible ones |
 | — EPL 1–8" outside the image, slope 1.4–2.6, \|e\| up to 0.1 | | **heuristic**; flags 318 of 549 invisible sets, wrongly rejects 0 of 651 visible ones |
 | — EPL 1–8" outside the image, slope 1.4–2.6, \|e\| up to 0.5 | | **heuristic**; flags 129 of 273 invisible sets, wrongly rejects 0 of 327 visible ones |
