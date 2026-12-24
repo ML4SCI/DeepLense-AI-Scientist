@@ -62,6 +62,7 @@ DEFAULT_N_BOOT = 2000
 DEFAULT_BOOTSTRAP_SEED = 0
 BENCHMARK_CAMPAIGN = "benchmark"
 BENCHMARK_NAMESPACE = [360, 2]
+HOLDOUT_CAMPAIGN = "holdout"
 DEVELOPMENT_CAMPAIGN = "development"
 DEVELOPMENT_NAMESPACE = [360, 1]
 IMAGE_SHAPE = (150, 150)
@@ -273,11 +274,22 @@ def load_and_verify_benchmark(
         BENCHMARK_CAMPAIGN: BENCHMARK_NAMESPACE,
         DEVELOPMENT_CAMPAIGN: DEVELOPMENT_NAMESPACE,
     }
-    if campaign not in valid_campaigns or namespace != valid_campaigns[campaign]:
+    if campaign == HOLDOUT_CAMPAIGN:
+        valid_ns = (
+            isinstance(namespace, list)
+            and len(namespace) == 2
+            and all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in namespace)
+            and namespace not in (BENCHMARK_NAMESPACE, DEVELOPMENT_NAMESPACE)
+        )
+        if not valid_ns:
+            raise ValueError(
+                f"Unexpected benchmark campaign/namespace: campaign={campaign!r}, namespace={namespace!r}"
+            )
+    elif campaign not in valid_campaigns or namespace != valid_campaigns[campaign]:
         raise ValueError(
             f"Unexpected benchmark campaign/namespace: campaign={campaign!r}, namespace={namespace!r}"
         )
-    if campaign != BENCHMARK_CAMPAIGN:
+    if campaign == DEVELOPMENT_CAMPAIGN:
         if not allow_development:
             raise ValueError(
                 "Refusing non-benchmark manifest "
@@ -2078,7 +2090,7 @@ def run_evaluation(
                 "total_images": n_groups * len(CLASSES) * len(active_conditions),
                 "campaign": bench["manifest"].get("campaign"),
                 "namespace": bench["manifest"].get("namespace"),
-                "development_run": bench["manifest"].get("campaign") != BENCHMARK_CAMPAIGN,
+                "development_run": bench["manifest"].get("campaign") == DEVELOPMENT_CAMPAIGN,
                 "generator_commit": bench["manifest"].get("commit"),
                 "generator_script_sha256": bench["manifest"].get("script_sha256"),
                 "generator_packages": bench["manifest"].get("packages"),

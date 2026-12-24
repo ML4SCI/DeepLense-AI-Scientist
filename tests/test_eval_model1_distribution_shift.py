@@ -223,6 +223,27 @@ def test_campaign_and_namespace_validation(tmp_path: Path):
     ok = ev.load_and_verify_benchmark(bench, expected_groups=2)
     assert ok["manifest"]["campaign"] == "benchmark"
 
+    # Benchmark rejects a holdout namespace.
+    manifest["namespace"] = [731, 1]
+    (bench / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="Unexpected benchmark campaign/namespace"):
+        ev.load_and_verify_benchmark(bench, expected_groups=2)
+
+    # Disjoint holdout campaign/namespace passes without allow_development.
+    manifest["campaign"] = "holdout"
+    manifest["namespace"] = [731, 1]
+    (bench / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    hold = ev.load_and_verify_benchmark(bench, expected_groups=2)
+    assert hold["manifest"]["campaign"] == "holdout"
+    assert hold["manifest"]["namespace"] == [731, 1]
+
+    # Holdout rejects reserved #360 namespaces and malformed values.
+    for bad_ns in ([360, 1], [360, 2], [731], ["731", 1], [-1, 1], [True, 1]):
+        manifest["namespace"] = bad_ns
+        (bench / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        with pytest.raises(ValueError, match="Unexpected benchmark campaign/namespace"):
+            ev.load_and_verify_benchmark(bench, expected_groups=2, allow_development=True)
+
 
 def test_leakage_and_manifest_integrity_checks(tmp_path: Path):
     bench = tmp_path / "bench"
@@ -1676,8 +1697,66 @@ def test_architecture_registry_param_counts_and_roles():
     assert ev.TIMING_GATED_ARCHITECTURES == ("hybrid_matched_256",)
     assert ev.default_cnn_architecture() == ev.build_architecture("cnn_medium_s4")
 
+    expected_specs = {
+        "cnn_medium_s4": {
+            "name": "cnn_medium_s4",
+            "family": "cnn",
+            "input_shape": [150, 150],
+            "channels": 1,
+            "num_classes": 3,
+            "depths": [2, 3, 3, 4],
+            "widths": [32, 64, 128, 256],
+            "physics_informed": False,
+            "rationale": "",
+        },
+        "resnet_small_s4": {
+            "name": "resnet_small_s4",
+            "family": "resnet",
+            "input_shape": [150, 150],
+            "channels": 1,
+            "num_classes": 3,
+            "depths": [2, 2, 2, 2],
+            "widths": [32, 64, 128, 256],
+            "physics_informed": False,
+            "rationale": "",
+        },
+        "c4_equiv_matched": {
+            "name": "c4_equiv_matched",
+            "family": "equivariant",
+            "input_shape": [150, 150],
+            "channels": 1,
+            "num_classes": 3,
+            "depths": [2, 3, 3, 4],
+            "widths": [16, 32, 64, 128],
+            "physics_informed": True,
+            "rationale": "",
+        },
+        "c4_equiv_small": {
+            "name": "c4_equiv_small",
+            "family": "equivariant",
+            "input_shape": [150, 150],
+            "channels": 1,
+            "num_classes": 3,
+            "depths": [2, 2, 2, 2],
+            "widths": [16, 32, 64, 128],
+            "physics_informed": True,
+            "rationale": "",
+        },
+        "hybrid_matched_256": {
+            "name": "hybrid_matched_256",
+            "family": "hybrid",
+            "input_shape": [150, 150],
+            "channels": 1,
+            "num_classes": 3,
+            "depths": [2, 2, 2, 3],
+            "widths": [32, 64, 128, 256],
+            "physics_informed": False,
+            "rationale": "",
+        },
+    }
     for name, want in expected_params.items():
         spec = ev.build_architecture(name)
+        assert spec.model_dump(mode="json") == expected_specs[name], f"{name}: spec mismatch"
         model = build_model(spec, dropout=0.0)
         got = sum(p.numel() for p in model.parameters())
         assert got == want, f"{name}: expected {want} params, got {got}"
