@@ -464,7 +464,7 @@ class TorchTrainBackend:
         # Preserve the float32 statistics used by published runs when finite.
         with np.errstate(over="ignore", invalid="ignore"):
             mean, std = float(x.mean()), float(x.std())
-        if not (np.isfinite(mean) and np.isfinite(std)):
+        if std == 0.0 or not (np.isfinite(mean) and np.isfinite(std)):
             mean, std = float(x.mean(dtype=np.float64)), float(x.std(dtype=np.float64))
         std = std or 1.0
         x = _normalize_images(x, mean, std)
