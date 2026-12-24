@@ -14590,7 +14590,7 @@
    ]
   },
   {
-   "id": "c0892",
+   "id": "c0908",
    "label": "586 star import followed by lenstronomy re-imports passes",
    "kind": "replace",
    "expect": "pass",
@@ -14609,7 +14609,7 @@
    ]
   },
   {
-   "id": "c0893",
+   "id": "c0909",
    "label": "586 nested def binding does not hide free read in cut",
    "kind": "insert",
    "expect": "fail",
@@ -14625,7 +14625,7 @@
    ]
   },
   {
-   "id": "c0894",
+   "id": "c0910",
    "label": "586 indirect call in cut still escapes free reads",
    "kind": "insert",
    "expect": "fail",
@@ -14643,7 +14643,7 @@
    ]
   },
   {
-   "id": "c0895",
+   "id": "c0911",
    "label": "586 popped global helper stays dropped after frame ends",
    "kind": "insert",
    "expect": "fail",
@@ -14662,7 +14662,7 @@
    ]
   },
   {
-   "id": "c0896",
+   "id": "c0912",
    "label": "586 captured default escapes at recursive cut",
    "kind": "insert",
    "expect": "fail",
@@ -14678,7 +14678,7 @@
    ]
   },
   {
-   "id": "c0897",
+   "id": "c0913",
    "label": "586 nonlocal write not swallowed by mid own helper",
    "kind": "replace",
    "expect": "fail",
@@ -14701,6 +14701,85 @@
     "    global image",
     "    image = image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)",
     "outer()"
+   ]
+  },
+  {
+   "id": "c0914",
+   "label": "586 nonlocal write in comprehension (replace render)",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def outer():",
+    "    kl = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    def inner():",
+    "        nonlocal kl",
+    "        kl = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    [inner() for _ in range(1)]",
+    "    global image",
+    "    image = image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)",
+    "outer()"
+   ]
+  },
+  {
+   "id": "c0915",
+   "label": "586 nonlocal write in lambda (replace render)",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def outer():",
+    "    kl = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    def inner():",
+    "        nonlocal kl",
+    "        kl = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    (lambda: inner())()",
+    "    global image",
+    "    image = image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)",
+    "outer()"
+   ]
+  },
+  {
+   "id": "c0916",
+   "label": "586 class attribute does not hide nonlocal write (replace render)",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def go():",
+    "    kl = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    def inner():",
+    "        nonlocal kl",
+    "        kl = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    class C:",
+    "        inner()",
+    "        kl = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    global image",
+    "    image = image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)",
+    "go()"
+   ]
+  },
+  {
+   "id": "c0917",
+   "label": "586 class body preserves redefined global helper",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def helper(d):",
+    "    pass",
+    "def f():",
+    "    global helper",
+    "    def helper(d):",
+    "        d['theta_E'] = 9.9",
+    "class K:",
+    "    f()",
+    "helper(kwargs_lens[0])"
    ]
   }
  ]

@@ -2360,13 +2360,26 @@ class _Walker:
             )
         )
         overwritten_globals = (propagated_class_globals - class_globals) & class_bindings
+        overwritten_nonlocals = (
+            {name for name, _ in propagated_class_nonlocals} - _direct_nonlocals(node.body)
+        ) & class_bindings
+        overwritten_shared = overwritten_globals | overwritten_nonlocals
         class_globals |= propagated_class_globals
         class_nonlocals |= propagated_class_nonlocals
+        class_shared = class_globals | {name for name, _ in class_nonlocals}
+        saved_shared_fns = {
+            name: self.functions[name]
+            for name in class_shared
+            if name in self.functions
+        }
+        dropped_shared_fns = {name for name in class_shared if name not in self.functions}
         self.functions = saved
+        for name in dropped_shared_fns:
+            self.functions.pop(name, None)
+        self.functions.update(saved_shared_fns)
         self._defs += 1
         self.invalidate(body.mutated, state)
         state.found = _merge([state, body]).found
-        class_shared = class_globals | {name for name, _ in class_nonlocals}
         if class_shared:
             # Literal-only class writes cannot fail between assignment and class creation.
             safe_literal_globals = all(
@@ -2394,8 +2407,8 @@ class _Walker:
                     state.aliases.pop(name, None)
                     state.value_aliases.pop(name, None)
             else:
-                _copy_shared_bindings(class_shared - overwritten_globals, body, state)
-                for name in overwritten_globals:
+                _copy_shared_bindings(class_shared - overwritten_shared, body, state)
+                for name in overwritten_shared:
                     state.symbols[name] = UNRESOLVED
                     state.aliases.pop(name, None)
                     state.value_aliases.pop(name, None)
@@ -2444,6 +2457,7 @@ class _Walker:
         trial = state.copy()
         was, self._escaping = self._escaping, True
         self._global_writes.append(set())
+        self._nonlocal_writes.append(set())
         try:
             self.run(fn, ast.Call(func=ast.Name(id=fn.name, ctx=ast.Load()), args=[], keywords=[]), trial,
                      escaped=True)
@@ -2452,11 +2466,14 @@ class _Walker:
             escaped_globals = self._global_writes.pop()
             if self._global_writes:
                 self._global_writes[-1].update(escaped_globals)
+            escaped_nonlocals = self._nonlocal_writes.pop()
+            if self._nonlocal_writes:
+                self._nonlocal_writes[-1].update(escaped_nonlocals)
         state.walked = trial.walked
         self.invalidate(trial.mutated, state)
         state.found = _merge([state, trial]).found
         shared = {n for node in ast.walk(fn) if isinstance(node, ast.Global) for n in node.names}
-        shared |= {name for name, _ in _propagated_nonlocals(fn)} | escaped_globals
+        shared |= {name for name, _ in _propagated_nonlocals(fn) | escaped_nonlocals} | escaped_globals
         # Escaping only means the function could run later. Its trial walk is not
         # evidence that its global assignments have already happened.
         for name in shared:
@@ -3308,6 +3325,7 @@ class _Walker:
             comp = state.copy()
             self._isolated_scope_depth += 1
             self._global_writes.append(set())
+            self._nonlocal_writes.append(set())
             try:
                 for gen in node.generators:
                     if self.calls(gen.iter, comp, built, in_loop_iter=True, walrus_state=enclosing):
@@ -3334,10 +3352,13 @@ class _Walker:
                 comp_globals = self._global_writes.pop()
                 if self._global_writes:
                     self._global_writes[-1].update(comp_globals)
+                comp_nonlocals = self._nonlocal_writes.pop()
+                if self._nonlocal_writes:
+                    self._nonlocal_writes[-1].update(comp_nonlocals)
             self._comp_value_ids[id(node)] = comp_ids
             self.invalidate(comp.mutated, state)
             state.found = _merge([state, comp]).found
-            for name in comp_globals:
+            for name in comp_globals | {n for n, _ in comp_nonlocals}:
                 state.symbols[name] = UNRESOLVED
                 state.aliases.pop(name, None)
                 state.value_aliases.pop(name, None)

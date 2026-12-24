@@ -4332,10 +4332,69 @@ def test_586_star_import_shadowed_builders():
             "d0 = None\n"
             "f(1)"
         ),
+        # class body preserves redefined global function
+        (
+            "def helper(d):\n"
+            "    pass\n"
+            "def f():\n"
+            "    global helper\n"
+            "    def helper(d):\n"
+            "        d['theta_E'] = 9.9\n"
+            "class K:\n"
+            "    f()\n"
+            "helper(kwargs_lens[0])"
+        ),
     ],
 )
 def test_586_review_followups_report_unresolved(snippet):
     assert not compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS).passed
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        # nonlocal write from comprehension
+        (
+            "def outer():\n"
+            f"    kl = {_GOOD_KL}\n"
+            "    def inner():\n"
+            "        nonlocal kl\n"
+            f"        kl = {_BAD_KL}\n"
+            "    [inner() for _ in range(1)]\n"
+            "    global image\n"
+            "    image = image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)\n"
+            "outer()"
+        ),
+        # nonlocal write from lambda
+        (
+            "def outer():\n"
+            f"    kl = {_GOOD_KL}\n"
+            "    def inner():\n"
+            "        nonlocal kl\n"
+            f"        kl = {_BAD_KL}\n"
+            "    (lambda: inner())()\n"
+            "    global image\n"
+            "    image = image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)\n"
+            "outer()"
+        ),
+        # class attribute does not hide nonlocal write
+        (
+            "def go():\n"
+            f"    kl = {_GOOD_KL}\n"
+            "    def inner():\n"
+            "        nonlocal kl\n"
+            f"        kl = {_BAD_KL}\n"
+            "    class C:\n"
+            "        inner()\n"
+            f"        kl = {_GOOD_KL}\n"
+            "    global image\n"
+            "    image = image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)\n"
+            "go()"
+        ),
+    ],
+)
+def test_586_nonlocal_in_comp_lambda_and_class_report_unresolved(snippet):
+    assert not compare_code_to_params(_with_render(snippet), _PARAMS).passed
 
 
 def test_586_nonlocal_not_swallowed_by_unrelated_local():
