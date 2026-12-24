@@ -22,6 +22,7 @@ def _sha256_file(path: Path) -> str:
 
     return digest.hexdigest()
 
+
 def _check_cross_split_path(
     path: Path,
     split_name: str,
@@ -38,6 +39,7 @@ def _check_cross_split_path(
                 f"split '{split_name}' reaches into split '{other_name}' "
                 f"through {split_name}/{rel}"
             )
+
 
 def _iter_npy_files(
     directory: Path,
