@@ -1979,7 +1979,7 @@ def test_breaking_arun_stream_events_on_result_allows_immediate_reject(tmp_path:
 
     async def run():
         def respond(messages, info):
-            return "Rejected cleanly."
+            return _report(info)
 
         async def stream_respond(messages, info):
             yield _stream_image_count(2)
@@ -1997,7 +1997,7 @@ def test_breaking_arun_stream_events_on_result_allows_immediate_reject(tmp_path:
 
             assert sid not in agent._in_progress
             res = await agent.reject("No thanks.", session_id=sid)
-            assert res.output == "Rejected cleanly."
+            assert isinstance(res.output, SimReport)
         finally:
             await stream.aclose()
 
