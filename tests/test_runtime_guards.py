@@ -255,18 +255,22 @@ except RuntimeError as exc:
     assert proc.returncode == 0, f"stdout={proc.stdout!r}\nstderr={proc.stderr!r}"
 
 @pytest.mark.parametrize(
-    "flag",
+    ("flag", "value"),
     [
-        "--num-candidates",
-        "--top-k",
-        "--rounds",
-        "--candidate-epochs",
-        "--tune-epochs",
-        "--tune-iterations",
+        ("--num-candidates", "0"),
+        ("--top-k", "0"),
+        ("--rounds", "0"),
+        ("--candidate-epochs", "0"),
+        ("--tune-epochs", "0"),
+        ("--tune-iterations", "0"),
+        # Above TrainingConfig's limit: used to fail only after Phase A.
+        ("--candidate-epochs", "1001"),
+        ("--tune-epochs", "1001"),
     ],
 )
 def test_run_paper_experiment_rejects_nonpositive_numeric_flags(
     flag: str,
+    value: str,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -293,7 +297,7 @@ def test_run_paper_experiment_rejects_nonpositive_numeric_flags(
             "--out-json",
             str(out_json),
             flag,
-            "0",
+            value,
         ],
     )
 
@@ -301,8 +305,34 @@ def test_run_paper_experiment_rejects_nonpositive_numeric_flags(
         asyncio.run(script.main())
 
     assert exc.value.code == 2
-    assert flag in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert flag in err
+    if value == "1001":
+        assert f"{flag} must be <= 1000" in err
     assert not out_json.exists()
+
+
+@pytest.mark.parametrize("flag", ["--candidate-epochs", "--tune-epochs"])
+def test_run_paper_experiment_accepts_epochs_at_the_training_config_limit(
+    flag: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts import run_paper_experiment as script
+
+    class ChecksPassed(Exception):
+        pass
+
+    def stop(root, classes):
+        raise ChecksPassed
+
+    _make_dataset_dirs(tmp_path, "train_small", "val", "test")
+    monkeypatch.setattr(script, "_ref", stop)  # the first data step after the flag checks
+    monkeypatch.setattr(sys, "argv", [
+        "run_paper_experiment.py", "--data-root", str(tmp_path),
+        "--test-root", str(tmp_path / "test"), "--out-json", str(tmp_path / "p.json"),
+        flag, "1000",
+    ])
+    with pytest.raises(ChecksPassed):
+        asyncio.run(script.main())
 
 
 def test_run_paper_experiment_rejects_missing_test_root(

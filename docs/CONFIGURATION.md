@@ -16,7 +16,7 @@ Agents and workflows that call `build_model_from_env()` use the local-model sett
 |---|---|
 | `DLENS_MODEL_PROVIDER` | Provider: `ollama` (default), `vllm`, `llamacpp`, `openai` or `openai_compatible`. |
 | `DLENS_MODEL` | Model name or tag. Defaults to `qwen3:8b` for the local providers. |
-| `DLENS_MODEL_PORT` | Optional server port. Defaults are 11434 for Ollama, 8000 for vLLM and 8080 for llama.cpp. |
+| `DLENS_MODEL_PORT` | Optional port number (1–65535; do not include a host or URL path). Defaults are 11434 for Ollama, 8000 for vLLM and 8080 for llama.cpp. |
 | `DLENS_MODEL_BASE_URL` | Base URL for the `openai_compatible` provider. |
 | `DLENS_MODEL_API_KEY` | API key for `openai` or `openai_compatible`; when omitted, `OPENAI_API_KEY` is used if set. |
 

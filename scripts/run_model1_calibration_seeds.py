@@ -35,7 +35,8 @@ Data (see ``docs/model1_distribution_shift.md``): ``--raw-root`` holds ``no_sub/
 1,800-image set (first 600 sorted files of the 2,400-image ``train`` slice of
 ``default_rng(20261213).permutation``). Validation is the remaining 1,200 images per
 class. The staged set is checked against its documented SHA-256 digest and against the
-raw files before anything is trained.
+raw files before anything is trained. Byte-identical overlap with the selected
+validation files is rejected before creating outputs, for both training and reuse.
 
     uv run python scripts/run_model1_calibration_seeds.py \\
         --raw-root ~/model1-raw --train-dir ~/model1-nominal-train-1800 \\
@@ -358,13 +359,23 @@ def run(
         raise FileExistsError(f"{out_dir} already exists; choose a new output directory.")
     split = select_split(raw_root, raw_per_class=raw_per_class, train_slice=train_slice, staged=staged)
     digest = verify_train_dir(train_dir, split, expected_digest)
+    train_files = [train_dir / p.name for cls in CLASSES for p in split[cls]["staged"]]
+    train_by_hash = {sha256_file(p): p for p in train_files}
+    val_files = [p for cls in CLASSES for p in split[cls]["val"]]
+    for path in val_files:
+        file_digest = sha256_file(path)
+        if file_digest in train_by_hash:
+            raise ValueError(
+                f"Validation file {path} has the same content as training file "
+                f"{train_by_hash[file_digest]} (sha256 {file_digest})."
+            )
     arch = default_cnn_architecture()
     cfg = default_training_config(epochs=epochs)
     reused: dict[int, dict[str, Any]] | None = None
     if checkpoints_dir is not None:  # all checks run before anything is written
         reused = verify_reused_checkpoints(
             checkpoints_dir, train_dir=train_dir,
-            val_files=[p for cls in CLASSES for p in split[cls]["val"]],
+            val_files=val_files,
             arch=arch, cfg=cfg, seeds=seeds, staged=staged,
         )
     train_ref = build_dataset_ref(str(train_dir), list(CLASSES))
@@ -375,7 +386,7 @@ def run(
     infer = TorchInferBackend(device=device)
     with tempfile.TemporaryDirectory(prefix="dlens_m5_") as tmp:
         val_dir = Path(tmp) / "val"
-        stage_files([p for cls in CLASSES for p in split[cls]["val"]], val_dir)
+        stage_files(val_files, val_dir)
         val_ref = build_dataset_ref(str(val_dir), list(CLASSES))
         val_names = [Path(fp).name for _, fs in _iter_class_files(str(val_dir), list(CLASSES)) for fp in fs]
         for seed in seeds:

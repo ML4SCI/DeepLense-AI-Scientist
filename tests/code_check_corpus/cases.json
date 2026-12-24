@@ -13061,6 +13061,742 @@
     "d = kwargs_lens[0]",
     "d |= (d := {}) or {'theta_E': 2.5}"
    ]
+  },
+  {
+   "id": "c0886",
+   "label": "chain that stops early",
+   "kind": "replace",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "wrong = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "image = image_model.image(kwargs_lens=wrong, kwargs_source=kwargs_source)",
+    "x = 1 > 2 > image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "expect": "fail"
+  },
+  {
+   "id": "c0887",
+   "label": "chained identity between equal literals",
+   "kind": "replace",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "x = 1000 is 1000 is not (kwargs_lens := [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}])",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "expect": "fail"
+  },
+  {
+   "id": "c0888",
+   "label": "chained is not between equal literals",
+   "kind": "replace",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "wrong = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "image = image_model.image(kwargs_lens=wrong, kwargs_source=kwargs_source)",
+    "x = 1000 is not 1000 is not image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "expect": "fail"
+  },
+  {
+   "id": "c0889",
+   "label": "if on identity between equal literals",
+   "kind": "replace",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "if 1000 is 1000:",
+    "    kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "expect": "fail"
+  },
+  {
+   "id": "c0890",
+   "label": "chain the check cannot decide",
+   "kind": "replace",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "wrong = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "image = image_model.image(kwargs_lens=wrong, kwargs_source=kwargs_source)",
+    "x = len(sys.argv) > 99 > image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "expect": "fail"
+  },
+  {
+   "id": "c0891",
+   "label": "true comparison after an unknown one",
+   "kind": "replace",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "wrong = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "image = image_model.image(kwargs_lens=wrong, kwargs_source=kwargs_source)",
+    "x = len(sys.argv) > 99 < 100 != image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "expect": "fail"
+  },
+  {
+   "id": "c0892",
+   "label": "chain with mixed operators",
+   "kind": "replace",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "wrong = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "image = image_model.image(kwargs_lens=wrong, kwargs_source=kwargs_source)",
+    "x = 1 == 2 != image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "expect": "fail"
+  },
+  {
+   "id": "c0893",
+   "label": "walrus that may run in a chain",
+   "kind": "replace",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "wrong = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "x = len(sys.argv) == 1 != (kwargs_lens := wrong)",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "expect": "fail"
+  },
+  {
+   "id": "c0894",
+   "label": "walrus that never runs in a chain",
+   "kind": "replace",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "wrong = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "x = 1 > 2 > (kwargs_lens := wrong)",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "expect": "pass"
+  },
+  {
+   "id": "c0895",
+   "label": "second operand of a chain always runs",
+   "kind": "replace",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "x = None is not image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source) is not None"
+   ],
+   "expect": "pass"
+  },
+  {
+   "id": "c1055",
+   "label": "Issue 675 follow-up: escaped function global write is unresolved",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def g():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "h = g"
+   ]
+  },
+  {
+   "id": "c1056",
+   "label": "Issue 675 follow-up: atexit does not execute a global writer during analysis",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import atexit",
+    "kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def g():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "atexit.register(g)"
+   ]
+  },
+  {
+   "id": "c1057",
+   "label": "Issue 675 follow-up: decorator global writes remain unresolved",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def identity(fn):",
+    "    return fn",
+    "@identity",
+    "def g():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+   ]
+  },
+  {
+   "id": "c1058",
+   "label": "Issue 675 follow-up: literal class global write preserves parameters",
+   "kind": "insert",
+   "expect": "pass",
+   "code": [
+    "kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "class C:",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+   ]
+  },
+  {
+   "id": "c1059",
+   "label": "Issue 675 follow-up: four-step loop parameter chain is rejected",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+   ],
+   "new": [
+    "x0 = 2.5",
+    "x1 = x2 = x3 = x4 = 1.0",
+    "for _ in range(4):",
+    "    x4 = x3",
+    "    x3 = x2",
+    "    x2 = x1",
+    "    x1 = x0",
+    "kwargs_lens = [{'theta_E': x4, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+   ]
+  },
+  {
+   "id": "c1060",
+   "label": "Issue 675 follow-up: eight-pass parameter loop chain is rejected",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "p0 = 2.5",
+    "p1 = p2 = p3 = p4 = p5 = p6 = p7 = 1.0",
+    "for _ in range(8):",
+    "    p7 = p6",
+    "    p6 = p5",
+    "    p5 = p4",
+    "    p4 = p3",
+    "    p3 = p2",
+    "    p2 = p1",
+    "    p1 = p0",
+    "kwargs_lens = [{'theta_E': p7, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+   ]
+  },
+  {
+   "id": "c1061",
+   "label": "Issue 675 follow-up: twenty-name parameter loop chain is rejected",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "p0 = 2.5",
+    "p1 = p2 = p3 = p4 = p5 = p6 = p7 = p8 = p9 = p10 = p11 = p12 = p13 = p14 = p15 = p16 = p17 = p18 = p19 = 1.0",
+    "for _ in range(20):",
+    "    p19 = p18",
+    "    p18 = p17",
+    "    p17 = p16",
+    "    p16 = p15",
+    "    p15 = p14",
+    "    p14 = p13",
+    "    p13 = p12",
+    "    p12 = p11",
+    "    p11 = p10",
+    "    p10 = p9",
+    "    p9 = p8",
+    "    p8 = p7",
+    "    p7 = p6",
+    "    p6 = p5",
+    "    p5 = p4",
+    "    p4 = p3",
+    "    p3 = p2",
+    "    p2 = p1",
+    "    p1 = p0",
+    "kwargs_lens = [{'theta_E': p19, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+   ]
+  },
+  {
+   "id": "c1100",
+   "label": "class body: a call sets a wrong global, then a correct class-local value and a print call",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def setk():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "class C:",
+    "    setk()",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    print('x')"
+   ]
+  },
+  {
+   "id": "c1101",
+   "label": "class body: a call sets a wrong global, then a correct class-local value and a later call in an assignment",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def setk():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "class C:",
+    "    setk()",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    x = len([])"
+   ]
+  },
+  {
+   "id": "c1102",
+   "label": "class body: a call sets a wrong global, then a correct class-local value and a method that calls",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def setk():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "class C:",
+    "    setk()",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    def m(self):",
+    "        return print()"
+   ]
+  },
+  {
+   "id": "c1103",
+   "label": "class body: a call sets a wrong global, then a correct class-local value and a call inside if True",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def setk():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "class C:",
+    "    setk()",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    if True:",
+    "        str(1)"
+   ]
+  },
+  {
+   "id": "c1104",
+   "label": "class body: a call sets a wrong global, then a correct class-local value and a helper call",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def setk():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def h():",
+    "    pass",
+    "class C:",
+    "    setk()",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    h()"
+   ]
+  },
+  {
+   "id": "c1105",
+   "label": "nested class sets a wrong global, outer class binds a correct local and then calls",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def setk():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "class O:",
+    "    class I:",
+    "        setk()",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    print('x')"
+   ]
+  },
+  {
+   "id": "c1106",
+   "label": "class body: a lambda call sets a wrong global, then a correct class-local value and a call",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def setk():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "class C:",
+    "    (lambda: setk())()",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    print('x')"
+   ]
+  },
+  {
+   "id": "c1107",
+   "label": "wrong module value; class body binds a correct local literal, then a conditional call that would set the global (not taken)",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "import os",
+    "def setk():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "class C:",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    if os.environ.get('NOPE_X'):",
+    "        setk()"
+   ]
+  },
+  {
+   "id": "c1108",
+   "label": "wrong module value; class body binds a correct local literal, then a call in an empty for loop that would set the global",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def setk():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "class C:",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    for _ in []:",
+    "        setk()"
+   ]
+  },
+  {
+   "id": "c1109",
+   "label": "wrong module value; class body binds a correct local by name, then a conditional call that would set the global (not taken)",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "import os",
+    "GOOD = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def setk():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "class C:",
+    "    kwargs_lens = GOOD",
+    "    if os.environ.get('NOPE_X'):",
+    "        setk()"
+   ]
+  },
+  {
+   "id": "c1110",
+   "label": "wrong module value; class body binds a correct local with a walrus, then a conditional call (not taken)",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "import os",
+    "GOOD = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def setk():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "class C:",
+    "    (kwargs_lens := GOOD)",
+    "    if os.environ.get('NOPE_X'):",
+    "        setk()"
+   ]
+  },
+  {
+   "id": "c1111",
+   "label": "wrong module value; class body binds a correct local by tuple unpacking, then a conditional call (not taken)",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "import os",
+    "GOOD = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def setk():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "class C:",
+    "    kwargs_lens, other = GOOD, 1",
+    "    if os.environ.get('NOPE_X'):",
+    "        setk()"
+   ]
+  },
+  {
+   "id": "c1112",
+   "label": "wrong module value; class body binds a correct local with an annotation, then a conditional call (not taken)",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "import os",
+    "GOOD = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def setk():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "class C:",
+    "    kwargs_lens: list = GOOD",
+    "    if os.environ.get('NOPE_X'):",
+    "        setk()"
+   ]
+  },
+  {
+   "id": "c1113",
+   "label": "wrong module value; class body binds a correct local inside an if, then a conditional call (not taken)",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "import os",
+    "GOOD = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def setk():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "class C:",
+    "    if True:",
+    "        kwargs_lens = GOOD",
+    "    if os.environ.get('NOPE_X'):",
+    "        setk()"
+   ]
+  },
+  {
+   "id": "c1114",
+   "label": "class body: one call sets a wrong global, then a correct local, then a conditional call that would set it back (not taken)",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import os",
+    "def setb():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def setk():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "class C:",
+    "    setb()",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    if os.environ.get('NOPE_X'):",
+    "        setk()"
+   ]
+  },
+  {
+   "id": "c1115",
+   "label": "unsettled loop chain: an alias of kwargs_lens[0] passed through two loop names, taken once, edited after the loop",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "t0 = t1 = t2 = t3 = t4 = t5 = t6 = t7 = t8 = t9 = t10 = t11 = t12 = 1.0",
+    "a0 = kwargs_lens[0]",
+    "a1 = {}",
+    "for _ in range(14):",
+    "    t12 = t11",
+    "    t11 = t10",
+    "    t10 = t9",
+    "    t9 = t8",
+    "    t8 = t7",
+    "    t7 = t6",
+    "    t6 = t5",
+    "    t5 = t4",
+    "    t4 = t3",
+    "    t3 = t2",
+    "    t2 = t1",
+    "    t1 = t0",
+    "    t0 = 2.5",
+    "    a1 = a0",
+    "    a0 = {}",
+    "    if _ == 0:",
+    "        w = [a1, t10][0]",
+    "w['theta_E'] = 9.9"
+   ]
+  },
+  {
+   "id": "c1116",
+   "label": "unsettled loop chain: an alias of kwargs_lens[0] from a conditional expression, edited after the loop",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "t0 = t1 = t2 = t3 = t4 = t5 = t6 = t7 = t8 = t9 = t10 = t11 = t12 = 1.0",
+    "for _ in range(14):",
+    "    t12 = t11",
+    "    t11 = t10",
+    "    t10 = t9",
+    "    t9 = t8",
+    "    t8 = t7",
+    "    t7 = t6",
+    "    t6 = t5",
+    "    t5 = t4",
+    "    t4 = t3",
+    "    t3 = t2",
+    "    t2 = t1",
+    "    t1 = t0",
+    "    t0 = 2.5",
+    "    if _ == 0:",
+    "        w = kwargs_lens[0] if t10 else kwargs_lens[0]",
+    "w['theta_E'] = 9.9"
+   ]
+  },
+  {
+   "id": "c1117",
+   "label": "unsettled loop chain: an alias of kwargs_lens[0] through a tuple each iteration, edited after the loop",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "t0 = t1 = t2 = t3 = t4 = t5 = t6 = t7 = t8 = t9 = t10 = t11 = t12 = 1.0",
+    "for _ in range(14):",
+    "    t12 = t11",
+    "    t11 = t10",
+    "    t10 = t9",
+    "    t9 = t8",
+    "    t8 = t7",
+    "    t7 = t6",
+    "    t6 = t5",
+    "    t5 = t4",
+    "    t4 = t3",
+    "    t3 = t2",
+    "    t2 = t1",
+    "    t1 = t0",
+    "    t0 = 2.5",
+    "    w = (kwargs_lens[0], t10)[0]",
+    "w['theta_E'] = 9.9"
+   ]
+  },
+  {
+   "id": "c1118",
+   "label": "unsettled loop chain: kwargs_lens aliased through a list display each iteration, edited after the loop",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "t0 = t1 = t2 = t3 = t4 = t5 = t6 = t7 = t8 = t9 = t10 = t11 = t12 = 1.0",
+    "for _ in range(14):",
+    "    t12 = t11",
+    "    t11 = t10",
+    "    t10 = t9",
+    "    t9 = t8",
+    "    t8 = t7",
+    "    t7 = t6",
+    "    t6 = t5",
+    "    t5 = t4",
+    "    t4 = t3",
+    "    t3 = t2",
+    "    t2 = t1",
+    "    t1 = t0",
+    "    t0 = 2.5",
+    "    holder = [kwargs_lens, t10][0]",
+    "holder[0]['theta_E'] = 9.9"
+   ]
+  },
+  {
+   "id": "c1121",
+   "label": "Issue 675: setb then class-local then conditional setk is unresolved",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import os",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def setb():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def setk():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "class C:",
+    "    setb()",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    if os.environ.get('UNSET_FLAG'):",
+    "        setk()"
+   ]
+  },
+  {
+   "id": "c1122",
+   "label": "Issue 675: conditional non-converged alias retains parameter targets",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "t0 = t1 = t2 = t3 = t4 = t5 = t6 = t7 = t8 = t9 = t10 = t11 = t12 = 1.0",
+    "for _ in range(14):",
+    "    t12 = t11",
+    "    t11 = t10",
+    "    t10 = t9",
+    "    t9 = t8",
+    "    t8 = t7",
+    "    t7 = t6",
+    "    t6 = t5",
+    "    t5 = t4",
+    "    t4 = t3",
+    "    t3 = t2",
+    "    t2 = t1",
+    "    t1 = t0",
+    "    t0 = 2.5",
+    "    if _ == 0:",
+    "        w = (kwargs_lens[0], t10)[0]",
+    "w['theta_E'] = 9.9"
+   ]
+  },
+  {
+   "id": "c1123",
+   "label": "Issue 675: helper global loop writes remain unresolved at fixed-point cap",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "t0 = t1 = t2 = t3 = t4 = t5 = t6 = t7 = t8 = t9 = t10 = t11 = t12 = 1.0",
+    "def step():",
+    "    global t0, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12",
+    "    t12 = t11",
+    "    t11 = t10",
+    "    t10 = t9",
+    "    t9 = t8",
+    "    t8 = t7",
+    "    t7 = t6",
+    "    t6 = t5",
+    "    t5 = t4",
+    "    t4 = t3",
+    "    t3 = t2",
+    "    t2 = t1",
+    "    t1 = t0",
+    "    t0 = 2.5",
+    "for _ in range(14):",
+    "    step()",
+    "kwargs_lens = [{'theta_E': t12, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+   ]
+  },
+  {
+   "id": "c1124",
+   "label": "Issue 675 follow-up: long alias chain retains a looped parameter object",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "a0 = kwargs_lens[0]",
+    "a1 = a2 = a3 = a4 = a5 = a6 = a7 = a8 = a9 = a10 = a11 = a12 = {}",
+    "for _ in range(14):",
+    "    a12 = a11",
+    "    a11 = a10",
+    "    a10 = a9",
+    "    a9 = a8",
+    "    a8 = a7",
+    "    a7 = a6",
+    "    a6 = a5",
+    "    a5 = a4",
+    "    a4 = a3",
+    "    a3 = a2",
+    "    a2 = a1",
+    "    a1 = a0",
+    "a12['theta_E'] = 9.9"
+   ]
+  },
+  {
+   "id": "c1125",
+   "label": "Issue 675 follow-up: module-level operator overload mutates lens parameters",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def setk():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "class Bumper:",
+    "    def __add__(self, other):",
+    "        kwargs_lens[0]['theta_E'] = 9.9",
+    "        return other",
+    "b = Bumper()",
+    "setk()",
+    "y = b + 1"
+   ]
   }
  ]
 }

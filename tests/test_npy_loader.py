@@ -57,8 +57,10 @@ def test_a_plain_numeric_file_loads_unchanged(tmp_path):
 
 def test_a_crafted_file_raises_without_running_its_payload(tmp_path):
     marker = tmp_path / "ran.txt"
-    with pytest.raises(ValueError, match="refusing to load"):
-        load_npy(str(_crafted(tmp_path / "axion_0.npy", marker)))
+    path = _crafted(tmp_path / "axion_0.npy", marker)
+    with pytest.raises(ValueError, match="refusing to load") as exc_info:
+        load_npy(str(path))
+    assert str(exc_info.value).count(path.name) == 1
     assert not marker.exists()
 
 
@@ -135,3 +137,33 @@ def test_build_dataset_ref_refuses_a_crafted_first_file_without_running_its_payl
     with pytest.raises(ValueError, match="refusing to load"):
         build_dataset_ref(str(tmp_path), ["axion", "cdm"])
     assert not marker.exists()
+
+
+def test_a_truncated_numeric_file_names_the_file(tmp_path):
+    path = tmp_path / "cdm_truncated.npy"
+    np.save(path, _IMAGE)
+    path.write_bytes(path.read_bytes()[:-10])
+    with pytest.raises(ValueError, match=path.name):
+        load_npy(str(path))
+
+
+def test_an_empty_file_names_the_file(tmp_path):
+    path = tmp_path / "empty.npy"
+    path.write_bytes(b"")
+    with pytest.raises(ValueError, match=path.name):
+        load_npy(str(path))
+
+
+def test_a_non_npy_file_names_the_file(tmp_path):
+    path = tmp_path / "not_an_array.npy"
+    path.write_bytes(b"not an npy file")
+    with pytest.raises(ValueError, match=path.name):
+        load_npy(str(path))
+
+
+def test_an_axion_file_cut_after_its_header_names_the_file(tmp_path):
+    path = _axion(tmp_path / "axion_truncated.npy", 1e-23)
+    header_end = path.read_bytes().index(b"\n") + 1
+    path.write_bytes(path.read_bytes()[:header_end])
+    with pytest.raises(ValueError, match=path.name):
+        load_npy(str(path))

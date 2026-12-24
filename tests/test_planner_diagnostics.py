@@ -194,6 +194,250 @@ def test_canonical_val_accuracy_prefers_analysis_over_infer():
     assert summary_infer["current_state"]["val_accuracy_source"] == "infer_result"
 
 
+def test_per_class_metric_trends_improve_and_regress():
+    runs = [
+        _make_run(
+            0,
+            per_class={
+                "ClassA": {"precision": 0.60, "recall": 0.65, "f1": 0.62},
+                "ClassB": {"precision": 0.90, "recall": 0.85, "f1": 0.87},
+            },
+        ),
+        _make_run(
+            1,
+            per_class={
+                "ClassA": {"precision": 0.70, "recall": 0.75, "f1": 0.72},
+                "ClassB": {"precision": 0.80, "recall": 0.75, "f1": 0.77},
+            },
+        ),
+    ]
+
+    trends = build_diagnostic_summary(
+        ExperimentState(hypothesis="per-class trends", runs=runs)
+    )["metric_trends"]["per_class"]
+
+    assert trends["ClassA"]["precision"]["direction"] == "improving"
+    assert trends["ClassA"]["precision"]["latest_delta"] == pytest.approx(0.10)
+    assert trends["ClassA"]["recall"]["direction"] == "improving"
+    assert trends["ClassA"]["f1"]["direction"] == "improving"
+
+    assert trends["ClassB"]["precision"]["direction"] == "regressing"
+    assert trends["ClassB"]["precision"]["latest_delta"] == pytest.approx(-0.10)
+    assert trends["ClassB"]["recall"]["direction"] == "regressing"
+    assert trends["ClassB"]["f1"]["direction"] == "regressing"
+
+
+def test_per_class_metric_trends_skip_missing_class_and_metrics():
+    runs = [
+        _make_run(
+            0,
+            per_class={
+                "ClassA": {"precision": 0.60, "recall": 0.65, "f1": 0.62},
+                "ClassB": {"precision": 0.90, "recall": 0.85, "f1": 0.87},
+            },
+        ),
+        _make_run(
+            1,
+            per_class={
+                "ClassA": {"precision": 0.70, "recall": 0.75, "f1": 0.72},
+            },
+        ),
+        _make_run(
+            2,
+            per_class={
+                "ClassA": {"precision": 0.80, "recall": 0.85, "f1": 0.82},
+                "ClassB": {"precision": 0.80, "recall": 0.75, "f1": 0.77},
+            },
+        ),
+        _make_run(
+            3,
+            per_class={
+                "ClassA": {"precision": 0.85, "recall": 0.90, "f1": 0.87},
+                "ClassB": {"precision": 0.78, "recall": 0.73, "f1": 0.75},
+            },
+        ),
+    ]
+
+    trends = build_diagnostic_summary(
+        ExperimentState(hypothesis="missing class", runs=runs)
+    )["metric_trends"]["per_class"]
+
+    assert trends["ClassA"]["precision"]["direction"] == "improving"
+
+    class_b_precision = trends["ClassB"]["precision"]
+    assert class_b_precision["direction"] == "regressing"
+    assert class_b_precision["latest_delta"] == pytest.approx(-0.02)
+
+    class_b_f1 = trends["ClassB"]["f1"]
+    assert class_b_f1["direction"] == "regressing"
+    assert class_b_f1["latest_delta"] == pytest.approx(-0.02)
+
+    # Trend metadata should identify the latest finite observations at iterations 2 and 3.
+    assert class_b_f1["from_iteration"] == 2
+    assert class_b_f1["to_iteration"] == 3
+    assert class_b_f1["previous_value"] == pytest.approx(0.77)
+    assert class_b_f1["latest_value"] == pytest.approx(0.75)
+
+    # Net trend metadata should span the first and latest finite observations.
+    assert class_b_f1["net_from_iteration"] == 0
+    assert class_b_f1["net_delta"] == pytest.approx(-0.12)
+
+
+def test_per_class_metric_trends_skip_missing_intermediate_observations():
+    runs = [
+        _make_run(
+            0,
+            per_class={
+                "ClassA": {"precision": 0.60, "recall": 0.65, "f1": 0.62},
+                "ClassB": {"precision": 0.90, "recall": 0.85, "f1": 0.87},
+            },
+        ),
+        _make_run(
+            1,
+            per_class={
+                "ClassA": {"precision": 0.70, "f1": 0.72},
+            },
+        ),
+        _make_run(
+            2,
+            per_class={
+                "ClassA": {"precision": 0.80, "recall": 0.85, "f1": 0.82},
+                "ClassB": {"precision": 0.80, "recall": 0.75, "f1": 0.77},
+            },
+        ),
+    ]
+
+    trends = build_diagnostic_summary(
+        ExperimentState(hypothesis="missing intermediate observations", runs=runs)
+    )["metric_trends"]["per_class"]
+
+    class_b_f1 = trends["ClassB"]["f1"]
+    assert class_b_f1["from_iteration"] == 0
+    assert class_b_f1["to_iteration"] == 2
+    assert class_b_f1["previous_value"] == pytest.approx(0.87)
+    assert class_b_f1["latest_value"] == pytest.approx(0.77)
+    assert class_b_f1["latest_delta"] == pytest.approx(-0.10)
+
+    class_a_recall = trends["ClassA"]["recall"]
+    assert class_a_recall["from_iteration"] == 0
+    assert class_a_recall["to_iteration"] == 2
+    assert class_a_recall["previous_value"] == pytest.approx(0.65)
+    assert class_a_recall["latest_value"] == pytest.approx(0.85)
+    assert class_a_recall["latest_delta"] == pytest.approx(0.20)
+
+
+def test_per_class_metric_trends_insufficient_values_for_missing_class():
+    runs = [
+        _make_run(
+            0,
+            per_class={
+                "ClassA": {"precision": 0.60, "recall": 0.65, "f1": 0.62},
+                "ClassB": {"precision": 0.90, "recall": 0.85, "f1": 0.87},
+            },
+        ),
+        _make_run(
+            1,
+            per_class={
+                "ClassA": {"precision": 0.70, "recall": 0.75, "f1": 0.72},
+            },
+        ),
+    ]
+
+    trends = build_diagnostic_summary(
+        ExperimentState(hypothesis="insufficient class observations", runs=runs)
+    )["metric_trends"]["per_class"]
+
+    assert trends["ClassB"]["precision"]["status"] == "insufficient_finite_values"
+    assert trends["ClassB"]["precision"]["finite_points"] == 1
+    assert trends["ClassB"]["recall"]["status"] == "insufficient_finite_values"
+    assert trends["ClassB"]["recall"]["finite_points"] == 1
+    assert trends["ClassB"]["f1"]["status"] == "insufficient_finite_values"
+    assert trends["ClassB"]["f1"]["finite_points"] == 1
+
+
+def test_per_class_metric_trends_skip_non_finite_values():
+    runs = [
+        _make_run(
+            0,
+            per_class={
+                "ClassA": {"precision": 0.60, "recall": 0.65, "f1": 0.62},
+            },
+        ),
+        _make_run(
+            1,
+            per_class={
+                "ClassA": {
+                    "precision": float("nan"),
+                    "recall": float("inf"),
+                    "f1": 0.72,
+                },
+            },
+        ),
+    ]
+
+    trends = build_diagnostic_summary(
+        ExperimentState(hypothesis="non-finite metrics", runs=runs)
+    )["metric_trends"]["per_class"]
+
+    assert trends["ClassA"]["precision"]["status"] == "insufficient_finite_values"
+    assert trends["ClassA"]["precision"]["finite_points"] == 1
+    assert trends["ClassA"]["recall"]["status"] == "insufficient_finite_values"
+    assert trends["ClassA"]["recall"]["finite_points"] == 1
+    assert trends["ClassA"]["f1"]["direction"] == "improving"
+
+
+def test_per_class_metric_trends_match_classes_by_name_when_order_changes():
+    runs = [
+        _make_run(
+            0,
+            per_class={
+                "ClassA": {"precision": 0.60, "recall": 0.65, "f1": 0.62},
+                "ClassB": {"precision": 0.90, "recall": 0.85, "f1": 0.87},
+            },
+        ),
+        _make_run(
+            1,
+            per_class={
+                "ClassB": {"precision": 0.80, "recall": 0.75, "f1": 0.77},
+                "ClassA": {"precision": 0.70, "recall": 0.75, "f1": 0.72},
+            },
+        ),
+    ]
+
+    trends = build_diagnostic_summary(
+        ExperimentState(hypothesis="class order changes", runs=runs)
+    )["metric_trends"]["per_class"]
+
+    assert trends["ClassA"]["precision"]["latest_delta"] == pytest.approx(0.10)
+    assert trends["ClassA"]["precision"]["direction"] == "improving"
+    assert trends["ClassB"]["precision"]["latest_delta"] == pytest.approx(-0.10)
+    assert trends["ClassB"]["precision"]["direction"] == "regressing"
+
+
+
+def test_per_class_metric_trends_single_run_has_no_trend():
+    runs = [
+        _make_run(
+            0,
+            per_class={
+                "ClassA": {
+                    "precision": 0.80,
+                    "recall": 0.75,
+                    "f1": 0.77,
+                }
+            },
+        )
+    ]
+
+    trends = build_diagnostic_summary(
+        ExperimentState(hypothesis="single per-class run", runs=runs)
+    )["metric_trends"]
+
+    assert trends["status"] == "insufficient_history"
+    assert trends["num_runs"] == 1
+    assert "per_class" not in trends
+
+
 def test_multi_run_trends_and_non_causal_interventions():
     runs = [
         _make_run(0, train_acc=0.70, val_acc=0.60, final_loss=0.80, weight_decay=1e-4, dropout=0.0),
@@ -227,10 +471,42 @@ def test_multi_run_trends_and_non_causal_interventions():
     assert t0["observed_outcomes"]["val_accuracy"] == pytest.approx(0.75)
     assert t0["observed_outcomes"]["val_accuracy_delta"] == pytest.approx(0.15)
     assert "caused" not in t0["observation"].lower()
+    assert t0["observation"].startswith("From iteration 0 to 1:")
+    assert (
+        "training.dropout changed from 0.0 to 0.2"
+        in t0["observation"]
+    )
+    assert (
+        "training.weight_decay changed from 0.0001 to 0.01"
+        in t0["observation"]
+    )
+    assert (
+        "Subsequent observed val_accuracy was 0.7500 (delta +0.1500)"
+        in t0["observation"]
+    )
 
     t1 = interventions["transitions"][1]
     assert t1["changed_params"] == {"architecture.name": {"from": "resnet18", "to": "resnet34"}}
     assert t1["observed_outcomes"]["val_accuracy_delta"] == pytest.approx(-0.05)
+
+
+def test_intervention_observation_reports_unavailable_val_accuracy():
+    runs = [
+        _make_run(0, val_acc=None, dropout=0.0),
+        _make_run(1, val_acc=None, dropout=0.2),
+    ]
+    state = ExperimentState(
+        hypothesis="missing validation accuracy",
+        current_iteration=1,
+        max_iterations=2,
+        runs=runs,
+    )
+
+    summary = build_diagnostic_summary(state)
+    transition = summary["previous_interventions"]["transitions"][0]
+
+    assert transition["observation"].startswith("From iteration 0 to 1:")
+    assert "Subsequent observed val_accuracy was unavailable." in transition["observation"]
 
 
 def test_incomplete_and_non_finite_metrics_produce_strict_json():
@@ -867,7 +1143,7 @@ def test_diagnostic_summary_stays_bounded_on_long_histories():
 
     short_bytes = len(json.dumps(short_summary, allow_nan=False))
     long_bytes = len(json.dumps(long_summary, allow_nan=False))
-    assert long_bytes < 4000
+    assert long_bytes < 5300
     assert abs(long_bytes - short_bytes) < 200
 
 

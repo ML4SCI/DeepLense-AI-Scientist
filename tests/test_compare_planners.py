@@ -3,6 +3,7 @@
 import asyncio
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -13,7 +14,7 @@ from dlens.agents._tree_planner import TreeSearchPlannerStrategy
 from dlens.schemas._downstream import AnalysisResult, InferResult
 from dlens.schemas._experiment import ExperimentRun, ExperimentState
 from dlens.schemas._model_design import TrainingConfig
-from dlens.tools._training import MockTrainBackend
+from dlens.tools._training import MockTrainBackend, TrainingDivergedError
 from scripts import compare_planners as cli
 
 
@@ -38,6 +39,7 @@ def test_mock_uses_same_budget_and_stop_guards(
     assert report["max_runs"] == budget
     (group,) = report["runs"]
     assert set(group) == ({"random", "react", "tree"} if include_tree else {"random", "react"})
+    assert set(report["summary"]) == {"arms", "paired_minus_random"}
     assert group["random"]["stop_reason"] == group["react"]["stop_reason"]
     for row in group.values():
         assert row["training_runs"] == len(row["trajectory"]) == completed
@@ -64,6 +66,53 @@ def test_mock_uses_same_budget_and_stop_guards(
     else:
         assert not (tmp_path / "out" / "tree").exists()
         assert set(report["summary"]["paired_minus_random"]) == {"react"}
+
+
+def _use_timed_backend(monkeypatch, durations, *, diverge_on=None):
+    """Replace the clock and the mock backend so training call i takes durations[i] seconds."""
+    clock = SimpleNamespace(now=0.0)
+
+    class Backend(MockTrainBackend):
+        def __init__(self):
+            super().__init__()
+            self.calls = 0
+
+        def train(self, dataset, architecture, config):
+            clock.now += durations[self.calls]
+            self.calls += 1
+            if self.calls == diverge_on:
+                raise TrainingDivergedError("loss is nan")
+            return super().train(dataset, architecture, config)
+
+    monkeypatch.setattr(cli, "time", SimpleNamespace(perf_counter=lambda: clock.now))
+    monkeypatch.setattr(cli, "MockTrainBackend", Backend)
+
+
+def test_diverged_call_counts_toward_training_seconds(tmp_path, monkeypatch):
+    _use_timed_backend(monkeypatch, [1.0, 2.0, 4.0], diverge_on=3)
+    report = _run(tmp_path / "out", "--mock", "--seeds", "0", "--max-runs", "4")
+    for arm, row in report["runs"][0].items():
+        assert "training diverged" in row["stop_reason"]
+        assert row["training_seconds"] == row["wall_seconds"] == 7.0
+        assert row["diverged_training_seconds"] == 4.0
+        # The diverged call isn't a completed run, so it stays out of the trajectory.
+        assert row["training_runs"] == len(row["trajectory"]) == 2
+        assert [step["training_seconds"] for step in row["trajectory"]] == [1.0, 2.0]
+        summary = report["summary"]["arms"][arm]
+        assert summary["training_seconds"]["values"] == [7.0]
+        assert summary["diverged_training_seconds"]["values"] == [4.0]
+
+
+def test_training_seconds_unchanged_without_divergence(tmp_path, monkeypatch):
+    _use_timed_backend(monkeypatch, [1.0, 2.0, 4.0])
+    report = _run(tmp_path / "out", "--mock", "--seeds", "0", "--max-runs", "3")
+    for arm, row in report["runs"][0].items():
+        assert row["training_seconds"] == 7.0
+        assert row["diverged_training_seconds"] == 0.0
+        assert row["training_runs"] == len(row["trajectory"]) == 3
+        assert [step["training_seconds"] for step in row["trajectory"]] == [1.0, 2.0, 4.0]
+        summary = report["summary"]["arms"][arm]
+        assert summary["diverged_training_seconds"]["values"] == [0.0]
 
 
 @pytest.fixture

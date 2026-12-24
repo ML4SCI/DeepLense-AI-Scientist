@@ -132,6 +132,13 @@ class ValidationRanges:
     # recipe's draws of exposure 10**U(3,3.5) and source centre U(-0.35,0.35)
     # then predict p5/p95 [14.7, 21.7] vs measured [14.8, 22.0].
     snr_noise_excess: float = 1.35
+    # heuristic: how far a source's light is taken to reach from its centre, in units
+    # of its size (R_sersic or sigma); the PSF fwhm is added on top.
+    source_margin_sizes: float = 3.0
+    # heuristic: the check traces an elliptical lens as a round one, so the margin grows by
+    # this factor times |e| times the lens's deflection. 1.0 rejects no visible render in
+    # the calibration (docs/PARAMETER_EXTRACTION.md).
+    source_margin_ellipticity: float = 1.0
     profile_params: dict[str, list[str]] = field(default_factory=lambda: PROFILE_PARAMS)
     required_params: dict[str, list[str]] = field(default_factory=lambda: REQUIRED_PARAMS)
     component_profiles: dict[str, list[str]] = field(default_factory=lambda: COMPONENT_PROFILES)
@@ -141,6 +148,7 @@ _FWHM_TO_SIGMA = 1.0 / (2.0 * math.sqrt(2.0 * math.log(2.0)))
 _MAX_STRETCH = 1e4  # tangential magnification cap, for a source right behind the lens
 _SERSIC_CORE = 1e-3  # arcsec; lenstronomy 1.9.2's LightModel flattens Sersic profiles inside it
 _NODES = 400
+_FIELD_NODES = 64  # grid steps per axis for the source-in-field check
 
 
 def _i0e(z: float) -> float:
@@ -271,6 +279,97 @@ def _estimate_snr(params: LensParameterSet, noise_excess: float) -> float | None
     bkg_mean = sb / math.sqrt(2.0 * math.pi)
     bkg_var = bkg_mean + sb * sb * (math.pi - 1.0) / (2.0 * math.pi)
     return (top - bkg_mean) / math.sqrt(top + bkg_var)
+
+
+def _nfw_deflection(r: float, rs: float, alpha_rs: float) -> float:
+    """Deflection (arcsec) of an NFW lens at radius r > 0, scaled to ``alpha_rs`` at ``rs``."""
+    def shape(x: float) -> float:
+        if x < 1:
+            return (math.log(x / 2.0) + math.acosh(1.0 / x) / math.sqrt(1.0 - x * x)) / x
+        if x > 1:
+            return (math.log(x / 2.0) + math.acos(1.0 / x) / math.sqrt(x * x - 1.0)) / x
+        return 1.0 - math.log(2.0)
+    return alpha_rs * shape(max(r / rs, 1e-6)) / shape(1.0)
+
+
+def _epl_deflection(r: float, theta_e: float, slope: float) -> float:
+    """Deflection (arcsec) of a round EPL lens at radius r: theta_E * (r / theta_E)^(2 - slope).
+
+    Slope 2 is the SIS. Meant for slopes 1 to 3: ``_source_in_field`` does not trace others,
+    and an extreme one would overflow.
+    """
+    return theta_e * max(r / theta_e, 1e-6) ** (2.0 - slope)
+
+
+def _source_in_field(params: LensParameterSet, src: dict[str, float], half: float,
+                     margin: float, r: ValidationRanges) -> bool:
+    """Whether the lensed source can put light in the image, the square ``[-half, half]^2``.
+
+    Traces a grid of image positions x back to the source plane, beta = x - alpha(x),
+    and asks whether one lands within ``margin`` (the source's own extent plus the
+    PSF) of the source centre. A lens with a theta_E is traced as a round power law
+    (an SIS unless it is an EPL with another slope); NFW and SHEAR use their own
+    formulas. An EPL slope outside 1 to 3 is not traced, and the source counts as in view.
+    The ellipticity this leaves out shifts beta by about |e| times the
+    deflection, so the margin grows with that (``source_margin_ellipticity`` in
+    ``ValidationRanges``) and the check errs toward passing.
+    """
+    sx, sy = src.get("center_x", 0.0), src.get("center_y", 0.0)
+    lenses, nfws, shears = [], [], []
+    reach = 0.0  # no image lies further than this from the source
+    for name, kw in zip(params.lens_model_list, params.kwargs_lens):
+        theta_e = kw.get("theta_E", 0.0)
+        if theta_e > 0:
+            slope = kw.get("gamma", 2.0) if name == "EPL" else 2.0
+            if not 1.0 <= slope <= 3.0:
+                return True  # not traced: err toward passing
+            cx, cy = kw.get("center_x", 0.0), kw.get("center_y", 0.0)
+            tolerance = r.source_margin_ellipticity * math.hypot(kw.get("e1", 0.0), kw.get("e2", 0.0))
+            lenses.append((theta_e, slope, tolerance, cx, cy))
+            if slope > 2.0:
+                reach = math.inf  # the deflection has no upper bound near the centre
+            else:
+                corner = max(math.hypot(half + abs(cx), half + abs(cy)), theta_e)
+                reach += (1.0 + tolerance) * _epl_deflection(corner, theta_e, slope)
+        elif name == "NFW" and kw.get("Rs", 0.0) > 0:
+            nfws.append((kw["Rs"], kw.get("alpha_Rs", 0.0), kw.get("center_x", 0.0), kw.get("center_y", 0.0)))
+            reach += 1.02 * abs(kw.get("alpha_Rs", 0.0))  # the NFW deflection peaks just above alpha_Rs
+        elif name == "SHEAR":
+            g1, g2 = kw.get("gamma1", 0.0), kw.get("gamma2", 0.0)
+            ra_0, dec_0 = kw.get("ra_0", 0.0), kw.get("dec_0", 0.0)
+            shears.append((g1, g2, ra_0, dec_0))
+            reach += math.hypot(g1, g2) * math.hypot(half + abs(ra_0), half + abs(dec_0))
+    reach += margin
+    x_lo, x_hi = max(-half, sx - reach), min(half, sx + reach)
+    y_lo, y_hi = max(-half, sy - reach), min(half, sy + reach)
+    if x_lo > x_hi or y_lo > y_hi:
+        return False
+    dx, dy = (x_hi - x_lo) / _FIELD_NODES, (y_hi - y_lo) / _FIELD_NODES
+    near = margin + math.hypot(dx, dy)  # a match may fall between grid points
+    for i in range(_FIELD_NODES + 1):
+        for j in range(_FIELD_NODES + 1):
+            x, y = x_lo + i * dx, y_lo + j * dy
+            bx, by, slack = x, y, near
+            for theta_e, slope, tolerance, cx, cy in lenses:
+                dist = math.hypot(x - cx, y - cy)
+                # On the centre itself the direction is undefined, but not the size.
+                ux, uy = ((x - cx) / dist, (y - cy) / dist) if dist > 0 else (1.0, 0.0)
+                alpha = _epl_deflection(dist, theta_e, slope)
+                bx -= alpha * ux
+                by -= alpha * uy
+                slack += tolerance * _epl_deflection(max(dist, theta_e), theta_e, slope)
+            for rs, alpha_rs, cx, cy in nfws:
+                dist = math.hypot(x - cx, y - cy)
+                if dist > 0:
+                    alpha = _nfw_deflection(dist, rs, alpha_rs)
+                    bx -= alpha * (x - cx) / dist
+                    by -= alpha * (y - cy) / dist
+            for g1, g2, ra_0, dec_0 in shears:
+                bx -= g1 * (x - ra_0) + g2 * (y - dec_0)
+                by -= g2 * (x - ra_0) - g1 * (y - dec_0)
+            if math.hypot(bx - sx, by - sy) <= slack:
+                return True
+    return False
 
 
 def _non_finite_fields(params: LensParameterSet) -> list[str]:
@@ -444,6 +543,40 @@ def validate_parameters(
             fail("lens_mass_profile",
                  f"lens_model_list {params.lens_model_list} has no mass profile; external "
                  f"SHEAR alone cannot produce a strong lens. Add one of {list(MASS_PROFILES)}.")
+
+    # --- source light inside the image ----------------------------------------------
+    # lenstronomy centres the numPix x numPix grid on (0, 0), so the image spans
+    # [-half, half] arcsec in both axes. The checks above never compare a centre or
+    # theta_E with that span, and the SNR estimate assumes the brightest source
+    # pixel is in the image, so a source whose lensed light lands outside it would
+    # pass with a normal SNR while the rendered image held only noise.
+    # This does not depend on the SNR estimate, which is skipped for noiseless sets
+    # and for several sources. One source in view is enough to fill the image.
+    grid, psf_block = params.kwargs_data, params.kwargs_psf
+    sources = list(zip(params.source_model_list, params.kwargs_source))
+    grid_ok = (r.numpix_min <= grid.numPix <= r.numpix_max
+               and r.deltapix_min <= grid.deltaPix <= r.deltapix_max)  # else its own check fails
+    if not non_finite and sources and grid_ok:
+        half = grid.numPix * grid.deltaPix / 2.0
+        blur = max(psf_block.fwhm or 0.0, 0.0) if psf_block.psf_type != "NONE" else 0.0
+        in_view = [
+            _source_in_field(
+                params, kw, half,
+                r.source_margin_sizes * max(kw.get("sigma" if name == "GAUSSIAN" else "R_sersic", 0.0), 0.0)
+                + blur, r)
+            for name, kw in sources
+        ]
+        if any(in_view):
+            ok("source_in_field")
+        else:
+            where = ", ".join(
+                f"kwargs_source[{i}] at ({kw.get('center_x', 0.0):g}, {kw.get('center_y', 0.0):g})"
+                for i, (_, kw) in enumerate(sources))
+            fail("source_in_field",
+                 f"No lensed source light falls inside the image: {where}. The image is centred on "
+                 f"(0, 0) and its half-width is numPix * deltaPix / 2 = {half:.3g} arcsec, so the "
+                 "render would hold only noise. Keep the lens and source centres (arcsec) and "
+                 "theta_E within that half-width, or enlarge the field.")
 
     # --- Sersic index / radius ----------------------------------------------
     for kw in params.kwargs_source:

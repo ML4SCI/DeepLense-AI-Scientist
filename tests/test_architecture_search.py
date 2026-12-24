@@ -530,6 +530,34 @@ def test_search_rejects_non_positive_search_params(param, bad_value):
     assert judge.mock_calls == []
 
 
+def test_search_rejects_candidate_epochs_above_the_training_config_limit():
+    # TrainingConfig(epochs=1001) used to fail only in _evaluate, after the
+    # generator and judge had been called.
+    generator = Mock()
+    judge = Mock()
+    with pytest.raises(ValueError, match=r"^candidate_epochs must be <= 1000 .*got 1001$"):
+        ArchitectureSearch(
+            generator=generator,
+            judge=judge,
+            train_backend=_MetricTrainBackend(),
+            infer_backend=_MetricInferBackend([]),
+            candidate_epochs=1001,
+        )
+    assert generator.mock_calls == []
+    assert judge.mock_calls == []
+
+
+def test_search_accepts_candidate_epochs_at_the_training_config_limit():
+    search = ArchitectureSearch(
+        generator=object(),
+        judge=object(),
+        train_backend=_MetricTrainBackend(),
+        infer_backend=_MetricInferBackend([]),
+        candidate_epochs=1000,
+    )
+    assert search.candidate_epochs == 1000
+
+
 @pytest.mark.parametrize("bad_rounds", [0, -1, -3, False, True])
 def test_search_rejects_invalid_rounds(bad_rounds):
     with pytest.raises(ValueError, match=f"^rounds must be >= 1, got {bad_rounds!r}$"):
@@ -1693,12 +1721,12 @@ def test_search_probe_handles_duplicate_candidate_names(monkeypatch):
     ("kwargs", "match"),
     [
         ({"strategy": "unknown"}, "strategy"),
-        ({"halving_eta": 1}, "halving_eta"),
-        ({"halving_eta": True}, "halving_eta"),
-        ({"halving_rungs": []}, "halving_rungs"),
-        ({"halving_rungs": "1,2"}, "halving_rungs"),
-        ({"halving_rungs": [0, 2]}, "halving_rungs"),
-        ({"halving_rungs": [True, 2]}, "halving_rungs"),
+        ({"strategy": "halving", "halving_eta": 1}, "halving_eta must be an integer >= 2"),
+        ({"strategy": "halving", "halving_eta": True}, "halving_eta must be an integer >= 2"),
+        ({"strategy": "halving", "halving_rungs": []}, "halving_rungs must not be empty"),
+        ({"strategy": "halving", "halving_rungs": "1,2"}, "halving_rungs must be a sequence"),
+        ({"strategy": "halving", "halving_rungs": [0, 2]}, "entries must be integers >= 1"),
+        ({"strategy": "halving", "halving_rungs": [True, 2]}, "entries must be integers >= 1"),
         ({"halving_rungs": [4, 2]}, "strictly increasing"),
         ({"halving_rungs": [2, 2]}, "strictly increasing"),
     ],
@@ -2220,7 +2248,10 @@ def test_search_recheck_flips_winner_at_full_budget(monkeypatch):
     assert res.timings["recheck_c1_slow_vit_s"] == 3.0
     assert res.timings["search_total_s"] == 8.0
     assert [(n, ep) for n, ep, _ in backend.calls[-2:]] == [("fast_cnn", 8), ("slow_vit", 8)]
-    assert ArchSearchResult.model_validate(res.model_dump(mode="json")) == res
+    dumped = res.model_dump(mode="json")
+    assert "recheck_failed" not in dumped
+    assert res.recheck_failed == []
+    assert ArchSearchResult.model_validate(dumped) == res
 
     # recheck_top_n > eligible pool size clamps cleanly when recheck_epochs == candidate_epochs.
     clamped_res = asyncio.run(
@@ -2476,6 +2507,182 @@ def test_search_recheck_scales_time_cap_by_epoch_budget(monkeypatch):
     assert res_halving.winner.name == "fast_cnn"
     _name, ep, dl, t_start = b_halving.deadlines[-1]
     assert ep == 32 and dl == pytest.approx(t_start + 8.0)
+
+
+def test_search_recheck_drops_failing_candidate_and_preserves_explore_source(monkeypatch):
+    """One failing candidate during recheck is recorded without losing the other or explore source."""
+    from dlens.agents._architecture_search import ArchSearchResult
+    from dlens.tools._training import TrainingDivergedError
+
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+    batch = [
+        _cand("judge_fragile", "cnn", [1, 1], [8, 16]),
+        _cand("judge_other", "cnn", [1, 2], [8, 16]),
+        _cand("explore_solid", "vit", [1, 1], [16, 16]),
+    ]
+
+    class _RecheckFailingBackend(_EpochCurveBackend):
+        def train(self, dataset, architecture, config, *, deadline=None):
+            if architecture.name == "judge_fragile" and config.epochs > 2:
+                raise TrainingDivergedError("diverged at recheck epoch 8")
+            return super().train(dataset, architecture, config, deadline=deadline)
+
+    scores = {
+        ("judge_fragile", 2): 0.90,
+        ("judge_other", 2): 0.40,
+        ("explore_solid", 2): 0.70,
+        ("explore_solid", 8): 0.95,
+    }
+    search = ArchitectureSearch(
+        generator=ArchitectureGenerator(model=make_scripted_generator([batch])),
+        judge=ArchitectureJudge(model=make_scripted_judge([0, 1, 2])),
+        train_backend=_RecheckFailingBackend(),
+        infer_backend=_EpochScoreInferBackend(scores),
+        num_candidates=3,
+        top_k=2,
+        rounds=1,
+        candidate_epochs=2,
+        explore_k=1,
+        explore_seed=7,
+        recheck_top_n=2,
+        recheck_epochs=8,
+    )
+    dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(16, 16), num_samples=20)
+    res = asyncio.run(search.search(task_description="partial recheck failure", train_ref=dataset, val_ref=dataset))
+
+    assert res.recheck_evals is not None
+    assert [(ev.name, ev.source, ev.epochs_completed) for ev in res.recheck_evals] == [
+        ("explore_solid", "explore", 8)
+    ]
+    assert [(f.name, f.stage, f.error) for f in res.recheck_failed] == [
+        ("judge_fragile", "evaluate", "TrainingDivergedError")
+    ]
+    assert res.winner.name == "explore_solid"
+    assert res.winner_eval.source == "explore"
+    assert res.winner_eval.val_accuracy == 0.95
+    dumped = res.model_dump(mode="json")
+    assert len(dumped["recheck_failed"]) == 1
+    assert ArchSearchResult.model_validate(dumped) == res
+
+
+def test_search_recheck_all_failed_preserves_search_winner(monkeypatch, capsys):
+    """If every recheck candidate raises, the search winner is kept and all failures are recorded."""
+    from dlens.agents._architecture_search import ArchSearchResult
+
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+    batch = [_cand("c1", "cnn", [1, 1], [8, 16]), _cand("c2", "cnn", [1, 2], [8, 16])]
+
+    class _AllRecheckFailBackend(_EpochCurveBackend):
+        def train(self, dataset, architecture, config, *, deadline=None):
+            if config.epochs > 2:
+                raise MemoryError(f"out of memory during recheck for {architecture.name}")
+            return super().train(dataset, architecture, config, deadline=deadline)
+
+    scores = {("c1", 2): 0.85, ("c2", 2): 0.60}
+    search = ArchitectureSearch(
+        generator=ArchitectureGenerator(model=make_scripted_generator([batch])),
+        judge=ArchitectureJudge(model=make_scripted_judge([0, 1])),
+        train_backend=_AllRecheckFailBackend(),
+        infer_backend=_EpochScoreInferBackend(scores),
+        num_candidates=2,
+        top_k=2,
+        rounds=1,
+        candidate_epochs=2,
+        recheck_top_n=2,
+        recheck_epochs=8,
+    )
+    dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(16, 16), num_samples=20)
+    res = asyncio.run(search.search(task_description="all recheck failed", train_ref=dataset, val_ref=dataset))
+
+    out = capsys.readouterr().out
+    assert "recheck: all candidates failed; keeping search winner c1" in out
+    assert res.recheck_evals == []
+    assert [(f.name, f.stage, f.error) for f in res.recheck_failed] == [
+        ("c1", "evaluate", "MemoryError"),
+        ("c2", "evaluate", "MemoryError"),
+    ]
+    assert res.winner.name == "c1"
+    assert res.winner_eval.val_accuracy == 0.85
+    assert res.winner_eval.epochs_completed is None
+    assert ArchSearchResult.model_validate(res.model_dump(mode="json")) == res
+
+
+def test_search_recheck_mixed_failure_and_timeout_preserves_search_winner(monkeypatch, capsys):
+    """If one recheck candidate fails and the other times out, the search winner is kept."""
+    from types import SimpleNamespace
+
+    clock = [0.0]
+    monkeypatch.setattr("dlens.agents._architecture_search.time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+    batch = [_cand("c1", "cnn", [1, 1], [8, 16]), _cand("c2", "cnn", [1, 2], [8, 16])]
+    durations = {
+        ("c1", 2): (1.0, False),
+        ("c2", 2): (1.0, False),
+        ("c2", 8): (1.0, True),
+    }
+
+    class _MixedRecheckBackend(_EpochCurveBackend):
+        def train(self, dataset, architecture, config, *, deadline=None):
+            if architecture.name == "c1" and config.epochs > 2:
+                raise RuntimeError("c1 failed at recheck")
+            return super().train(dataset, architecture, config, deadline=deadline)
+
+    scores = {("c1", 2): 0.85, ("c2", 2): 0.70, ("c2", 8): 0.95}
+    search = ArchitectureSearch(
+        generator=ArchitectureGenerator(model=make_scripted_generator([batch])),
+        judge=ArchitectureJudge(model=make_scripted_judge([0, 1])),
+        train_backend=_MixedRecheckBackend(clock_ref=clock, durations=durations),
+        infer_backend=_EpochScoreInferBackend(scores),
+        num_candidates=2,
+        top_k=2,
+        rounds=1,
+        candidate_epochs=2,
+        time_cap_s=5.0,
+        recheck_top_n=2,
+        recheck_epochs=8,
+    )
+    dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(16, 16), num_samples=20)
+    res = asyncio.run(search.search(task_description="mixed recheck", train_ref=dataset, val_ref=dataset))
+
+    out = capsys.readouterr().out
+    assert "recheck: all candidates failed or timed out; keeping search winner c1" in out
+    assert res.recheck_evals is not None and len(res.recheck_evals) == 1
+    assert res.recheck_evals[0].name == "c2" and res.recheck_evals[0].timed_out is True
+    assert [(f.name, f.error) for f in res.recheck_failed] == [("c1", "RuntimeError")]
+    assert res.winner.name == "c1"
+    assert res.winner_eval.val_accuracy == 0.85
+
+
+def test_search_recheck_checksum_mismatch_still_propagates(monkeypatch):
+    """ChecksumMismatchError during full-budget recheck must not be swallowed."""
+    from dlens.tools._hashing import ChecksumMismatchError
+
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+    calls = {"n": 0}
+
+    def verify_sha256(path, expected):
+        calls["n"] += 1
+        if calls["n"] > 1:
+            raise ChecksumMismatchError(path, "expected-digest", "actual-digest")
+
+    monkeypatch.setattr("dlens.agents._architecture_search.verify_sha256", verify_sha256)
+    batch = [_cand("clean", "cnn", [1, 1], [8, 16])]
+    search = ArchitectureSearch(
+        generator=ArchitectureGenerator(model=make_scripted_generator([batch])),
+        judge=ArchitectureJudge(model=make_scripted_judge([0])),
+        train_backend=_EpochCurveBackend(),
+        infer_backend=_EpochScoreInferBackend({("clean", 2): 0.9, ("clean", 4): 0.95}),
+        num_candidates=1,
+        top_k=1,
+        rounds=1,
+        candidate_epochs=2,
+        recheck_top_n=1,
+        recheck_epochs=4,
+    )
+    dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(16, 16), num_samples=20)
+
+    with pytest.raises(ChecksumMismatchError):
+        asyncio.run(search.search(task_description="recheck checksum", train_ref=dataset, val_ref=dataset))
 
 
 class _FailingTrainBackend:

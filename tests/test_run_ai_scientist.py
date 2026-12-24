@@ -101,7 +101,9 @@ def test_distinct_train_and_val_dirs_pass_validation_before_llm(tmp_path, monkey
             "--tune-iterations",
         )
         for value in ("0", "-1")
-    ],
+    ]
+    # Above TrainingConfig's limit: used to fail only in Phase B.
+    + [("--candidate-epochs", "1001"), ("--tune-epochs", "1001")],
 )
 def test_invalid_numeric_arguments_exit_before_initialization(
     tmp_path, monkeypatch, capsys, flag, value
@@ -135,8 +137,28 @@ def test_invalid_numeric_arguments_exit_before_initialization(
             )
 
     assert exc_info.value.code == 2
-    assert f"{flag} must be >= 1" in capsys.readouterr().err
+    expected = f"{flag} must be <= 1000" if int(value) > 1000 else f"{flag} must be >= 1"
+    assert expected in capsys.readouterr().err
     assert not out_json.exists()
+
+
+@pytest.mark.parametrize("flag", ["--candidate-epochs", "--tune-epochs"])
+def test_epoch_flags_accept_the_training_config_limit(tmp_path, monkeypatch, flag):
+    class ChecksPassed(Exception):
+        pass
+
+    def stop(root, classes):
+        raise ChecksPassed
+
+    data_root = tmp_path / "data"
+    _make_dataset_dir(data_root / "train_small")
+    _make_dataset_dir(data_root / "val")
+    monkeypatch.setattr(MODULE, "_ref", stop)  # the first data step after the flag checks
+    with pytest.raises(ChecksPassed):
+        _run_main_with_argv(
+            monkeypatch,
+            ["--data-root", str(data_root), "--out-json", str(tmp_path / "r.json"), flag, "1000"],
+        )
 
 
 # --------------------------------------------------------------------------- #

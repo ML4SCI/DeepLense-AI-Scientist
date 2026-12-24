@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -387,6 +388,67 @@ def test_load_image_reads_axion_object_arrays(tmp_path):
         load_image(tmp_path / "cdm_1.npy", (HW, HW))
     with pytest.raises(ValueError, match="expected shape"):
         load_image(tmp_path / "axion_1.npy", (4, 4))
+
+
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_load_image_rejects_complex_arrays(tmp_path, dtype):
+    path = tmp_path / "cdm_1.npy"
+    np.save(path, np.full((HW, HW), 1j, dtype=dtype))
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(ValueError) as exc:
+            load_image(path, (HW, HW))
+
+    assert f"{path}: expected a real numeric image, got {np.dtype(dtype)}" in str(exc.value)
+
+
+def test_load_image_rejects_complex_image_in_axion_object_array(tmp_path):
+    obj = np.empty(2, dtype=object)
+    obj[0], obj[1] = np.full((HW, HW), 1j, dtype=np.complex64), 1e-23
+    path = tmp_path / "axion_1.npy"
+    np.save(path, obj, allow_pickle=True)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(ValueError) as exc:
+            load_image(path, (HW, HW))
+
+    assert f"{path}: expected a real numeric image, got complex64" in str(exc.value)
+
+
+def test_load_image_rejects_axion_object_array_with_scalar_complex_image(tmp_path):
+    obj = np.empty(2, dtype=object)
+    obj[0], obj[1] = np.complex128(1j), 1e-23
+    path = tmp_path / "axion_1.npy"
+    np.save(path, obj, allow_pickle=True)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with pytest.raises(ValueError) as exc:
+            load_image(path, (HW, HW))
+
+    assert f"{path}: expected a real numeric image, got complex128" in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "array",
+    [
+        np.ones((HW, HW), dtype=bool),
+        np.full((HW, HW), "x", dtype="<U4"),
+        np.zeros((HW, HW), dtype="datetime64[ns]"),
+        np.zeros((HW, HW), dtype=[("x", "f4")]),
+    ],
+    ids=["bool", "string", "datetime64", "structured"],
+)
+def test_load_image_rejects_non_real_dtypes(tmp_path, array):
+    path = tmp_path / "cdm_1.npy"
+    np.save(path, array)
+
+    with pytest.raises(ValueError) as exc:
+        load_image(path, (HW, HW))
+
+    assert f"{path}: expected a real numeric image, got {array.dtype}" in str(exc.value)
 
 
 # --------------------------------------------------------------------------- #
@@ -831,6 +893,77 @@ def test_script_parse_args_rejects_invalid_cli_flags(
     assert exc_info.value.code == 2
     assert err_match in capsys.readouterr().err
     assert not out_dir.exists()
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["regular_file", "symlink_to_file", "broken_symlink", "path_beneath_file"],
+)
+def test_script_parse_args_rejects_non_directory_output(
+    tmp_path, monkeypatch, capsys, case
+):
+    module = _load_script()
+    existing_file = tmp_path / "existing.txt"
+    existing_file.write_bytes(b"keep-me")
+
+    if case == "regular_file":
+        out_path = existing_file
+    elif case == "symlink_to_file":
+        out_path = tmp_path / "sym_to_file"
+        try:
+            out_path.symlink_to(existing_file)
+        except OSError as exc:
+            pytest.skip(f"symlinks unavailable: {exc}")
+    elif case == "broken_symlink":
+        out_path = tmp_path / "broken_sym"
+        try:
+            out_path.symlink_to(tmp_path / "missing_target")
+        except OSError as exc:
+            pytest.skip(f"symlinks unavailable: {exc}")
+    else:
+        out_path = existing_file / "sub"
+
+    def fail_if_called(*_args, **_kwargs):
+        pytest.fail("run() should not be called for invalid --output")
+
+    monkeypatch.setattr(module, "run", fail_if_called)
+
+    argv = [
+        "--checkpoint",
+        str(tmp_path / "missing.pt"),
+        "--manifest",
+        str(tmp_path / "manifest.json"),
+        "--output",
+        str(out_path),
+    ]
+    with pytest.raises(SystemExit) as exc_info:
+        module.main(argv)
+
+    assert exc_info.value.code == 2
+    assert "--output must be a directory" in capsys.readouterr().err
+    assert existing_file.read_bytes() == b"keep-me"
+
+
+@pytest.mark.parametrize("case", ["existing_empty_dir", "new_dir"])
+def test_script_parse_args_accepts_valid_output_paths(tmp_path, case):
+    module = _load_script()
+    if case == "existing_empty_dir":
+        out_path = tmp_path / "existing_out"
+        out_path.mkdir()
+    else:
+        out_path = tmp_path / "new_out"
+
+    args = module.parse_args(
+        [
+            "--checkpoint",
+            str(tmp_path / "missing.pt"),
+            "--manifest",
+            str(tmp_path / "manifest.json"),
+            "--output",
+            str(out_path),
+        ]
+    )
+    assert args.output == out_path
 
 
 def test_script_parse_args_valid_modes_and_default_groups(tmp_path):

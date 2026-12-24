@@ -47,7 +47,10 @@ The JSON payload also includes an additive `diagnostic_summary` object with four
   `abs_gap`, `final_loss`, `holdout_accuracy`, `macro_auc`, and `per_class_f1`
   (unavailable or non-finite values are null, never zero).
 - `metric_trends`: recent deltas and directions across recorded runs (`>= 2` runs
-  required; a single run is never treated as a trend).
+  required; a single run is never treated as a trend). The `per_class` subsection
+  is keyed by class name and contains `precision`, `recall`, and `f1` trends.
+  Interpret each class's metric direction independently. Missing or non-finite
+  values are skipped, never treated as zero; class order may vary between runs.
 - `previous_interventions`: consecutive configuration diffs paired with subsequent
   observed metric deltas (observational correlation only, not proven causation; note
   also that not every recorded config field may be supported by every backend).
