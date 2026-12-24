@@ -42,15 +42,18 @@ from pathlib import Path
 
 from dlens.config import _env
 
-BASE_STATE = "docs/paper_run.json"
+REPO_ROOT = Path(__file__).resolve().parent.parent
+BASE_STATE = REPO_ROOT / "docs" / "paper_run.json"
+AI_SCIENTIST_STATE = REPO_ROOT / "docs" / "ai_scientist_run.json"
 PUBLISHED_E1_ARTIFACT = (
-    Path(__file__).resolve().parent.parent / "docs" / "agent_reliability" / "e1_planner.json"
+    REPO_ROOT / "docs" / "agent_reliability" / "e1_planner.json"
 )
 
 
 def _base_run_state() -> dict:
     """A real serialized ExperimentState to use as the template."""
-    d = json.load(open(BASE_STATE))
+    with open(BASE_STATE, encoding="utf-8") as fh:
+        d = json.load(fh)
     return copy.deepcopy(d["arms"]["resnet34_ref"]["trajectory"])
 
 
@@ -81,8 +84,10 @@ def build_states() -> dict[str, dict]:
     recorded = base["runs"][0]
     rec_conf = recorded["analysis_result"]["confusion_matrix"]
 
-    healthy_src = json.load(open(BASE_STATE))["arms"]["resnet34_ref"]["trajectory"]["runs"][1]
-    ai0 = json.load(open("docs/ai_scientist_run.json"))["tuning"]["runs"][0]
+    with open(BASE_STATE, encoding="utf-8") as fh:
+        healthy_src = json.load(fh)["arms"]["resnet34_ref"]["trajectory"]["runs"][1]
+    with open(AI_SCIENTIST_STATE, encoding="utf-8") as fh:
+        ai0 = json.load(fh)["tuning"]["runs"][0]
 
     states = {
         "overfit": {
