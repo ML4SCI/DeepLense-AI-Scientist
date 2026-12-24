@@ -29,6 +29,10 @@ from dlens.schemas._dataset_plan import (
 )
 from dlens.schemas._downstream import DatasetRef, InferResult, TrainResult
 from dlens.schemas._experiment import ExperimentState
+from dlens.schemas._simulation import SimModelConfig
+from dlens.tools._dataset_integrity import DATASET_SHA256_RULE, canonical_dataset_sha256
+from dlens.tools._dataset_plan import execute_dataset_plan
+from dlens.tools._sim_backends import MockBackend
 from scripts import run_experiment_loop, run_planner_reliability_v2
 
 
@@ -266,7 +270,14 @@ def test_run_experiment_loop_cli_flag_strategy_and_trajectory_metadata(
         num_samples=100,
     )
 
+    hashed: list[tuple[str, list[str]]] = []
+
+    def fake_digest(root: str, class_names: list[str]) -> str:
+        hashed.append((root, list(class_names)))
+        return "0" * 64
+
     monkeypatch.setattr(run_experiment_loop, "_ref", lambda path, classes: ds_ref)
+    monkeypatch.setattr(run_experiment_loop, "canonical_dataset_sha256", fake_digest)
     monkeypatch.setattr(
         run_experiment_loop,
         "OpenAIModel",
@@ -326,6 +337,8 @@ def test_run_experiment_loop_cli_flag_strategy_and_trajectory_metadata(
 
     manifest_path = tmp_path / "traj.run_manifest.json"
     assert manifest_path.exists() is enable_manifest
+    # Without --write-run-manifest no dataset file is read for a digest (#867).
+    assert len(hashed) == (2 if enable_manifest else 0)
 
     if enable_manifest:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -677,3 +690,95 @@ def test_run_experiment_loop_accepts_matching_dataset_manifests(
     stages = {record["stage"]: record["path"] for record in manifest["stage_records"]}
     assert Path(stages["training_dataset"]) == Path("data/train_small/manifest.json")
     assert Path(stages["validation_dataset"]) == Path("data/val/manifest.json")
+
+
+def test_run_experiment_loop_records_folder_digests(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    manifest_data: Path,
+):
+    # Different contents, so a swapped training/validation digest would show.
+    np.save(manifest_data / "val" / "cdm_0.npy", np.ones((8, 8), dtype=np.float32))
+
+    backends: list[_FakeTorchTrainBackend] = []
+    rc = _run_loop_with_manifests(tmp_path, monkeypatch, [], backends)
+
+    assert rc == 0
+    manifest = json.loads((tmp_path / "traj.run_manifest.json").read_text(encoding="utf-8"))
+    for name, folder in (("training", "train_small"), ("validation", "val")):
+        identity = manifest["datasets"][name]
+        assert identity["sha256"] == canonical_dataset_sha256(
+            manifest_data / folder, _MANIFEST_CLASSES
+        )
+        assert identity["sha256_rule"] == DATASET_SHA256_RULE
+    assert (
+        manifest["datasets"]["training"]["sha256"]
+        != manifest["datasets"]["validation"]["sha256"]
+    )
+
+
+def test_run_experiment_loop_digest_matches_hashed_dataset_manifest(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    data_root = tmp_path / "data"
+    plan = DatasetPlan(
+        classes=[
+            DatasetClassSpec(substructure_type=SubstructureType.NO_SUBSTRUCTURE, num_images=2),
+            DatasetClassSpec(substructure_type=SubstructureType.CDM, num_images=2),
+            DatasetClassSpec(substructure_type=SubstructureType.VORTEX, num_images=2),
+        ],
+        axion_mass=1e-23,
+        z_source=1.5,
+        model_config_name=SimModelConfig.MODEL_II,
+    )
+    dataset_manifest = execute_dataset_plan(
+        plan,
+        backend=MockBackend(seed=0),
+        output_root=data_root,
+        plan_id="train_hashed",
+        hash_files=True,
+    )
+    assert dataset_manifest.dataset_sha256 is not None
+    _write_npy_dataset(data_root / "val", shape=tuple(dataset_manifest.image_shape))
+
+    backends: list[_FakeTorchTrainBackend] = []
+    rc = _run_loop_with_manifests(
+        tmp_path,
+        monkeypatch,
+        [
+            "--train-dir",
+            "train_hashed",
+            "--train-manifest",
+            str(data_root / "train_hashed"),
+        ],
+        backends,
+    )
+
+    assert rc == 0
+    manifest = json.loads((tmp_path / "traj.run_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["datasets"]["training"]["sha256"] == dataset_manifest.dataset_sha256
+
+
+def test_run_experiment_loop_stops_before_training_when_folder_cannot_be_hashed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    manifest_data: Path,
+):
+    def unreadable(root: str, class_names: list[str]) -> str:
+        raise OSError(f"permission denied: {root}")
+
+    monkeypatch.setattr(run_experiment_loop, "canonical_dataset_sha256", unreadable)
+    backends: list[_FakeTorchTrainBackend] = []
+
+    with pytest.raises(SystemExit) as exc_info:
+        _run_loop_with_manifests(tmp_path, monkeypatch, [], backends)
+
+    assert exc_info.value.code == 2
+    assert backends == []
+    err = capsys.readouterr().err
+    assert "--train-dir" in err
+    assert "can't be hashed" in err
+    assert not (tmp_path / "traj.json").exists()
+    assert not (tmp_path / "traj.run_manifest.json").exists()

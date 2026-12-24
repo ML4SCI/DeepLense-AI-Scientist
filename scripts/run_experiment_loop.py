@@ -33,6 +33,7 @@ from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingCo
 from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
 from dlens.tools._training import build_dataset_ref as _ref
 from dlens.tools._training import require_distinct_dirs
+from dlens.tools._dataset_integrity import canonical_dataset_sha256
 from dlens.tools._dataset_plan import load_manifest
 from dlens.tools._run_manifest import build_run_manifest, write_run_manifest
 
@@ -67,6 +68,14 @@ def _load_matching_manifest(
             f"{tuple(data_ref.image_shape)} in {data_dir}"
         )
     return manifest
+
+
+def _dataset_digest(p: argparse.ArgumentParser, flag: str, data_ref: DatasetRef) -> str:
+    """Hash the loader-visible files the run will use, for the run manifest (#867)."""
+    try:
+        return canonical_dataset_sha256(data_ref.root, data_ref.class_names)
+    except (OSError, ValueError) as exc:
+        p.error(f"{flag} {data_ref.root} can't be hashed for the run manifest: {exc}")
 
 
 async def main() -> int:
@@ -111,7 +120,11 @@ async def main() -> int:
     p.add_argument(
         "--write-run-manifest",
         action="store_true",
-        help="Write a reproducibility run manifest next to the trajectory JSON.",
+        help=(
+            "Write a reproducibility run manifest next to the trajectory JSON. "
+            "It records a SHA-256 digest of the --train-dir and --val-dir "
+            "folders, which reads every file once before training."
+        ),
     )
     p.add_argument(
         "--planner-diagnostics",
@@ -176,6 +189,7 @@ async def main() -> int:
 
     train_manifest = None
     val_manifest = None
+    dataset_digests = None
 
     if args.write_run_manifest:
         if args.train_manifest:
@@ -187,6 +201,13 @@ async def main() -> int:
             val_manifest = _load_matching_manifest(
                 p, "--val-manifest", args.val_manifest, val_ref
             )
+
+        # Hash the folders themselves, never a dataset manifest's value, and do
+        # it before training so a folder problem stops the run early (#867).
+        dataset_digests = {
+            "training": _dataset_digest(p, "--train-dir", train_ref),
+            "validation": _dataset_digest(p, "--val-dir", val_ref),
+        }
 
     # Iteration-0 config: what overfit in the baseline run (no regularization).
     arch = ArchitectureSpec(
@@ -310,6 +331,7 @@ async def main() -> int:
                 }.items()
                 if dataset_manifest is not None
             },
+            dataset_digests=dataset_digests,
             stage_records={
                 "trajectory": out,
                 **{

@@ -6,6 +6,8 @@ import hashlib
 import json
 from pathlib import Path
 
+import pytest
+
 from dlens.schemas._downstream import DatasetRef, TrainResult
 from dlens.schemas._experiment import ExperimentRun, ExperimentState
 from dlens.schemas._dataset_plan import (
@@ -16,6 +18,7 @@ from dlens.schemas._dataset_plan import (
     SubstructureType,
 )
 from dlens.schemas._run_manifest import RunManifest
+from dlens.tools._dataset_integrity import DATASET_SHA256_RULE
 from dlens.tools._run_manifest import (
     _relative_path,
     build_run_manifest,
@@ -279,3 +282,60 @@ def test_build_manifest_records_empty_processor_as_none(tmp_path, monkeypatch):
     )
 
     assert manifest.hardware.processor is None
+
+
+def _two_datasets(tmp_path: Path) -> dict[str, DatasetRef]:
+    return {
+        name: DatasetRef(
+            root=str(tmp_path / name),
+            class_names=["no_sub", "cdm", "axion"],
+            image_shape=(64, 64),
+            num_samples=30,
+        )
+        for name in ("training", "validation")
+    }
+
+
+def test_build_manifest_records_dataset_digests_with_rule(tmp_path):
+    manifest = build_run_manifest(
+        manifest_path=tmp_path / "run_manifest.json",
+        state=ExperimentState(hypothesis="Test experiment"),
+        datasets=_two_datasets(tmp_path),
+        dataset_digests={"training": "a" * 64},
+    )
+
+    training = manifest.datasets["training"]
+    assert training.sha256 == "a" * 64
+    assert training.sha256_rule == DATASET_SHA256_RULE
+    validation = manifest.datasets["validation"]
+    assert validation.sha256 is None
+    assert validation.sha256_rule is None
+
+    path = write_run_manifest(manifest, tmp_path / "run_manifest.json")
+    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    assert raw["datasets"]["training"]["sha256_rule"] == DATASET_SHA256_RULE
+    assert "sha256_rule" not in raw["datasets"]["validation"]
+    assert RunManifest.model_validate(raw) == manifest
+
+
+def test_build_manifest_without_dataset_digests_keeps_old_output(tmp_path):
+    manifest = build_run_manifest(
+        manifest_path=tmp_path / "run_manifest.json",
+        state=ExperimentState(hypothesis="Test experiment"),
+        datasets=_two_datasets(tmp_path),
+    )
+
+    for identity in manifest.datasets.values():
+        assert identity.sha256 is None
+        assert identity.sha256_rule is None
+        assert "sha256_rule" not in identity.model_dump(mode="json")
+
+
+def test_build_manifest_rejects_digest_for_unknown_dataset(tmp_path):
+    with pytest.raises(ValueError, match="no matching dataset"):
+        build_run_manifest(
+            manifest_path=tmp_path / "run_manifest.json",
+            state=ExperimentState(hypothesis="Test experiment"),
+            datasets=_two_datasets(tmp_path),
+            dataset_digests={"test": "a" * 64},
+        )
