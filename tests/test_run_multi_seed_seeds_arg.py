@@ -90,6 +90,12 @@ def test_run_multi_seed_rejects_non_positive_int_flags(monkeypatch, capsys, flag
     spec = importlib.util.spec_from_file_location(SCRIPT_PATH.stem, SCRIPT_PATH)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+
+    def _fail(*args, **kwargs):
+        raise AssertionError("must not be called when a flag is invalid")
+
+    monkeypatch.setattr(module, "build_llm", _fail)
+    monkeypatch.setattr(module, "ArchitectureSearch", _fail)
     monkeypatch.setattr(
         sys,
         "argv",

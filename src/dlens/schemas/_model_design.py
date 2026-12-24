@@ -56,15 +56,16 @@ class DatasetCharacteristics(BaseModel):
     notes: str = Field(default="", description="Free-form notes (e.g. class names, SNR).")
 
 
+# Upper bound of TrainingConfig.epochs. Code that takes an epoch budget and only
+# builds a TrainingConfig later checks against this up front.
+MAX_EPOCHS = 1000
+
+
 # Families the torch backend can actually construct and train. Broadened
 # 2026-08-13: the search could previously only propose convnets, which makes an
 # "unbiased search" claim over that space uninformative about whether convnets
 # are the right answer. Every family listed here is covered by an offline build
 # AND train test (tests/test_arch_families.py).
-# Upper bound of TrainingConfig.epochs. Code that takes an epoch budget and only
-# builds a TrainingConfig later checks against this up front.
-MAX_EPOCHS = 1000
-
 BUILDABLE_FAMILIES = {
     ArchFamily.RESNET,
     ArchFamily.CNN,
