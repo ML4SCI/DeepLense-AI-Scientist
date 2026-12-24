@@ -16,6 +16,8 @@ This file provides:
 
 from __future__ import annotations
 
+import math
+import numbers
 import os
 import re
 import logging
@@ -32,6 +34,19 @@ from urllib3.util.retry import Retry
 logger = logging.getLogger(__name__)
 
 
+def _validate_timeout_s(value: object, *, field_name: str = "timeout_s") -> float:
+    if isinstance(value, bool) or not isinstance(value, numbers.Real):
+        raise ValueError(
+            f"{field_name} must be a positive finite number, got {value!r}"
+        )
+    numeric = float(value)
+    if not math.isfinite(numeric) or numeric <= 0:
+        raise ValueError(
+            f"{field_name} must be a positive finite number, got {value!r}"
+        )
+    return numeric
+
+
 # Configuration for the REST client.
 @dataclass(frozen=True)
 class RestClientConfig:
@@ -41,12 +56,15 @@ class RestClientConfig:
     default; include "POST" in retry_methods to enable POST retries explicitly.
     """
 
-    timeout_s: int = 10
+    timeout_s: float = 10
     retries_total: int = 3
     retries_backoff_factor: float = 0.5
     retry_statuses: tuple[int, ...] = (500, 502, 503, 504)
     retry_methods: tuple[str, ...] = ("GET",)
     user_agent: str = "mcp-rest-client/1.0"
+
+    def __post_init__(self) -> None:
+        _validate_timeout_s(self.timeout_s, field_name="timeout_s")
 
 
 REDACTED = "***"
@@ -188,8 +206,10 @@ class RestClient:
                 err,
                 body_snippet,
             )
-        elif isinstance(e, ValueError):
+        elif isinstance(e, requests.exceptions.JSONDecodeError):
             logger.error("Invalid JSON response | %s %s | err=%s", method, url, err)
+        elif isinstance(e, ValueError):
+            logger.error("Invalid request | %s %s | err=%s", method, url, err)
         elif isinstance(e, requests.RequestException):
             logger.error("Request exception | %s %s | err=%s", method, url, err)
         else:
@@ -201,15 +221,17 @@ class RestClient:
         url: str,
         params: Mapping[str, Any] | None = None,
         *,
-        timeout_s: Optional[int] = None,
+        timeout_s: Optional[float] = None,
     ) -> Optional[Dict[str, Any]]:
         """
         Perform a GET request and parse JSON.
 
         Returns:
             dict JSON on success, else None.
+        Raises:
+            ValueError: If timeout_s is not a positive, finite number or is a bool.
         """
-        effective_timeout = (
+        effective_timeout = _validate_timeout_s(
             timeout_s if timeout_s is not None else self.config.timeout_s
         )
         resp = None
@@ -229,15 +251,17 @@ class RestClient:
         json_body: Dict[str, Any] | None = None,
         *,
         headers: Dict[str, str] | None = None,
-        timeout_s: Optional[int] = None,
+        timeout_s: Optional[float] = None,
     ) -> Optional[Dict[str, Any]]:
         """
         Perform a POST request with a JSON body and parse the JSON response.
 
         Returns:
             dict JSON on success, else None.
+        Raises:
+            ValueError: If timeout_s is not a positive, finite number or is a bool.
         """
-        effective_timeout = (
+        effective_timeout = _validate_timeout_s(
             timeout_s if timeout_s is not None else self.config.timeout_s
         )
         resp = None

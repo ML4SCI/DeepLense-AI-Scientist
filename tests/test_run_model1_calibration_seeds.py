@@ -301,3 +301,253 @@ def test_default_config_is_the_fixed_360_config():
     cfg = m5.default_training_config()
     assert (cfg.epochs, cfg.early_stop_patience, cfg.batch_size) == (25, 0, 32)
     assert m5.default_cnn_architecture().name == "cnn_medium_s4"
+
+
+# --- --checkpoints-dir: score existing checkpoints without retraining (#717) ---
+
+_RUN_KW = dict(epochs=1, device="cpu", bootstrap_replicates=10, expected_digest=None,
+               raw_per_class=RAW, train_slice=TRAIN, staged=STAGED)
+
+
+@pytest.fixture(scope="module")
+def trained(tmp_path_factory):
+    """One normal (trained) run on tiny data, shared by the reuse tests."""
+    base = tmp_path_factory.mktemp("trained")
+    raw = _raw_root(base)
+    train, _ = _staged(base, raw)
+    out = base / "out"
+    m5.run(raw_root=raw, train_dir=train, out_dir=out, seeds=[0, 1], **_RUN_KW)
+    return {"raw": raw, "train": train, "out": out}
+
+
+def _write_parent(root: Path, trained: dict, ckpts: dict[int, Path], *, epochs: int = 1) -> Path:
+    """An evaluator-style ``checkpoints/`` folder with its parent ``manifest.json`` (#624 layout)."""
+    cdir = root / "checkpoints"
+    cdir.mkdir(parents=True)
+    np.savez(cdir / "radial_baseline.npz", w=np.zeros(3))  # only its hash is checked here
+    entries = [{"model": "radial_brightness_baseline", "file": "checkpoints/radial_baseline.npz",
+                "sha256": m5.sha256_file(cdir / "radial_baseline.npz")}]
+    for seed, src in ckpts.items():
+        dst = cdir / f"cnn_medium_s4_seed{seed}.pt"
+        dst.write_bytes(src.read_bytes())
+        entries.append({"model": "cnn_medium_s4", "seed": seed, "file": f"checkpoints/{dst.name}",
+                        "sha256": m5.sha256_file(dst)})
+    records = shift.load_and_verify_train_dir(trained["train"], set(), expected_per_class=STAGED)["records"]
+    manifest = {
+        "schema_version": 1, "artifact_type": "distribution_shift_evaluation", "seeds": sorted(ckpts),
+        "training_config": shift.default_training_config(epochs=epochs).model_dump(mode="json"),
+        "train": {"images": records}, "checkpoints": entries,
+    }
+    (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return cdir
+
+
+def _trained_ckpts(trained: dict) -> dict[int, Path]:
+    return {s: trained["out"] / f"seed{s}" / "model.pt" for s in (0, 1)}
+
+
+def _reuse(trained: dict, cdir: Path, out: Path, seeds=(0, 1), **kw) -> dict:
+    return m5.run(raw_root=trained["raw"], train_dir=trained["train"], out_dir=out,
+                  seeds=list(seeds), checkpoints_dir=cdir, **{**_RUN_KW, **kw})
+
+
+def _load(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_reused_checkpoints_score_exactly_like_the_trained_run(trained, tmp_path, monkeypatch):
+    cdir = _write_parent(tmp_path / "parent", trained, _trained_ckpts(trained))
+    out = tmp_path / "reused"
+
+    class NoTraining:  # CPU training here is deterministic, so retraining would look identical
+        def __init__(self, *a, **k):
+            raise AssertionError("--checkpoints-dir must not train")
+
+    monkeypatch.setattr(m5, "TorchTrainBackend", NoTraining)
+    _reuse(trained, cdir, out)
+    a, b = trained["out"], out
+    for seed in (0, 1):
+        sa, sb = a / f"seed{seed}", b / f"seed{seed}"
+        assert (sa / "model.pt").read_bytes() == (sb / "model.pt").read_bytes()
+        assert _load(sa / "split_half_temperature.json") == _load(sb / "split_half_temperature.json")
+        pa, pb = _load(sa / "val_probabilities.json"), _load(sb / "val_probabilities.json")
+        assert pa.pop("run_metadata") != pb.pop("run_metadata")
+        assert pa == pb  # same probabilities, predictions, labels and filenames
+        ca, cb = _load(sa / "val_calibration.json"), _load(sb / "val_calibration.json")
+        ca["provenance"].pop("run_metadata")
+        cb["provenance"].pop("run_metadata")
+        assert ca == cb
+    ma, mb = _load(a / "summary.json"), _load(b / "summary.json")
+    trained_meta, reused_meta = ma.pop("seed_metadata"), mb.pop("seed_metadata")
+    assert ma == mb  # rows, across-seed intervals and settings: only seed_metadata differs
+    manifest_sha = m5.sha256_file(cdir.parent / "manifest.json")
+    for tm, rm in zip(trained_meta, reused_meta):
+        assert "train_metrics" not in rm and "training_run_id" not in rm
+        assert rm["reused_checkpoint"] == {
+            "file": f"checkpoints/cnn_medium_s4_seed{tm['seed']}.pt",
+            "sha256": tm["checkpoint_sha256"],
+            "parent_manifest_sha256": manifest_sha,
+        }
+        assert rm["checkpoint_sha256"] == tm["checkpoint_sha256"]
+        assert (rm["training_config"], rm["architecture"]) == (tm["training_config"], tm["architecture"])
+    # nothing written names a local path
+    for f in b.rglob("*.json"):
+        assert str(tmp_path) not in f.read_text(encoding="utf-8")
+        assert tmp_path.as_posix() not in f.read_text(encoding="utf-8")
+
+
+def _altered_checkpoint(src: Path, dst: Path, **changes) -> Path:
+    """A valid checkpoint that is not the one the manifest lists (or one with changed fields)."""
+    import torch
+
+    ckpt = torch.load(src, map_location="cpu", weights_only=True)
+    if changes:
+        ckpt.update(changes)
+    else:
+        name = next(k for k, v in ckpt["state_dict"].items() if v.is_floating_point())
+        ckpt["state_dict"][name] = ckpt["state_dict"][name] + 1e-3
+    torch.save(ckpt, dst)
+    return dst
+
+
+@pytest.mark.parametrize("swap", ["from_another_set", "other_seed_file"])
+def test_reuse_refuses_a_folder_that_mixes_checkpoints(trained, tmp_path, swap):
+    ckpts = _trained_ckpts(trained)
+    cdir = _write_parent(tmp_path / "parent", trained, ckpts)
+    target = cdir / "cnn_medium_s4_seed1.pt"
+    if swap == "from_another_set":
+        _altered_checkpoint(ckpts[1], target)
+    else:
+        target.write_bytes(ckpts[0].read_bytes())
+    out = tmp_path / "out"
+    with pytest.raises(ValueError, match="seed 1 checkpoint SHA-256 mismatch"):
+        _reuse(trained, cdir, out)
+    assert not out.exists()
+
+
+def test_reuse_refuses_a_wrong_normalisation_even_when_the_manifest_lists_it(trained, tmp_path):
+    ckpts = _trained_ckpts(trained)
+    odd = _altered_checkpoint(ckpts[1], tmp_path / "odd.pt", mean=123.0)
+    cdir = _write_parent(tmp_path / "parent", trained, {0: ckpts[0], 1: odd})
+    out = tmp_path / "out"
+    with pytest.raises(ValueError, match="mean"):
+        _reuse(trained, cdir, out)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize(
+    ("case", "error", "match"),
+    [
+        ("no_manifest", FileNotFoundError, "parent manifest"),
+        ("other_epochs", ValueError, "training_config mismatch"),
+        ("missing_seed", FileNotFoundError, "seed 2"),
+        ("no_radial", FileNotFoundError, "radial"),
+        ("no_dir", FileNotFoundError, "directory not found"),
+    ],
+)
+def test_reuse_checks_run_before_anything_is_written(trained, tmp_path, case, error, match):
+    cdir = _write_parent(tmp_path / "parent", trained, _trained_ckpts(trained))
+    kw: dict = {}
+    seeds = (0, 1)
+    if case == "no_manifest":
+        (cdir.parent / "manifest.json").unlink()
+    elif case == "other_epochs":
+        kw["epochs"] = 2
+    elif case == "missing_seed":
+        seeds = (0, 2)
+    elif case == "no_radial":
+        (cdir / "radial_baseline.npz").unlink()
+    elif case == "no_dir":
+        cdir = tmp_path / "nowhere"
+    out = tmp_path / "out"
+    with pytest.raises(error, match=match):
+        _reuse(trained, cdir, out, seeds=seeds, **kw)
+    assert not out.exists()
+
+
+def test_cli_passes_checkpoints_dir_and_keeps_training_by_default(monkeypatch, tmp_path):
+    seen: list[dict] = []
+
+    def fake_run(**kw):
+        seen.append(kw)
+        return {"across_seeds": {"accuracy": {"mean": 0.5}}, "seeds": kw["seeds"]}
+
+    monkeypatch.setattr(m5, "run", fake_run)
+    base = ["--raw-root", "r", "--train-dir", "t", "--out-dir", "o"]
+    assert m5.main(base) == 0
+    assert m5.main([*base, "--checkpoints-dir", str(tmp_path / "ck")]) == 0
+    assert seen[0]["checkpoints_dir"] is None
+    assert seen[1]["checkpoints_dir"] == tmp_path / "ck"
+
+
+class _TrainingReached(Exception):
+    """Stop a clean run at the training backend constructor."""
+
+
+def _stop_training(*args, **kwargs):
+    raise _TrainingReached
+
+
+def _split_with_content_overlap(tmp_path, validation_class):
+    raw = _raw_root(tmp_path)
+    train, split = _staged(tmp_path, raw)
+    digest = m5.canonical_train_digest(train)
+    training_file = train / split["cdm"]["staged"][-1].name
+    validation_file = split[validation_class]["val"][-1]
+    assert training_file.name != validation_file.name
+    validation_file.write_bytes(training_file.read_bytes())
+    # Counts, filenames, raw/staged equality and the expected training digest still pass.
+    assert m5.verify_train_dir(train, split, digest) == digest
+    return raw, train, training_file, validation_file, digest
+
+
+@pytest.mark.parametrize("validation_class", ["cdm", "axion"], ids=["same-class", "cross-class"])
+def test_fresh_run_rejects_content_overlap_before_training(tmp_path, monkeypatch, validation_class):
+    raw, train, training_file, validation_file, digest = _split_with_content_overlap(
+        tmp_path, validation_class)
+    before = {p: p.read_bytes() for p in raw.rglob("*.npy")}
+    out = tmp_path / "new-parent" / "out"
+    monkeypatch.setattr(m5, "TorchTrainBackend", _stop_training)
+
+    with pytest.raises(ValueError) as caught:
+        m5.run(raw_root=raw, train_dir=train, out_dir=out, seeds=[0],
+               **{**_RUN_KW, "expected_digest": digest})
+
+    message = str(caught.value)
+    assert training_file.name in message
+    assert validation_file.name in message
+    assert m5.sha256_file(training_file) in message
+    assert not out.parent.exists()
+    assert {p: p.read_bytes() for p in raw.rglob("*.npy")} == before
+
+
+def test_fresh_run_with_distinct_content_reaches_training(tmp_path, monkeypatch):
+    raw = _raw_root(tmp_path)
+    train, _ = _staged(tmp_path, raw)
+    digest = m5.canonical_train_digest(train)
+    monkeypatch.setattr(m5, "TorchTrainBackend", _stop_training)
+    with pytest.raises(_TrainingReached):
+        m5.run(raw_root=raw, train_dir=train, out_dir=tmp_path / "out", seeds=[0],
+               **{**_RUN_KW, "expected_digest": digest})
+
+
+@pytest.mark.parametrize("validation_class", ["cdm", "axion"], ids=["same-class", "cross-class"])
+def test_reuse_rejects_content_overlap_with_both_filenames(
+    trained, tmp_path, monkeypatch, validation_class,
+):
+    # The shared trained fixture is read-only; corrupt only this test's own validation data.
+    raw, train, training_file, validation_file, digest = _split_with_content_overlap(
+        tmp_path, validation_class)
+    cdir = _write_parent(tmp_path / "parent", {"train": train}, _trained_ckpts(trained))
+    out = tmp_path / "new-parent" / "out"
+    monkeypatch.setattr(m5, "TorchTrainBackend", _stop_training)
+
+    with pytest.raises(ValueError) as caught:
+        m5.run(raw_root=raw, train_dir=train, out_dir=out, seeds=[0, 1], checkpoints_dir=cdir,
+               **{**_RUN_KW, "expected_digest": digest})
+
+    message = str(caught.value)
+    assert training_file.name in message
+    assert validation_file.name in message
+    assert m5.sha256_file(training_file) in message
+    assert not out.parent.exists()

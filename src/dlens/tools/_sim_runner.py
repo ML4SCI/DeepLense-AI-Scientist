@@ -20,10 +20,12 @@ import uuid
 from collections.abc import Sequence
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
 from dlens.schemas import SimConfig, SimOutput
+from dlens.tools._hashing import sha256_file
 from dlens.tools._sim_backends import IMAGE_SEED_RULE, SimBackend, get_backend
 
 # 8-hex-char run ids are convenient to type but not collision-proof; a handful
@@ -38,6 +40,7 @@ def execute_simulation(
     output_root: str | os.PathLike[str] = "simulations",
     make_preview: bool = True,
     seed: int | None = None,
+    hash_files: bool = False,
 ) -> SimOutput:
     """Run ``config`` through ``backend`` and persist images + metadata.
 
@@ -52,10 +55,17 @@ def execute_simulation(
             When ``None``, the backend is called exactly as before and no
             ``seed.json`` is written, so unseeded runs, and custom backends
             that take no seed, are unchanged.
+        hash_files: If True, record SHA-256 digests of serialized ``.npy`` files.
+            Defaults to False; hashes cover the saved file bytes, including the
+            NumPy header.
 
     Returns:
         A :class:`SimOutput` (also serialized to ``metadata.json``).
     """
+    # Before anything is rendered: an unusable seed used to surface only when
+    # seed.json was written, and the cleanup below then deleted the whole run.
+    if seed is not None:
+        seed = validate_seed(seed)
     backend = backend or get_backend("auto")
 
     # Short run_ids are convenient but can collide; exist_ok=False makes a
@@ -86,10 +96,14 @@ def execute_simulation(
         validate_images(images, expected_count=config.num_images)
 
         filenames: list[str] = []
+        file_sha256s: dict[str, str] | None = {} if hash_files else None
         for i, img in enumerate(images):
             fname = f"{config.substructure_type.value}_{i:04d}.npy"
-            np.save(output_dir / fname, img)
+            image_path = output_dir / fname
+            np.save(image_path, img)
             filenames.append(fname)
+            if file_sha256s is not None:
+                file_sha256s[fname] = sha256_file(image_path)
 
         all_pixels = np.concatenate([np.asarray(img).ravel() for img in images])
         shape = tuple(int(s) for s in np.asarray(images[0]).shape)
@@ -103,12 +117,12 @@ def execute_simulation(
             timestamp=datetime.now(timezone.utc).isoformat(),
             output_dir=str(output_dir),
             filenames=filenames,
+            file_sha256s=file_sha256s,
             backend=backend.name,
         )
 
-        (output_dir / "metadata.json").write_text(
-            json.dumps(output.model_dump(mode="json"), indent=2, default=str)
-        )
+        metadata = output.model_dump(mode="json")
+        (output_dir / "metadata.json").write_text(json.dumps(metadata, indent=2, default=str))
         if seed is not None:
             # Kept out of metadata.json, so unseeded runs write the same files
             # as before #422.
@@ -126,6 +140,23 @@ def execute_simulation(
         _write_preview(images, output, output_dir / "preview.png")
 
     return output
+
+
+def validate_seed(seed: Any) -> int:
+    """Return ``seed`` as a plain ``int``, or raise ``ValueError``.
+
+    NumPy integers are accepted, as ``DatasetPlan.seed`` accepts them, so a seed
+    from ``np.arange(...)`` or ``rng.integers(...)`` works; it is returned as an
+    ``int`` so ``seed.json`` and manifests hold a JSON integer. Booleans,
+    negative numbers and anything that isn't an integer are rejected.
+    """
+    if (
+        isinstance(seed, bool)
+        or not isinstance(seed, (int, np.integer))
+        or seed < 0
+    ):
+        raise ValueError(f"seed must be a non-negative integer; got {seed!r}.")
+    return int(seed)
 
 
 def validate_images(

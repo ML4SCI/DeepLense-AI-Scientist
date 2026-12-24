@@ -74,10 +74,12 @@ from __future__ import annotations
 
 import ast
 import re
+from collections import Counter
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from dlens.schemas._lens_params import CodeParamComparison, FieldComparison, LensParameterSet
+from dlens.tools._param_validator import PROFILE_PARAMS, REQUIRED_PARAMS
 
 UNRESOLVED = "<unresolved>"
 
@@ -101,6 +103,7 @@ _PARAMETERS = {
 }
 _PSF_DEFAULT_TYPE = "NONE"
 _RENDER_FLAG_DEFAULTS = {"unconvolved": False, "source_add": True}
+_EXTRA_RENDER_KWARGS = ("kwargs_lens_light", "kwargs_ps", "kwargs_extinction", "kwargs_special")
 # The calls whose results the check follows through names.
 _BUILDERS = ("LensModel", "LightModel", "PSF", "ImageModel", "ImageData", "data_configure_simple")
 _LENSTRONOMY_OBJECTS = frozenset({"LensModel", "LightModel", "PSF", "ImageModel", "ImageData"})
@@ -352,38 +355,49 @@ class _Extracted:
         self.psf_pixel_size: Any = _MISSING
         self.unconvolved: Any = _MISSING
         self.source_add: Any = _MISSING
+        self.extra_render_kwargs: dict[str, Any] = {}
 
 
 def _new_ids(alloc: Callable[[], int] | None) -> frozenset[int]:
     return frozenset((alloc(),)) if alloc else frozenset()
 
 
-def _bound_names(tree: ast.Module) -> frozenset[str]:
-    """Every identifier bound anywhere in ``tree`` (assignments, defs, classes, imports, params, targets)."""
-    names: set[str] = set()
+def _bindings(tree: ast.Module) -> Iterator[str]:
+    """The name at every binding site in ``tree`` (assignments, defs, classes, imports, params, targets)."""
     for node in ast.walk(tree):
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
-            names.add(node.id)
+            yield node.id
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            names.add(node.name)
+            yield node.name
         elif isinstance(node, ast.arg):
-            names.add(node.arg)
+            yield node.arg
         elif isinstance(node, ast.alias):
             if node.asname:
-                names.add(node.asname)
+                yield node.asname
             elif node.name == "*":
-                names.update(_SPECIAL_BUILTINS)
+                yield from _SPECIAL_BUILTINS
             else:
-                names.add(node.name.split(".")[0])
+                yield node.name.split(".")[0]
         elif isinstance(node, ast.ExceptHandler) and node.name:
-            names.add(node.name)
+            yield node.name
         elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
-            names.add(node.name)
+            yield node.name
         elif isinstance(node, ast.MatchMapping) and node.rest:
-            names.add(node.rest)
+            yield node.rest
         elif _TYPE_PARAM_NODES and isinstance(node, _TYPE_PARAM_NODES):
-            names.add(node.name)
-    return frozenset(names)
+            yield node.name
+
+
+def _bound_names(tree: ast.Module) -> frozenset[str]:
+    """Every identifier bound anywhere in ``tree``."""
+    return frozenset(_bindings(tree))
+
+
+def _binding_sites(tree: ast.Module) -> Counter[str]:
+    """How many places in ``tree`` bind or delete each name."""
+    sites = Counter(_bindings(tree))
+    sites.update(n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Del))
+    return sites
 
 
 def _numpy_aliases(tree: ast.Module) -> frozenset[str]:
@@ -963,10 +977,12 @@ def _truth(node: ast.AST, symbols: dict[str, Any], bound: frozenset[str] = froze
                 return a == b
             if isinstance(op, ast.NotEq):
                 return a != b
-            if isinstance(op, ast.Is):
-                return a is b
-            if isinstance(op, ast.IsNot):
-                return a is not b
+            if isinstance(op, (ast.Is, ast.IsNot)):
+                # Identity is only certain against None/True/False: two equal
+                # literals (1000 is 1000) may or may not be the same object.
+                if not any(v is None or isinstance(v, bool) for v in (a, b)):
+                    return None
+                return (a is b) if isinstance(op, ast.Is) else (a is not b)
             if isinstance(op, ast.Lt):
                 return a < b
             if isinstance(op, ast.LtE):
@@ -1388,8 +1404,10 @@ class _Walker:
         bound_names: frozenset[str] = frozenset(),
         shadowed_exits: frozenset[str] = frozenset(),
         numpy_aliases: frozenset[str] = frozenset(),
+        binding_sites: Counter[str] | None = None,
     ) -> None:
         self.bound_names = bound_names
+        self.binding_sites = binding_sites or Counter()
         self.shadowed_exits = shadowed_exits
         self.numpy_aliases = numpy_aliases
         self.functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
@@ -1412,6 +1430,10 @@ class _Walker:
         self._escaping = False
         self._escape_seen: set[int] = set()  # walked during the escape in progress
         self._lambdas: dict[int, ast.FunctionDef] = {}
+        # Tracked objects each parameter default held when its def or lambda ran, by id(fn).
+        self._default_ids: dict[int, dict[str, frozenset[int]]] = {}
+        # Values of those defaults that are scalar or unknown when the def runs, by id(fn).
+        self._default_values: dict[int, dict[str, Any]] = {}
         self._defs = 0  # function definitions seen, to refresh the cached reads
         self._reads: dict[int, tuple[int, frozenset[str]]] = {}
         self._safe_reads: dict[int, tuple[int, frozenset[str]]] = {}
@@ -2044,6 +2066,7 @@ class _Walker:
             for expr in (*a.defaults, *(d for d in a.kw_defaults if d is not None)):
                 if self.calls(expr, state):  # default values run when the def does
                     return True
+            self._capture_defaults(node, state)
             self.functions[node.name] = node  # the body runs only where it is called
             self._defs += 1
             for deco in reversed(node.decorator_list):
@@ -2097,6 +2120,16 @@ class _Walker:
                 cases.append((case.body, path))
             return self.branches([*cases, ([], state.copy())], state)  # or no case matches
         built_now: dict[int, Any] = {}
+        # Python reads an augmented target before it evaluates the right-hand side,
+        # which may rebind the target (t += (t := 0.5)).
+        old_value, old_mut_ids = UNRESOLVED, set()
+        if isinstance(node, ast.AugAssign):
+            if isinstance(node.target, ast.Name):
+                # A name not seen bound (say, from a star import) has an unknown old value.
+                old_value = state.symbols.get(node.target.id, UNRESOLVED)
+                old_mut_ids = self._mutable_target_ids(node.target, state, {})
+            elif isinstance(node.target, (ast.Subscript, ast.Attribute)):
+                old_mut_ids = self._mutable_target_ids(node.target.value, state, {})
         if self.calls(node, state, built_now):
             return True
         if isinstance(node, ast.Assign):
@@ -2122,18 +2155,23 @@ class _Walker:
                 # x += v is x = x + v for numbers, but mutates containers in place (list +=, list *=, dict |=);
                 # NumPy arrays inside kwargs_data mutate in place on any augmented arithmetic operator.
                 mut_ids = self._mutable_target_ids(node.target, state, built_now)
+                mut_ids |= old_mut_ids
                 if not isinstance(node.op, _CONTAINER_AUG_OPS):
                     mut_ids &= self._data_value_ids
                 if mut_ids:
                     self.invalidate(mut_ids, state)
-                current = ast.BinOp(left=ast.Name(id=node.target.id, ctx=ast.Load()), op=node.op, right=node.value)
+                # A placeholder keeps the old value apart from reads of the name on the right.
+                symbols, left = state.symbols.copy(), "<augmented target>"
+                symbols[left] = old_value
+                current = ast.BinOp(left=ast.Name(id=left, ctx=ast.Load()), op=node.op, right=node.value)
                 self.bind(
                     node.target,
-                    _resolve(current, state.symbols, self._alloc, built_now, state.mutated, self.bound_names),
+                    _resolve(current, symbols, self._alloc, built_now, state.mutated, self.bound_names),
                     state,
                 )
             elif isinstance(node.target, (ast.Subscript, ast.Attribute)):
                 mut_ids = self._mutable_target_ids(node.target.value, state, built_now)
+                mut_ids |= old_mut_ids
                 direct_val = _resolve(
                     node.target, state.symbols, built=built_now, mutated=state.mutated, bound=self.bound_names
                 )
@@ -2345,6 +2383,50 @@ class _Walker:
         names = tuple(sorted(self.read_names(fn) - self.safe_rebound_names(fn)))
         state.walked[id(fn)] = (names, _snapshot(state, names))
         self._record_exc_point(state)
+
+    def _default_target_ids(self, expr: ast.expr, state: _State, built: dict[int, Any] | None) -> set[int]:
+        """The tracked objects a default expression holds: editing the parameter edits them."""
+        ids = self._mutable_target_ids(expr, state, built)
+        ids.update(_all_tracked_ids(_resolve(expr, state.symbols, bound=self.bound_names), include_self=True))
+        ids.update(self._expr_aliases(expr, state))
+        ids.update(self._expr_value_aliases(expr, state))
+        return ids
+
+    def _capture_defaults(
+        self, fn: ast.FunctionDef | ast.AsyncFunctionDef, state: _State, built: dict[int, Any] | None = None
+    ) -> None:
+        """Record what each default holds when the def or lambda runs.
+
+        Python evaluates a default once, at definition time, so rebinding a name the default
+        reads before the call does not change the object the parameter starts with.
+        """
+        a = fn.args
+        positional = [p.arg for p in (*a.posonlyargs, *a.args)]
+        pairs = list(zip(positional[len(positional) - len(a.defaults):], a.defaults))
+        pairs += [(p.arg, d) for p, d in zip(a.kwonlyargs, a.kw_defaults) if d is not None]
+        if self.loop_breaks or self.binding_sites[fn.name] > 1 or id(fn) in self._default_ids:
+            # The call may not reach the def as it ran here: a name bound more than once may
+            # hold something else, a loop may run more passes than are walked, and a def walked
+            # before (a `finally` body is walked once for each path that reaches it) may have
+            # run with other values. Trust no default that reads a name and fall back to the
+            # call-time ids.
+            reads = {name for name, expr in pairs if any(isinstance(n, ast.Name) for n in ast.walk(expr))}
+            pairs = [(name, expr) for name, expr in pairs if name not in reads]
+        else:
+            reads = set()
+        self._default_ids[id(fn)] = {
+            name: frozenset(self._default_target_ids(expr, state, built)) for name, expr in pairs
+        }
+        # A scalar, or a value not known when the def runs, is kept as it was then:
+        # resolving the default again at the call would read names rebound since.
+        values: dict[str, Any] = dict.fromkeys(reads, UNRESOLVED)
+        for name, expr in pairs:
+            value = _resolve(expr, state.symbols, mutated=state.mutated, bound=self.bound_names)
+            if _is_scalar(value):
+                values[name] = value
+            elif _has_unresolved(value):
+                values[name] = UNRESOLVED
+        self._default_values[id(fn)] = values
 
     def lambda_def(self, node: ast.Lambda) -> ast.FunctionDef:
         """A lambda as a function, so that it can be walked and re-run like a def."""
@@ -2952,6 +3034,7 @@ class _Walker:
             for expr in (*a.defaults, *(d for d in a.kw_defaults if d is not None)):
                 if self.calls(expr, state, built, walrus_state=walrus_state):
                     return True
+            self._capture_defaults(self.lambda_def(node), state, built)
             # The body runs only when called, perhaps later or elsewhere: what it changes counts now.
             self.escape_function(self.lambda_def(node), state)
             return False
@@ -2975,6 +3058,33 @@ class _Walker:
                 finally:
                     self._isolated_scope_depth = saved_iso
                 walrus_state.take(_merge([walrus_state, after]))
+            return False
+        if isinstance(node, ast.Compare) and len(node.ops) > 1:
+            # In a < b < c, a and b always run; each later operand runs only if
+            # every comparison before it was true.
+            operands = [node.left, *node.comparators]
+            for operand in operands[:2]:
+                if self.calls(operand, state, built, walrus_state=walrus_state):
+                    return True
+            certain = True
+            for i in range(2, len(operands)):
+                left, right = operands[i - 2], operands[i - 1]
+                truth = None
+                if isinstance(left, ast.Constant) and isinstance(right, ast.Constant):
+                    link = ast.Compare(left=left, ops=[node.ops[i - 2]], comparators=[right])
+                    truth = _truth(link, state.symbols, self.bound_names)
+                if truth is False:
+                    break
+                certain = certain and truth is True
+                if certain:
+                    if self.calls(operands[i], state, built, walrus_state=walrus_state):
+                        return True
+                else:
+                    branch = state.copy()
+                    if not self.calls(operands[i], branch, built, walrus_state=walrus_state):
+                        state.take(_merge([state, branch]))
+                    else:
+                        self.invalidate(branch.mutated, state)
             return False
         if isinstance(node, ast.BoolOp):
             if self.calls(node.values[0], state, built, walrus_state=walrus_state):
@@ -3220,6 +3330,7 @@ class _Walker:
             "unconvolved": args.get("unconvolved", _RENDER_FLAG_DEFAULTS["unconvolved"]),
             "source_add": args.get("source_add", _RENDER_FLAG_DEFAULTS["source_add"]),
             "image_model": recv_val,
+            **{k: args.get(k) for k in _EXTRA_RENDER_KWARGS},
         }
         self._record_exc_point(state)
         if isinstance(recv_val, _Built) and recv_val.kind in _LENSTRONOMY_OBJECTS and recv_val.kind != "ImageModel":
@@ -3428,6 +3539,8 @@ class _Walker:
         local.walked = dict(state.walked)  # what is already walked for these names stays walked
         defaults = dict(zip(positional[len(positional) - len(a.defaults):], a.defaults))
         defaults.update({p.arg: d for p, d in zip(a.kwonlyargs, a.kw_defaults) if d is not None})
+        captured = self._default_ids.get(id(fn), {})
+        captured_values = self._default_values.get(id(fn), {})
 
         # Collect alias ids for arguments passed by position, keyword, *, or **.
         arg_aliases: dict[str, set[int]] = {}
@@ -3475,24 +3588,42 @@ class _Walker:
                 p_vids = set(arg_value_aliases.get(p, ())) - _all_tracked_ids(given[p])
                 if p_vids:
                     local.value_aliases[p] = p_vids
-            elif p in defaults and not escaped:
-                default_val = _resolve(
-                    defaults[p], state.symbols, self._alloc, built, state.mutated, self.bound_names
-                )
-                self._record_built(default_val)
+            elif p in defaults and not escaped and (
+                p in captured_values
+                or p not in captured
+                or captured[p] == self._default_target_ids(defaults[p], state, built)
+            ):
+                if p in captured_values:
+                    # A scalar has no tracked objects, so the ids can't tell whether a name the
+                    # default reads was rebound; use the value it had when the def ran (or
+                    # UNRESOLVED, if it wasn't known then).
+                    default_val = captured_values[p]
+                else:
+                    default_val = _resolve(
+                        defaults[p], state.symbols, self._alloc, built, state.mutated, self.bound_names
+                    )
+                    self._record_built(default_val)
                 local.symbols[p] = default_val
+                if _has_unresolved(default_val):
+                    # The value is unknown, but the objects it may hold are not: an edit
+                    # through the parameter can still reach them.
+                    d_ids = (
+                        set(captured[p]) if p in captured
+                        else self._default_target_ids(defaults[p], state, built)
+                    )
+                    if d_ids:
+                        local.aliases[p] = d_ids
             else:
                 local.symbols[p] = UNRESOLVED
                 if p in defaults:
                     # An unknown caller may leave the default in place, and the default is
                     # the object itself, so editing the parameter edits what it was built from.
-                    d = defaults[p]
-                    d_ids = self._mutable_target_ids(d, state, built)
-                    d_ids.update(
-                        _all_tracked_ids(_resolve(d, state.symbols, bound=self.bound_names), include_self=True)
+                    # That is the object the default held when the def ran: a name it reads
+                    # may have been rebound since.
+                    d_ids = (
+                        set(captured[p]) if p in captured
+                        else self._default_target_ids(defaults[p], state, built)
                     )
-                    d_ids.update(self._expr_aliases(d, state))
-                    d_ids.update(self._expr_value_aliases(d, state))
                     if d_ids:
                         local.aliases[p] = d_ids
         if a.vararg is not None:
@@ -3661,6 +3792,7 @@ def extract_lenstronomy_inputs(code: str) -> _Extracted:
         _bound_names(tree),
         _shadowed_exit_names(tree),
         _numpy_aliases(tree),
+        _binding_sites(tree),
     )
     ended = walker.block(tree.body, state)
     # The script ends where it falls off the end or calls sys.exit(); if every path
@@ -3680,6 +3812,9 @@ def extract_lenstronomy_inputs(code: str) -> _Extracted:
         # The arguments of the last image() call outrank same-named assignments.
         found.kwargs_lens, found.kwargs_source = rendered["kwargs_lens"], rendered["kwargs_source"]
         found.unconvolved, found.source_add = rendered["unconvolved"], rendered["source_add"]
+        found.extra_render_kwargs = {
+            k: _unwrap(rendered[k]) for k in _EXTRA_RENDER_KWARGS if rendered.get(k) is not None
+        }
         image_model = rendered["image_model"]
         if not (isinstance(image_model, _Built) and image_model.kind == "ImageModel"):
             image_model = UNRESOLVED  # the image() call's ImageModel cannot be identified
@@ -3734,17 +3869,34 @@ def _numbers_match(expected: float, actual: Any) -> bool:
     if not isinstance(actual, (int, float)) or isinstance(actual, bool):
         return False
     try:
+        # Relative to max(1.0, |expected|), which has two effects: a parameter below 1
+        # keeps an absolute tolerance of 1e-6, so a literal written to six decimals
+        # still matches; and an expected value below 1e-6 is compared absolutely, so
+        # 5e-7 matches 0.0. The same floor is what lets a constant-folded zero such as
+        # 0.3 - 0.1 - 0.2 match 0.0, which the omitted-default path in #730 relies on.
         return abs(float(actual) - float(expected)) <= _REL_TOL * max(1.0, abs(float(expected)))
     except OverflowError:
         return False
 
+
+def _optional_zero_keys(profile: str | None) -> frozenset[str]:
+    """Optional profile kwargs that default to 0.0 in lenstronomy."""
+    if not profile or profile not in PROFILE_PARAMS:
+        return frozenset()
+    return frozenset(PROFILE_PARAMS[profile]) - frozenset(REQUIRED_PARAMS.get(profile, ()))
+
+
 def compare_code_to_params(code: str, params: LensParameterSet) -> CodeParamComparison:
     """Diff the script's lenstronomy inputs against the validated parameter set.
 
-    Only the validated set's own fields are checked (extra keys the script adds
-    are fine). ``passed`` requires every checked field to match — diverged,
-    missing, and unresolved all block, so a script that computes values at
-    runtime cannot silently pass.
+    Extra keys in ``kwargs_lens[i]`` or ``kwargs_source[i]`` that were omitted
+    from the validated set are also checked: known optional coordinates
+    (``PROFILE_PARAMS[p]`` minus ``REQUIRED_PARAMS[p]``) equal to ``0.0`` pass
+    without being added to ``matched``, non-zero literals are ``diverged``,
+    runtime values are ``unresolved``, and any other extra key is
+    ``unresolved``. ``passed`` requires every checked field to match —
+    diverged, missing, and unresolved all block, so a script that computes
+    values at runtime cannot silently pass.
     """
     try:
         found = extract_lenstronomy_inputs(code)
@@ -3758,6 +3910,8 @@ def compare_code_to_params(code: str, params: LensParameterSet) -> CodeParamComp
     diverged: list[FieldComparison] = []
     missing: list[str] = []
     unresolved: list[str] = []
+    omitted_default_fields: set[str] = set()
+    extra_unknown_fields: set[str] = set()
 
     def record(field: str, expected: Any, actual: Any) -> None:
         if actual is _MISSING:
@@ -3779,9 +3933,9 @@ def compare_code_to_params(code: str, params: LensParameterSet) -> CodeParamComp
     record("lens_model_list", params.lens_model_list, found.lens_model_list)
     record("source_model_list", params.source_model_list, found.source_model_list)
 
-    for label, expected_kwargs, actual_kwargs in (
-        ("kwargs_lens", params.kwargs_lens, found.kwargs_lens),
-        ("kwargs_source", params.kwargs_source, found.kwargs_source),
+    for label, model_list, expected_kwargs, actual_kwargs in (
+        ("kwargs_lens", params.lens_model_list, params.kwargs_lens, found.kwargs_lens),
+        ("kwargs_source", params.source_model_list, params.kwargs_source, found.kwargs_source),
     ):
         if actual_kwargs is _MISSING:
             missing.append(label)
@@ -3802,6 +3956,21 @@ def compare_code_to_params(code: str, params: LensParameterSet) -> CodeParamComp
             for key, exp_val in exp_dict.items():
                 field = f"{label}[{i}].{key}"
                 record(field, exp_val, actual_kwargs[i].get(key, _MISSING))
+            profile = model_list[i] if i < len(model_list) else None
+            optional_keys = _optional_zero_keys(profile)
+            for key in sorted((k for k in actual_kwargs[i] if k not in exp_dict), key=str):
+                field = f"{label}[{i}].{key}"
+                actual_val = actual_kwargs[i][key]
+                if key in optional_keys:
+                    if actual_val == UNRESOLVED:
+                        unresolved.append(field)
+                    elif not _numbers_match(0.0, actual_val):
+                        omitted_default_fields.add(field)
+                        diverged.append(FieldComparison(field=field, expected=0.0, actual=actual_val))
+                else:
+                    if actual_val != UNRESOLVED:
+                        extra_unknown_fields.add(field)
+                    unresolved.append(field)
 
     data = params.kwargs_data
     record("numPix", data.numPix, found.numPix)
@@ -3830,23 +3999,48 @@ def compare_code_to_params(code: str, params: LensParameterSet) -> CodeParamComp
 
     messages: list[str] = []
     for d in diverged:
-        messages.append(
-            f"{d.field}: script uses {d.actual!r} but the validated value is "
-            f"{d.expected!r} — use the validated value exactly."
-        )
+        if d.field in omitted_default_fields:
+            messages.append(
+                f"{d.field}: script uses {d.actual!r} but the validated set leaves it at "
+                f"lenstronomy's {d.expected!r} default — omit it or use {d.expected!r}."
+            )
+        else:
+            messages.append(
+                f"{d.field}: script uses {d.actual!r} but the validated value is "
+                f"{d.expected!r} — use the validated value exactly."
+            )
     for f in missing:
         messages.append(
             f"{f}: not found in the script — write it explicitly (raw lenstronomy "
             "with the validated values, not a wrapper that hides them)."
         )
     for f in unresolved:
-        messages.append(
-            f"{f}: value is computed at runtime and cannot be verified — write the "
-            "validated value as a literal."
-        )
+        if f in extra_unknown_fields:
+            messages.append(
+                f"{f}: extra key not in the validated set cannot be verified — "
+                "remove it or use only the validated profile parameters."
+            )
+        else:
+            messages.append(
+                f"{f}: value is computed at runtime and cannot be verified — write the "
+                "validated value as a literal."
+            )
+    extra_messages: list[str] = []
+    for name, actual in found.extra_render_kwargs.items():
+        if actual == UNRESOLVED:
+            extra_messages.append(
+                f"{name}: value is computed at runtime and cannot be verified — "
+                f"omit {name} or pass None (the validated parameter set does not include it)."
+            )
+        else:
+            extra_messages.append(
+                f"{name}: script passes {actual!r}, but the validated parameter set does not "
+                f"include {name} — omit it or pass None."
+            )
+    messages.extend(extra_messages)
 
     return CodeParamComparison(
-        passed=not (diverged or missing or unresolved),
+        passed=not (diverged or missing or unresolved or extra_messages),
         matched=sorted(matched),
         diverged=diverged,
         missing=sorted(missing),

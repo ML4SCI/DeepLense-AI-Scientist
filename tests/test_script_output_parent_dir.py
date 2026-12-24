@@ -145,3 +145,47 @@ def test_output_parent_dir_created_right_after_parsing(
         f"Expected parent dir {parent_dir} to exist for {script_name} ({case_kind})"
     )
     assert parent_dir.is_dir()
+
+
+@pytest.mark.parametrize(
+    "script_name",
+    [
+        "run_classification.py",
+        "run_ai_scientist.py",
+        "run_paper_experiment.py",
+        "paper2_eval.py",
+    ],
+)
+def test_output_path_rejects_existing_directory(
+    tmp_path, monkeypatch, capsys, script_name
+):
+    data_root = tmp_path / "data"
+    data_root.mkdir()
+
+    target = tmp_path / "output"
+    target.mkdir()
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        _argv_for_script(script_name, str(target), data_root),
+    )
+
+    module = _load_script(script_name)
+    _stop_after_parse_args(monkeypatch, module)
+
+    main_fn = getattr(module, "main")
+    with pytest.raises(SystemExit) as exc_info:
+        if inspect.iscoroutinefunction(main_fn):
+            asyncio.run(main_fn())
+        else:
+            main_fn()
+
+    assert exc_info.value.code == 2
+
+    expected_flag = "--out" if script_name == "paper2_eval.py" else "--out-json"
+    error = capsys.readouterr().err
+
+    assert f"argument {expected_flag}: {target} is a directory" in error
+    assert f"pass a file path such as {target / 'results.json'}" in error

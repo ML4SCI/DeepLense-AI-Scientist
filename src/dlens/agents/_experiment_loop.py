@@ -76,15 +76,9 @@ def _validate_threshold(
 
 
 def _safe_shadow_error(exc: Exception) -> str:
-    """Return a bounded builtin exception class name or a fixed generic fallback."""
-    cls = type(exc)
-    name = getattr(cls, "__name__", "")
-    if (
-        cls.__module__ == "builtins"
-        and isinstance(name, str)
-        and name.isidentifier()
-        and len(name) <= _MAX_SHADOW_ERROR_LEN
-    ):
+    """Return a bounded exception class name or a fixed fallback."""
+    name = type(exc).__name__
+    if isinstance(name, str) and name.isidentifier() and len(name) <= _MAX_SHADOW_ERROR_LEN:
         return name
     return "PlannerError"
 
@@ -356,9 +350,12 @@ class ExperimentLoop:
                 )
                 break
 
-            # A new `name` that is not a preset would train resnet18's blocks
-            # (build_model's fallback) but record them under the requested name.
-            if arch.name != prev_arch.name and _is_unknown_preset(arch):
+            # A new `name` that is not a preset — or a `family` change that
+            # newly enters `build_model`'s preset fallback — would train
+            # resnet18's blocks and record them under the requested name.
+            if _is_unknown_preset(arch) and (
+                arch.name != prev_arch.name or not _is_unknown_preset(prev_arch)
+            ):
                 why = (f"unknown preset {arch.name!r} (known: "
                        f"{', '.join(_BLOCKS_BY_NAME)})")
                 print(f"    [guard] {why} — not training.", flush=True)

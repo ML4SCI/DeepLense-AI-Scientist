@@ -1,0 +1,855 @@
+"""Offline checks for scripts/run_recovery_search_comparison.py (#475 M5)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import types
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from dlens.schemas._model_design import ArchitectureSpec
+from dlens.tools._inference import MockInferBackend
+from dlens.tools._training import MockTrainBackend
+
+REPO = Path(__file__).resolve().parents[1]
+CLASSES = ("no_sub", "cdm", "axion")
+
+
+class _EpochAwareStubTrain:
+    """Stub training backend recording epochs and candidate name in weights_path."""
+
+    def __init__(self, output_root=None, seed=0):
+        self.output_root = output_root
+        self.seed = seed
+
+    def train(self, dataset, architecture, config):
+        result = MockTrainBackend().train(dataset, architecture, config)
+        return result.model_copy(
+            update={
+                "weights_path": f"{architecture.name}@{config.epochs}",
+                "metrics": {
+                    "epochs_run": float(config.epochs),
+                    "timed_out": 0.0,
+                },
+            }
+        )
+
+
+class _SplitAndBudgetStubInfer:
+    """Stub inference whose accuracy depends on candidate, split, and epochs."""
+
+    def infer(self, weights_path, dataset):
+        name, epochs_raw = weights_path.split("@", 1)
+        epochs = int(epochs_raw)
+        is_test = Path(dataset.root).name == "test"
+        result = MockInferBackend().infer(weights_path, dataset)
+        labels = list(result.true_labels)
+        n = len(labels)
+        if is_test:
+            if name == "cand_explored":
+                n_correct = n if epochs >= 8 else max(1, n // 2)
+            elif name == "cand_shortlist_1":
+                n_correct = n - 1 if epochs >= 8 else max(1, n // 2)
+            else:
+                n_correct = max(1, n // 3)
+        else:
+            if name == "cand_explored":
+                n_correct = max(1, n - 2) if epochs <= 4 else n
+            elif name == "cand_shortlist_1":
+                n_correct = n - 2 if epochs >= 8 else n - 1
+            else:
+                n_correct = max(1, n // 2)
+
+        preds = []
+        probs = []
+        for idx, lbl in enumerate(labels):
+            row = [0.05, 0.05, 0.05]
+            pred = lbl if idx < n_correct else (lbl + 1) % 3
+            row[pred] = 0.90
+            preds.append(pred)
+            probs.append(row)
+        acc = n_correct / n
+        return result.model_copy(
+            update={"accuracy": acc, "predictions": preds, "probabilities": probs}
+        )
+
+
+class _JudgeAlwaysWinsStubInfer:
+    """Stub inference where the judge's top-ranked pick wins on all splits/budgets."""
+
+    def infer(self, weights_path, dataset):
+        name, _ = weights_path.split("@", 1)
+        result = MockInferBackend().infer(weights_path, dataset)
+        labels = list(result.true_labels)
+        n = len(labels)
+        n_correct = n if name == "cand_shortlist_1" else max(1, n // 3)
+        preds = []
+        probs = []
+        for idx, lbl in enumerate(labels):
+            row = [0.05, 0.05, 0.05]
+            pred = lbl if idx < n_correct else (lbl + 1) % 3
+            row[pred] = 0.90
+            preds.append(pred)
+            probs.append(row)
+        return result.model_copy(
+            update={
+                "accuracy": n_correct / n,
+                "predictions": preds,
+                "probabilities": probs,
+            }
+        )
+
+
+def _write_tiny_dataset(root: Path, splits: tuple[str, ...] = ("train_small", "val")) -> None:
+    for split in splits:
+        split_dir = root / split
+        split_dir.mkdir(exist_ok=True)
+        for cls in CLASSES:
+            for idx in range(2):
+                np.save(
+                    split_dir / f"{cls}_{idx}.npy",
+                    np.zeros((150, 150), dtype="float32"),
+                )
+
+
+def _write_source_json(path: Path) -> None:
+    payload = {
+        "search": {
+            "proposed": [
+                {"name": "cand_shortlist_1", "family": "cnn", "depths": [2, 2], "widths": [16, 32]},
+                {"name": "cand_shortlist_2", "family": "resnet", "depths": [2, 2], "widths": [16, 32]},
+                {"name": "cand_explored", "family": "vit", "depths": [2, 2], "widths": [16, 32]},
+            ],
+            "judge_ranking": [0, 1, 2],
+            "rounds": [[
+                {"name": "cand_shortlist_1"},
+                {"name": "cand_shortlist_2"},
+            ]],
+        }
+    }
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def test_comparison_script_replays_source_with_test_dir_equal_budget_and_rungs(
+    tmp_path, monkeypatch
+):
+    import dlens.tools._torch_backends as torch_backends
+    from scripts import run_recovery_search_comparison as script
+
+    _write_tiny_dataset(tmp_path, splits=("train_small", "val", "test"))
+    source = tmp_path / "source.json"
+    _write_source_json(source)
+    out_json = tmp_path / "comparison.json"
+    out_md = tmp_path / "comparison.md"
+
+    monkeypatch.setattr(torch_backends, "TorchTrainBackend", _EpochAwareStubTrain)
+    monkeypatch.setattr(torch_backends, "TorchInferBackend", _SplitAndBudgetStubInfer)
+
+    rc = script.main(
+        [
+            "--source",
+            str(source),
+            "--data-root",
+            str(tmp_path),
+            "--train-dir",
+            "train_small",
+            "--val-dir",
+            "val",
+            "--test-dir",
+            "test",
+            "--top-k",
+            "1",
+            "--candidate-epochs",
+            "4",
+            "--explore-k",
+            "2",
+            "--halving-rungs",
+            "2,4",
+            "--recheck-top-n",
+            "2",
+            "--recheck-epochs",
+            "8",
+            "--equal-budget-baseline",
+            "--out",
+            str(out_json),
+            "--md-out",
+            str(out_md),
+        ]
+    )
+    assert rc == 0
+    report = json.loads(out_json.read_text(encoding="utf-8"))
+    comp = report["comparison"]
+
+    assert report["config"]["n_candidates"] == 3
+    assert comp["baseline_winner"] == "cand_shortlist_1"
+    assert comp["recovery_winner"] == "cand_explored"
+    assert comp["winner_changed"] is True
+    assert comp["recovery_explored_won"] is True
+    assert comp["recovery_recheck_flipped_winner"] is True
+    assert comp["baseline_val_accuracy"] == pytest.approx(5 / 6)
+    assert comp["recovery_val_accuracy"] == pytest.approx(1.0)
+    assert comp["baseline_test_accuracy"] == pytest.approx(0.5)
+    assert comp["recovery_test_accuracy"] == pytest.approx(1.0)
+    assert comp["test_accuracy_delta"] == pytest.approx(0.5)
+    # Equal-budget retrain ran cand_shortlist_1 at 8 epochs (4/6 val, 5/6 test)
+    assert comp["equal_budget_baseline_val_at_recheck"] == pytest.approx(4 / 6, abs=1e-5)
+    assert comp["equal_budget_val_delta"] == pytest.approx(2 / 6, abs=1e-5)
+    assert comp["equal_budget_baseline_test_accuracy"] == pytest.approx(5 / 6, abs=1e-5)
+    assert comp["equal_budget_test_delta"] == pytest.approx(1 / 6, abs=1e-5)
+    # All 4 paired bootstrap CIs must bound their deltas in the positive direction
+    for delta_key, ci_key in (
+        ("val_accuracy_delta", "val_delta_ci95"),
+        ("test_accuracy_delta", "test_delta_ci95"),
+        ("equal_budget_val_delta", "equal_budget_val_delta_ci95"),
+        ("equal_budget_test_delta", "equal_budget_test_delta_ci95"),
+    ):
+        lo, hi = comp[ci_key]
+        assert lo <= comp[delta_key] <= hi
+        assert lo >= 0.0 and hi > 0.0
+    # 3*2 + 2*4 + 2*8 = 30 candidate-epochs across all halving rungs + rechecks
+    assert comp["baseline_candidate_epochs"] == 4
+    assert comp["recovery_candidate_epochs"] == 30
+    assert len(report["winner_eval_details"]["baseline_val_predictions"]) == 6
+    assert len(report["winner_eval_details"]["recovery_val_predictions"]) == 6
+    assert len(report["winner_eval_details"]["equal_budget_baseline_val_predictions"]) == 6
+    assert len(report["winner_eval_details"]["baseline_test_predictions"]) == 6
+    assert len(report["winner_eval_details"]["recovery_test_predictions"]) == 6
+    assert len(report["winner_eval_details"]["equal_budget_baseline_test_predictions"]) == 6
+    assert set(report["provenance"]["split_sha256"].keys()) == {"train_small", "val", "test"}
+    assert "git_dirty" in report["environment"]
+    md_text = out_md.read_text(encoding="utf-8")
+    assert "Equal-budget comparison (8 vs 8 epochs)" in md_text
+    assert "How to Read This" in md_text
+
+
+def test_comparison_script_reports_false_when_judge_pick_wins(tmp_path, monkeypatch):
+    import dlens.tools._torch_backends as torch_backends
+    from scripts import run_recovery_search_comparison as script
+
+    _write_tiny_dataset(tmp_path, splits=("train_small", "val"))
+    source = tmp_path / "source.json"
+    _write_source_json(source)
+    out_json = tmp_path / "judge_wins.json"
+
+    monkeypatch.setattr(torch_backends, "TorchTrainBackend", _EpochAwareStubTrain)
+    monkeypatch.setattr(torch_backends, "TorchInferBackend", _JudgeAlwaysWinsStubInfer)
+
+    rc = script.main(
+        [
+            "--source",
+            str(source),
+            "--data-root",
+            str(tmp_path),
+            "--top-k",
+            "1",
+            "--candidate-epochs",
+            "4",
+            "--explore-k",
+            "1",
+            "--recheck-top-n",
+            "0",
+            "--out",
+            str(out_json),
+        ]
+    )
+    assert rc == 0
+    report = json.loads(out_json.read_text(encoding="utf-8"))
+    comp = report["comparison"]
+    assert comp["baseline_winner"] == "cand_shortlist_1"
+    assert comp["recovery_winner"] == "cand_shortlist_1"
+    assert comp["winner_changed"] is False
+    assert comp["recovery_explored_won"] is False
+    assert comp["recovery_recheck_evals"] == 0
+
+
+def test_live_llm_filters_unbuildable_and_duplicate_before_judging(tmp_path, monkeypatch):
+    import dlens.agents._architecture_search as arch_search
+    import dlens.tools._torch_backends as torch_backends
+    from scripts import run_recovery_search_comparison as script
+
+    _write_tiny_dataset(tmp_path, splits=("train_small", "val"))
+    out_json = tmp_path / "live_filtered.json"
+
+    unbuildable = ArchitectureSpec(
+        name="bad_zero",
+        family="vit",
+        input_shape=(150, 150),
+        channels=1,
+        num_classes=3,
+        depths=None,
+        widths=None,
+    )
+    valid_a = ArchitectureSpec(
+        name="cand_shortlist_1",
+        family="cnn",
+        input_shape=(150, 150),
+        channels=1,
+        num_classes=3,
+        depths=[2, 2],
+        widths=[16, 32],
+    )
+    dup_a = ArchitectureSpec(
+        name="cand_shortlist_1_dup",
+        family="cnn",
+        input_shape=(150, 150),
+        channels=1,
+        num_classes=3,
+        depths=[2, 2],
+        widths=[16, 32],
+    )
+    valid_b = ArchitectureSpec(
+        name="cand_explored",
+        family="vit",
+        input_shape=(150, 150),
+        channels=1,
+        num_classes=3,
+        depths=[2, 2],
+        widths=[16, 32],
+    )
+
+    class _StubGen:
+        async def arun(self, prompt, **kwargs):
+            return types.SimpleNamespace(
+                output=arch_search.CandidateProposals(
+                    candidates=[unbuildable, valid_a, dup_a, valid_b],
+                    reasoning="stub",
+                )
+            )
+
+    seen_prompts: list[str] = []
+
+    class _StubJudge:
+        async def arun(self, prompt, **kwargs):
+            seen_prompts.append(prompt)
+            return types.SimpleNamespace(
+                output=arch_search.JudgeVerdict(ranking=[0, 1], reasoning="stub")
+            )
+
+    monkeypatch.setattr(arch_search, "ArchitectureGenerator", lambda: _StubGen())
+    monkeypatch.setattr(arch_search, "ArchitectureJudge", lambda: _StubJudge())
+    monkeypatch.setattr(torch_backends, "TorchTrainBackend", _EpochAwareStubTrain)
+    monkeypatch.setattr(torch_backends, "TorchInferBackend", _JudgeAlwaysWinsStubInfer)
+
+    rc = script.main(
+        [
+            "--live-llm",
+            "--data-root",
+            str(tmp_path),
+            "--n-candidates",
+            "4",
+            "--top-k",
+            "1",
+            "--candidate-epochs",
+            "4",
+            "--explore-k",
+            "1",
+            "--recheck-top-n",
+            "0",
+            "--out",
+            str(out_json),
+        ]
+    )
+    assert rc == 0
+    assert len(seen_prompts) == 1
+    assert "bad_zero" not in seen_prompts[0]
+    assert "cand_shortlist_1_dup" not in seen_prompts[0]
+
+
+def test_stats_helpers_and_canonical_digest(tmp_path):
+    from scripts import run_recovery_search_comparison as script
+
+    lo, hi = script._wilson_ci(1264, 1800)
+    assert lo == pytest.approx(0.680685, abs=1e-5)
+    assert hi == pytest.approx(0.722898, abs=1e-5)
+
+    b_lo, b_hi = script._paired_bootstrap_ci([0, 0, 1, 1], [1, 1, 1, 1])
+    assert b_lo >= 0.0 and b_hi <= 1.0
+    # 95% vs 90% distinction on 100 samples (half +1, half -1 -> sd=0.1, 95% ~ +-0.196 vs 90% ~ +-0.1645)
+    sym_lo, sym_hi = script._paired_bootstrap_ci([0] * 50 + [1] * 50, [1] * 50 + [0] * 50)
+    assert sym_lo < -0.175 and sym_hi > 0.175
+    assert script._mcnemar_exact_p([0, 0, 0, 1], [1, 1, 1, 1]) == pytest.approx(0.25)
+
+    f1 = tmp_path / "b.npy"
+    f2 = tmp_path / "a.npy"
+    f1.write_bytes(b"123")
+    f2.write_bytes(b"456")
+    expected = hashlib.sha256(
+        (
+            f"{hashlib.sha256(b'456').hexdigest()}  a.npy\n"
+            f"{hashlib.sha256(b'123').hexdigest()}  b.npy\n"
+        ).encode("utf-8")
+    ).hexdigest()
+    assert script._dir_filelist_sha256(tmp_path) == expected
+
+
+def test_comparison_script_refuses_docs_and_existing_files_and_mismatched_n(tmp_path):
+    from scripts import run_recovery_search_comparison as script
+
+    published = REPO / "docs" / "paper_run.json"
+    with pytest.raises(SystemExit):
+        script.main(
+            [
+                "--source",
+                str(published),
+                "--data-root",
+                str(tmp_path),
+                "--out",
+                str(REPO / "docs" / "any_new_file.json"),
+            ]
+        )
+
+    with pytest.raises(SystemExit):
+        script.main(
+            [
+                "--source",
+                str(published),
+                "--data-root",
+                str(tmp_path),
+                "--out",
+                str(tmp_path / "ok.json"),
+                "--md-out",
+                str(REPO / "docs" / "any_new_file.md"),
+            ]
+        )
+
+    existing = tmp_path / "already_there.json"
+    existing.write_text("{}", encoding="utf-8")
+    with pytest.raises(SystemExit):
+        script.main(
+            [
+                "--source",
+                str(published),
+                "--data-root",
+                str(tmp_path),
+                "--out",
+                str(existing),
+            ]
+        )
+
+    _write_tiny_dataset(tmp_path)
+    with pytest.raises(SystemExit):
+        script.main(
+            [
+                "--source",
+                str(published),
+                "--data-root",
+                str(tmp_path),
+                "--n-candidates",
+                "6",
+                "--out",
+                str(tmp_path / "mismatch.json"),
+            ]
+        )
+
+
+def test_pool_validity_regret_and_provenance_checks(tmp_path, monkeypatch):
+    import dlens.tools._torch_backends as torch_backends
+    from scripts import run_recovery_search_comparison as script
+
+    _write_tiny_dataset(tmp_path, splits=("train_small", "val"))
+    source = tmp_path / "source.json"
+    _write_source_json(source)
+
+    e4_json = tmp_path / "e4.json"
+    e3b_json = tmp_path / "e3b.json"
+    e4_json.write_text(
+        json.dumps(
+            {
+                "mode": "e4",
+                "source": str(source),
+                "epochs": 8,
+                "seed": 0,
+                "train_dir": "train_small",
+                "val_dir": "val",
+                "n_train": 6,
+                "n_val": 6,
+                "results": [
+                    {"name": "cand_shortlist_1", "family": "cnn", "judge_rank": 1, "val_accuracy": 0.70},
+                    {"name": "cand_shortlist_2", "family": "resnet", "judge_rank": 2, "val_accuracy": 0.55},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    e3b_json.write_text(
+        json.dumps(
+            {
+                "mode": "e3b",
+                "source": str(source),
+                "epochs": 8,
+                "seed": 0,
+                "train_dir": "train_small",
+                "val_dir": "val",
+                "n_train": 6,
+                "n_val": 6,
+                "results": [
+                    {"name": "cand_explored", "family": "vit", "judge_rank": 3, "val_accuracy": 0.95},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(torch_backends, "TorchTrainBackend", _EpochAwareStubTrain)
+    monkeypatch.setattr(torch_backends, "TorchInferBackend", _SplitAndBudgetStubInfer)
+
+    out_json = tmp_path / "with_pool.json"
+    out_md = tmp_path / "with_pool.md"
+    rc = script.main(
+        [
+            "--source",
+            str(source),
+            "--data-root",
+            str(tmp_path),
+            "--top-k",
+            "1",
+            "--candidate-epochs",
+            "4",
+            "--explore-k",
+            "2",
+            "--halving-rungs",
+            "2,4",
+            "--recheck-top-n",
+            "2",
+            "--recheck-epochs",
+            "8",
+            "--equal-budget-baseline",
+            "--e4-json",
+            str(e4_json),
+            "--e3b-json",
+            str(e3b_json),
+            "--out",
+            str(out_json),
+            "--md-out",
+            str(out_md),
+        ]
+    )
+    assert rc == 0
+    report = json.loads(out_json.read_text(encoding="utf-8"))
+    comp = report["comparison"]
+    assert comp["pool_best_name"] == "cand_explored"
+    assert comp["recovery_regret"] == pytest.approx(0.0)
+    assert comp["baseline_regret"] == pytest.approx(0.25)
+    assert report["pool_provenance"]["e4"]["epochs"] == 8
+    assert report["pool_provenance"]["e3b"]["n_val"] == 6
+    md_text = out_md.read_text(encoding="utf-8")
+    assert "Full 3-Candidate Pool at 8 Epochs" in md_text
+    assert "8-epoch replicates" in md_text
+
+    # Mismatched epochs in validity JSON must fail cleanly
+    bad_e4 = tmp_path / "bad_e4.json"
+    bad_e4.write_text(
+        e4_json.read_text(encoding="utf-8").replace('"epochs": 8', '"epochs": 10'),
+        encoding="utf-8",
+    )
+    with pytest.raises(SystemExit):
+        script.main(
+            [
+                "--source",
+                str(source),
+                "--data-root",
+                str(tmp_path),
+                "--recheck-top-n",
+                "2",
+                "--recheck-epochs",
+                "8",
+                "--e4-json",
+                str(bad_e4),
+                "--out",
+                str(tmp_path / "bad_pool.json"),
+            ]
+        )
+
+
+def test_format_markdown_matches_committed_docs_and_key_sections():
+    from scripts import run_recovery_search_comparison as script
+
+    repo_root = Path(__file__).resolve().parent.parent
+    json_path = repo_root / "docs" / "recovery_search_comparison.json"
+    md_path = repo_root / "docs" / "RECOVERY_SEARCH_RESULTS.md"
+    payload = json.loads(json_path.read_text(encoding="utf-8"))
+    committed_md = md_path.read_text(encoding="utf-8")
+
+    rendered = script.format_markdown_report(payload)
+    assert rendered == committed_md
+    assert "finished above `resnet_small_s4` in every 12-epoch copy" in rendered
+    assert "stage flipped the winner to `cnn_medium_s4`" in rendered
+    assert "both cut after the 2-epoch rung; neither reached the 4-epoch rung" in rendered
+    assert "`resnet_large_s4` (0.3333 at 2 ep, pool #2/10 (0.7556 @ 12 ep))" in rendered
+    assert "`resnet_tiny_s3` (0.3272 at 2 ep, pool #9/10 (0.3839 @ 12 ep))" in rendered
+    assert "exact McNemar p < 0.0001" in rendered
+    assert script._fmt_p(5.8e-22) == "p < 0.0001"
+    assert script._fmt_p(0.0123) == "p=0.0123"
+
+
+def test_overlapping_recheck_copies_omit_above_in_every_copy_claims():
+    from scripts import run_recovery_search_comparison as script
+
+    payload = {
+        "mode": "replay-source",
+        "source": "docs/paper_run.json",
+        "config": {
+            "n_candidates": 4,
+            "top_k": 2,
+            "max_rounds": 1,
+            "train_dir": "train_small",
+            "val_dir": "val",
+            "test_dir": None,
+            "n_train": 100,
+            "n_val": 100,
+            "candidate_epochs": 4,
+            "halving_rungs": [2, 4],
+            "recheck_epochs": 12,
+            "explore_k": 1,
+            "time_cap_s": 60.0,
+            "probe_cost": True,
+            "recheck_top_n": 2,
+        },
+        "baseline": {"rounds": [], "winner": {"name": "base_m"}, "winner_eval": {"val_accuracy": 0.70}},
+        "recovery": {
+            "rounds": [],
+            "round_records": [],
+            "recheck_evals": [
+                {"name": "rec_m", "val_accuracy": 0.78},
+                {"name": "base_m", "val_accuracy": 0.71},
+            ],
+            "winner": {"name": "rec_m"},
+            "winner_eval": {"val_accuracy": 0.78},
+        },
+        "pool_12ep": [
+            {"name": "base_m", "judge_rank": 1, "status": "shortlisted", "val_accuracy": 0.79, "epochs": 12},
+            {"name": "rec_m", "judge_rank": 2, "status": "shortlisted", "val_accuracy": 0.72, "epochs": 12},
+        ],
+        "comparison": {
+            "baseline_winner": "base_m",
+            "recovery_winner": "rec_m",
+            "winner_changed": True,
+            "baseline_val_accuracy": 0.70,
+            "recovery_val_accuracy": 0.78,
+            "val_accuracy_delta": 0.08,
+            "equal_budget_baseline_val_at_recheck": 0.75,
+            "equal_budget_val_delta": 0.03,
+            "pool_best_name": "base_m",
+            "pool_best_val_accuracy": 0.79,
+            "recovery_regret": 0.07,
+            "baseline_regret": 0.0,
+            "recovery_explored_won": False,
+            "recovery_recheck_flipped_winner": True,
+            "baseline_evals": 2,
+            "recovery_evals": 3,
+            "recovery_recheck_evals": 2,
+            "recovery_timed_out_evals": 0,
+            "baseline_candidate_epochs": 8,
+            "recovery_candidate_epochs": 30,
+            "baseline_wall_s": 10.0,
+            "recovery_wall_s": 20.0,
+        },
+    }
+    md_text = script.format_markdown_report(payload)
+    assert "**Headline:**" not in md_text
+    assert "finished above" not in md_text
+    assert "in every 12-epoch copy" not in md_text
+
+
+@pytest.mark.parametrize(
+    ("field", "bad_value"),
+    [
+        ("source", "other_source.json"),
+        ("seed", 99),
+        ("train_dir", "other_train"),
+        ("val_dir", "other_val"),
+        ("n_train", 999),
+        ("n_val", 999),
+        ("epochs", 10),
+    ],
+)
+def test_pool_provenance_mismatch_raises_for_all_fields(tmp_path, field, bad_value):
+    from scripts import run_recovery_search_comparison as script
+
+    pool_file = tmp_path / "e4.json"
+    record = {
+        "mode": "e4",
+        "source": "docs/paper_run.json",
+        "epochs": 12,
+        "seed": 0,
+        "train_dir": "train_small",
+        "val_dir": "val",
+        "n_train": 1800,
+        "n_val": 1800,
+        "results": [{"name": "m1", "val_accuracy": 0.8}],
+    }
+    record[field] = bad_value
+    pool_file.write_text(json.dumps(record), encoding="utf-8")
+
+    with pytest.raises(ValueError, match=field):
+        script._load_pool_validity(
+            str(pool_file),
+            None,
+            expected_source="docs/paper_run.json",
+            expected_seed=0,
+            expected_train_dir="train_small",
+            expected_val_dir="val",
+            expected_n_train=1800,
+            expected_n_val=1800,
+            expected_epochs=12,
+        )
+
+
+def test_resummarize_recomputes_exact_counts_and_records_provenance(tmp_path):
+    from scripts import run_recovery_search_comparison as script
+
+    # 9 samples so integer ratios differ from 6-decimal rounded differences
+    val_labels = [0] * 9
+    base_val_preds = [0] * 6 + [1] * 3  # 6/9
+    rec_val_preds = [0] * 8 + [1] * 1   # 8/9
+    eq_val_preds = [0] * 5 + [1] * 4    # 5/9 -> delta 8/9 - 5/9 = 3/9 = 0.333333
+    test_labels = [0] * 9
+    base_test_preds = [0] * 6 + [1] * 3  # 6/9
+    rec_test_preds = [0] * 7 + [1] * 2   # 7/9 -> delta 1/9 = 0.111111
+    eq_test_preds = [0] * 5 + [1] * 4    # 5/9 -> delta 2/9 = 0.222222
+
+    e4_json = tmp_path / "e4.json"
+    e4_json.write_text(
+        json.dumps(
+            {
+                "mode": "e4",
+                "source": "docs/paper_run.json",
+                "epochs": 12,
+                "seed": 0,
+                "train_dir": "train_small",
+                "val_dir": "val",
+                "n_train": 9,
+                "n_val": 9,
+                "results": [
+                    {"name": "rec_m", "judge_rank": 2, "val_accuracy": 8 / 9},
+                    {"name": "base_m", "judge_rank": 1, "val_accuracy": 5 / 9},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    saved_json = tmp_path / "saved.json"
+    saved_payload = {
+        "mode": "replay-source",
+        "source": "docs/paper_run.json",
+        "environment": {
+            "python": "3.12.10",
+            "torch": "2.11.0",
+            "cuda_version": "12.8",
+            "device": "Test GPU",
+            "git_commit": "orig123",
+            "git_dirty": False,
+        },
+        "provenance": {
+            "dataset_generator": "old gen",
+            "split_sha256": {"train_small": "aaa", "val": "bbb"},
+            "command": "uv run python scripts/run_recovery_search_comparison.py --source docs/paper_run.json",
+        },
+        "config": {
+            "train_dir": "train_small",
+            "val_dir": "val",
+            "test_dir": "test",
+            "n_train": 9,
+            "n_val": 9,
+            "n_test": 9,
+            "seed": 0,
+            "n_candidates": 2,
+            "top_k": 1,
+            "max_rounds": 1,
+            "candidate_epochs": 4,
+            "explore_k": 0,
+            "explore_seed": 0,
+            "time_cap_s": 60.0,
+            "probe_cost": True,
+            "halving_eta": 2,
+            "halving_rungs": [2, 4],
+            "recheck_top_n": 2,
+            "recheck_epochs": 12,
+            "equal_budget_baseline": True,
+        },
+        "baseline": {
+            "rounds": [],
+            "winner": {"name": "base_m"},
+            "winner_eval": {"val_accuracy": 6 / 9},
+        },
+        "recovery": {
+            "rounds": [],
+            "round_records": [],
+            "recheck_evals": [
+                {"name": "rec_m", "val_accuracy": 8 / 9},
+                {"name": "base_m", "val_accuracy": 6 / 9},
+            ],
+            "winner": {"name": "rec_m"},
+            "winner_eval": {"val_accuracy": 8 / 9},
+        },
+        "winner_eval_details": {
+            "baseline_val_predictions": base_val_preds,
+            "recovery_val_predictions": rec_val_preds,
+            "equal_budget_baseline_val_predictions": eq_val_preds,
+            "val_true_labels": val_labels,
+            "baseline_test_predictions": base_test_preds,
+            "recovery_test_predictions": rec_test_preds,
+            "equal_budget_baseline_test_predictions": eq_test_preds,
+            "test_true_labels": test_labels,
+        },
+        "comparison": {"baseline_wall_s": 12.0, "recovery_wall_s": 24.0},
+    }
+    saved_json.write_text(json.dumps(saved_payload), encoding="utf-8")
+
+    out_json = tmp_path / "resum.json"
+    out_md = tmp_path / "resum.md"
+    rc = script.main(
+        [
+            "--resummarize",
+            str(saved_json),
+            "--e4-json",
+            str(e4_json),
+            "--dataset-generator",
+            "new gen",
+            "--prior-replicate-note",
+            "Earlier note.",
+            "--out",
+            str(out_json),
+            "--md-out",
+            str(out_md),
+        ]
+    )
+    assert rc == 0
+    resum = json.loads(out_json.read_text(encoding="utf-8"))
+    assert resum["environment"]["git_commit"] == "orig123"
+    assert resum["provenance"]["command"].endswith("--source docs/paper_run.json")
+    assert resum["provenance"]["dataset_generator"] == "new gen"
+    assert resum["provenance"]["prior_replicate_note"] == "Earlier note."
+    assert resum["resummarize"]["git_commit"] is not None
+    assert "--resummarize '<saved.json>'" in resum["resummarize"]["command"] or "--resummarize <saved.json>" in resum["resummarize"]["command"]
+    assert resum["comparison"]["test_accuracy_delta"] == pytest.approx(round(1 / 9, 6))
+    assert resum["comparison"]["equal_budget_test_delta"] == pytest.approx(round(2 / 9, 6))
+    assert resum["comparison"]["equal_budget_val_delta"] == pytest.approx(round(3 / 9, 6))
+    assert resum["comparison"]["baseline_regret"] == pytest.approx(round(3 / 9, 6))
+    md_text = out_md.read_text(encoding="utf-8")
+    assert "Re-summarized at:" in md_text
+    assert "Re-summary command:" in md_text
+    assert "Earlier note." in md_text
+
+    # Re-summarizing the committed 1,800-sample JSON must preserve comparison unchanged
+    # (catches regressions to rounded subtraction or reading old comparison values).
+    committed_json = Path(__file__).resolve().parent.parent / "docs" / "recovery_search_comparison.json"
+    committed_payload = json.loads(committed_json.read_text(encoding="utf-8"))
+    committed_out = tmp_path / "committed_resum.json"
+    rc_committed = script.main(
+        [
+            "--resummarize",
+            str(committed_json),
+            "--out",
+            str(committed_out),
+        ]
+    )
+    assert rc_committed == 0
+    resum_committed = json.loads(committed_out.read_text(encoding="utf-8"))
+    assert resum_committed["comparison"] == committed_payload["comparison"]
+    assert resum_committed["comparison"]["equal_budget_val_delta"] == 0.137778
+    assert resum_committed["comparison"]["test_accuracy_delta"] == 0.122778

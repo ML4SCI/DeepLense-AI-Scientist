@@ -4,10 +4,12 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 from pydantic_ai.messages import ModelMessage, ModelResponse, ToolCallPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
@@ -17,6 +19,13 @@ from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStra
 from dlens.prompts._planner import (
     DIAGNOSTIC_PLANNER_INSTRUCTIONS,
     PLANNER_SYSTEM_PROMPT,
+)
+from dlens.schemas._dataset_plan import (
+    DatasetClassSpec,
+    DatasetManifest,
+    DatasetPlan,
+    DatasetPlanStatus,
+    SubstructureType,
 )
 from dlens.schemas._downstream import DatasetRef, InferResult, TrainResult
 from dlens.schemas._experiment import ExperimentState
@@ -215,10 +224,12 @@ class _FakeTorchInferBackend:
 
 
 @pytest.mark.parametrize("enable_diag", [False, True])
+@pytest.mark.parametrize("enable_manifest", [False, True])
 def test_run_experiment_loop_cli_flag_strategy_and_trajectory_metadata(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     enable_diag: bool,
+    enable_manifest: bool,
 ):
     captured_prompts: list[tuple[str, str]] = []
     created_planners: list[ExperimentPlanner] = []
@@ -279,6 +290,8 @@ def test_run_experiment_loop_cli_flag_strategy_and_trajectory_metadata(
     ]
     if enable_diag:
         argv.append("--planner-diagnostics")
+    if enable_manifest:
+        argv.append("--write-run-manifest")
     monkeypatch.setattr(sys, "argv", argv)
 
     rc = asyncio.run(run_experiment_loop.main())
@@ -310,6 +323,20 @@ def test_run_experiment_loop_cli_flag_strategy_and_trajectory_metadata(
     assert "[loop guard]" in traj["runs"][1]["planner_decision"]["rationale"]
     for run in traj["runs"]:
         assert "include_diagnostics" not in run
+
+    manifest_path = tmp_path / "traj.run_manifest.json"
+    assert manifest_path.exists() is enable_manifest
+
+    if enable_manifest:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        trajectory_record = next(
+            record for record in manifest["stage_records"]
+            if record["stage"] == "trajectory"
+        )
+        assert Path(trajectory_record["path"]) == Path("traj.json")
+        assert trajectory_record["sha256"] == hashlib.sha256(
+            out_json.read_bytes()
+        ).hexdigest()
 
 
 @pytest.mark.parametrize("enable_shadow", [False, True])
@@ -412,34 +439,124 @@ def test_run_experiment_loop_shadow_planner_help_text(
     assert "cost" in help_text
 
 
-def test_run_experiment_loop_shadow_planner_with_random_strategy(
+@pytest.mark.parametrize("strategy", ["random", "tree"])
+def test_shadow_planner_requires_react(
+    strategy: str,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ):
-    forwarded_shadow_flags: list[bool] = []
-    real_run = ExperimentLoop.run
+    def unexpected_read(*args, **kwargs):
+        pytest.fail("dataset read before strategy validation")
 
-    async def _spied_run(self, *args, **kwargs):
-        forwarded_shadow_flags.append(kwargs.get("shadow_planner"))
-        return await real_run(self, *args, **kwargs)
+    def unexpected_train(*args, **kwargs):
+        pytest.fail("training started before strategy validation")
 
-    def _no_openai(*args, **kwargs):
-        raise AssertionError("OpenAIModel must not be constructed for --strategy random")
+    output_dir = tmp_path / "out"
+    monkeypatch.setattr(run_experiment_loop, "_ref", unexpected_read)
+    monkeypatch.setattr(run_experiment_loop, "TorchTrainBackend", unexpected_train)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run_experiment_loop.py",
+            "--data-root",
+            str(tmp_path),
+            "--out-json",
+            str(output_dir / "traj.json"),
+            "--strategy",
+            strategy,
+            "--shadow-planner",
+        ],
+    )
+    with pytest.raises(SystemExit) as caught:
+        asyncio.run(run_experiment_loop.main())
+    assert caught.value.code == 2
+    assert "--shadow-planner requires the ReAct planner" in capsys.readouterr().err
+    assert not output_dir.exists()
+    assert list(tmp_path.iterdir()) == []
 
-    data_root = tmp_path / "data"
-    data_root.mkdir()
-    out_json = tmp_path / "random_traj.json"
-    ds_ref = DatasetRef(
-        root=str(data_root / "train_small"),
-        class_names=["no_sub", "cdm", "axion"],
-        image_shape=(64, 64),
-        num_samples=100,
+
+
+@pytest.mark.parametrize("manifest_arg", ["--train-manifest", "--val-manifest"])
+def test_run_experiment_loop_requires_run_manifest_flag(
+    monkeypatch: pytest.MonkeyPatch,
+    manifest_arg: str,
+):
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run_experiment_loop.py",
+            "--data-root",
+            ".",
+            manifest_arg,
+            "dataset_manifest.json",
+        ],
     )
 
-    monkeypatch.setattr(ExperimentLoop, "run", _spied_run)
-    monkeypatch.setattr(run_experiment_loop, "_ref", lambda path, classes: ds_ref)
-    monkeypatch.setattr(run_experiment_loop, "OpenAIModel", _no_openai)
-    monkeypatch.setattr(run_experiment_loop, "TorchTrainBackend", _FakeTorchTrainBackend)
+    with pytest.raises(SystemExit) as exc_info:
+        asyncio.run(run_experiment_loop.main())
+
+    assert exc_info.value.code == 2
+
+
+_MANIFEST_CLASSES = ["no_sub", "cdm", "axion"]
+
+
+def _write_npy_dataset(root: Path, shape: tuple[int, int] = (8, 8), per_class: int = 2) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    for name in _MANIFEST_CLASSES:
+        for i in range(per_class):
+            np.save(root / f"{name}_{i}.npy", np.zeros(shape, dtype=np.float32))
+
+
+def _write_dataset_manifest(
+    folder: Path,
+    *,
+    status: DatasetPlanStatus = DatasetPlanStatus.COMPLETED,
+    class_names: list[str] | None = None,
+    image_shape: tuple[int, int] = (8, 8),
+    seed: int = 11,
+) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    manifest = DatasetManifest(
+        plan_id=f"plan-{folder.name}",
+        status=status,
+        created_at="2026-12-23T00:00:00+00:00",
+        updated_at="2026-12-23T00:00:00+00:00",
+        output_dir=str(folder),
+        plan=DatasetPlan(
+            classes=[DatasetClassSpec(substructure_type=SubstructureType.CDM, num_images=6)]
+        ),
+        class_names=class_names or list(_MANIFEST_CLASSES),
+        class_mapping={},
+        image_shape=image_shape,
+        total_requested=6,
+        total_generated=6,
+        per_class_requested={},
+        per_class_generated={},
+        backend="test",
+        seed=seed,
+        seed_rule=f"rule-{seed}",
+    )
+    path = folder / "manifest.json"
+    path.write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
+    return path
+
+
+def _run_loop_with_manifests(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    extra_args: list[str],
+    backends: list[_FakeTorchTrainBackend],
+) -> int:
+    class _TrackedTrainBackend(_FakeTorchTrainBackend):
+        def __init__(self, output_root: str) -> None:
+            super().__init__(output_root)
+            backends.append(self)
+
+    monkeypatch.setattr(run_experiment_loop, "TorchTrainBackend", _TrackedTrainBackend)
     monkeypatch.setattr(run_experiment_loop, "TorchInferBackend", _FakeTorchInferBackend)
     monkeypatch.setattr(
         sys,
@@ -447,29 +564,116 @@ def test_run_experiment_loop_shadow_planner_with_random_strategy(
         [
             "run_experiment_loop.py",
             "--data-root",
-            str(data_root),
+            str(tmp_path / "data"),
             "--out-json",
-            str(out_json),
+            str(tmp_path / "traj.json"),
             "--strategy",
             "random",
-            "--planner-seed",
-            "0",
             "--max-iterations",
-            "3",
-            "--epochs",
             "2",
-            "--shadow-planner",
+            "--epochs",
+            "1",
+            "--write-run-manifest",
+            *extra_args,
         ],
     )
+    return asyncio.run(run_experiment_loop.main())
 
-    rc = asyncio.run(run_experiment_loop.main())
+
+@pytest.fixture
+def manifest_data(tmp_path: Path) -> Path:
+    data_root = tmp_path / "data"
+    _write_npy_dataset(data_root / "train_small")
+    _write_npy_dataset(data_root / "val")
+    return data_root
+
+
+@pytest.mark.parametrize(
+    ("flag", "folder", "manifest_kwargs", "message"),
+    [
+        (
+            "--train-manifest",
+            "train_small",
+            {"status": DatasetPlanStatus.FAILED},
+            "not completed",
+        ),
+        ("--train-manifest", "elsewhere", {}, "describes folder"),
+        (
+            "--train-manifest",
+            "train_small",
+            {"class_names": ["no_sub", "cdm", "vortex"]},
+            "class names",
+        ),
+        ("--train-manifest", "train_small", {"image_shape": (16, 16)}, "image_shape"),
+        ("--val-manifest", "train_small", {}, "describes folder"),
+        (
+            "--val-manifest",
+            "val",
+            {"status": DatasetPlanStatus.RUNNING},
+            "not completed",
+        ),
+        ("--val-manifest", "val", {"image_shape": (16, 16)}, "image_shape"),
+    ],
+)
+def test_run_experiment_loop_refuses_dataset_manifest_for_other_data(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    manifest_data: Path,
+    flag: str,
+    folder: str,
+    manifest_kwargs: dict,
+    message: str,
+):
+    manifest_path = _write_dataset_manifest(manifest_data / folder, **manifest_kwargs)
+    backends: list[_FakeTorchTrainBackend] = []
+
+    with pytest.raises(SystemExit) as exc_info:
+        _run_loop_with_manifests(
+            tmp_path, monkeypatch, [flag, str(manifest_path)], backends
+        )
+
+    assert exc_info.value.code == 2
+    assert backends == []
+    err = capsys.readouterr().err
+    assert flag in err
+    assert message in err
+    assert not (tmp_path / "traj.json").exists()
+    assert not (tmp_path / "traj.run_manifest.json").exists()
+
+
+def test_run_experiment_loop_accepts_matching_dataset_manifests(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    manifest_data: Path,
+):
+    # Class order differs from --classes on purpose: names are compared as a set.
+    _write_dataset_manifest(
+        manifest_data / "train_small",
+        class_names=["axion", "no_sub", "cdm"],
+        seed=11,
+    )
+    val_manifest = _write_dataset_manifest(manifest_data / "val", seed=22)
+
+    backends: list[_FakeTorchTrainBackend] = []
+    rc = _run_loop_with_manifests(
+        tmp_path,
+        monkeypatch,
+        [
+            "--train-manifest",
+            str(manifest_data / "train_small"),
+            "--val-manifest",
+            str(val_manifest),
+        ],
+        backends,
+    )
+
     assert rc == 0
-    assert forwarded_shadow_flags == [True]
-
-    traj = json.loads(out_json.read_text(encoding="utf-8"))
-    assert len(traj["runs"]) == 2
-    assert traj["runs"][0]["planner_decision"]["source"] == "random_search"
-    assert traj["runs"][1]["planner_decision"]["source"] == "loop_guard"
-    for run in traj["runs"]:
-        for key in ("shadow_planner_decision", "shadow_guard_kind", "shadow_planner_error"):
-            assert key not in run
+    assert len(backends) == 1 and backends[0].calls >= 1
+    manifest = json.loads((tmp_path / "traj.run_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["datasets"]["training"]["seed"] == 11
+    assert manifest["datasets"]["training"]["seed_rule"] == "rule-11"
+    assert manifest["datasets"]["validation"]["seed"] == 22
+    stages = {record["stage"]: record["path"] for record in manifest["stage_records"]}
+    assert Path(stages["training_dataset"]) == Path("data/train_small/manifest.json")
+    assert Path(stages["validation_dataset"]) == Path("data/val/manifest.json")

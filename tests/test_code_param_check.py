@@ -18,7 +18,7 @@ from dlens.agents._simulation_codegen import SimulationCodegenAgent
 from dlens.agents._two_stage_codegen import TwoStageSimulationAgent
 from dlens.schemas._codegen import SimSpec
 from dlens.schemas._lens_params import LensParameterSet
-from dlens.tools._code_param_check import compare_code_to_params
+from dlens.tools._code_param_check import _numbers_match, compare_code_to_params
 from dlens.tools._sandbox import LocalSandbox
 
 _PARAMS = LensParameterSet.model_validate(GOOD_PARAMS)
@@ -3107,6 +3107,66 @@ def test_render_flag_computed_at_runtime_is_unresolved_never_matched(call, expec
 
 
 @pytest.mark.parametrize(
+    "call",
+    [
+        "image = image_model.image(kwargs_lens, kwargs_source, kwargs_lens_light=None, kwargs_ps=None, "
+        "kwargs_extinction=None, kwargs_special=None)",
+        "image = image_model.image(kwargs_lens, kwargs_source, None, None, None, None)",
+        "extra = {'kwargs_lens_light': None, 'kwargs_ps': None}\n"
+        "image = image_model.image(kwargs_lens, kwargs_source, **extra)",
+    ],
+)
+def test_extra_render_kwargs_none_still_pass(call):
+    comp = compare_code_to_params(_with_render(call), _PARAMS)
+    assert comp.passed, (call, comp.messages)
+
+
+@pytest.mark.parametrize(
+    ("call", "kwarg"),
+    [
+        ("image = image_model.image(kwargs_lens, kwargs_source, kwargs_lens_light=[{'amp': 40.0}])",
+         "kwargs_lens_light"),
+        ("image = image_model.image(kwargs_lens, kwargs_source, kwargs_ps=[{'ra_source': 0.05}])",
+         "kwargs_ps"),
+        ("image = image_model.image(kwargs_lens, kwargs_source, kwargs_extinction=[{}])",
+         "kwargs_extinction"),
+        ("image = image_model.image(kwargs_lens, kwargs_source, kwargs_special={'delta_x_image': [0.0]})",
+         "kwargs_special"),
+        ("image = image_model.image(kwargs_lens, kwargs_source, kwargs_lens_light=[])",
+         "kwargs_lens_light"),
+        # Positional 3rd–6th arguments.
+        ("image = image_model.image(kwargs_lens, kwargs_source, [{'amp': 40.0}])",
+         "kwargs_lens_light"),
+        ("image = image_model.image(kwargs_lens, kwargs_source, None, [{'ra_source': 0.05}])",
+         "kwargs_ps"),
+        ("image = image_model.image(kwargs_lens, kwargs_source, None, None, [{}])",
+         "kwargs_extinction"),
+        ("image = image_model.image(kwargs_lens, kwargs_source, None, None, None, {'a': 1})",
+         "kwargs_special"),
+        # Resolved **dict and runtime-computed value.
+        ("extra = {'kwargs_lens_light': [{'amp': 40.0}]}\n"
+         "image = image_model.image(kwargs_lens, kwargs_source, **extra)",
+         "kwargs_lens_light"),
+        ("import os\nval = os.environ.get('X')\n"
+         "image = image_model.image(kwargs_lens, kwargs_source, kwargs_ps=val)",
+         "kwargs_ps"),
+    ],
+)
+def test_extra_render_kwargs_non_none_fail_without_shifting_field_totals(call, kwarg):
+    baseline = compare_code_to_params(_IMAGE_MODEL_PROGRAM, _PARAMS)
+    base_total = (
+        len(baseline.matched) + len(baseline.diverged) + len(baseline.missing) + len(baseline.unresolved)
+    )
+    comp = compare_code_to_params(_with_render(call), _PARAMS)
+    assert not comp.passed, call
+    assert any(kwarg in msg for msg in comp.messages), (call, comp.messages)
+    total = len(comp.matched) + len(comp.diverged) + len(comp.missing) + len(comp.unresolved)
+    assert total == base_total, (call, total, base_total)
+    assert kwarg not in comp.matched and kwarg not in comp.unresolved
+    assert kwarg not in {d.field for d in comp.diverged}
+
+
+@pytest.mark.parametrize(
     "snippet",
     [
         # The default is the tracked object itself, and the body edits it through the
@@ -3253,6 +3313,8 @@ def test_global_write_in_a_generator_that_is_never_advanced_is_unresolved():
 def test_plain_helper_still_runs_at_the_call(replacement):
     comp = compare_code_to_params(_with_render(replacement), _PARAMS)
     assert comp.passed, (replacement, comp.messages)
+
+
 def test_imported_name_counts_as_bound_before_with_block():
     prog = _IMAGE_MODEL_PROGRAM.replace(
         "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
@@ -3426,3 +3488,360 @@ def test_ordinary_imports_and_single_with_definition_still_pass():
 )
 def test_scoping_edge_cases_report_unresolved(snippet):
     assert not compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS).passed
+
+
+_REBIND_LENS = "old = kwargs_lens\nkwargs_lens = None\n"
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        # Python evaluates a default once, when the def or lambda runs. Rebinding the name
+        # in the default before the call doesn't change which object the parameter holds.
+        "def f(d=kwargs_lens[0]):\n    d['theta_E'] = 9.9\n" + _REBIND_LENS + "f()\nkwargs_lens = old",
+        "first = kwargs_lens[0]\ndef f(d=first):\n    d['theta_E'] = 9.9\nfirst = {}\nf()",
+        "def f(d=kwargs_lens[0]):\n    d['theta_E'] = 9.9\n" + _REBIND_LENS
+        + "fs = [f]\nfs[0]()\nkwargs_lens = old",
+        "first = kwargs_lens[0]\ndef f(d=first):\n    d['theta_E'] = 9.9\nfirst = {}\nh = f\nh()",
+        # Lambda versions of the two escaped calls.
+        "f = lambda d=kwargs_lens[0]: d.update(theta_E=9.9)\n" + _REBIND_LENS
+        + "fs = [f]\nfs[0]()\nkwargs_lens = old",
+        "first = kwargs_lens[0]\nf = lambda d=first: d.update(theta_E=9.9)\nfirst = {}\nh = f\nh()",
+        # A default that doesn't resolve to a known value still holds the objects it was
+        # built from: a loop rebinding, or a conditional default with or without one.
+        "first = kwargs_lens[0]\ndef f(d=first):\n    d['theta_E'] = 9.9\nfor first in [{}]:\n    pass\nf()",
+        "first = kwargs_lens[0] if len(sys.argv) > 0 else {}\ndef f(d=first):\n    d['theta_E'] = 9.9\nf()",
+        "def f(d=kwargs_lens[0] if len(sys.argv) > 0 else {}):\n    d['theta_E'] = 9.9\nf()",
+        # A def again in an `if` may not run, so the call may reach the first f.
+        "d = kwargs_lens[0]\ndef f(x=d):\n    x['theta_E'] = 9.9\nif len(sys.argv) > 5:\n    d = {}\n"
+        "    def f(x=d):\n        x['theta_E'] = 9.9\nfs = [f]\nfs[0]()",
+        # The same in a loop that may not run, and with the name set to None first.
+        "d = kwargs_lens[0]\ndef f(x=d):\n    x['theta_E'] = 9.9\nfor _ in range(len(sys.argv) - 2):\n    d = {}\n"
+        "    def f(x=d):\n        x['theta_E'] = 9.9\nfs = [f]\nfs[0]()",
+        "d = kwargs_lens[0]\ndef f(x=d):\n    x['theta_E'] = 9.9\nif len(sys.argv) > 5:\n    f = None\n    d = {}\n"
+        "    def f(x=d):\n        x['theta_E'] = 9.9\nfs = [f]\nfs[0]()",
+        # The default only holds kwargs_lens[0] on the loop's fourth pass.
+        "a = {}\nb = {}\nc = {}\nfs = []\nfor i in range(4):\n    fs.append(lambda x=c: x.update(theta_E=9.9))\n"
+        "    c = b\n    b = a\n    a = kwargs_lens[0]\nfs[-1]()",
+        # int('x') raises, so the `finally` runs the def or lambda before the name is rebound.
+        "d = kwargs_lens[0]\ntry:\n    try:\n        int('x')\n        d = {}\n    finally:\n"
+        "        def f(x=d):\n            x['theta_E'] = 9.9\nexcept ValueError:\n    pass\nfs = [f]\nfs[0]()",
+        "c = kwargs_lens[0]\nfs = []\ntry:\n    try:\n        int('x')\n        c = {}\n    finally:\n"
+        "        fs.append(lambda x=c: x.update(theta_E=9.9))\nexcept ValueError:\n    pass\nfs[0]()",
+        # A generator's body runs at next(), so the default is taken there, not at gen().
+        "c = {}\nfs = []\ndef gen():\n    fs.append(lambda x=c: x.update(theta_E=9.9))\n    yield\n"
+        "g = gen()\nc = kwargs_lens[0]\nnext(g)\nc = {}\nfs[0]()",
+        "c = {}\nfs = []\ndef gen():\n    def f(x=c):\n        x['theta_E'] = 9.9\n    fs.append(f)\n    yield\n"
+        "g = gen()\nc = kwargs_lens[0]\nnext(g)\nc = {}\nfs[0]()",
+    ],
+)
+def test_edit_through_default_bound_before_its_name_is_rebound_is_unresolved(snippet):
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+    assert not comp.passed
+    assert any(f.startswith("kwargs_lens") for f in comp.unresolved), comp.unresolved
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        # Read-only uses of a default whose name is rebound before the call.
+        "def f(d=kwargs_lens[0]):\n    return d['theta_E'] * 2\n" + _REBIND_LENS + "x = f()\nkwargs_lens = old",
+        "first = kwargs_lens[0]\nf = lambda d=first: d.get('theta_E')\nfirst = {}\nx = f()",
+        # A constant default, with its spelling reused before the call.
+        "def f(s=2.0):\n    return s * 3\ns = 5.0\nx = f()",
+        # The default held a plain dict when the def ran; pointing the name at kwargs_lens[0]
+        # afterwards doesn't make the call edit it.
+        "x = {}\ndef f(d=x):\n    d['theta_E'] = 9.9\nx = kwargs_lens[0]\nf()",
+        "x = {}\nf = lambda d=x: d.update(theta_E=9.9)\nx = kwargs_lens[0]\nfs = [f]\nfs[0]()",
+    ],
+)
+def test_read_only_default_bound_before_its_name_is_rebound_still_passes(snippet):
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+    assert comp.passed, comp.messages
+
+
+def _render_with_default(before: str, default: str, after: str) -> str:
+    """A render inside a function whose theta_E comes from a parameter default."""
+    kl = "[{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+    return _with_render(
+        f"{before}def render(t={default}):\n"
+        f"    return image_model.image(kwargs_lens={kl}, kwargs_source=kwargs_source)\n"
+        f"{after}image = render()"
+    )
+
+
+def _render_redefined(opener: str, first: str, closer: str, default: str = "th") -> str:
+    """A render whose function is defined again inside a block that may not run."""
+    kl = "[{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+    body = f"    return image_model.image(kwargs_lens={kl}, kwargs_source=kwargs_source)\n"
+    return _with_render(
+        f"th = 2.5\ndef render(t={default}):\n{body}"
+        f"{opener}\n    {first}th = 1.0\n    def render(t={default}):\n    {body}"
+        f"{closer}image = render()"
+    )
+
+
+def _render_def(name: str = "render", default: str = "th", indent: str = "") -> str:
+    """The source of a function that renders with theta_E from its default."""
+    kl = "[{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+    return (
+        f"{indent}def {name}(t={default}):\n"
+        f"{indent}    return image_model.image(kwargs_lens={kl}, kwargs_source=kwargs_source)\n"
+    )
+
+
+def _render_in_finally(stmt: str, exc: str) -> str:
+    """A render whose function is defined in a `finally` that ``stmt`` may reach before th = 1.0."""
+    return _with_render(
+        f"th = 2.5\ntry:\n    try:\n        {stmt}\n        th = 1.0\n    finally:\n"
+        + _render_def(indent=" " * 8) + f"except {exc}:\n    pass\nimage = render()"
+    )
+
+
+@pytest.mark.parametrize(
+    "program",
+    [
+        # A scalar default keeps the value it had when the def ran (2.5), not the one at the call.
+        _render_with_default("th = 2.5\n", "th", "th = 1.0\n"),
+        # A default that isn't known when the def runs isn't read again at the call.
+        _render_with_default("for th in [2.5]:\n    pass\n", "th", "th = 1.0\n"),
+        # A def again in a block that may not run: the call may reach the first render (2.5).
+        _render_redefined("if len(sys.argv) > 5:", "", ""),
+        _render_redefined("try:", "int('x')\n    ", "except ValueError:\n    pass\n"),
+        _render_redefined("try:", "import some_optional_module\n    ", "except ImportError:\n    pass\n"),
+        _render_redefined("for _ in range(len(sys.argv) - 2):", "", ""),
+        _with_render(
+            "th = 2.5\n" + _render_def() + "for i in range(3):\n    if i > 5:\n        th = 1.0\n"
+            + _render_def(indent=" " * 8) + "image = render()"
+        ),
+        # The name is bound to something else before the def in the block.
+        _render_redefined("if len(sys.argv) > 5:", "render = None\n    ", ""),
+        _with_render(
+            "th = 2.5\n" + _render_def("_first") + "render = _first\nif len(sys.argv) > 5:\n    th = 1.0\n"
+            + _render_def(indent="    ") + "image = render()"
+        ),
+        # The default only becomes 2.5 on the loop's fourth pass.
+        _with_render(
+            "a = 1.0\nb = 1.0\nc = 1.0\nfor i in range(4):\n" + _render_def(default="c", indent="    ")
+            + "    c = b\n    b = a\n    a = 2.5\nimage = render()"
+        ),
+        # A second def's default isn't read again at the call either.
+        _with_render(
+            "def render(t=0.0):\n    return None\nth = 2.5\n" + _render_def() + "th = 1.0\nimage = render()"
+        ),
+        # The first statement raises, so the `finally` runs the def while th is still 2.5.
+        _render_in_finally("int('x')", "ValueError"),
+        _render_in_finally("x = {}['k']", "KeyError"),
+    ],
+    ids=[
+        "rebound-scalar", "loop-variable", "redefined-in-if", "redefined-in-try", "redefined-in-try-import",
+        "redefined-in-for", "redefined-in-if-in-for", "none-then-redefined", "alias-then-redefined",
+        "loop-rotation", "redefined-then-rebound", "finally-int", "finally-key",
+    ],
+)
+def test_scalar_default_uses_its_value_when_the_def_ran(program):
+    comp = compare_code_to_params(program, _PARAMS)
+    assert not comp.passed
+    assert any(f.startswith("kwargs_lens[0]") for f in comp.unresolved + [d.field for d in comp.diverged])
+
+
+def test_function_defined_twice_with_constant_defaults_passes():
+    # Either render the call reaches uses the validated value.
+    comp = compare_code_to_params(_render_redefined("if len(sys.argv) > 5:", "", "", default="1.0"), _PARAMS)
+    assert comp.passed, comp.messages
+
+
+def test_default_that_reads_a_name_in_a_main_guard_passes():
+    comp = compare_code_to_params(
+        _with_render(
+            'if __name__ == "__main__":\n    th = 1.0\n' + _render_def(indent="    ") + "    image = render()"
+        ),
+        _PARAMS,
+    )
+    assert comp.passed, comp.messages
+
+
+def test_default_in_a_finally_after_a_try_that_rebinds_nothing_it_reads_passes():
+    # The `finally` is walked once, so the default keeps the 1.0 it had when the def ran.
+    comp = compare_code_to_params(
+        _with_render(
+            "th = 1.0\ntry:\n    y = 1\nfinally:\n" + _render_def(indent="    ") + "th = 2.5\nimage = render()"
+        ),
+        _PARAMS,
+    )
+    assert comp.passed, comp.messages
+
+
+def test_scalar_default_with_the_validated_value_when_the_def_ran_passes():
+    # The reverse: the default is 1.0 when the def runs, so the render uses the validated
+    # value even though the name is 2.5 at the call.
+    comp = compare_code_to_params(_render_with_default("th = 1.0\n", "th", "th = 2.5\n"), _PARAMS)
+    assert comp.passed, comp.messages
+
+
+def test_numbers_match_keeps_an_absolute_floor_below_one():
+    # The tolerance is relative to max(1.0, |expected|), so a parameter below 1
+    # keeps an absolute tolerance of 1e-6. Most lens parameters are below 1
+    # (background_rms ~1e-2, psf_fwhm 0.15, R_sersic 0.3, e1/e2 ~0.1), so a
+    # literal written to six decimals has to stay inside it.
+    assert _numbers_match(0.1, 0.1000005)
+    assert _numbers_match(0.0123456, 0.012346)
+    assert not _numbers_match(0.1, 0.10001)
+    # The floor caps the tolerance from above too: at 0.1 the tolerance
+    # is 1e-6, so a 1.5e-6 difference must not match.
+    assert not _numbers_match(0.1, 0.1000015)
+
+
+def test_sub_unit_literal_written_to_six_decimals_is_not_diverged():
+    params = copy.deepcopy(GOOD_PARAMS)
+    params["kwargs_lens"] = [dict(params["kwargs_lens"][0], e1=0.123456789)]
+    program = render_offline_program(params).replace("'e1': 0.123456789", "'e1': 0.123457", 1)
+    comp = compare_code_to_params(program, LensParameterSet.model_validate(params))
+    assert comp.passed, comp.messages
+    assert not comp.diverged
+def test_omitted_optional_profile_keys_check_against_zero_default():
+    omitted = copy.deepcopy(GOOD_PARAMS)
+    omitted["kwargs_lens"][0].pop("center_x")
+    omitted["kwargs_lens"][0].pop("center_y")
+    params = LensParameterSet.model_validate(omitted)
+
+    omitted_in_code = compare_code_to_params(
+        _IMAGE_MODEL_PROGRAM.replace(", 'center_x': 0.0, 'center_y': 0.0", ""),
+        params,
+    )
+    assert omitted_in_code.passed, omitted_in_code.messages
+
+    baseline = compare_code_to_params(_IMAGE_MODEL_PROGRAM, params)
+    assert baseline.passed, baseline.messages
+    assert baseline.matched == omitted_in_code.matched
+    assert "kwargs_lens[0].center_x" not in baseline.matched
+    assert "kwargs_lens[0].center_y" not in baseline.matched
+
+    for shifted_coords, expected in (
+        ("'center_x': 0.3, 'center_y': 0.0", {"kwargs_lens[0].center_x": 0.3}),
+        ("'center_x': 50.0, 'center_y': 50.0", {"kwargs_lens[0].center_x": 50.0, "kwargs_lens[0].center_y": 50.0}),
+    ):
+        shifted = _IMAGE_MODEL_PROGRAM.replace("'center_x': 0.0, 'center_y': 0.0", shifted_coords)
+        comp_shifted = compare_code_to_params(shifted, params)
+        assert not comp_shifted.passed
+        assert _diverged(comp_shifted) == expected
+        assert any("default" in m for m in comp_shifted.messages)
+
+
+def test_omitted_source_coordinates_reject_nonzero_shift():
+    omitted = copy.deepcopy(GOOD_PARAMS)
+    omitted["kwargs_source"][0].pop("center_x")
+    omitted["kwargs_source"][0].pop("center_y")
+    params = LensParameterSet.model_validate(omitted)
+
+    zero_src = _IMAGE_MODEL_PROGRAM.replace("'center_x': 0.05, 'center_y': 0.05", "'center_x': 0.0, 'center_y': 0.0")
+    comp_zero = compare_code_to_params(zero_src, params)
+    assert comp_zero.passed, comp_zero.messages
+    assert "kwargs_source[0].center_x" not in comp_zero.matched
+    assert "kwargs_source[0].center_y" not in comp_zero.matched
+
+    shifted = _IMAGE_MODEL_PROGRAM.replace(
+        "'center_x': 0.05, 'center_y': 0.05", "'center_x': 0.4, 'center_y': -50.0"
+    )
+    comp = compare_code_to_params(shifted, params)
+    assert not comp.passed
+    assert _diverged(comp) == {
+        "kwargs_source[0].center_x": 0.4,
+        "kwargs_source[0].center_y": -50.0,
+    }
+
+
+def test_omitted_shear_origin_checks_against_zero_default():
+    omitted = copy.deepcopy(GOOD_PARAMS)
+    omitted["lens_model_list"] = ["SIE", "SHEAR"]
+    omitted["kwargs_lens"].append({"gamma1": 0.05, "gamma2": 0.0})
+    params = LensParameterSet.model_validate(omitted)
+
+    base = _IMAGE_MODEL_PROGRAM.replace(
+        "lens_model_list = ['SIE']",
+        "lens_model_list = ['SIE', 'SHEAR']",
+    )
+    zero_origin = base.replace(
+        "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+        "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}, "
+        "{'gamma1': 0.05, 'gamma2': 0.0, 'ra_0': 0.0, 'dec_0': 0.0}]",
+    )
+    comp_zero = compare_code_to_params(zero_origin, params)
+    assert comp_zero.passed, comp_zero.messages
+    assert "kwargs_lens[1].ra_0" not in comp_zero.matched
+    assert "kwargs_lens[1].dec_0" not in comp_zero.matched
+
+    shifted_origin = zero_origin.replace("'ra_0': 0.0, 'dec_0': 0.0", "'ra_0': 25.0, 'dec_0': 25.0")
+    comp = compare_code_to_params(shifted_origin, params)
+    assert not comp.passed
+    assert _diverged(comp) == {
+        "kwargs_lens[1].ra_0": 25.0,
+        "kwargs_lens[1].dec_0": 25.0,
+    }
+
+
+def test_omitted_optional_and_unexpected_extra_keys_report_unresolved():
+    omitted = copy.deepcopy(GOOD_PARAMS)
+    omitted["kwargs_lens"][0].pop("center_x")
+    params = LensParameterSet.model_validate(omitted)
+
+    runtime_opt = _IMAGE_MODEL_PROGRAM.replace("'center_x': 0.0,", "'center_x': compute_shift(),")
+    comp_unres = compare_code_to_params(runtime_opt, params)
+    assert not comp_unres.passed
+    assert "kwargs_lens[0].center_x" in comp_unres.unresolved
+    assert comp_unres.diverged == []
+
+    for anchor, snippet, expected_field in (
+        ("'center_y': 0.05}]", "'center_y': 0.05, 'max_R_frac': 0.5}]", "kwargs_source[0].max_R_frac"),
+        ("'center_y': 0.0}]", "'center_y': 0.0, 'foo': 1.0}]", "kwargs_lens[0].foo"),
+        ("'center_y': 0.0}]", "'center_y': 0.0, 'foo': compute_shift()}]", "kwargs_lens[0].foo"),
+    ):
+        comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM.replace(anchor, snippet), params)
+        assert not comp.passed
+        assert expected_field in comp.unresolved
+        assert comp.diverged == []
+
+
+_AUG_RENDER = "image = image_model.image("
+
+
+def _augmented_program(lines: list[str]) -> str:
+    code = _IMAGE_MODEL_PROGRAM.replace(_AUG_RENDER, "\n".join([*lines, _AUG_RENDER]), 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    return code
+
+
+@pytest.mark.parametrize("lines", [
+    ['t = 3.0', 't += (t := 0.5)', "kwargs_lens = [{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"],
+    ['t = 3.0', 'def update():', '    global t', '    t += (t := 0.5)', 'update()', "kwargs_lens = [{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"],
+    ['from mylib import *', 't += (t := 0.5)', "kwargs_lens = [{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"],
+    ['d = kwargs_lens[0]', "d['theta_E'] += (d := {'x': 1}) and 1.5"],
+    ['orig = kwargs_lens', "kwargs_lens[0]['theta_E'] += (kwargs_lens := [{'theta_E': 1.0}]) and 1.5", 'kwargs_lens = orig'],
+    ['d = kwargs_lens[0]', "d |= (d := {}) or {'theta_E': 2.5}"],
+])
+def test_augmented_assignment_reads_target_first(lines: list[str]) -> None:
+    assert not compare_code_to_params(_augmented_program(lines), _PARAMS).passed
+
+
+def test_augmented_assignment_walrus_correct_value_passes() -> None:
+    lines = ["t = 0.5", "t += (t := 0.5)", "kwargs_lens = [{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"]
+    assert compare_code_to_params(_augmented_program(lines), _PARAMS).passed
+
+
+@pytest.mark.parametrize(("lines", "passes"), [
+    (["wrong = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]", 'image = image_model.image(kwargs_lens=wrong, kwargs_source=kwargs_source)', 'x = 1 > 2 > image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)'], False),
+    (["x = 1000 is 1000 is not (kwargs_lens := [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}])", 'image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)'], False),
+    (["wrong = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]", 'image = image_model.image(kwargs_lens=wrong, kwargs_source=kwargs_source)', 'x = 1000 is not 1000 is not image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)'], False),
+    (['if 1000 is 1000:', "    kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]", 'image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)'], False),
+    (["wrong = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]", 'image = image_model.image(kwargs_lens=wrong, kwargs_source=kwargs_source)', 'x = len(sys.argv) > 99 > image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)'], False),
+    (["wrong = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]", 'image = image_model.image(kwargs_lens=wrong, kwargs_source=kwargs_source)', 'x = len(sys.argv) > 99 < 100 != image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)'], False),
+    (["wrong = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]", 'image = image_model.image(kwargs_lens=wrong, kwargs_source=kwargs_source)', 'x = 1 == 2 != image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)'], False),
+    (["wrong = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]", 'x = len(sys.argv) == 1 != (kwargs_lens := wrong)', 'image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)'], False),
+    (["wrong = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]", 'x = 1 > 2 > (kwargs_lens := wrong)', 'image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)'], True),
+    (['x = None is not image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source) is not None'], True),
+])
+def test_chain_or_identity(lines: list[str], passes: bool) -> None:
+    render = 'image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)'
+    code = _IMAGE_MODEL_PROGRAM.replace(render, "\n".join(lines), 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert compare_code_to_params(code, _PARAMS).passed is passes

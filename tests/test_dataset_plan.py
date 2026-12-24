@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import importlib.metadata
+import hashlib
 import json
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -29,6 +31,7 @@ from dlens.tools._dataset_plan import (
     load_manifest,
     resume_dataset_plan,
 )
+from dlens.tools._dataset_integrity import DATASET_SHA256_RULE, canonical_dataset_sha256
 from dlens.tools._inference import CentroidInferBackend
 from dlens.tools._sim_backends import MockBackend, image_seed
 from dlens.tools._sim_runner import validate_images
@@ -241,6 +244,645 @@ def test_to_dataset_ref_rejects_non_completed_manifest_status(
         non_completed_manifest.to_dataset_ref()
 
 
+def test_hashless_manifest_ignores_extra_file_by_default_but_verifies_on_request(
+    tmp_path: Path,
+):
+    manifest = execute_dataset_plan(
+        _three_class_plan(count=2, model_config_name=SimModelConfig.MODEL_II),
+        backend=MockBackend(seed=0),
+        output_root=tmp_path,
+    )
+    (Path(manifest.output_dir) / "cdm_unlisted.npy").write_bytes(b"extra")
+
+    assert manifest.to_dataset_ref().num_samples == manifest.total_generated
+    with pytest.raises(ValueError, match="unexpected loader-visible files"):
+        manifest.to_dataset_ref(verify=True)
+
+
+def test_manifest_verification_rejects_a_listed_file_replaced_by_directory(
+    tmp_path: Path,
+):
+    manifest = execute_dataset_plan(
+        _three_class_plan(count=2, model_config_name=SimModelConfig.MODEL_II),
+        backend=MockBackend(seed=0),
+        output_root=tmp_path,
+    )
+    listed_path = Path(manifest.output_dir) / manifest.chunks[0].filenames[0]
+    listed_path.unlink()
+    listed_path.mkdir()
+
+    with pytest.raises(ValueError, match="missing manifest-listed files"):
+        manifest.to_dataset_ref(verify=True)
+
+
+def test_manifest_verification_rejects_an_unlisted_matching_directory(
+    tmp_path: Path,
+):
+    manifest = execute_dataset_plan(
+        _three_class_plan(count=2, model_config_name=SimModelConfig.MODEL_II),
+        backend=MockBackend(seed=0),
+        output_root=tmp_path,
+    )
+    (Path(manifest.output_dir) / "cdm_unlisted.npy").mkdir()
+
+    with pytest.raises(ValueError, match="unexpected loader-visible files"):
+        manifest.to_dataset_ref(verify=True)
+
+
+def test_manifest_verification_detects_a_missing_listed_file(tmp_path: Path):
+    manifest = execute_dataset_plan(
+        _three_class_plan(count=2, model_config_name=SimModelConfig.MODEL_II),
+        backend=MockBackend(seed=0),
+        output_root=tmp_path,
+    )
+    (Path(manifest.output_dir) / manifest.chunks[0].filenames[0]).unlink()
+
+    with pytest.raises(ValueError, match="missing manifest-listed files"):
+        manifest.to_dataset_ref(verify=True)
+
+
+def test_manifest_verification_rejects_changed_class_order(tmp_path: Path):
+    manifest = execute_dataset_plan(
+        _three_class_plan(count=2, model_config_name=SimModelConfig.MODEL_II),
+        backend=MockBackend(seed=0),
+        output_root=tmp_path,
+    )
+    changed = manifest.model_copy(update={"class_names": list(reversed(manifest.class_names))})
+
+    with pytest.raises(ValueError, match="class order"):
+        changed.to_dataset_ref(verify=True)
+
+
+def test_manifest_relative_directory_is_used_instead_of_output_dir(
+    tmp_path: Path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    manifest = execute_dataset_plan(
+        _three_class_plan(count=2, model_config_name=SimModelConfig.MODEL_II),
+        backend=MockBackend(seed=0),
+        output_root="relative-data",
+        plan_id="run",
+    )
+    manifest_path = Path(manifest.output_dir) / "manifest.json"
+    payload = json.loads(manifest_path.read_text())
+    payload["output_dir"] = "/untrusted/directory"
+    manifest_path.write_text(json.dumps(payload))
+
+    ref = load_manifest(manifest_path).to_dataset_ref(verify=True)
+
+    assert ref.root == str((tmp_path / "relative-data" / "run").resolve())
+
+
+def test_to_dataset_ref_falls_back_to_output_dir_when_manifest_dir_is_unset(
+    tmp_path: Path,
+):
+    generated = execute_dataset_plan(
+        _three_class_plan(count=2, model_config_name=SimModelConfig.MODEL_II),
+        backend=MockBackend(seed=0),
+        output_root=tmp_path,
+    )
+    manifest = DatasetManifest.model_validate(generated.model_dump())
+    assert manifest._manifest_dir is None
+
+    ref = manifest.to_dataset_ref()
+
+    assert ref.root == str(Path(generated.output_dir).resolve())
+
+
+def test_hashless_manifest_preserves_relative_dataset_root_by_default(
+    tmp_path: Path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    manifest = execute_dataset_plan(
+        _three_class_plan(count=1, model_config_name=SimModelConfig.MODEL_II),
+        backend=MockBackend(seed=0),
+        output_root="relative-data",
+        plan_id="run",
+    )
+
+    assert manifest.to_dataset_ref().root == "relative-data/run"
+
+
+def test_to_dataset_ref_explicit_manifest_dir_takes_precedence(tmp_path: Path):
+    generated = execute_dataset_plan(
+        _three_class_plan(count=2, model_config_name=SimModelConfig.MODEL_II),
+        backend=MockBackend(seed=0),
+        output_root=tmp_path / "generated",
+    )
+    explicit_dir = tmp_path / "explicit"
+    shutil.copytree(generated.output_dir, explicit_dir)
+
+    ref = generated.to_dataset_ref(verify=True, manifest_dir=explicit_dir)
+
+    assert ref.root == str(explicit_dir.resolve())
+
+
+def test_sha256_hashes_are_normalized_to_lowercase(tmp_path: Path):
+    manifest = execute_dataset_plan(
+        _three_class_plan(count=2, model_config_name=SimModelConfig.MODEL_II),
+        backend=MockBackend(seed=0),
+        output_root=tmp_path,
+        hash_files=True,
+    )
+
+    raw = json.loads((Path(manifest.output_dir) / "manifest.json").read_text())
+
+    raw["dataset_sha256"] = raw["dataset_sha256"].upper()
+    for chunk in raw["chunks"]:
+        chunk["file_sha256s"] = {
+            filename: digest.upper()
+            for filename, digest in chunk["file_sha256s"].items()
+        }
+
+    loaded = DatasetManifest.model_validate(raw)
+
+    assert loaded.dataset_sha256 == manifest.dataset_sha256
+    for chunk in loaded.chunks:
+        assert all(
+            digest == digest.lower()
+            for digest in chunk.file_sha256s.values()
+        )
+
+    # Also confirms uppercase hashes pass actual dataset verification.
+    loaded.to_dataset_ref()
+
+
+@pytest.mark.parametrize(
+    ("field", "invalid_digest"),
+    [
+        ("dataset_sha256", "a" * 63),
+        ("dataset_sha256", "g" * 64),
+        ("file_sha256s", "a" * 63),
+        ("file_sha256s", "g" * 64),
+    ],
+)
+def test_manifest_rejects_invalid_sha256_values(
+    tmp_path: Path, field: str, invalid_digest: str
+):
+    manifest = execute_dataset_plan(
+        _three_class_plan(count=2, model_config_name=SimModelConfig.MODEL_II),
+        backend=MockBackend(seed=0),
+        output_root=tmp_path,
+        hash_files=True,
+    )
+
+    raw = json.loads((Path(manifest.output_dir) / "manifest.json").read_text())
+
+    if field == "dataset_sha256":
+        raw["dataset_sha256"] = invalid_digest
+    else:
+        filename = raw["chunks"][0]["filenames"][0]
+        raw["chunks"][0]["file_sha256s"][filename] = invalid_digest
+
+    with pytest.raises(ValidationError):
+        DatasetManifest.model_validate(raw)
+
+def test_hashless_manifest_remains_usable_and_omits_hash_metadata(tmp_path: Path):
+    manifest = execute_dataset_plan(
+        _three_class_plan(count=2, model_config_name=SimModelConfig.MODEL_II),
+        backend=MockBackend(seed=0),
+        output_root=tmp_path,
+    )
+    raw = json.loads((Path(manifest.output_dir) / "manifest.json").read_text())
+
+    assert manifest.dataset_sha256 is None
+    assert all(chunk.file_sha256s is None for chunk in manifest.chunks)
+    assert "dataset_sha256" not in raw
+    assert all("file_sha256s" not in chunk for chunk in raw["chunks"])
+    assert "hash_files" not in raw
+    assert manifest.hash_files is False
+    legacy = DatasetManifest.model_validate(raw)
+    assert legacy.hash_files is False
+    assert "hash_files" not in json.loads(legacy.model_dump_json())
+    assert manifest.to_dataset_ref().num_samples == manifest.total_generated
+
+
+def test_canonical_dataset_digest_uses_sorted_exact_format(tmp_path: Path):
+    (tmp_path / "b_1.npy").write_bytes(b"second file")
+    (tmp_path / "a_1.npy").write_bytes(b"first file")
+    (tmp_path / "unrelated.npy").write_bytes(b"not loader-visible")
+    ordered = ["a_1.npy", "b_1.npy"]
+    expected_lines = "".join(
+        f"{hashlib.sha256((tmp_path / name).read_bytes()).hexdigest()}  {name}\n"
+        for name in ordered
+    )
+    expected = hashlib.sha256(expected_lines.encode("utf-8")).hexdigest()
+
+    assert canonical_dataset_sha256(tmp_path, ["a", "b"]) == expected
+
+
+def test_opt_in_dataset_hashes_cover_serialized_npy_and_digest(
+    tmp_path: Path,
+):
+    manifest = execute_dataset_plan(
+        _three_class_plan(count=2, model_config_name=SimModelConfig.MODEL_II),
+        backend=MockBackend(seed=0),
+        output_root=tmp_path,
+        hash_files=True,
+    )
+
+    expected_hashes = {
+        filename: hashlib.sha256((Path(manifest.output_dir) / filename).read_bytes()).hexdigest()
+        for chunk in manifest.chunks
+        for filename in chunk.filenames
+    }
+    recorded_hashes = {
+        filename: digest
+        for chunk in manifest.chunks
+        for filename, digest in (chunk.file_sha256s or {}).items()
+    }
+    expected_lines = "".join(
+        f"{expected_hashes[name]}  {name}\n" for name in sorted(expected_hashes)
+    )
+
+    assert recorded_hashes == expected_hashes
+    assert manifest.dataset_sha256 == hashlib.sha256(
+        expected_lines.encode("utf-8")
+    ).hexdigest()
+    assert manifest.dataset_sha256_rule == DATASET_SHA256_RULE
+    raw = json.loads((Path(manifest.output_dir) / "manifest.json").read_text())
+    assert raw["hash_files"] is True
+    assert raw["dataset_sha256"] == manifest.dataset_sha256
+    assert raw["dataset_sha256_rule"] == DATASET_SHA256_RULE
+    assert all(
+        raw_chunk["file_sha256s"] == chunk.file_sha256s
+        for raw_chunk, chunk in zip(raw["chunks"], manifest.chunks, strict=True)
+    )
+    assert manifest.to_dataset_ref().num_samples == manifest.total_generated
+
+
+def test_resume_regenerates_chunk_when_hashed_files_are_swapped(tmp_path: Path):
+    plan = _three_class_plan(
+        count=5,
+        model_config_name=SimModelConfig.MODEL_II,
+        seed=42,
+    )
+    manifest = execute_dataset_plan(
+        plan,
+        backend=MockBackend(),
+        output_root=tmp_path,
+        plan_id="swapped",
+        hash_files=True,
+    )
+    output_dir = Path(manifest.output_dir)
+    first = output_dir / "no_sub_00000.npy"
+    second = output_dir / "no_sub_00004.npy"
+    original_first = first.read_bytes()
+    original_second = second.read_bytes()
+
+    first.write_bytes(original_second)
+    second.write_bytes(original_first)
+
+    from dlens.tools import _dataset_plan as dp_mod
+
+    assert dp_mod._is_valid_chunk_file(first, manifest.image_shape)
+    assert dp_mod._is_valid_chunk_file(second, manifest.image_shape)
+
+    calls: list[tuple[str, int, int | None]] = []
+
+    class RecordingMock:
+        name = "mock"
+
+        def generate(self, config, *, seed=None):
+            calls.append((config.substructure_type.value, config.num_images, seed))
+            return MockBackend().generate(config, seed=seed)
+
+    resumed = resume_dataset_plan(output_dir, backend=RecordingMock())
+
+    assert calls == [("no_sub", 5, chunk_seed(42, 0))]
+    assert first.read_bytes() == original_first
+    assert second.read_bytes() == original_second
+    assert resumed.dataset_sha256 == manifest.dataset_sha256
+    assert canonical_dataset_sha256(output_dir, resumed.class_names) == manifest.dataset_sha256
+
+
+@pytest.mark.parametrize(
+    "fail_on_call",
+    [1, 4],
+    ids=["interrupted-in-first-chunk", "interrupted-after-middle-chunk"],
+)
+def test_hashing_survives_interrupted_execution_and_resume(
+    tmp_path: Path, fail_on_call: int
+):
+    plan = _three_class_plan(
+        count=2,
+        max_chunk_size=1,
+        model_config_name=SimModelConfig.MODEL_II,
+        seed=42,
+    )
+    expected = execute_dataset_plan(
+        plan,
+        backend=MockBackend(),
+        output_root=tmp_path / "expected",
+        hash_files=True,
+    )
+    calls = 0
+
+    class InterruptAfterMiddleChunk:
+        name = "mock"
+
+        def generate(self, config, *, seed=None):
+            nonlocal calls
+            calls += 1
+            if calls == fail_on_call:
+                raise RuntimeError("simulated interruption")
+            return MockBackend().generate(config, seed=seed)
+
+    with pytest.raises(RuntimeError, match="simulated interruption"):
+        execute_dataset_plan(
+            plan,
+            backend=InterruptAfterMiddleChunk(),
+            output_root=tmp_path / "interrupted",
+            plan_id="run",
+            hash_files=True,
+        )
+
+    output_dir = tmp_path / "interrupted" / "run"
+    interrupted = load_manifest(output_dir)
+    persisted = json.loads((output_dir / "manifest.json").read_text())
+    assert interrupted.hash_files is True
+    assert interrupted.dataset_sha256 is None
+    assert interrupted.chunks[fail_on_call - 1].file_sha256s is None
+    assert "file_sha256s" not in persisted["chunks"][fail_on_call - 1]
+    assert [chunk.status for chunk in interrupted.chunks[: fail_on_call - 1]] == [
+        ChunkStatus.COMPLETED
+    ] * (fail_on_call - 1)
+
+    resumed = resume_dataset_plan(output_dir, backend=MockBackend())
+
+    assert resumed.hash_files is True
+    assert resumed.status == DatasetPlanStatus.COMPLETED
+    assert resumed.dataset_sha256 == expected.dataset_sha256
+    for chunk in resumed.chunks:
+        assert chunk.file_sha256s == {
+            filename: hashlib.sha256((output_dir / filename).read_bytes()).hexdigest()
+            for filename in chunk.filenames
+        }
+
+
+def test_resume_clears_stale_hashes_when_regenerating_a_chunk(tmp_path: Path):
+    plan = _three_class_plan(
+        count=2,
+        max_chunk_size=1,
+        model_config_name=SimModelConfig.MODEL_II,
+        seed=24,
+    )
+    manifest = execute_dataset_plan(
+        plan,
+        backend=MockBackend(),
+        output_root=tmp_path,
+        plan_id="hashed",
+        hash_files=True,
+    )
+    output_dir = Path(manifest.output_dir)
+    raw = json.loads((output_dir / "manifest.json").read_text())
+    stale_filename = raw["chunks"][0]["filenames"][0]
+    raw["chunks"][0]["file_sha256s"][stale_filename] = "0" * 64
+    (output_dir / "manifest.json").write_text(json.dumps(raw))
+    (output_dir / stale_filename).unlink()
+
+    repaired = resume_dataset_plan(output_dir, backend=MockBackend())
+
+    actual_hash = hashlib.sha256((output_dir / stale_filename).read_bytes()).hexdigest()
+    assert repaired.hash_files is True
+    assert repaired.chunks[0].file_sha256s == {stale_filename: actual_hash}
+    assert repaired.chunks[0].file_sha256s[stale_filename] != "0" * 64
+
+
+@pytest.mark.parametrize(
+    ("field", "incorrect_value"),
+    [
+        ("dataset_sha256", "0" * 64),
+        ("dataset_sha256_rule", "stale-digest-rule"),
+    ],
+)
+def test_resume_repairs_inconsistent_dataset_digest(
+    tmp_path: Path, field: str, incorrect_value: str
+):
+    manifest = execute_dataset_plan(
+        _three_class_plan(count=2, model_config_name=SimModelConfig.MODEL_II),
+        backend=MockBackend(seed=0),
+        output_root=tmp_path,
+        hash_files=True,
+    )
+    output_dir = Path(manifest.output_dir)
+    expected_digest = manifest.dataset_sha256
+    raw = json.loads((output_dir / "manifest.json").read_text())
+    for chunk in raw["chunks"]:
+        chunk["file_sha256s"] = {
+            filename: digest.upper()
+            for filename, digest in chunk["file_sha256s"].items()
+        }
+    raw[field] = incorrect_value
+    (output_dir / "manifest.json").write_text(json.dumps(raw))
+
+    class FailIfCalledBackend:
+        name = "mock"
+
+        def generate(self, config, **kwargs):
+            raise AssertionError("intact chunks must not be regenerated")
+
+    repaired = resume_dataset_plan(output_dir, backend=FailIfCalledBackend())
+
+    assert repaired.status == DatasetPlanStatus.COMPLETED
+    assert repaired.dataset_sha256 == expected_digest
+    assert repaired.dataset_sha256_rule == DATASET_SHA256_RULE
+    persisted = load_manifest(output_dir)
+    assert persisted.dataset_sha256 == expected_digest
+    assert persisted.dataset_sha256_rule == DATASET_SHA256_RULE
+
+
+@pytest.mark.parametrize("chunk_status", [ChunkStatus.PENDING, ChunkStatus.FAILED])
+def test_resume_skips_file_validation_for_unfinished_chunks(
+    tmp_path: Path, monkeypatch, chunk_status: ChunkStatus
+):
+    from dlens.tools import _dataset_plan as dp_mod
+
+    plan = DatasetPlan(
+        classes=[DatasetClassSpec(substructure_type=SubstructureType.CDM, num_images=1)],
+        model_config_name=SimModelConfig.MODEL_II,
+    )
+    manifest = execute_dataset_plan(
+        plan,
+        backend=MockBackend(seed=0),
+        output_root=tmp_path,
+        plan_id="unfinished",
+    )
+    output_dir = Path(manifest.output_dir)
+    raw = json.loads((output_dir / "manifest.json").read_text())
+    raw["status"] = DatasetPlanStatus.FAILED.value
+    raw["chunks"][0]["status"] = chunk_status.value
+    raw["chunks"][0]["generated_count"] = 0
+    raw["chunks"][0]["filenames"] = []
+    (output_dir / "manifest.json").write_text(json.dumps(raw))
+
+    validated_paths: list[Path] = []
+    original_validator = dp_mod._is_valid_chunk_file
+
+    def record_validation(path: Path, expected_shape: tuple[int, int] | None) -> bool:
+        validated_paths.append(path)
+        return original_validator(path, expected_shape)
+
+    monkeypatch.setattr(dp_mod, "_is_valid_chunk_file", record_validation)
+
+    resumed = resume_dataset_plan(output_dir, backend=MockBackend(seed=0))
+
+    assert resumed.status == DatasetPlanStatus.COMPLETED
+    assert validated_paths == []
+
+
+def test_dataset_digest_verification_hashes_each_file_once(
+    tmp_path: Path, monkeypatch
+):
+    from dlens.tools import _hashing
+    from dlens.tools import _dataset_integrity
+
+    hashed_files: list[str] = []
+    verified_files: list[str] = []
+    original_sha256_file = _hashing.sha256_file
+    original_verify_sha256 = _hashing.verify_sha256
+
+    def counted_sha256_file(path):
+        hashed_files.append(Path(path).name)
+        return original_sha256_file(path)
+
+    def counted_verify_sha256(path, expected):
+        verified_files.append(Path(path).name)
+        return original_verify_sha256(path, expected)
+
+    monkeypatch.setattr(_hashing, "sha256_file", counted_sha256_file)
+    monkeypatch.setattr(_hashing, "verify_sha256", counted_verify_sha256)
+    monkeypatch.setattr(_dataset_integrity, "sha256_file", counted_sha256_file)
+    manifest = execute_dataset_plan(
+        _three_class_plan(count=2, model_config_name=SimModelConfig.MODEL_II),
+        backend=MockBackend(seed=0),
+        output_root=tmp_path,
+        hash_files=True,
+    )
+    hashed_files.clear()
+
+    manifest.to_dataset_ref()
+
+    expected_files = sorted(
+        filename for chunk in manifest.chunks for filename in chunk.filenames
+    )
+    assert sorted(hashed_files) == expected_files
+    assert len(hashed_files) == len(set(hashed_files))
+    assert verified_files == []
+
+
+def test_per_file_only_verification_uses_shared_verify_without_pre_hashing(
+    tmp_path: Path, monkeypatch
+):
+    from dlens.tools import _hashing
+    from dlens.tools import _dataset_integrity
+
+    original_sha256_file = _hashing.sha256_file
+    original_verify_sha256 = _hashing.verify_sha256
+    manifest = execute_dataset_plan(
+        _three_class_plan(count=2, model_config_name=SimModelConfig.MODEL_II),
+        backend=MockBackend(seed=0),
+        output_root=tmp_path,
+    )
+    expected_files = sorted(
+        filename for chunk in manifest.chunks for filename in chunk.filenames
+    )
+    for chunk in manifest.chunks:
+        chunk.file_sha256s = {
+            filename: original_sha256_file(Path(manifest.output_dir) / filename)
+            for filename in chunk.filenames
+        }
+
+    hashed_files: list[str] = []
+    verified_files: list[str] = []
+
+    def counted_sha256_file(path):
+        hashed_files.append(Path(path).name)
+        return original_sha256_file(path)
+
+    def counted_verify_sha256(path, expected):
+        verified_files.append(Path(path).name)
+        return original_verify_sha256(path, expected)
+
+    monkeypatch.setattr(_hashing, "sha256_file", counted_sha256_file)
+    monkeypatch.setattr(_dataset_integrity, "verify_sha256", counted_verify_sha256)
+
+    manifest.to_dataset_ref(verify=True)
+
+    assert sorted(verified_files) == expected_files
+    assert sorted(hashed_files) == expected_files
+    assert len(hashed_files) == len(set(hashed_files))
+
+    changed_file = Path(manifest.output_dir) / expected_files[0]
+    changed_file.write_bytes(changed_file.read_bytes() + b"changed")
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        manifest.to_dataset_ref(verify=True)
+
+
+def test_hashless_manifest_verification_skips_hashing(tmp_path: Path, monkeypatch):
+    from dlens.tools import _dataset_integrity
+
+    manifest = execute_dataset_plan(
+        _three_class_plan(count=2, model_config_name=SimModelConfig.MODEL_II),
+        backend=MockBackend(seed=0),
+        output_root=tmp_path,
+    )
+
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("hash helper called without recorded hashes")
+
+    monkeypatch.setattr(_dataset_integrity, "sha256_file", fail_if_called)
+    monkeypatch.setattr(_dataset_integrity, "verify_sha256", fail_if_called)
+
+    manifest.to_dataset_ref(verify=True)
+
+
+def test_manifest_hash_mismatch_is_detected(tmp_path: Path):
+    manifest = execute_dataset_plan(
+        _three_class_plan(count=2, model_config_name=SimModelConfig.MODEL_II),
+        backend=MockBackend(seed=0),
+        output_root=tmp_path,
+        hash_files=True,
+    )
+    changed_file = Path(manifest.output_dir) / manifest.chunks[0].filenames[0]
+    changed_file.write_bytes(changed_file.read_bytes() + b"changed")
+
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        manifest.to_dataset_ref()
+
+
+def test_dataset_digest_mismatch_is_detected(tmp_path: Path):
+    manifest = execute_dataset_plan(
+        _three_class_plan(count=2, model_config_name=SimModelConfig.MODEL_II),
+        backend=MockBackend(seed=0),
+        output_root=tmp_path,
+        hash_files=True,
+    )
+    manifest.dataset_sha256 = "0" * 64
+
+    with pytest.raises(ValueError, match="Dataset SHA-256 mismatch"):
+        manifest.to_dataset_ref()
+
+
+def test_hashing_option_uses_the_shared_helper(tmp_path: Path):
+    from dlens.tools._hashing import sha256_file
+
+    manifest = execute_dataset_plan(
+        _three_class_plan(count=2, model_config_name=SimModelConfig.MODEL_II),
+        backend=MockBackend(seed=0),
+        output_root=tmp_path,
+        hash_files=True,
+    )
+
+    assert manifest.dataset_sha256 is not None
+    assert all(
+        digest == sha256_file(Path(manifest.output_dir) / filename)
+        for chunk in manifest.chunks
+        for filename, digest in chunk.file_sha256s.items()
+    )
+    manifest.to_dataset_ref()
+
+
 def _install_stand_in_deeplensesim(site: Path, monkeypatch, version: str = "0.1") -> None:
     """Put the metadata pip writes for DeepLenseSim on ``sys.path``.
 
@@ -324,6 +966,23 @@ def test_seeded_plan_is_deterministic_regenerates_single_image_and_avoids_neighb
     assert m0.seed == 0
     assert m0.seed_rule == CHUNK_SEED_RULE
     assert m0.chunks[1].seed != m_adj.chunks[0].seed
+
+
+def test_numpy_seed_gives_the_same_dataset_as_the_int(tmp_path: Path):
+    # DatasetPlan(seed=np.int64(42)) was accepted, but the same seed passed to
+    # execute_dataset_plan() was rejected.
+    plan = _three_class_plan(count=3, max_chunk_size=2)
+    by_int = execute_dataset_plan(plan, backend=MockBackend(), output_root=tmp_path / "i", seed=42)
+    by_np = execute_dataset_plan(
+        plan, backend=MockBackend(), output_root=tmp_path / "n", seed=np.int64(42)
+    )
+    assert by_np.seed == 42 and type(by_np.seed) is int
+    assert [c.seed for c in by_np.chunks] == [c.seed for c in by_int.chunks]
+    assert chunk_seed(np.uint32(42), 1) == chunk_seed(42, 1)
+    for a, b in zip(by_int.chunks, by_np.chunks):
+        for fa, fb in zip(a.filenames, b.filenames):
+            assert np.array_equal(np.load(Path(by_int.output_dir) / fa, allow_pickle=False),
+                                  np.load(Path(by_np.output_dir) / fb, allow_pickle=False))
 
 
 def test_seed_validation_and_unseeded_call_semantics(tmp_path: Path):
@@ -813,3 +1472,122 @@ def test_resume_repairs_corrupted_truncated_and_wrong_shape_chunk_files(tmp_path
     assert (out_dir / "no_sub_00001.npy").read_bytes() == orig_no_sub
     assert (out_dir / "cdm_00000.npy").read_bytes() == orig_cdm
     assert (out_dir / "axion_00003.npy").read_bytes() == orig_axion
+
+
+def test_resume_regenerates_non_real_numeric_chunk_files(tmp_path: Path):
+    plan = _three_class_plan(
+        count=4, max_chunk_size=2, model_config_name=SimModelConfig.MODEL_II, seed=91
+    )
+    manifest = execute_dataset_plan(
+        plan, backend=MockBackend(), output_root=tmp_path, plan_id="non_real_dtype_repair"
+    )
+    out_dir = Path(manifest.output_dir)
+    shape = manifest.image_shape
+    assert shape is not None
+
+    orig_no_sub = (out_dir / "no_sub_00001.npy").read_bytes()
+    orig_cdm = (out_dir / "cdm_00000.npy").read_bytes()
+    orig_axion = (out_dir / "axion_00003.npy").read_bytes()
+
+    # Chunk 0: complex64, chunk 2: complex128, chunk 5: timedelta64.
+    np.save(out_dir / "no_sub_00001.npy", np.zeros(shape, dtype=np.complex64), allow_pickle=False)
+    np.save(out_dir / "cdm_00000.npy", np.zeros(shape, dtype=np.complex128), allow_pickle=False)
+    np.save(
+        out_dir / "axion_00003.npy",
+        np.zeros(shape, dtype="timedelta64[s]"),
+        allow_pickle=False,
+    )
+
+    calls: list[tuple[str, int, int | None]] = []
+
+    class RecordingMock:
+        name = "mock"
+
+        def generate(self, config, *, seed=None):
+            calls.append((config.substructure_type.value, config.num_images, seed))
+            return MockBackend().generate(config, seed=seed)
+
+    repaired = resume_dataset_plan(out_dir, backend=RecordingMock())
+    assert repaired.status == DatasetPlanStatus.COMPLETED
+    assert repaired.total_generated == 12
+    assert calls == [
+        ("no_sub", 2, chunk_seed(91, 0)),
+        ("cdm", 2, chunk_seed(91, 2)),
+        ("vortex", 2, chunk_seed(91, 5)),
+    ]
+    assert (out_dir / "no_sub_00001.npy").read_bytes() == orig_no_sub
+    assert (out_dir / "cdm_00000.npy").read_bytes() == orig_cdm
+    assert (out_dir / "axion_00003.npy").read_bytes() == orig_axion
+
+
+def test_resume_rejects_missing_image_shape_with_completed_chunk(tmp_path: Path):
+    plan = _three_class_plan(
+        count=4, max_chunk_size=2, model_config_name=SimModelConfig.MODEL_II, seed=44
+    )
+    manifest = execute_dataset_plan(
+        plan, backend=MockBackend(), output_root=tmp_path, plan_id="missing_shape"
+    )
+    out_dir = Path(manifest.output_dir)
+    manifest_path = out_dir / "manifest.json"
+    cdm_path = out_dir / "cdm_00000.npy"
+    shape = manifest.image_shape
+    assert shape is not None
+
+    np.save(
+        cdm_path,
+        np.zeros((shape[0] + 3, shape[1] + 3), dtype=np.float32),
+        allow_pickle=False,
+    )
+    original_files = sorted(p.name for p in out_dir.iterdir())
+    cdm_snapshot = cdm_path.read_bytes()
+
+    for status, mark_first_failed in (("running", True), ("completed", False)):
+        edited = json.loads(manifest_path.read_text(encoding="utf-8"))
+        edited["image_shape"] = None
+        edited["status"] = status
+        if mark_first_failed:
+            edited["chunks"][0]["status"] = "failed"
+        manifest_path.write_text(json.dumps(edited, indent=2), encoding="utf-8")
+        snapshot_bytes = manifest_path.read_bytes()
+
+        with pytest.raises(ValueError, match="image_shape is missing"):
+            resume_dataset_plan(out_dir, backend=MockBackend())
+
+        assert sorted(p.name for p in out_dir.iterdir()) == original_files
+        assert manifest_path.read_bytes() == snapshot_bytes
+        assert cdm_path.read_bytes() == cdm_snapshot
+
+
+def test_resume_allows_missing_image_shape_after_failed_first_chunk(tmp_path: Path):
+    plan = _three_class_plan(
+        count=4, max_chunk_size=2, model_config_name=SimModelConfig.MODEL_II, seed=92
+    )
+    expected = execute_dataset_plan(
+        plan, backend=MockBackend(), output_root=tmp_path / "full", plan_id="expected_run"
+    )
+    expected_dir = Path(expected.output_dir)
+
+    class FailFirstMock:
+        name = "mock"
+
+        def generate(self, config, *, seed=None):
+            raise RuntimeError("boom on chunk 0")
+
+    interrupted_root = tmp_path / "interrupted"
+    with pytest.raises(RuntimeError, match="boom on chunk 0"):
+        execute_dataset_plan(
+            plan, backend=FailFirstMock(), output_root=interrupted_root, plan_id="failed_first"
+        )
+
+    out_dir = next(interrupted_root.glob("*/manifest.json")).parent
+    raw = json.loads((out_dir / "manifest.json").read_text(encoding="utf-8"))
+    assert raw["image_shape"] is None
+    assert raw["status"] == "failed"
+    assert all(chunk["status"] != "completed" for chunk in raw["chunks"])
+
+    resumed = resume_dataset_plan(out_dir, backend=MockBackend())
+    assert resumed.status == DatasetPlanStatus.COMPLETED
+    assert resumed.image_shape == expected.image_shape
+    assert resumed.total_generated == expected.total_generated
+    for name in sorted(p.name for p in expected_dir.glob("*.npy")):
+        assert (out_dir / name).read_bytes() == (expected_dir / name).read_bytes()

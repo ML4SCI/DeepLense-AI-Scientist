@@ -10,7 +10,6 @@ returns fixed metrics for fully-offline agent tests.
 
 from __future__ import annotations
 
-import glob
 import os
 import uuid
 from dataclasses import dataclass
@@ -25,26 +24,12 @@ from dlens.schemas._model_design import ArchitectureSpec, TrainingConfig
 from dlens.tools._hashing import sha256_file
 from dlens.tools._npy import load_npy
 from dlens.tools._provenance import make_provenance
+from dlens.tools._dataset_discovery import iter_class_files
 
 
 def _iter_class_files(root: str, class_names: Sequence[str]) -> list[tuple[str, list[str]]]:
-    """Return ``(class_name, sorted_files)`` with longest-prefix exclusion and literal globbing."""
-    results: list[tuple[str, list[str]]] = []
-    escaped_root = glob.escape(root)
-    for name in class_names:
-        name_prefix = os.path.normcase(f"{name}_")
-        longer_prefixes = tuple(
-            os.path.normcase(f"{other}_")
-            for other in class_names
-            if os.path.normcase(other).startswith(name_prefix)
-        )
-        files = [
-            fp
-            for fp in sorted(glob.glob(os.path.join(escaped_root, f"{glob.escape(name)}_*.npy")))
-            if not os.path.normcase(os.path.basename(fp)).startswith(longer_prefixes)
-        ]
-        results.append((name, files))
-    return results
+    """Return files visible to both training backends for each class."""
+    return iter_class_files(root, class_names)
 
 
 def build_dataset_ref(root: str, class_names: Sequence[str]) -> DatasetRef:
@@ -92,9 +77,12 @@ def load_dataset(ref: DatasetRef) -> tuple[np.ndarray, np.ndarray]:
     ys: list[int] = []
     for label, (_, files) in enumerate(_iter_class_files(ref.root, ref.class_names)):
         for fp in files:
-            image = np.load(fp).astype(np.float64)
-            if image.shape != ref.image_shape:
-                raise ValueError(f"{fp}: expected shape {ref.image_shape}, got {image.shape}")
+            item = np.load(fp)
+            if item.dtype.kind not in ("i", "u", "f"):
+                raise ValueError(f"{fp}: expected a real numeric image, got {item.dtype}")
+            if item.shape != ref.image_shape:
+                raise ValueError(f"{fp}: expected shape {ref.image_shape}, got {item.shape}")
+            image = item.astype(np.float64)
             if not np.isfinite(image).all():
                 raise ValueError(f"{fp}: image contains non-finite pixels")
             xs.append(image.ravel())

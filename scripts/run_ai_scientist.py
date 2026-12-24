@@ -97,9 +97,19 @@ async def main() -> int:
             "--planner-port does not apply to --planner-provider openai_compatible; "
             "set the gateway address with DLENS_MODEL_BASE_URL instead"
         )
+    if not os.path.isdir(args.data_root):
+        p.error(
+            f"--data-root does not exist or is not a directory: {args.data_root}"
+        )
 
     out = args.out_json or os.path.join(args.data_root, "ai_scientist_run.json")
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+
+    if os.path.isdir(out):
+        p.error(
+            f"argument --out-json: {out} is a directory; "
+            f"pass a file path such as {os.path.join(out, 'results.json')}"
+        )
 
     train_path = os.path.join(args.data_root, args.train_dir)
     val_path = os.path.join(args.data_root, args.val_dir)

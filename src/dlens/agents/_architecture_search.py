@@ -145,6 +145,7 @@ class ArchSearchResult(BaseModel):
         default_factory=list, description="Per-round detail; `rounds` is the eval-only view."
     )
     recheck_evals: Optional[list[CandidateEval]] = None
+    recheck_failed: list[CandidateFailure] = Field(default_factory=list)
     winner: ArchitectureSpec
     winner_eval: CandidateEval
     timings: dict[str, float]
@@ -154,6 +155,8 @@ class ArchSearchResult(BaseModel):
         data = handler(self)
         if self.recheck_evals is None:
             data.pop("recheck_evals", None)
+        if not self.recheck_failed:
+            data.pop("recheck_failed", None)
         return data
 
 
@@ -761,8 +764,9 @@ class ArchitectureSearch:
             raise RuntimeError("architecture search produced no evaluable candidate")
 
         recheck_evals: list[CandidateEval] | None = None
+        recheck_failed: list[CandidateFailure] = []
         if self.recheck_top_n > 0:
-            recheck_evals, best_spec, best_eval = await self._recheck_top(
+            recheck_evals, best_spec, best_eval, recheck_failed = await self._recheck_top(
                 history, train_ref, val_ref, timings, best_spec, best_eval
             )
 
@@ -779,6 +783,7 @@ class ArchitectureSearch:
             rounds=rounds_evals,
             round_records=records,
             recheck_evals=recheck_evals,
+            recheck_failed=recheck_failed,
             winner=best_spec,
             winner_eval=best_eval,
             timings=timings,
@@ -792,7 +797,7 @@ class ArchitectureSearch:
         timings: dict[str, float],
         fallback_spec: ArchitectureSpec,
         fallback_eval: CandidateEval,
-    ) -> tuple[list[CandidateEval], ArchitectureSpec, CandidateEval]:
+    ) -> tuple[list[CandidateEval], ArchitectureSpec, CandidateEval, list[CandidateFailure]]:
         """Retrain top uncapped candidates from ``history`` at full recheck budget."""
         eligible = [
             (sp, ev)
@@ -820,6 +825,7 @@ class ArchitectureSearch:
             else None
         )
 
+        recheck_failures: list[_Failed] = []
         evals = await self._evaluate(
             recheck_specs,
             train_ref,
@@ -829,22 +835,34 @@ class ArchitectureSearch:
             epochs=target_epochs,
             record_epochs=True,
             time_cap_s=recheck_cap_s,
+            failures=recheck_failures,
         )
+        if recheck_failures:
+            dropped = {f.index for f in recheck_failures}
+            recheck_specs = [sp for i, sp in enumerate(recheck_specs) if i not in dropped]
+            ranked = [item for i, item in enumerate(ranked) if i not in dropped]
         if self.explore_k > 0:
             evals = [
                 ev.model_copy(update={"source": prior_ev.source})
                 for ev, (_, prior_ev) in zip(evals, ranked, strict=True)
             ]
 
+        recheck_failed = [f.record for f in recheck_failures]
         if any(math.isfinite(ev.val_accuracy) and not ev.timed_out for ev in evals):
             win_spec, win_eval = self._best(recheck_specs, evals)
-            return evals, win_spec, win_eval
+            return evals, win_spec, win_eval, recheck_failed
+        if recheck_failed and evals:
+            reason = "all candidates failed or timed out"
+        elif recheck_failed:
+            reason = "all candidates failed"
+        else:
+            reason = "all candidates timed out"
         print(
-            f"[search] recheck: all candidates timed out; keeping search winner "
+            f"[search] recheck: {reason}; keeping search winner "
             f"{fallback_eval.name} (val={fallback_eval.val_accuracy:.4f})",
             flush=True,
         )
-        return evals, fallback_spec, fallback_eval
+        return evals, fallback_spec, fallback_eval, recheck_failed
 
     async def _run_halving(
         self,

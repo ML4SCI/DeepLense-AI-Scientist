@@ -1223,6 +1223,47 @@ def test_loop_stops_when_the_new_name_is_not_a_preset(start, params, name):
     assert "resnet18, resnet34" in last.rationale
 
 
+@pytest.mark.parametrize("target_family", ["resnet", "cnn"])
+def test_loop_stops_when_family_switch_leaves_unknown_preset(target_family):
+    # Switching from a non-preset family (e.g. vit) to resnet/cnn without
+    # changing name would silently fall back to resnet18's blocks.
+    start = ArchitectureSpec(
+        name="vit_small",
+        family=ArchFamily.VIT,
+        input_shape=(8, 8),
+        channels=1,
+        num_classes=2,
+    )
+    state, train = _run_design_change(start, {"family": target_family})
+    assert [(a.family, a.name) for a in train.calls] == [(ArchFamily.VIT, "vit_small")]
+    assert len(state.runs) == 1
+    last = state.runs[-1].planner_decision
+    assert last.action == PlannerAction.REPORT
+    assert last.source == "loop_guard"
+    assert "[loop guard]" in last.rationale
+    assert "unknown preset 'vit_small'" in last.rationale
+    assert "resnet18, resnet34" in last.rationale
+
+
+def test_loop_still_trains_when_family_switch_keeps_valid_preset():
+    state, train = _run_design_change(_arch("resnet34"), {"family": "cnn"})
+    assert [(a.family, a.name) for a in train.calls[:2]] == [
+        (ArchFamily.RESNET, "resnet34"),
+        (ArchFamily.CNN, "resnet34"),
+    ]
+    assert len(state.runs) >= 2
+
+
+def test_loop_keeps_training_a_custom_named_start_that_switches_family():
+    # my_baseline already used build_model's fallback, so this is not a new fallback.
+    state, train = _run_design_change(_arch("my_baseline"), {"family": "cnn"})
+    assert [(a.family, a.name) for a in train.calls[:2]] == [
+        (ArchFamily.RESNET, "my_baseline"),
+        (ArchFamily.CNN, "my_baseline"),
+    ]
+    assert len(state.runs) >= 2
+
+
 @pytest.mark.parametrize("name", ["resnet18", "ResNet18"])
 def test_loop_still_trains_when_the_new_name_is_a_preset(name):
     # build_model lowercases the name, so the guard has to as well.
@@ -1795,24 +1836,44 @@ def test_shadow_planner_dispatch_and_context_isolation(mode):
         assert events[0][0] == "decide"
 
 
-def test_shadow_planner_non_builtin_exception_uses_generic_fallback():
-    DynamicSecretError = type("Leak_sk_dyn_secret", (Exception,), {})
+class UnexpectedModelBehavior(Exception):
+    pass
 
-    class _DynamicFailStrategy:
-        name = "dynamic-fail"
+
+@pytest.mark.parametrize(
+    ("exc_cls", "expected"),
+    [
+        pytest.param(
+            UnexpectedModelBehavior,
+            "UnexpectedModelBehavior",
+            id="custom-class",
+        ),
+        pytest.param(type("A" * 64, (Exception,), {}), "A" * 64, id="len-64"),
+        pytest.param(type("A" * 65, (Exception,), {}), "PlannerError", id="len-65"),
+        pytest.param(
+            type("a b", (Exception,), {}),
+            "PlannerError",
+            id="invalid-identifier",
+        ),
+    ],
+)
+def test_shadow_planner_records_bounded_error_class_name(exc_cls, expected):
+    class _FailingStrategy:
+        name = "failing-class-name"
 
         def __init__(self) -> None:
             self.calls = 0
 
         async def decide(self, state):
             self.calls += 1
-            raise DynamicSecretError("provider_body=sk_msg_secret")
+            raise exc_cls("shadow_message_827_private")
 
-    strategy = _DynamicFailStrategy()
+    strategy = _FailingStrategy()
+    train = _ScriptedTrain([0.8333])
     state = asyncio.run(
         ExperimentLoop(
             strategy=strategy,
-            train_backend=_ScriptedTrain([0.8333]),
+            train_backend=train,
             infer_backend=_ScriptedInfer([0.8333]),
         ).run(
             hypothesis="h", train_ref=_ref3(), val_ref=_ref3(),
@@ -1822,15 +1883,19 @@ def test_shadow_planner_non_builtin_exception_uses_generic_fallback():
     )
 
     assert strategy.calls == 1
+    assert train.n == 1
     run = state.runs[0]
     assert run.planner_decision.action == PlannerAction.REPORT
     assert run.planner_decision.source == "loop_guard"
+    assert run.planner_decision.planner_decision is None
+    assert "gap closed" in run.planner_decision.rationale
     assert run.shadow_guard_kind == "gap_closed"
     assert run.shadow_planner_decision is None
-    assert run.shadow_planner_error == "PlannerError"
-    serialized = json.dumps(state.model_dump(mode="json"))
-    assert "sk_dyn_secret" not in serialized
-    assert "sk_msg_secret" not in serialized
+    assert run.shadow_planner_error == expected
+    payload = state.model_dump(mode="json")
+    assert payload["runs"][0]["shadow_planner_error"] == expected
+    assert "shadow_planner_decision" not in payload["runs"][0]
+    assert "shadow_message_827_private" not in json.dumps(payload)
 
 
 def test_shadow_planner_preserves_normal_exception_and_cancellation():
@@ -1926,3 +1991,16 @@ def test_shadow_planner_skips_post_planner_guard_and_normal_stop(
     dumped = state.model_dump(mode="json")["runs"][0]
     for key in ("shadow_planner_decision", "shadow_guard_kind", "shadow_planner_error"):
         assert key not in dumped
+
+
+def test_loop_patience_counts_only_consecutive_stalls():
+    # Stall, gain, stall, gain: the gain at iteration 2 resets the counter,
+    # so patience=2 is never reached and the run ends at the budget.
+    state = _run_scripted(
+        train_accs=[0.99] * 5,
+        val_accs=[0.80, 0.79, 0.85, 0.84, 0.90],
+        decisions=_DECISIONS * 3,
+        val_ref=_ref3(n=1000), patience=2, max_iterations=5,
+    )
+    assert len(state.runs) == 5
+    assert "not improved" not in state.runs[-1].planner_decision.rationale

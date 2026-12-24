@@ -10,9 +10,17 @@ from __future__ import annotations
 
 import re
 from enum import Enum
+from pathlib import Path
 from typing import Optional
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    field_validator,
+    model_validator,
+)
 
 from dlens.schemas._downstream import DatasetRef
 from dlens.schemas._simulation import (
@@ -31,6 +39,16 @@ DEFAULT_CLASS_NAME_MAP: dict[SubstructureType, str] = {
 }
 
 _DISK_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
+
+_SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
+
+
+def _normalize_sha256(value: str, *, context: str) -> str:
+    if not isinstance(value, str) or not _SHA256_RE.fullmatch(value):
+        raise ValueError(
+            f"{context} must be exactly 64 hexadecimal characters."
+        )
+    return value.lower()
 
 
 def _validate_disk_name(name: str, *, context: str) -> str:
@@ -252,6 +270,22 @@ class ChunkRecord(BaseModel):
     seed: Optional[int] = None
     status: ChunkStatus = ChunkStatus.PENDING
     filenames: list[str] = Field(default_factory=list)
+    file_sha256s: Optional[dict[str, str]] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    @field_validator("file_sha256s")
+    @classmethod
+    def normalize_file_sha256s(
+        cls, value: Optional[dict[str, str]]
+    ) -> Optional[dict[str, str]]:
+        if value is None:
+            return None
+        return {
+            filename: _normalize_sha256(
+                digest, context=f"SHA-256 for {filename!r}"
+            )
+            for filename, digest in value.items()
+        }
     pixel_value_range: Optional[tuple[float, float]] = None
     timestamp: Optional[str] = None
     error: Optional[str] = None
@@ -285,11 +319,34 @@ class DatasetManifest(BaseModel):
     backend: str
     seed: Optional[int] = None
     seed_rule: Optional[str] = None
+    hash_files: bool = Field(default=False, exclude_if=lambda v: v is False)
     software_versions: dict[str, Optional[str]] = Field(default_factory=dict)
     chunks: list[ChunkRecord] = Field(default_factory=list)
+    dataset_sha256: Optional[str] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
-    def to_dataset_ref(self) -> DatasetRef:
-        """Build a :class:`DatasetRef` pointing at this completed dataset directory."""
+    @field_validator("dataset_sha256")
+    @classmethod
+    def normalize_dataset_sha256(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        return _normalize_sha256(value, context="dataset_sha256")
+
+    dataset_sha256_rule: Optional[str] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    _manifest_dir: Path | None = PrivateAttr(default=None)
+
+    def to_dataset_ref(
+        self, *, verify: bool = False, manifest_dir: str | Path | None = None
+    ) -> DatasetRef:
+        """Build a DatasetRef, verifying explicitly or whenever hashes are recorded.
+
+        Hashless manifests retain their original ``output_dir`` path behavior
+        unless ``verify=True`` is requested.
+        """
         if self.status != DatasetPlanStatus.COMPLETED:
             raise ValueError(
                 f"Dataset plan {self.plan_id!r} is not completed; "
@@ -300,8 +357,28 @@ class DatasetManifest(BaseModel):
             raise ValueError(
                 f"Dataset plan {self.plan_id!r} has no generated images yet."
             )
+        has_recorded_hashes = self.dataset_sha256 is not None or any(
+            chunk.file_sha256s for chunk in self.chunks
+        )
+        should_verify = verify or has_recorded_hashes
+        dataset_directory = self.output_dir
+        if should_verify:
+            dataset_directory = (
+                manifest_dir
+                if manifest_dir is not None
+                else self._manifest_dir
+                if self._manifest_dir is not None
+                else self.output_dir
+            )
+            resolved_manifest_dir = Path(dataset_directory).resolve()
+
+            from dlens.tools._dataset_integrity import verify_dataset_manifest
+
+            verify_dataset_manifest(self, resolved_manifest_dir)
+            dataset_directory = str(resolved_manifest_dir)
+
         return DatasetRef(
-            root=self.output_dir,
+            root=str(dataset_directory),
             class_names=list(self.class_names),
             image_shape=self.image_shape,
             num_samples=self.total_generated,
