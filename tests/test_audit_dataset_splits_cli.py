@@ -1,8 +1,8 @@
 import subprocess
 import sys
-import pytest
 from pathlib import Path
 
+import pytest
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = PROJECT_ROOT / "scripts" / "audit_dataset_splits.py"
@@ -205,5 +205,5 @@ def test_cli_cross_split_symlink_returns_two(tmp_path):
     )
 
     assert result.returncode == 2
-    assert "train" in result.stderr
-    assert "val" in result.stderr
+    assert "Error: split 'train' reaches into split 'val' through train/link" in result.stderrs
+    

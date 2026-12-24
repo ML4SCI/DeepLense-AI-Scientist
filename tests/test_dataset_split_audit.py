@@ -424,7 +424,6 @@ def test_unreadable_subdirectory_raises_error(tmp_path):
     finally:
         os.chmod(unreadable, original_mode)
         
-
 def test_symlink_directory_into_other_split_raises(tmp_path: Path) -> None:
     train = tmp_path / "train"
     val = tmp_path / "val"
@@ -439,9 +438,9 @@ def test_symlink_directory_into_other_split_raises(tmp_path: Path) -> None:
     except OSError:
         pytest.skip("symlinks are not supported in this environment")
 
-    with pytest.raises(ValueError, match="train") as exc_info:
+    with pytest.raises(ValueError) as exc_info:
         audit_dataset_splits({"train": train, "val": val})
-    assert "val" in str(exc_info.value)
+    assert str(exc_info.value) == "split 'train' reaches into split 'val' through train/link"
 
 
 def test_symlink_npy_file_into_other_split_raises(tmp_path: Path) -> None:
@@ -459,9 +458,9 @@ def test_symlink_npy_file_into_other_split_raises(tmp_path: Path) -> None:
     except OSError:
         pytest.skip("symlinks are not supported in this environment")
 
-    with pytest.raises(ValueError, match="train") as exc_info:
+    with pytest.raises(ValueError) as exc_info:
         audit_dataset_splits({"train": train, "val": val})
-    assert "val" in str(exc_info.value)
+    assert str(exc_info.value) == "split 'train' reaches into split 'val' through train/x.npy"
 
 
 def test_symlink_to_parent_directory_holding_both_splits_raises(tmp_path: Path) -> None:
@@ -478,9 +477,9 @@ def test_symlink_to_parent_directory_holding_both_splits_raises(tmp_path: Path) 
     except OSError:
         pytest.skip("symlinks are not supported in this environment")
 
-    with pytest.raises(ValueError, match="train") as exc_info:
+    with pytest.raises(ValueError) as exc_info:
         audit_dataset_splits({"train": train, "val": val})
-    assert "val" in str(exc_info.value)
+    assert str(exc_info.value) == "split 'train' reaches into split 'val' through train/up"
 
 
 def test_uppercase_npy_extension_is_ignored(tmp_path):
