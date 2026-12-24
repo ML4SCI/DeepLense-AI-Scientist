@@ -977,10 +977,12 @@ def _truth(node: ast.AST, symbols: dict[str, Any], bound: frozenset[str] = froze
                 return a == b
             if isinstance(op, ast.NotEq):
                 return a != b
-            if isinstance(op, ast.Is):
-                return a is b
-            if isinstance(op, ast.IsNot):
-                return a is not b
+            if isinstance(op, (ast.Is, ast.IsNot)):
+                # Identity is only certain against None/True/False: two equal
+                # literals (1000 is 1000) may or may not be the same object.
+                if not any(v is None or isinstance(v, bool) for v in (a, b)):
+                    return None
+                return (a is b) if isinstance(op, ast.Is) else (a is not b)
             if isinstance(op, ast.Lt):
                 return a < b
             if isinstance(op, ast.LtE):
@@ -3056,6 +3058,33 @@ class _Walker:
                 finally:
                     self._isolated_scope_depth = saved_iso
                 walrus_state.take(_merge([walrus_state, after]))
+            return False
+        if isinstance(node, ast.Compare) and len(node.ops) > 1:
+            # In a < b < c, a and b always run; each later operand runs only if
+            # every comparison before it was true.
+            operands = [node.left, *node.comparators]
+            for operand in operands[:2]:
+                if self.calls(operand, state, built, walrus_state=walrus_state):
+                    return True
+            certain = True
+            for i in range(2, len(operands)):
+                left, right = operands[i - 2], operands[i - 1]
+                truth = None
+                if isinstance(left, ast.Constant) and isinstance(right, ast.Constant):
+                    link = ast.Compare(left=left, ops=[node.ops[i - 2]], comparators=[right])
+                    truth = _truth(link, state.symbols, self.bound_names)
+                if truth is False:
+                    break
+                certain = certain and truth is True
+                if certain:
+                    if self.calls(operands[i], state, built, walrus_state=walrus_state):
+                        return True
+                else:
+                    branch = state.copy()
+                    if not self.calls(operands[i], branch, built, walrus_state=walrus_state):
+                        state.take(_merge([state, branch]))
+                    else:
+                        self.invalidate(branch.mutated, state)
             return False
         if isinstance(node, ast.BoolOp):
             if self.calls(node.values[0], state, built, walrus_state=walrus_state):

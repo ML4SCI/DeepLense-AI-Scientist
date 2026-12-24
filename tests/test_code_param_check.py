@@ -3826,3 +3826,22 @@ def test_augmented_assignment_reads_target_first(lines: list[str]) -> None:
 def test_augmented_assignment_walrus_correct_value_passes() -> None:
     lines = ["t = 0.5", "t += (t := 0.5)", "kwargs_lens = [{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"]
     assert compare_code_to_params(_augmented_program(lines), _PARAMS).passed
+
+
+@pytest.mark.parametrize(("lines", "passes"), [
+    (["wrong = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]", 'image = image_model.image(kwargs_lens=wrong, kwargs_source=kwargs_source)', 'x = 1 > 2 > image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)'], False),
+    (["x = 1000 is 1000 is not (kwargs_lens := [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}])", 'image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)'], False),
+    (["wrong = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]", 'image = image_model.image(kwargs_lens=wrong, kwargs_source=kwargs_source)', 'x = 1000 is not 1000 is not image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)'], False),
+    (['if 1000 is 1000:', "    kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]", 'image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)'], False),
+    (["wrong = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]", 'image = image_model.image(kwargs_lens=wrong, kwargs_source=kwargs_source)', 'x = len(sys.argv) > 99 > image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)'], False),
+    (["wrong = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]", 'image = image_model.image(kwargs_lens=wrong, kwargs_source=kwargs_source)', 'x = len(sys.argv) > 99 < 100 != image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)'], False),
+    (["wrong = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]", 'image = image_model.image(kwargs_lens=wrong, kwargs_source=kwargs_source)', 'x = 1 == 2 != image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)'], False),
+    (["wrong = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]", 'x = len(sys.argv) == 1 != (kwargs_lens := wrong)', 'image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)'], False),
+    (["wrong = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]", 'x = 1 > 2 > (kwargs_lens := wrong)', 'image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)'], True),
+    (['x = None is not image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source) is not None'], True),
+])
+def test_chain_or_identity(lines: list[str], passes: bool) -> None:
+    render = 'image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)'
+    code = _IMAGE_MODEL_PROGRAM.replace(render, "\n".join(lines), 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert compare_code_to_params(code, _PARAMS).passed is passes
