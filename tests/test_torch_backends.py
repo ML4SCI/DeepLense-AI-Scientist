@@ -367,6 +367,51 @@ def test_torch_normalization_preserves_finite_inputs(tmp_path: Path, monkeypatch
     np.testing.assert_array_equal(observed[0], training_inputs)
 
 
+def _train_and_load_normalization_checkpoint(tmp_path: Path, images: np.ndarray) -> dict:
+    image_shape = (8, 8)
+    for class_name, image in zip(("a", "b"), images, strict=True):
+        np.save(tmp_path / f"{class_name}_0.npy", image)
+    ds = DatasetRef(root=str(tmp_path), class_names=["a", "b"], image_shape=image_shape)
+    arch = ArchitectureSpec(
+        name="tiny_cnn", family=ArchFamily.CNN, input_shape=image_shape,
+        num_classes=2, depths=[1, 1], widths=[8, 8],
+    )
+    cfg = TrainingConfig(loss="cross_entropy", epochs=1, batch_size=2, early_stop_patience=0)
+    trained = TorchTrainBackend(output_root=str(tmp_path / "models"), device="cpu").train(
+        ds, arch, cfg
+    )
+    return torch.load(trained.weights_path, map_location="cpu", weights_only=True)
+
+
+def test_torch_normalization_recovers_float32_std_underflow(tmp_path: Path):
+    images = np.linspace(-1e-23, 1e-23, 128, dtype=np.float32).reshape(2, 8, 8)
+    assert images.std() == 0.0
+    expected_std = float(images.std(dtype=np.float64))
+    assert expected_std > 0.0
+
+    checkpoint = _train_and_load_normalization_checkpoint(tmp_path, images)
+
+    assert checkpoint["std"] == expected_std
+
+
+def test_torch_normalization_uses_unit_std_for_constant_images(tmp_path: Path):
+    images = np.full((2, 8, 8), 3.0, dtype=np.float32)
+
+    checkpoint = _train_and_load_normalization_checkpoint(tmp_path, images)
+
+    assert checkpoint["std"] == 1.0
+
+
+def test_torch_normalization_preserves_normal_scale_float32_statistics(tmp_path: Path):
+    images = np.linspace(0.1, 1.0, 128, dtype=np.float32).reshape(2, 8, 8)
+    expected_mean, expected_std = float(images.mean()), float(images.std())
+
+    checkpoint = _train_and_load_normalization_checkpoint(tmp_path, images)
+
+    assert checkpoint["mean"] == expected_mean
+    assert checkpoint["std"] == expected_std
+
+
 def test_early_stop_normalization_excludes_holdout_and_preserves_no_holdout(tmp_path: Path):
     held = int(np.random.default_rng(0).permutation(10)[0])
     for i in range(10):
