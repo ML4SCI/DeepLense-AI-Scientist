@@ -22,7 +22,12 @@ from dataclasses import dataclass
 from typing import Any, Optional
 
 from pydantic import Field
-from pydantic_ai import DeferredToolRequests, DeferredToolResults, ToolDenied
+from pydantic_ai import (
+    AgentRunResultEvent,
+    DeferredToolRequests,
+    DeferredToolResults,
+    ToolDenied,
+)
 from pydantic_ai.messages import ModelMessage, ToolCallPart
 
 from dlens.agents._base import BaseAgentConfig, DLensConversationalAgent, OutputSchema
@@ -196,7 +201,7 @@ class DataSimulationAgent(DLensConversationalAgent):
                 )
             ) as events:
                 async for event in events:
-                    if hasattr(event, "result"):
+                    if isinstance(event, AgentRunResultEvent):
                         self._hold_if_deferred(sid, event.result, run_deps, run_kwargs)
                         self._release_session_guard(sid, token)
                     yield event
