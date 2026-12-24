@@ -26,6 +26,10 @@ lenstronomy object, writes reaching inside ``kwargs_data`` values, or tracked
 objects escaping into unmodeled calls/expressions/non-call method reads) are not
 evaluated symbolically; the mutated or escaped object and any aliases become
 UNRESOLVED so stale pre-mutation values cannot silently pass.
+Static output-write analysis only follows the writer APIs modeled by this
+check. Other writers, including ``io.FileIO``, logging handlers, and
+``numpy.savetxt``, may not be detected when their destinations cannot be
+resolved.
 Similarly, any script that mentions dynamic execution or namespace/module access
 (``exec``, ``eval``, ``globals``, ``locals``, ``vars``, ``__import__``,
 ``sys._getframe``, ``modules``, ``builtins``, ``importlib``, ``inspect``,

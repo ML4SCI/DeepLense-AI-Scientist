@@ -16030,6 +16030,294 @@
     "except Exception as exc:",
     "    raise RuntimeError('could not save ' + out) from exc"
    ]
+  },
+  {
+   "id": "c1087",
+   "label": "Issue 675: one save helper used with literal and output destinations",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "def save(arr, path):",
+    "    np.save(path, arr)",
+    "save(image, \"backup.npy\")",
+    "save(U, OUT)"
+   ]
+  },
+  {
+   "id": "c1088",
+   "label": "Issue 675: save helper keyword output destination",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "def save(arr, path):",
+    "    np.save(path, arr)",
+    "save(arr=image, path=\"backup.npy\")",
+    "save(path=OUT, arr=U)"
+   ]
+  },
+  {
+   "id": "c1089",
+   "label": "Issue 675: walrus output destination",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "if (p := OUT):",
+    "    np.save(p, U)"
+   ]
+  },
+  {
+   "id": "c1090",
+   "label": "Issue 675: module literal shadowed by destination parameter",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "p = \"tmp.npy\"",
+    "def save(p, a):",
+    "    np.save(p, a)",
+    "save(OUT, U)"
+   ]
+  },
+  {
+   "id": "c1091",
+   "label": "Issue 675: starred helper output destination",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "def save(p, a):",
+    "    np.save(file=p, arr=a)",
+    "save(*[OUT, U])"
+   ]
+  },
+  {
+   "id": "c1092",
+   "label": "Issue 675: environment-derived helper output destination",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "def save(p, a):",
+    "    np.save(file=p, arr=a)",
+    "save(os.environ[\"DLENS_\" + \"OUTPUT\"], U)"
+   ]
+  },
+  {
+   "id": "c1093",
+   "label": "Issue 675: aliased save function output destination",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "def save(p, a):",
+    "    np.save(p, a)",
+    "s = save",
+    "s(OUT, U)"
+   ]
+  },
+  {
+   "id": "c1094",
+   "label": "Issue 675: immediately invoked lambda output destination",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "(lambda p, a: np.save(p, a))(OUT, U)"
+   ]
+  },
+  {
+   "id": "c1095",
+   "label": "Issue 675: helper returned output destination",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "def get_path():",
+    "    return OUT",
+    "np.save(get_path(), U)"
+   ]
+  },
+  {
+   "id": "c1096",
+   "label": "Issue 675: loop target output destination",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "for p in [OUT]:",
+    "    np.save(p, U)"
+   ]
+  },
+  {
+   "id": "c1097",
+   "label": "Issue 675: absolute pathlib output destination",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "np.save(Path(\"output.npy\").absolute(), U)"
+   ]
+  },
+  {
+   "id": "c1098",
+   "label": "Issue 675: pathlib dot join output destination",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "np.save(Path(\".\") / \"output\", U)"
+   ]
+  },
+  {
+   "id": "c1099",
+   "label": "Issue 675: pathlib empty join output destination",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "np.save(Path(\"\") / \"output\", U)"
+   ]
+  },
+  {
+   "id": "c1100",
+   "label": "Issue 675: rebound Path output destination",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "def Path(value):",
+    "    return value",
+    "np.save(Path(\"output.npy\"), U)"
+   ]
+  },
+  {
+   "id": "c1101",
+   "label": "Issue 675: bytes output destination",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "np.save(b\"output.npy\", U)"
+   ]
+  },
+  {
+   "id": "c1102",
+   "label": "Issue 675: imported replace with starred output destination",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "from os import replace as move",
+    "move(*[\"tmp.npy\", OUT])"
+   ]
+  },
+  {
+   "id": "c1103",
+   "label": "Issue 675: imported copyfile with keyword output destination",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "from shutil import copyfile as cp",
+    "cp(src=\"tmp.npy\", dst=OUT)"
+   ]
+  },
+  {
+   "id": "c1104",
+   "label": "Issue 675: helper positional and keyword output destination",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "def save(p, a):",
+    "    np.save(p, a)",
+    "save(p=OUT, a=U)"
+   ]
+  },
+  {
+   "id": "c1105",
+   "label": "Issue 675: normpath output destination",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "np.save(os.path.normpath(\"./output.npy\"), U)"
+   ]
+  },
+  {
+   "id": "c1106",
+   "label": "Issue 675: unpacked keyword helper output destination",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "def save(path, arr):",
+    "    np.save(file=path, arr=arr)",
+    "save(**{\"path\": OUT, \"arr\": U})"
+   ]
   }
  ]
 }
