@@ -42,12 +42,10 @@ def test_bootstrap_accepts_one_replicate():
 
 
 def test_bootstrap_accepts_min_n_of_one():
-    # Two pairs are below the default min_n of 5, so min_n=1 must be the reason an
-    # interval is attempted. min_valid_frac=0 keeps the replicate guard out of the way.
-    ci = paired_bootstrap_ci(
-        [0.1, 0.4], [0.2, 0.5], n_boot=200, min_n=1, min_valid_frac=0.0
-    )
-    assert ci is not None and ci["n_boot"] == 200
+    # Three pairs are below the default min_n of 5, so min_n=1 must be the reason
+    # that an interval is attempted at all.
+    ci = paired_bootstrap_ci([0.1, 0.4, 0.2], [0.2, 0.5, 0.1], n_boot=200, min_n=1)
+    assert ci["n_boot"] == ci["n_valid"] + ci["n_undefined"] == 200
     with pytest.raises(ValueError, match="min_n"):
         paired_bootstrap_ci(X10, Y10, min_n=0)
 
