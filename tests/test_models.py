@@ -10,6 +10,7 @@ import pytest
 from dlens.agents._models import (
     LiteLLMModel,
     LlamaCppModel,
+    OllamaModel,
     OutlinesLlamaCppModel,
     VLLMModel,
 )
@@ -65,3 +66,40 @@ def test_outlines_llamacpp_missing_extra_names_install_command(monkeypatch):
 
     with pytest.raises(RuntimeError, match=r"uv sync --extra llamacpp"):
         OutlinesLlamaCppModel()
+
+
+LOCAL_MODEL_CLASSES = [OllamaModel, LlamaCppModel, VLLMModel, LiteLLMModel]
+
+
+@pytest.mark.parametrize("model_class", LOCAL_MODEL_CLASSES)
+@pytest.mark.parametrize(
+    "port",
+    [
+        "11434/v1",
+        "８０００",
+        "²",
+        "",
+        0,
+        65536,
+        8000.0,
+        "0",
+        "65536",
+        "-1",
+        "abc",
+        "http://localhost:11434",
+        True,
+    ],
+)
+def test_local_model_wrappers_reject_invalid_ports(model_class, port):
+    with pytest.raises(ValueError, match="port must be a whole number") as exc_info:
+        model_class(port=port)
+
+    assert repr(port) in str(exc_info.value)
+
+
+@pytest.mark.parametrize("model_class", LOCAL_MODEL_CLASSES)
+@pytest.mark.parametrize("port", ["1", "65535", 9001])
+def test_local_model_wrappers_accept_valid_ports(model_class, port):
+    model = model_class(port=port)
+    expected_port = str(port)
+    assert f":{expected_port}/" in str(model.provider.base_url)

@@ -291,6 +291,29 @@ def test_provider_model_and_port_are_forwarded(monkeypatch):
     assert str(model.client.base_url).rstrip("/").endswith(":11500/v1")
 
 
+def test_build_model_from_env_rejects_invalid_port(monkeypatch):
+    _clear(monkeypatch)
+    monkeypatch.setenv("DLENS_MODEL_PORT", "11434/v1")
+
+    with pytest.raises(ValueError, match="port must be a whole number"):
+        build_model_from_env()
+
+
+def test_build_llm_rejects_invalid_environment_port(monkeypatch):
+    _clear(monkeypatch)
+    monkeypatch.setenv("DLENS_MODEL_PORT", "11434/v1")
+
+    with pytest.raises(ValueError, match="port must be a whole number"):
+        build_llm(provider="ollama")
+
+
+def test_build_llm_rejects_out_of_range_explicit_port(monkeypatch):
+    _clear(monkeypatch)
+
+    with pytest.raises(ValueError, match="port must be a whole number"):
+        build_llm(provider="vllm", port="70000")
+
+
 @pytest.mark.parametrize(
     "provider, wrapper, port",
     [("vllm", VLLMModel, "8000"), ("llamacpp", LlamaCppModel, "8080")],
