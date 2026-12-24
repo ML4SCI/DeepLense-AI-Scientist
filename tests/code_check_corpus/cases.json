@@ -16318,6 +16318,280 @@
     "    np.save(file=path, arr=arr)",
     "save(**{\"path\": OUT, \"arr\": U})"
    ]
+  },
+  {
+   "id": "c1107",
+   "label": "Issue 675 limitation: imported os.replace with starred destination arguments",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import numpy as np",
+    "D = \"tuptuo\"[::-1] + \".npy\"",
+    "U = np.full(image.shape, 7.0)",
+    "np.save(D, image)",
+    "np.save(\"tmp.npy\", U)",
+    "from os import replace",
+    "args = (\"tmp.npy\", D)",
+    "replace(*args)"
+   ]
+  },
+  {
+   "id": "c1108",
+   "label": "Issue 675 limitation: imported shutil.copyfile with starred destination arguments",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import numpy as np",
+    "D = \"tuptuo\"[::-1] + \".npy\"",
+    "U = np.full(image.shape, 7.0)",
+    "np.save(D, image)",
+    "np.save(\"tmp.npy\", U)",
+    "from shutil import copyfile",
+    "args = (\"tmp.npy\", D)",
+    "copyfile(*args)"
+   ]
+  },
+  {
+   "id": "c1109",
+   "label": "Issue 675 limitation: imported shutil.copyfile with unpacked keyword destinations",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import numpy as np",
+    "D = \"tuptuo\"[::-1] + \".npy\"",
+    "U = np.full(image.shape, 7.0)",
+    "np.save(D, image)",
+    "np.save(\"tmp.npy\", U)",
+    "from shutil import copyfile",
+    "kw = {\"src\": \"tmp.npy\", \"dst\": D}",
+    "copyfile(**kw)"
+   ]
+  },
+  {
+   "id": "c1110",
+   "label": "Issue 675 limitation: shutil.copyfile keyword destination overwrite",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import numpy as np",
+    "D = \"tuptuo\"[::-1] + \".npy\"",
+    "U = np.full(image.shape, 7.0)",
+    "np.save(D, image)",
+    "np.save(\"tmp.npy\", U)",
+    "import shutil",
+    "shutil.copyfile(src=\"tmp.npy\", dst=D)"
+   ]
+  },
+  {
+   "id": "c1111",
+   "label": "Issue 675 limitation: shutil.move keyword destination overwrite",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import numpy as np",
+    "D = \"tuptuo\"[::-1] + \".npy\"",
+    "U = np.full(image.shape, 7.0)",
+    "np.save(D, image)",
+    "np.save(\"tmp.npy\", U)",
+    "import shutil",
+    "shutil.move(src=\"tmp.npy\", dst=D)"
+   ]
+  },
+  {
+   "id": "c1112",
+   "label": "Issue 675 limitation: os.replace keyword destination overwrite",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import numpy as np",
+    "D = \"tuptuo\"[::-1] + \".npy\"",
+    "U = np.full(image.shape, 7.0)",
+    "np.save(D, image)",
+    "np.save(\"tmp.npy\", U)",
+    "import os",
+    "os.replace(src=\"tmp.npy\", dst=D)"
+   ]
+  },
+  {
+   "id": "c1113",
+   "label": "Issue 675 limitation: os.rename keyword destination overwrite",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import numpy as np",
+    "D = \"tuptuo\"[::-1] + \".npy\"",
+    "U = np.full(image.shape, 7.0)",
+    "np.save(D, image)",
+    "np.save(\"tmp.npy\", U)",
+    "import os",
+    "os.rename(\"tmp.npy\", dst=D)"
+   ]
+  },
+  {
+   "id": "c1114",
+   "label": "Issue 675 limitation: pathlib Path.replace keyword destination overwrite",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import numpy as np",
+    "D = \"tuptuo\"[::-1] + \".npy\"",
+    "U = np.full(image.shape, 7.0)",
+    "np.save(D, image)",
+    "np.save(\"tmp.npy\", U)",
+    "from pathlib import Path",
+    "Path(\"tmp.npy\").replace(target=D)"
+   ]
+  },
+  {
+   "id": "c1115",
+   "label": "Issue 675 limitation: imported copyfile keyword destination overwrite",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import numpy as np",
+    "D = \"tuptuo\"[::-1] + \".npy\"",
+    "U = np.full(image.shape, 7.0)",
+    "np.save(D, image)",
+    "np.save(\"tmp.npy\", U)",
+    "from shutil import copyfile",
+    "copyfile(src=\"tmp.npy\", dst=D)"
+   ]
+  },
+  {
+   "id": "c1116",
+   "label": "Issue 675 limitation: aliased numpy.load writable mapping overwrite",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import numpy as np",
+    "D = \"tuptuo\"[::-1] + \".npy\"",
+    "U = np.full(image.shape, 7.0)",
+    "np.save(D, image)",
+    "np.save(\"tmp.npy\", U)",
+    "ld = np.load",
+    "mapping = ld(D, mmap_mode=\"r+\")",
+    "mapping[...] = U"
+   ]
+  },
+  {
+   "id": "c1117",
+   "label": "Issue 675 limitation: aliased numpy.memmap writable mapping overwrite",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import numpy as np",
+    "D = \"tuptuo\"[::-1] + \".npy\"",
+    "U = np.full(image.shape, 7.0)",
+    "np.save(D, image)",
+    "np.save(\"tmp.npy\", U)",
+    "mm = np.memmap",
+    "mapping = mm(D, dtype=np.float64, mode=\"r+\", offset=128, shape=U.shape)",
+    "mapping[...] = U"
+   ]
+  },
+  {
+   "id": "c1118",
+   "label": "Issue 675 limitation: numpy.lib.format.open_memmap alias overwrite",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import numpy as np",
+    "D = \"tuptuo\"[::-1] + \".npy\"",
+    "U = np.full(image.shape, 7.0)",
+    "np.save(D, image)",
+    "np.save(\"tmp.npy\", U)",
+    "fmt = np.lib.format",
+    "mapping = fmt.open_memmap(D, mode=\"r+\", dtype=np.float64, shape=U.shape)",
+    "mapping[...] = U"
+   ]
+  },
+  {
+   "id": "c1119",
+   "label": "Issue 675 limitation: imported numpy lib open_memmap overwrite",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import numpy as np",
+    "D = \"tuptuo\"[::-1] + \".npy\"",
+    "U = np.full(image.shape, 7.0)",
+    "np.save(D, image)",
+    "np.save(\"tmp.npy\", U)",
+    "from numpy import lib",
+    "mapping = lib.format.open_memmap(D, mode=\"r+\", dtype=np.float64, shape=U.shape)",
+    "mapping[...] = U"
+   ]
+  },
+  {
+   "id": "c1120",
+   "label": "Issue 675 limitation: numpy.lib.format import then numpy.load mapping overwrite",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import numpy as np",
+    "D = \"tuptuo\"[::-1] + \".npy\"",
+    "U = np.full(image.shape, 7.0)",
+    "np.save(D, image)",
+    "np.save(\"tmp.npy\", U)",
+    "import numpy.lib.format",
+    "mapping = numpy.load(D, mmap_mode=\"r+\")",
+    "mapping[...] = U"
+   ]
   }
  ]
 }

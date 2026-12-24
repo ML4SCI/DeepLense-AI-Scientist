@@ -30,6 +30,12 @@ Static output-write analysis only follows the writer APIs modeled by this
 check. Other writers, including ``io.FileIO``, logging handlers, and
 ``numpy.savetxt``, may not be detected when their destinations cannot be
 resolved.
+Static destination analysis may not follow imported or rebound aliases of
+NumPy memory-map APIs such as ``numpy.load``, ``numpy.memmap``, and
+``numpy.lib.format.open_memmap``. It may also miss destination-taking
+filesystem calls when destinations are supplied through keyword arguments or
+unpacked ``*args``/``**kwargs``, including imported aliases of those writers
+when the destination cannot be resolved.
 Similarly, any script that mentions dynamic execution or namespace/module access
 (``exec``, ``eval``, ``globals``, ``locals``, ``vars``, ``__import__``,
 ``sys._getframe``, ``modules``, ``builtins``, ``importlib``, ``inspect``,
