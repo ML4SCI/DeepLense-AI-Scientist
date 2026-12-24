@@ -13662,9 +13662,12 @@
   {
    "id": "c1129",
    "label": "group 1: ImageModel.image patched before render inside main()",
-   "kind": "replace_render",
+   "kind": "replace",
    "expect": "fail",
-   "code": [
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
     "ImageModel.image = lambda self, **k: [[0.0]]",
     "def main():",
     "    return image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
@@ -13762,9 +13765,12 @@
   {
    "id": "c1139",
    "label": "post-render monkey-patch: ImageModel.image reassigned after render",
-   "kind": "replace_render",
+   "kind": "replace",
    "expect": "pass",
-   "code": [
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
     "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
     "ImageModel.image = lambda self, **k: [[0.0]]"
    ]
