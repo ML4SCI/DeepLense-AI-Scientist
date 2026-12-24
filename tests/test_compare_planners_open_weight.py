@@ -13,6 +13,7 @@ from pydantic_ai.models.function import FunctionModel
 from dlens.agents._scripted_planner import make_scripted_planner_model
 from dlens.config import OPEN_WEIGHT_PROVIDERS
 from dlens.schemas._downstream import InferResult
+from dlens.tools._inference import MockInferBackend
 from dlens.tools._training import MockTrainBackend
 from scripts import compare_planners as cli
 
@@ -57,6 +58,105 @@ def test_mock_open_weight_arm_needs_no_model_server(tmp_path, monkeypatch, provi
     )
     assert json.loads((out / "open_weight" / "seed_7.json").read_text(encoding="utf-8")) == row
     assert report["summary"]["paired_minus_random"]["open_weight"]["matched_runs"] == [2]
+    direct = report["summary"]["paired_open_weight_minus_react"]
+    assert direct["matched_runs"] == [2]
+    assert direct["test_accuracy"]["values"] == [0.0]
+    assert direct["test_accuracy"]["ci95"] is None
+
+
+def test_mock_three_arm_comparison_without_hosted(tmp_path, monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("Mock comparison attempted to initialize a hosted or real model")
+
+    for name in ("build_llm", "_llm_model_id", "TorchTrainBackend", "TorchInferBackend"):
+        monkeypatch.setattr(cli, name, unexpected)
+    out = tmp_path / "out"
+    report = run_comparison(
+        out,
+        "--mock",
+        "--skip-hosted",
+        "--include-tree",
+        "--planner-provider",
+        "ollama",
+        "--seeds",
+        "7,1,4",
+        "--max-runs",
+        "3",
+    )
+    assert report["react_model"] is None
+    assert set(report["summary"]) == {"arms", "paired_minus_random"}
+    assert set(report["summary"]["arms"]) == {"random", "tree", "open_weight"}
+    paired = report["summary"]["paired_minus_random"]
+    assert set(paired) == {"tree", "open_weight"}
+    for seed, group in zip((7, 1, 4), report["runs"], strict=True):
+        assert set(group) == {"random", "tree", "open_weight"}
+        for arm, row in group.items():
+            assert row["seed"] == seed
+            assert row["training_runs"] == 3
+            assert (
+                row["trajectory"][0]["training_config"]
+                == group["random"]["trajectory"][0]["training_config"]
+            )
+            saved = out / arm / f"seed_{seed}.json"
+            assert json.loads(saved.read_text(encoding="utf-8")) == row
+    assert not (out / "react").exists()
+    assert len(list(out.glob("*/seed_*.json"))) == 9
+    for arm in paired:
+        assert paired[arm]["matched_runs"] == [3, 3, 3]
+        assert paired[arm]["test_accuracy"]["ci95"] == [0.0, 0.0]
+
+
+def test_real_path_without_hosted_credentials(data_root, monkeypatch):
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setenv("DLENS_LLM", "unused-hosted-model")
+    local = make_scripted_planner_model(
+        [{"action": "train", "updated_params": {"dropout": 0.25}, "rationale": "Try dropout."}]
+    )
+    calls = []
+
+    def build_model(model_id, **kwargs):
+        assert kwargs.get("provider") == "ollama"
+        calls.append((model_id, kwargs))
+        return local
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Hosted model must not be resolved when --skip-hosted is set")
+
+    monkeypatch.setattr(cli, "_llm_model_id", unexpected)
+    monkeypatch.setattr(cli, "build_llm", build_model)
+    monkeypatch.setattr(cli, "TorchTrainBackend", lambda **kwargs: MockTrainBackend())
+    monkeypatch.setattr(cli, "TorchInferBackend", MockInferBackend)
+    out = data_root / "out"
+    report = run_comparison(
+        out,
+        "--data-root",
+        str(data_root),
+        "--test-root",
+        str(data_root / "test"),
+        "--classes",
+        "a,b",
+        "--skip-hosted",
+        "--include-tree",
+        "--planner-provider",
+        "ollama",
+        "--planner-model",
+        "local-model",
+        "--planner-port",
+        "11435",
+        "--max-runs",
+        "2",
+        "--seeds",
+        "7,1",
+    )
+    assert calls == [("local-model", {"provider": "ollama", "port": "11435"})]
+    assert report["react_model"] is None
+    assert not (out / "react").exists()
+    assert "paired_open_weight_minus_react" not in report["summary"]
+    for group in report["runs"]:
+        assert set(group) == {"random", "tree", "open_weight"}
+        row = group["open_weight"]
+        assert row["planner"] == {"provider": "ollama", "model": local.model_name}
+        assert row["trajectory"][0]["decision"]["updated_params"] == {"dropout": 0.25}
 
 
 @pytest.mark.parametrize(
@@ -103,6 +203,10 @@ def test_real_path_routes_models_and_pairs_held_out_results(
             if Path(dataset.root).name == "test":
                 tested.append(path)
                 correct = {"react": 1, "random": 2, "open_weight": 3}[arm]
+                if arm == "react":
+                    # Vary the hosted score by seed to make incorrect pairing
+                    # and the sign of the open-weight-minus-hosted delta visible.
+                    correct = {"seed_7": 1, "seed_1": 4, "seed_4": 3}[path.parent.name]
             else:
                 assert Path(dataset.root).name == "val"
                 scores = [0, 3, 2] if arm == "open_weight" else [0, 2, 1]
@@ -169,22 +273,82 @@ def test_real_path_routes_models_and_pairs_held_out_results(
     for metric in ("best_val_accuracy", "matched_best_val_accuracy", "test_accuracy"):
         assert diff[metric]["values"] == [0.25] * 3
         assert diff[metric]["ci95"] == [0.25, 0.25]
+    direct = report["summary"]["paired_open_weight_minus_react"]
+    assert direct["matched_runs"] == [1] * 3
+    assert direct["matched_best_val_accuracy"]["values"] == [0.0] * 3
+    assert direct["best_val_accuracy"]["values"] == [0.75] * 3
+    assert direct["best_val_accuracy"]["ci95"] == [0.75, 0.75]
+    assert direct["test_accuracy"]["values"] == [0.5, -0.25, 0.0]
+    lo, hi = direct["test_accuracy"]["ci95"]
+    assert lo < 0 < hi
 
 
 @pytest.mark.parametrize(
-    "flags",
+    "flags,message",
     [
-        ["--planner-model", "local-model"],
-        ["--planner-port", "8000"],
-        ["--planner-provider", "openai"],
-        ["--planner-provider", "openai_compatible", "--planner-port", "8000"],
+        (
+            ["--planner-model", "local-model"],
+            "--planner-model and --planner-port require --planner-provider",
+        ),
+        (
+            ["--planner-port", "8000"],
+            "--planner-model and --planner-port require --planner-provider",
+        ),
+        (["--planner-provider", "openai"], "invalid choice: 'openai'"),
+        (
+            ["--planner-provider", "openai_compatible", "--planner-port", "8000"],
+            "--planner-port does not apply to --planner-provider openai_compatible",
+        ),
+        (["--skip-hosted"], "--skip-hosted requires --planner-provider or --include-tree"),
     ],
 )
-def test_invalid_open_weight_options_leave_no_output(tmp_path, flags):
+def test_invalid_open_weight_options_leave_no_output(tmp_path, capsys, flags, message):
     out = tmp_path / "out"
     with pytest.raises(SystemExit, match="2"):
         run_comparison(out, "--mock", *flags)
+    assert message in capsys.readouterr().err
     assert not out.exists()
+
+
+def test_skip_hosted_rejects_hosted_model_in_real_mode(data_root, monkeypatch, capsys):
+    def unexpected(*args, **kwargs):
+        pytest.fail("Conflicting options must be rejected before initializing a model")
+
+    monkeypatch.setattr(cli, "build_llm", unexpected)
+    out = data_root / "out"
+    with pytest.raises(SystemExit, match="2"):
+        run_comparison(
+            out,
+            "--data-root",
+            str(data_root),
+            "--test-root",
+            str(data_root / "test"),
+            "--classes",
+            "a,b",
+            "--skip-hosted",
+            "--model",
+            "hosted-model",
+            "--planner-provider",
+            "ollama",
+        )
+    assert "--model cannot be used with --skip-hosted" in capsys.readouterr().err
+    assert not out.exists()
+
+
+@pytest.mark.parametrize(
+    "flags,arm",
+    [
+        (["--include-tree"], "tree"),
+        (["--planner-provider", "ollama"], "open_weight"),
+    ],
+)
+def test_skip_hosted_accepts_either_alternative_arm(tmp_path, flags, arm):
+    report = run_comparison(
+        tmp_path / "out", "--mock", "--skip-hosted", "--seeds", "7", "--max-runs", "1", *flags
+    )
+    (group,) = report["runs"]
+    assert set(group) == {"random", arm}
+    assert set(report["summary"]["paired_minus_random"]) == {arm}
 
 
 def test_open_weight_setup_failure_leaves_output_path_available(data_root, monkeypatch):

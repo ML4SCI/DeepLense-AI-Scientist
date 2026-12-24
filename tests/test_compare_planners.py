@@ -38,6 +38,7 @@ def test_mock_uses_same_budget_and_stop_guards(
     assert report["max_runs"] == budget
     (group,) = report["runs"]
     assert set(group) == ({"random", "react", "tree"} if include_tree else {"random", "react"})
+    assert set(report["summary"]) == {"arms", "paired_minus_random"}
     assert group["random"]["stop_reason"] == group["react"]["stop_reason"]
     for row in group.values():
         assert row["training_runs"] == len(row["trajectory"]) == completed
