@@ -284,20 +284,71 @@ def test_real_path_routes_models_and_pairs_held_out_results(
 
 
 @pytest.mark.parametrize(
-    "flags",
+    "flags,message",
     [
-        ["--planner-model", "local-model"],
-        ["--planner-port", "8000"],
-        ["--planner-provider", "openai"],
-        ["--planner-provider", "openai_compatible", "--planner-port", "8000"],
-        ["--skip-hosted", "--model", "hosted-model"],
+        (
+            ["--planner-model", "local-model"],
+            "--planner-model and --planner-port require --planner-provider",
+        ),
+        (
+            ["--planner-port", "8000"],
+            "--planner-model and --planner-port require --planner-provider",
+        ),
+        (["--planner-provider", "openai"], "invalid choice: 'openai'"),
+        (
+            ["--planner-provider", "openai_compatible", "--planner-port", "8000"],
+            "--planner-port does not apply to --planner-provider openai_compatible",
+        ),
+        (["--skip-hosted"], "--skip-hosted requires --planner-provider or --include-tree"),
     ],
 )
-def test_invalid_open_weight_options_leave_no_output(tmp_path, flags):
+def test_invalid_open_weight_options_leave_no_output(tmp_path, capsys, flags, message):
     out = tmp_path / "out"
     with pytest.raises(SystemExit, match="2"):
         run_comparison(out, "--mock", *flags)
+    assert message in capsys.readouterr().err
     assert not out.exists()
+
+
+def test_skip_hosted_rejects_hosted_model_in_real_mode(data_root, monkeypatch, capsys):
+    def unexpected(*args, **kwargs):
+        pytest.fail("Conflicting options must be rejected before initializing a model")
+
+    monkeypatch.setattr(cli, "build_llm", unexpected)
+    out = data_root / "out"
+    with pytest.raises(SystemExit, match="2"):
+        run_comparison(
+            out,
+            "--data-root",
+            str(data_root),
+            "--test-root",
+            str(data_root / "test"),
+            "--classes",
+            "a,b",
+            "--skip-hosted",
+            "--model",
+            "hosted-model",
+            "--planner-provider",
+            "ollama",
+        )
+    assert "--model cannot be used with --skip-hosted" in capsys.readouterr().err
+    assert not out.exists()
+
+
+@pytest.mark.parametrize(
+    "flags,arm",
+    [
+        (["--include-tree"], "tree"),
+        (["--planner-provider", "ollama"], "open_weight"),
+    ],
+)
+def test_skip_hosted_accepts_either_alternative_arm(tmp_path, flags, arm):
+    report = run_comparison(
+        tmp_path / "out", "--mock", "--skip-hosted", "--seeds", "7", "--max-runs", "1", *flags
+    )
+    (group,) = report["runs"]
+    assert set(group) == {"random", arm}
+    assert set(report["summary"]["paired_minus_random"]) == {arm}
 
 
 def test_open_weight_setup_failure_leaves_output_path_available(data_root, monkeypatch):

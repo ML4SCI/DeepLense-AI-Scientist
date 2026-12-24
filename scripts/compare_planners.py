@@ -360,7 +360,11 @@ async def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--test-root", type=Path)
     parser.add_argument("--classes", default="no_sub,cdm,axion")
     parser.add_argument("--model", help="Hosted ReAct model (defaults to DLENS_LLM)")
-    parser.add_argument("--skip-hosted", action="store_true", help="Omit the hosted ReAct arm")
+    parser.add_argument(
+        "--skip-hosted",
+        action="store_true",
+        help="Omit hosted ReAct (requires --planner-provider or --include-tree)",
+    )
     parser.add_argument(
         "--planner-provider",
         choices=dlens_config.OPEN_WEIGHT_PROVIDERS,
@@ -384,8 +388,11 @@ async def main(argv: list[str] | None = None) -> int:
         "--out-dir", required=True, type=Path, help="New directory for this comparison"
     )
     args = parser.parse_args(argv)
-    if args.skip_hosted and args.model is not None:
-        parser.error("--model cannot be used with --skip-hosted")
+    if args.skip_hosted:
+        if args.model is not None:
+            parser.error("--model cannot be used with --skip-hosted")
+        if args.planner_provider is None and not args.include_tree:
+            parser.error("--skip-hosted requires --planner-provider or --include-tree")
     if args.planner_provider is None and (
         args.planner_model is not None or args.planner_port is not None
     ):

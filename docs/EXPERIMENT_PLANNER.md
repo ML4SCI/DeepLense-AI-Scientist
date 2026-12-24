@@ -193,8 +193,9 @@ uv run python scripts/compare_planners.py --mock --skip-hosted --include-tree \
 
 For real training, replace `--mock` with the dataset arguments and serve the
 selected open-weight model using the [provider settings](CONFIGURATION.md).
-Keep `--skip-hosted` to omit hosted ReAct, or leave it out to compare both
-ReAct models. The report records `react_model: null` when the hosted arm is omitted.
+Use `--skip-hosted` with `--planner-provider` or `--include-tree` to omit hosted
+ReAct while comparing at least two strategies. The report records
+`react_model: null` when the hosted arm is omitted.
 
 Tree search and random search use the same seeded proposal generator. Their first
 training change can be identical, and they may share subsequent configurations.
