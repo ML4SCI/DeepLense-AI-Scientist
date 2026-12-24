@@ -36,6 +36,7 @@ from dlens.agents._analysis import AnalysisAgent
 from dlens.agents._inference import InferAgent
 from dlens.agents._model_design import ModelDesignAgent
 from dlens.agents._models import OpenAIModel
+from dlens.config import needs_responses_api
 from dlens.agents._train import TrainAgent
 from dlens.schemas._downstream import DatasetRef, InferResult, TrainResult
 from dlens.schemas._model_design import (
@@ -48,6 +49,14 @@ from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
 from dlens.tools._training import _iter_class_files
 from dlens.tools._training import build_dataset_ref as _ref
 from dlens.tools._training import require_distinct_dirs
+
+def _build_openai_model(model_id: str):
+    """Build the OpenAI model for an id (gpt-5.6* needs the Responses API)."""
+    if needs_responses_api(model_id):
+        from pydantic_ai.models.openai import OpenAIResponsesModel
+
+        return OpenAIResponsesModel(model_id)
+    return OpenAIModel(model_name=model_id)
 
 RULE = "-" * 68
 _PROB_SUM_TOL = 1e-3
@@ -283,13 +292,21 @@ async def main() -> int:
     classes = [c.strip() for c in args.classes.split(",")]
     if not all(classes) or len(set(classes)) != len(classes):
         p.error("--classes must contain unique, nonempty class names")
+    if not os.path.isdir(args.data_root):
+        p.error(f"--data-root does not exist or is not a directory: {args.data_root}")
 
     out = args.out_json or os.path.join(args.data_root, "pipeline_results.json")
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
 
+    if os.path.isdir(out):
+        p.error(
+            f"argument --out-json: {out} is a directory; "
+            f"pass a file path such as {os.path.join(out, 'results.json')}"
+        )
+
     train_ref = _ref(train_path, classes)
     val_ref = _ref(val_path, classes)
-    llm = OpenAIModel(model_name=args.model)
+    llm = _build_openai_model(args.model)
 
     print(RULE)
     print(f"  dataset: {train_ref.num_samples} train / {val_ref.num_samples} val, "

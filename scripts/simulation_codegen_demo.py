@@ -15,9 +15,21 @@ import asyncio
 
 from dlens.agents._scripted_codegen import make_scripted_codegen_model
 from dlens.agents._simulation_codegen import DEFAULT_CODEGEN_MODEL, SimulationCodegenAgent
+from dlens.config import needs_responses_api
 from dlens.data import SYNTHETIC_PROMPTS
 from dlens.schemas._codegen import SimSpec
 from dlens.tools._sandbox import LocalSandbox, get_sandbox
+
+
+def _build_openai_model(model_id: str):
+    """Build the OpenAI model for an id (gpt-5.6* needs the Responses API)."""
+    if needs_responses_api(model_id):
+        from pydantic_ai.models.openai import OpenAIResponsesModel
+
+        return OpenAIResponsesModel(model_id)
+    from dlens.agents._models import OpenAIModel
+
+    return OpenAIModel(model_name=model_id)
 
 
 async def run_two_stage(args) -> int:
@@ -35,9 +47,7 @@ async def run_two_stage(args) -> int:
     print(f"PROMPT ({SYNTHETIC_PROMPTS[0]['name']}):\n  {spec.description}\n")
 
     if args.live:
-        from dlens.agents._models import OpenAIModel
-
-        model = OpenAIModel(model_name=args.model) if args.model else None
+        model = _build_openai_model(args.model) if args.model else None
         print("Mode: LIVE two-stage — OpenAI + Docker sandbox")
         agent = TwoStageSimulationAgent(
             extractor=ParamExtractionAgent(model=model),
@@ -111,9 +121,7 @@ async def main() -> int:
     print(f"PROMPT ({SYNTHETIC_PROMPTS[0]['name']}):\n  {spec.description}\n")
 
     if args.live:
-        from dlens.agents._models import OpenAIModel
-
-        model = OpenAIModel(model_name=args.model) if args.model else None
+        model = _build_openai_model(args.model) if args.model else None
         print(f"Mode: LIVE — OpenAI {args.model or DEFAULT_CODEGEN_MODEL} + Docker sandbox (dlens-lenstronomy:latest)")
         agent = SimulationCodegenAgent(model=model, sandbox=get_sandbox("docker"))
     else:

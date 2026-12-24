@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from pydantic_ai.models.openai import OpenAIResponsesModel
+from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
 
-from dlens.agents._models import LlamaCppModel, OllamaModel, VLLMModel
+from dlens.agents._models import LlamaCppModel, OllamaModel, OpenAIModel, VLLMModel
 from dlens.config import (
     DEFAULT_LLM,
     DEFAULT_MODEL,
@@ -16,6 +16,7 @@ from dlens.config import (
     _llm_model_id,
     build_llm,
     build_model_from_env,
+    needs_responses_api,
 )
 
 
@@ -72,6 +73,101 @@ def test_describe_is_key_safe(monkeypatch):
     desc = ModelSettings.from_env().describe()
     assert "super-secret" not in desc
     assert "api_key=set" in desc
+
+
+@pytest.mark.parametrize(
+    ("raw_url", "expected_url", "leaked_parts"),
+    [
+        (
+            "https://alice:s3cret-pass@llm.example.org/v1",
+            "https://***@llm.example.org/v1",
+            ("alice", "s3cret-pass"),
+        ),
+        (
+            "https://alice:s3cret-pass@llm.example.org:8443/v1",
+            "https://***@llm.example.org:8443/v1",
+            ("alice", "s3cret-pass"),
+        ),
+        (
+            "https://alice:p@ss@llm.example.org/v1",
+            "https://***@llm.example.org/v1",
+            ("alice", "p@ss"),
+        ),
+        (
+            "https://tok@host.example/v1",
+            "https://***@host.example/v1",
+            ("tok@",),
+        ),
+        (
+            "http://u:p@[::1]:8000/v1",
+            "http://***@[::1]:8000/v1",
+            ("u:p@",),
+        ),
+        (
+            "https://gateway.example.org/v1?api_key=sk-in-the-query",
+            "https://gateway.example.org/v1?***",
+            ("sk-in-the-query", "?api_key="),
+        ),
+        (
+            "https://gateway.example.org/v1#access_token=secret-frag",
+            "https://gateway.example.org/v1#***",
+            ("secret-frag", "access_token="),
+        ),
+        (
+            "http://u:secret@[::1/v1",
+            "<invalid-url>",
+            ("secret", "[::1/v1"),
+        ),
+        (
+            "alice:s3cret@llm.example.org/v1",
+            "<invalid-url>",
+            ("alice", "cret"),
+        ),
+        (
+            "https://alice:s3/cret@llm.example.org/v1",
+            "<invalid-url>",
+            ("alice", "cret"),
+        ),
+        (
+            "https://alice:s3?cret@llm.example.org/v1",
+            "<invalid-url>",
+            ("alice", "cret"),
+        ),
+        (
+            "https://alice:p@ss/word@llm.example.org/v1",
+            "<invalid-url>",
+            ("alice", "ss/word"),
+        ),
+        (
+            "https://alice:p@ss?word@llm.example.org/v1",
+            "<invalid-url>",
+            ("alice", "@ss"),
+        ),
+        (
+            "https://alice:p@ss#word@llm.example.org/v1",
+            "<invalid-url>",
+            ("alice", "@ss"),
+        ),
+        (
+            "https://LLM.Example.org:8443/v1",
+            "https://LLM.Example.org:8443/v1",
+            (),
+        ),
+    ],
+)
+def test_describe_redacts_base_url_secrets(monkeypatch, raw_url, expected_url, leaked_parts):
+    _clear(monkeypatch)
+    monkeypatch.setenv("DLENS_MODEL_PROVIDER", "openai_compatible")
+    monkeypatch.setenv("DLENS_MODEL_API_KEY", "sk-not-a-real-key")
+    monkeypatch.setenv("DLENS_MODEL_BASE_URL", raw_url)
+
+    settings = ModelSettings.from_env()
+    assert settings.base_url == raw_url
+
+    desc = settings.describe()
+    assert f"base_url={expected_url}" in desc
+    for secret in leaked_parts:
+        assert secret not in desc
 
 
 def test_openai_provider_defaults_to_gpt_4o_mini(monkeypatch):
@@ -283,3 +379,44 @@ def test_blank_provider_keeps_the_hosted_default(monkeypatch):
     _clear(monkeypatch)
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
     assert isinstance(build_llm(provider="   "), OpenAIResponsesModel)
+
+
+# --------------------------------------------------------------------------- #
+# gpt-5.6* routing on the ModelSettings path (issue #848).
+# --------------------------------------------------------------------------- #
+
+
+def test_needs_responses_api_matches_only_gpt56():
+    assert needs_responses_api("gpt-5.6-luna")
+    assert needs_responses_api("gpt-5.6")
+    assert not needs_responses_api("gpt-5.2")
+    assert not needs_responses_api("gpt-4o-mini")
+
+
+def test_model_settings_openai_gpt56_with_key_uses_responses_api(monkeypatch):
+    _clear(monkeypatch)
+    model = ModelSettings(
+        provider="openai", model="gpt-5.6-luna", api_key="sk-test"
+    ).build()
+    assert isinstance(model, OpenAIResponsesModel)
+    assert model.model_name == "gpt-5.6-luna"
+    assert model.client.api_key == "sk-test"
+
+
+def test_model_settings_openai_gpt56_without_key_uses_responses_api(monkeypatch):
+    _clear(monkeypatch)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-env")
+    model = ModelSettings(provider="openai", model="gpt-5.6-luna").build()
+    assert isinstance(model, OpenAIResponsesModel)
+    assert model.model_name == "gpt-5.6-luna"
+
+
+def test_model_settings_openai_other_ids_unchanged(monkeypatch):
+    _clear(monkeypatch)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-env")
+    with_key = ModelSettings(
+        provider="openai", model="gpt-5.2", api_key="sk-test"
+    ).build()
+    assert type(with_key) is OpenAIChatModel
+    without_key = ModelSettings(provider="openai", model="gpt-5.2").build()
+    assert type(without_key) is OpenAIModel

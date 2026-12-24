@@ -32,14 +32,25 @@ import argparse
 import asyncio
 from collections import Counter
 import json
+import math
 import os
 import platform
 import subprocess
 import sys
 import time
 
-from dlens.config import _env
+from dlens.config import _env, needs_responses_api
 
+
+def _build_openai_model(model_id: str):
+    """Build the OpenAI model for an id (gpt-5.6* needs the Responses API)."""
+    if needs_responses_api(model_id):
+        from pydantic_ai.models.openai import OpenAIResponsesModel
+
+        return OpenAIResponsesModel(model_id)
+    from dlens.agents._models import OpenAIModel
+
+    return OpenAIModel(model_name=model_id)
 
 def _prompt_table() -> dict[str, dict]:
     """All known prompts by name: the 9 canonical + the 28-prompt expanded suite."""
@@ -102,6 +113,16 @@ async def main() -> int:
     if args.max_codegen_passes < 1:
         p.error("--max-codegen-passes must be at least 1")
 
+    if args.max_codegen_retries < 1:
+        p.error(
+            f"argument --max-codegen-retries: must be at least 1 "
+            f"(got {args.max_codegen_retries})"
+        )
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        p.error(
+            f"argument --timeout: must be a finite positive number (got {args.timeout})"
+        )
+
     from dlens.agents._param_extraction import ParamExtractionAgent
     from dlens.agents._simulation_codegen import SimulationCodegenAgent
     from dlens.agents._two_stage_codegen import TwoStageSimulationAgent
@@ -143,12 +164,11 @@ async def main() -> int:
                 max_codegen_passes=args.max_codegen_passes,
             )
     else:
-        from dlens.agents._models import OpenAIModel
         from dlens.tools._sandbox import get_sandbox
         sandbox = get_sandbox("docker")
         sandbox_name = sandbox.name
         def make_agent() -> TwoStageSimulationAgent:
-            model = OpenAIModel(model_name=args.model)
+            model = _build_openai_model(args.model)
             return TwoStageSimulationAgent(
                 extractor=ParamExtractionAgent(model=model),
                 codegen=SimulationCodegenAgent(

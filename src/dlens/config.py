@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from urllib.parse import urlsplit, urlunsplit
 
 try:  # load a local .env if present (used for keys on the shared/API paths)
     from dotenv import load_dotenv
@@ -60,6 +61,15 @@ def _env(name: str) -> str | None:
     empty provider instead of the default.
     """
     return (os.getenv(name) or "").strip() or None
+
+
+def needs_responses_api(model_id: str) -> bool:
+    """Whether an OpenAI model id must use the Responses API, not chat completions.
+
+    gpt-5.6* models reject function tools on chat completions when reasoning
+    is enabled (HTTP 400), which breaks pydantic-ai structured output.
+    """
+    return model_id.startswith("gpt-5.6")
 
 
 @dataclass(frozen=True)
@@ -98,6 +108,14 @@ class ModelSettings:
                 api_key=self.api_key,
             )
         if self.provider == "openai":
+            if needs_responses_api(self.model):
+                from pydantic_ai.models.openai import OpenAIResponsesModel
+
+                if self.api_key:
+                    return OpenAIResponsesModel(
+                        self.model, provider=OpenAIProvider(api_key=self.api_key)
+                    )
+                return OpenAIResponsesModel(self.model)
             if self.api_key:
                 return OpenAIChatModel(self.model, provider=OpenAIProvider(api_key=self.api_key))
             return OpenAIModel(model_name=self.model)
@@ -124,8 +142,33 @@ class ModelSettings:
         return (
             f"provider={self.provider} model={self.model} "
             f"port={self.port or _DEFAULT_PORT.get(self.provider, '-')} "
-            f"base_url={self.base_url or '-'} api_key={key}"
+            f"base_url={_redact_base_url(self.base_url)} api_key={key}"
         )
+
+
+def _redact_base_url(url: str | None) -> str:
+    """Return a log-safe URL with userinfo, query parameters, and fragments redacted."""
+    if not url:
+        return "-"
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        return "<invalid-url>"
+
+    _, at, hostport = parsed.netloc.rpartition("@")
+    if url.count("@") != parsed.netloc.count("@"):
+        # An "@" outside the host part means an unencoded password: don't guess.
+        return "<invalid-url>"
+    netloc = f"***@{hostport}" if at else hostport
+    return urlunsplit(
+        (
+            parsed.scheme,
+            netloc,
+            parsed.path,
+            "***" if parsed.query else "",
+            "***" if parsed.fragment else "",
+        )
+    )
 
 
 def build_model_from_env() -> Model:
@@ -190,7 +233,7 @@ def build_llm(
     name = (provider or "").strip().lower()
     if not name:
         mid = _llm_model_id(model_id)
-        if mid.startswith("gpt-5.6"):
+        if needs_responses_api(mid):
             from pydantic_ai.models.openai import OpenAIResponsesModel
 
             return OpenAIResponsesModel(mid)
