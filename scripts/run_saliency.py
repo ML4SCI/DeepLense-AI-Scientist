@@ -385,6 +385,14 @@ def _names(text: str) -> list[str]:
     return [s.strip() for s in text.split(",") if s.strip()]
 
 
+def _is_valid_output_dir(path: Path) -> bool:
+    """Return True if path is a directory or can be created as one."""
+    for candidate in (path, *path.parents):
+        if os.path.lexists(candidate):
+            return candidate.is_dir()
+    return True
+
+
 def parse_args(argv: Optional[list[str]] = None):
     p = argparse.ArgumentParser(description="Saliency maps for a trained checkpoint")
     p.add_argument("--checkpoint", type=Path, required=True)
@@ -446,6 +454,8 @@ def parse_args(argv: Optional[list[str]] = None):
         p.error("--ring-radius-arcsec must be a finite number >= 0")
     if args.sanity_seed is not None and args.sanity_seed < 0:
         p.error("--sanity-seed must be >= 0")
+    if not _is_valid_output_dir(args.output):
+        p.error(f"--output must be a directory: {args.output}")
     existing = [name for name in OUTPUTS if (args.output / name).exists()]
     if existing:
         p.error(f"{args.output} already holds {', '.join(existing)}")
