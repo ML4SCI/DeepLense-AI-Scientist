@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import FrozenInstanceError
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import math
+import threading
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -290,3 +295,162 @@ class TestRestClientTimeoutValidationAndErrors:
         timeouts = [call.kwargs["timeout"] for call in mock_get.call_args_list]
         assert timeouts == [2.0, 0.5]
         assert all(type(t) is float for t in timeouts)
+
+
+class _RetryServer:
+    """Local server that replays (status, Retry-After) pairs, repeating the last."""
+
+    def __init__(self) -> None:
+        self.responses: list[tuple[int, str | None]] = []
+        self.requests = 0
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                index = min(outer.requests, len(outer.responses) - 1)
+                status, retry_after = outer.responses[index]
+                outer.requests += 1
+                self.send_response(status)
+                if retry_after is not None:
+                    self.send_header("Retry-After", retry_after)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args: object) -> None:
+                pass
+
+        self.httpd = HTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.httpd.server_port}/"
+
+
+@pytest.fixture
+def retry_server(monkeypatch: pytest.MonkeyPatch) -> Iterator[_RetryServer]:
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    server = _RetryServer()
+    thread = threading.Thread(target=server.httpd.serve_forever, daemon=True)
+    thread.start()
+    yield server
+    server.httpd.shutdown()
+    server.httpd.server_close()
+    thread.join()
+
+
+@pytest.fixture
+def sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Record urllib3's waits between retries instead of sleeping."""
+    recorded: list[float] = []
+    monkeypatch.setattr("urllib3.util.retry.time.sleep", recorded.append)
+    return recorded
+
+
+class TestRetryAfterLimit:
+    """Retry-After must not block a call for longer than max_retry_after_s (#852)."""
+
+    @pytest.mark.parametrize("status", [413, 429, 500, 503])
+    def test_long_retry_after_is_not_retried(
+        self,
+        status: int,
+        retry_server: _RetryServer,
+        sleeps: list[float],
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        retry_server.responses = [(status, "3600")]
+        with caplog.at_level("ERROR", logger="dlens.tools._rest_client"):
+            assert RestClient().get_json(retry_server.url) is None
+
+        assert retry_server.requests == 1
+        assert sleeps == []
+        assert f"HTTP error {status}" in caplog.text
+
+    def test_long_http_date_is_not_retried(
+        self, retry_server: _RetryServer, sleeps: list[float]
+    ) -> None:
+        later = datetime.now(timezone.utc) + timedelta(hours=2)
+        retry_server.responses = [(429, format_datetime(later, usegmt=True))]
+        assert RestClient().get_json(retry_server.url) is None
+
+        assert retry_server.requests == 1
+        assert sleeps == []
+
+    @pytest.mark.parametrize("seconds", [2, 10])
+    def test_retry_after_up_to_the_limit_is_respected(
+        self, seconds: int, retry_server: _RetryServer, sleeps: list[float]
+    ) -> None:
+        retry_server.responses = [(429, str(seconds))]
+        assert RestClient().get_json(retry_server.url) is None
+
+        assert retry_server.requests == 4
+        assert sleeps == [seconds] * 3
+
+    @pytest.mark.parametrize(
+        ("retry_after", "expected_sleeps"), [("5", [5, 5, 5]), ("6", [])]
+    )
+    def test_custom_limit_is_used(
+        self,
+        retry_after: str,
+        expected_sleeps: list[float],
+        retry_server: _RetryServer,
+        sleeps: list[float],
+    ) -> None:
+        retry_server.responses = [(429, retry_after)]
+        client = RestClient(RestClientConfig(max_retry_after_s=5))
+        assert client.get_json(retry_server.url) is None
+
+        assert sleeps == expected_sleeps
+        assert retry_server.requests == len(expected_sleeps) + 1
+
+    def test_custom_limit_survives_to_later_attempts(
+        self, retry_server: _RetryServer, sleeps: list[float]
+    ) -> None:
+        # 30 is above the default limit and 3600 above the custom one, so losing
+        # the custom limit after the first attempt changes the result.
+        retry_server.responses = [(503, "2"), (503, "30"), (503, "3600")]
+        client = RestClient(RestClientConfig(max_retry_after_s=60))
+        assert client.get_json(retry_server.url) is None
+
+        assert retry_server.requests == 3
+        assert sleeps == [2, 30]
+
+    @pytest.mark.parametrize(
+        ("status", "expected_sleeps"), [(429, []), (503, [1.0, 2.0])]
+    )
+    def test_responses_without_the_header_are_unchanged(
+        self,
+        status: int,
+        expected_sleeps: list[float],
+        retry_server: _RetryServer,
+        sleeps: list[float],
+    ) -> None:
+        retry_server.responses = [(status, None)]
+        assert RestClient().get_json(retry_server.url) is None
+
+        assert retry_server.requests == (1 if status == 429 else 4)
+        assert sleeps == expected_sleeps
+
+    def test_malformed_header_is_left_to_urllib3(
+        self,
+        retry_server: _RetryServer,
+        sleeps: list[float],
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        # With no retries left, urllib3 returns the response without parsing the
+        # header, so the HTTP error must still be the one that is logged.
+        retry_server.responses = [(503, "soon")]
+        client = RestClient(RestClientConfig(retries_total=0))
+        with caplog.at_level("ERROR", logger="dlens.tools._rest_client"):
+            assert client.get_json(retry_server.url) is None
+
+        assert retry_server.requests == 1
+        assert sleeps == []
+        assert "HTTP error 503" in caplog.text
+
+    @pytest.mark.parametrize("bad_limit", [-1, math.nan, math.inf, True, "10", None])
+    def test_config_rejects_invalid_limit(self, bad_limit: object) -> None:
+        with pytest.raises(ValueError, match="max_retry_after_s"):
+            RestClientConfig(max_retry_after_s=bad_limit)  # type: ignore[arg-type]
+
+    @pytest.mark.parametrize("valid_limit", [0, 0.5, 60])
+    def test_config_accepts_non_negative_finite_limit(self, valid_limit: float) -> None:
+        assert RestClientConfig(max_retry_after_s=valid_limit).max_retry_after_s == (
+            valid_limit
+        )
