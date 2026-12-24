@@ -2310,7 +2310,6 @@ class _Walker:
                     statement_writes = self._global_writes.pop()
                     if self._global_writes:
                         self._global_writes[-1].update(statement_writes)
-                statement_writes.update(class_globals & statement_locals)
                 for name in statement_writes:
                     if name in class_globals:
                         global_write_snapshots[name] = body.copy()

@@ -3952,6 +3952,34 @@ class C:
 '''
     comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
     assert not comp.passed, comp.messages
+    assert {item.field: item.actual for item in comp.diverged}.get("kwargs_lens[0].theta_E") == 2.5
+
+
+@pytest.mark.parametrize(
+    "class_binding",
+    [
+        "kwargs_lens = " + _GOOD_KL,
+        "kwargs_lens: list = " + _GOOD_KL,
+        "kwargs_lens, other = " + _GOOD_KL + ", 1",
+        "(kwargs_lens := " + _GOOD_KL + ")",
+        "if True:\n    kwargs_lens = " + _GOOD_KL,
+        "for kwargs_lens in [" + _GOOD_KL + "]:\n    pass",
+    ],
+    ids=["assign", "annotated", "tuple-unpack", "walrus", "conditional", "loop-target"],
+)
+def test_class_local_binding_forms_do_not_replace_helper_global_snapshot(class_binding):
+    snippet = (
+        "def setk():\n"
+        "    global kwargs_lens\n"
+        "    kwargs_lens = " + _BAD_KL + "\n"
+        "class C:\n"
+        "    setk()\n"
+        + "\n".join("    " + line for line in class_binding.splitlines())
+        + "\n    print('x')\n"
+    )
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+    assert not comp.passed, comp.messages
+    assert {item.field: item.actual for item in comp.diverged}.get("kwargs_lens[0].theta_E") == 2.5
 
 
 def test_class_body_conditional_global_write_after_local_binding_is_unresolved():
