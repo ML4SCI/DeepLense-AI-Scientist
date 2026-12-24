@@ -1978,17 +1978,16 @@ def test_breaking_arun_stream_events_on_result_allows_immediate_reject(tmp_path:
     from pydantic_ai import AgentRunResultEvent
 
     async def run():
-        async def stream_respond(messages, info):
-            if any(
-                isinstance(p, ToolReturnPart)
-                for m in messages
-                for p in getattr(m, "parts", ())
-            ):
-                yield "Rejected cleanly."
-                return
-            yield {0: DeltaToolCall("propose_simulation_plan", json.dumps(_VALID_PLAN_PAYLOAD))}
+        def respond(messages, info):
+            return "Rejected cleanly."
 
-        agent = _agent(tmp_path, model=FunctionModel(stream_function=stream_respond))
+        async def stream_respond(messages, info):
+            yield _stream_image_count(2)
+
+        agent = _agent(
+            tmp_path,
+            model=FunctionModel(respond, stream_function=stream_respond),
+        )
         sid = agent.create_session()
         stream = agent._arun_stream_events("Propose a plan.", session_id=sid)
         try:

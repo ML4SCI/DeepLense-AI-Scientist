@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import contextlib
 from dataclasses import dataclass
-from typing import Any, Literal, Optional
+from typing import Any, Optional
 
 from pydantic import Field
 from pydantic_ai import DeferredToolRequests, DeferredToolResults, ToolDenied

@@ -314,7 +314,6 @@ def test_conversational_agent_guards_overlapping_arun_and_clear_session():
 def test_conversational_agent_stream_guard_and_token_ownership():
     import pytest
     from pydantic_ai import AgentRunResultEvent
-    from pydantic_ai.models.function import DeltaToolCall
 
     from dlens.agents._base import BaseAgentConfig, DLensConversationalAgent
 
