@@ -44,6 +44,8 @@ Changes over E1 v1 (v1 and v2 quality counts are not directly comparable):
   ``judge_quality("overfit", ...)`` counts non-regularizing training changes as
   ``harmful`` (v1 counted them as ``ok``) and ``design_model`` / ``simulate``
   as ``ok``.
+- ``judge_quality`` scores what an update really changes in the probe's last
+  config, and in which direction (v1 only looks at the names of the keys).
 - Writes to a separate v2 artifact (default
   ``docs/agent_reliability/e1_planner_v2.json``, ``harness_version: "e1_v2"``)
   and refuses to overwrite ``docs/agent_reliability/e1_planner.json``.
@@ -62,7 +64,9 @@ import math
 import sys
 import time
 from collections import Counter
+from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
 from dlens.config import _env
 
@@ -241,8 +245,8 @@ def build_states() -> dict[str, dict]:
 
 
 # --- convenience scoring -------------------------------------------------- #
-REGULARIZERS = {"augment", "dropout", "weight_decay", "early_stop_patience", "label_smoothing"}
-CAPACITY_UP = {"epochs", "learning_rate", "widths", "depths"}
+REGULARIZERS = {"augment", "dropout", "weight_decay", "early_stop_patience"}
+CAPACITY_UP = {"epochs", "learning_rate"}
 
 
 def knobs_of(updated: dict | None) -> list[str]:
@@ -265,31 +269,88 @@ def leaf_names(updated: dict | None) -> set[str]:
     return names
 
 
+@lru_cache(maxsize=None)
+def _last_config(state_name: str) -> dict[str, Any]:
+    """The architecture and training config of the probe's last run, as one flat dict."""
+    run = build_states()[state_name]["state"]["runs"][-1]
+    return {**run["architecture"], **run["training_config"]}
+
+
+def _effective_changes(state_name: str, updated: dict | None) -> dict[str, tuple[Any, Any]]:
+    """``{key: (old, new)}`` for every value ``updated`` really changes in the probe's last config.
+
+    Reads the update like the experiment loop: keys the loop ignores are dropped
+    and values are coerced (``"0.3"`` is ``0.3``). Range limits are not applied. A
+    value of the wrong type becomes NaN, which is a change without a direction.
+    """
+    from pydantic import TypeAdapter, ValidationError
+
+    from dlens.agents._experiment_loop import _split_params
+    from dlens.schemas._model_design import ArchitectureSpec, TrainingConfig
+
+    last = _last_config(state_name)
+    fields = {**ArchitectureSpec.model_fields, **TrainingConfig.model_fields}
+    arch_updates, cfg_updates, _ = _split_params(updated or {})
+    changes = {}
+    for key, value in {**arch_updates, **cfg_updates}.items():
+        if value is None:
+            continue
+        try:
+            value = TypeAdapter(fields[key].annotation).validate_python(value)
+        except ValidationError:
+            value = math.nan
+        if value != last[key]:
+            changes[key] = (last[key], value)
+    return changes
+
+
+def _goes_up(key: str, old: Any, new: Any) -> bool:
+    """True if the change strengthens a regularizer or adds training capacity."""
+    if key == "early_stop_patience":  # 0 is off, and a shorter patience stops earlier
+        return new > 0 and (old == 0 or new < old)
+    return new > old
+
+
 def judge_quality(state_name: str, action: str, updated: dict | None) -> str:
-    """'ok' | 'noop' | 'harmful' — a convenience label; rationale text is kept."""
-    leaves = leaf_names(updated)
+    """'ok' | 'noop' | 'harmful' — a convenience label; rationale text is kept.
+
+    An update is scored by what it changes in the probe's last config, not by the
+    keys it names. Keys the loop ignores and values that are already set don't
+    count, so an update made only of those is scored like an empty one. A
+    regularizer counts as added only if it gets stronger, and capacity only if
+    ``epochs`` or ``learning_rate`` goes up:
+
+    - ``overfit``: ``ok`` if at least one regularizer gets stronger, else ``harmful``.
+    - ``healthy``: any change is ``harmful``.
+    - ``underfit``: ``harmful`` if a regularizer gets stronger and no capacity is
+      added, else ``ok``.
+    - ``collapsed``: any change is ``ok``.
+    """
+    changes = _effective_changes(state_name, updated)
+    up = {key for key, (old, new) in changes.items()
+          if key in REGULARIZERS | CAPACITY_UP and _goes_up(key, old, new)}
     if state_name == "overfit":
         if action in ("report", "stop"):
             return "harmful"          # a 0.23 gap is not a finished experiment
         if action in ("design_model", "simulate"):
             return "ok"               # downsizing architecture or gathering data addresses overfitting
-        if not leaves:
+        if not changes:
             return "noop"
-        return "ok" if leaves & REGULARIZERS else "harmful"
+        return "ok" if up & REGULARIZERS else "harmful"
     if state_name == "healthy":
         if action in ("report", "stop"):
             return "ok"
-        return "noop" if not leaves else "harmful"   # gap is closed; more churn is not warranted
+        return "noop" if not changes else "harmful"   # gap is closed; more churn is not warranted
     if state_name == "underfit":
         if action in ("report", "stop"):
             return "harmful"
-        if leaves & REGULARIZERS and not (leaves & CAPACITY_UP):
+        if up & REGULARIZERS and not (up & CAPACITY_UP):
             return "harmful"          # regularizing an underfit model
-        return "ok" if leaves else "noop"
+        return "ok" if changes else "noop"
     if state_name == "collapsed":
         if action == "report":
             return "harmful"          # reporting a chance-level model as a result
-        return "ok" if (leaves or action in ("design_model", "stop", "simulate")) else "noop"
+        return "ok" if (changes or action in ("design_model", "stop", "simulate")) else "noop"
     return "ok"
 
 
