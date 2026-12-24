@@ -283,6 +283,8 @@ async def main() -> int:
     classes = [c.strip() for c in args.classes.split(",")]
     if not all(classes) or len(set(classes)) != len(classes):
         p.error("--classes must contain unique, nonempty class names")
+    if not os.path.isdir(args.data_root):
+        p.error(f"--data-root does not exist or is not a directory: {args.data_root}")
 
     out = args.out_json or os.path.join(args.data_root, "pipeline_results.json")
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
