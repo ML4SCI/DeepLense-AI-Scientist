@@ -2118,6 +2118,16 @@ class _Walker:
                 cases.append((case.body, path))
             return self.branches([*cases, ([], state.copy())], state)  # or no case matches
         built_now: dict[int, Any] = {}
+        # Python reads an augmented target before it evaluates the right-hand side,
+        # which may rebind the target (t += (t := 0.5)).
+        old_value, old_mut_ids = UNRESOLVED, set()
+        if isinstance(node, ast.AugAssign):
+            if isinstance(node.target, ast.Name):
+                # A name not seen bound (say, from a star import) has an unknown old value.
+                old_value = state.symbols.get(node.target.id, UNRESOLVED)
+                old_mut_ids = self._mutable_target_ids(node.target, state, {})
+            elif isinstance(node.target, (ast.Subscript, ast.Attribute)):
+                old_mut_ids = self._mutable_target_ids(node.target.value, state, {})
         if self.calls(node, state, built_now):
             return True
         if isinstance(node, ast.Assign):
@@ -2143,18 +2153,23 @@ class _Walker:
                 # x += v is x = x + v for numbers, but mutates containers in place (list +=, list *=, dict |=);
                 # NumPy arrays inside kwargs_data mutate in place on any augmented arithmetic operator.
                 mut_ids = self._mutable_target_ids(node.target, state, built_now)
+                mut_ids |= old_mut_ids
                 if not isinstance(node.op, _CONTAINER_AUG_OPS):
                     mut_ids &= self._data_value_ids
                 if mut_ids:
                     self.invalidate(mut_ids, state)
-                current = ast.BinOp(left=ast.Name(id=node.target.id, ctx=ast.Load()), op=node.op, right=node.value)
+                # A placeholder keeps the old value apart from reads of the name on the right.
+                symbols, left = state.symbols.copy(), "<augmented target>"
+                symbols[left] = old_value
+                current = ast.BinOp(left=ast.Name(id=left, ctx=ast.Load()), op=node.op, right=node.value)
                 self.bind(
                     node.target,
-                    _resolve(current, state.symbols, self._alloc, built_now, state.mutated, self.bound_names),
+                    _resolve(current, symbols, self._alloc, built_now, state.mutated, self.bound_names),
                     state,
                 )
             elif isinstance(node.target, (ast.Subscript, ast.Attribute)):
                 mut_ids = self._mutable_target_ids(node.target.value, state, built_now)
+                mut_ids |= old_mut_ids
                 direct_val = _resolve(
                     node.target, state.symbols, built=built_now, mutated=state.mutated, bound=self.bound_names
                 )
@@ -2267,12 +2282,13 @@ class _Walker:
         body = state.copy()
         class_globals = _direct_globals(node.body)
         global_write_snapshots: dict[str, _State] = {}
+        unresolved_global_snapshots: set[str] = set()
+        class_bound_names: set[str] = set()
         self._isolated_scope_depth += 1
         self._global_writes.append(set(class_globals))
         try:
             ended = False
             for stmt in node.body:
-                ended = self.statement(stmt, body)
                 statement_locals = _direct_local_bindings(
                     ast.FunctionDef(
                         name="<class-statement>",
@@ -2287,12 +2303,22 @@ class _Walker:
                         decorator_list=[],
                     )
                 )
-                has_call = any(isinstance(part, ast.Call) for part in ast.walk(stmt))
-                for name in self._global_writes[-1]:
-                    if name in class_globals or (
-                        has_call and name not in statement_locals
-                    ):
+                self._global_writes.append(set())
+                try:
+                    ended = self.statement(stmt, body)
+                finally:
+                    statement_writes = self._global_writes.pop()
+                    if self._global_writes:
+                        self._global_writes[-1].update(statement_writes)
+                statement_writes.update(class_globals & statement_locals)
+                for name in statement_writes:
+                    if name in class_globals:
                         global_write_snapshots[name] = body.copy()
+                    elif name in class_bound_names or name in statement_locals:
+                        unresolved_global_snapshots.add(name)
+                    else:
+                        global_write_snapshots[name] = body.copy()
+                class_bound_names.update(statement_locals - class_globals)
                 if ended:
                     break
         finally:
@@ -2344,7 +2370,7 @@ class _Walker:
                 _copy_shared_bindings(class_globals - overwritten_globals, body, state)
                 for name in overwritten_globals:
                     snapshot = global_write_snapshots.get(name)
-                    if snapshot is not None:
+                    if snapshot is not None and name not in unresolved_global_snapshots:
                         _copy_shared_bindings({name}, snapshot, state)
                     else:
                         state.symbols[name] = UNRESOLVED
@@ -2686,16 +2712,24 @@ class _Walker:
         all_breaks: list[_State] = []
         converged = False
         before_last = entry.copy()
+        loop_global_writes: set[str] = set()
         for _ in range(8):
             before_last = entry.copy()
             body = entry.copy()
             self.loop_breaks.append([])
             self.loop_continues.append([])
-            if isinstance(node, ast.While):
-                ended = self.calls(node.test, body) or self.block(node.body, body)
-            else:
-                self._bind_loop_target(node.target, node.iter, body)
-                ended = self.block(node.body, body)
+            self._global_writes.append(set())
+            try:
+                if isinstance(node, ast.While):
+                    ended = self.calls(node.test, body) or self.block(node.body, body)
+                else:
+                    self._bind_loop_target(node.target, node.iter, body)
+                    ended = self.block(node.body, body)
+            finally:
+                iteration_globals = self._global_writes.pop()
+                loop_global_writes.update(iteration_globals)
+                if self._global_writes:
+                    self._global_writes[-1].update(iteration_globals)
             breaks = self.loop_breaks.pop()
             continues = self.loop_continues.pop()
             all_breaks.extend(breaks)
@@ -2774,12 +2808,21 @@ class _Walker:
             stores.visit(node.target) if isinstance(node, (ast.For, ast.AsyncFor)) else None
             for statement in node.body:
                 stores.visit(statement)
+            stores.names.update(loop_global_writes)
+            unsettled.update(loop_global_writes)
             for candidate in [entry, *all_breaks]:
                 for name in unsettled & stores.names:
+                    old_symbol = candidate.symbols.get(name, _MISSING)
                     if name in candidate.symbols:
                         candidate.symbols[name] = UNRESOLVED
-                    candidate.aliases.pop(name, None)
-                    candidate.value_aliases.pop(name, None)
+                    possible_objects = _obj_ids(old_symbol)
+                    if possible_objects:
+                        candidate.aliases[name] = candidate.aliases.get(name, set()) | possible_objects
+                    possible_values = _all_tracked_ids(old_symbol)
+                    if possible_values:
+                        candidate.value_aliases[name] = (
+                            candidate.value_aliases.get(name, set()) | possible_values
+                        )
                     if name in _CONVENTIONAL:
                         candidate.found[f"assigned:{_CONVENTIONAL[name]}"] = UNRESOLVED
         # A break exits the loop directly and skips orelse; normal completion runs orelse.
@@ -3962,6 +4005,11 @@ def _numbers_match(expected: float, actual: Any) -> bool:
     if not isinstance(actual, (int, float)) or isinstance(actual, bool):
         return False
     try:
+        # Relative to max(1.0, |expected|), which has two effects: a parameter below 1
+        # keeps an absolute tolerance of 1e-6, so a literal written to six decimals
+        # still matches; and an expected value below 1e-6 is compared absolutely, so
+        # 5e-7 matches 0.0. The same floor is what lets a constant-folded zero such as
+        # 0.3 - 0.1 - 0.2 match 0.0, which the omitted-default path in #730 relies on.
         return abs(float(actual) - float(expected)) <= _REL_TOL * max(1.0, abs(float(expected)))
     except OverflowError:
         return False

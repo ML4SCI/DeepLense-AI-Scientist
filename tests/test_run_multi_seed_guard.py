@@ -267,6 +267,40 @@ def test_campaign_marker_checked_inside_tag(monkeypatch, tmp_path, marker):
     assert (tmp_path / "manifest.json").read_text() == "{}"
 
 
+@pytest.mark.parametrize(
+    "name", ["README.md", "experiment_a_full.json", "experiment_b_full.json"]
+)
+def test_standalone_output_stops_campaign(monkeypatch, tmp_path, capsys, name):
+    from scripts import run_multi_seed as script
+
+    _install_fake_backends(monkeypatch, script)
+    saved = tmp_path / name
+    original = b'[{"previous": true}]\n'
+    saved.write_bytes(original)
+
+    with pytest.raises(SystemExit) as exc:
+        _run_campaign(monkeypatch, script, 7, tmp_path)
+
+    assert exc.value.code == 2
+    error = capsys.readouterr().err.split("error:")[-1]
+    assert name in error
+    assert "--artifact-root" in error and "--tag" in error
+    assert list(tmp_path.iterdir()) == [saved]
+    assert saved.read_bytes() == original
+
+
+def test_campaign_preserves_unrelated_file(monkeypatch, tmp_path):
+    from scripts import run_multi_seed as script
+
+    _install_fake_backends(monkeypatch, script)
+    notes = tmp_path / "notes.txt"
+    notes.write_bytes(b"keep me")
+
+    assert _run_campaign(monkeypatch, script, 7, tmp_path) == 0
+    assert (tmp_path / "manifest.json").is_file()
+    assert notes.read_bytes() == b"keep me"
+
+
 def test_experiments_share_guard_within_campaign(monkeypatch, tmp_path):
     from scripts import run_multi_seed as script
 

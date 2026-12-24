@@ -248,9 +248,12 @@ def judge_ranks(search: Mapping[str, Any]) -> dict[str, Optional[int]]:
 
     The judge ranks indices into the candidates left after the dropped ones are
     removed (``dropped_unbuildable``, and ``dropped_duplicate`` in a round record),
-    so ranks are mapped onto that list, never onto ``proposed``. Dropped and
-    later-round candidates are not in the result. A candidate the judge left out of
-    its ranking maps to ``None``. A repeated index keeps its first position, as the
+    and after candidates that failed before judging (``failed`` entries with stage
+    ``build`` or ``probe`` in a round record) are removed, so ranks are mapped onto
+    that list, never onto ``proposed``. Dropped, pre-judge-failed and later-round
+    candidates are not in the result; a candidate that failed at the ``evaluate``
+    stage was judged and stays ranked. A candidate the judge left out of its
+    ranking maps to ``None``. A repeated index keeps its first position, as the
     search does.
 
     The result keeps the judged order. Raises ``ValueError`` when round 1's names
@@ -262,7 +265,11 @@ def judge_ranks(search: Mapping[str, Any]) -> dict[str, Optional[int]]:
         first = records[0]
         proposed = first["proposed"]
         ranking = first["judge_ranking"]
-        dropped = [*first.get("dropped_unbuildable", []), *first.get("dropped_duplicate", [])]
+        dropped = [
+            *first.get("dropped_unbuildable", []),
+            *first.get("dropped_duplicate", []),
+            *(f["name"] for f in first.get("failed", []) if f["stage"] in {"build", "probe"}),
+        ]
     else:
         proposed = search.get("proposed") or search.get("candidates") or []
         ranking = search["judge_ranking"]
