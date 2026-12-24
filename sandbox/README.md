@@ -49,7 +49,8 @@ constructor arguments. The first four can also be set with `DLENS_SANDBOX_IMAGE`
 `DLENS_SANDBOX_MEMORY`, `DLENS_SANDBOX_CPUS` and `DLENS_SANDBOX_PIDS_LIMIT`.
 An explicit constructor value takes precedence over the corresponding environment
 variable; otherwise the existing defaults remain `dlens-lenstronomy:latest`,
-`2g`, `1` CPU, `256` processes and hardening off.
+`2g`, `1` CPU, `256` processes and hardening off. A blank `DLENS_SANDBOX_*`
+variable means the default, and `~` is expanded in `DLENS_SANDBOX_DIR`.
 
 Hardening is opt-in. Pass `hardening=True` to `DockerSandbox` or
 `get_sandbox("docker", hardening=True)`. When enabled, the run adds `--read-only`,

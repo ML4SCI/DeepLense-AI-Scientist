@@ -17,13 +17,24 @@ Add an open-weight ReAct arm to the measured command with
     uv run python scripts/compare_planners.py --mock --planner-provider ollama \
         --out-dir results/open_weight_smoke
 
+For a comparison without hosted ReAct, add ``--skip-hosted``. For example:
+    uv run python scripts/compare_planners.py --mock --skip-hosted --include-tree \
+        --planner-provider ollama --out-dir results/local_smoke
+
+Tree search and random search share a seeded proposer, so they can train the
+same configurations initially; differences arise when their searches diverge.
+
 Use a new output directory for each invocation. The baseline counts as run one.
 Each completed arm is saved to <arm>/seed_<seed>.json immediately. These files
 survive an interrupted run. Only a complete comparison produces comparison.json.
 Epochs can change during tuning. Wall time covers the loop, including planning
 and validation, but excludes the single held-out evaluation per arm and seed.
+training_seconds covers every training call, including one that diverged and
+completed no run. diverged_training_seconds reports that part on its own.
 Intervals in comparison.json are 95% Student-t intervals across seeds (at least
 three required). Paired differences subtract random search at the same seed.
+When both ReAct arms run, paired_open_weight_minus_react also subtracts the
+hosted arm from the open-weight arm.
 When an arm stops early, matched_best_val_accuracy compares the two prefixes
 at the shorter run count without another test evaluation.
 """
@@ -61,6 +72,7 @@ from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
 from dlens.tools._training import (
     MockTrainBackend,
     TrainBackend,
+    TrainingDivergedError,
     build_dataset_ref,
     require_distinct_dirs,
 )
@@ -104,13 +116,18 @@ class TimedTraining:
     def __init__(self, backend: TrainBackend):
         self.backend = backend
         self.name = backend.name
-        self.seconds: list[float] = []
+        self.seconds: list[float] = []  # one entry per completed run
+        self.diverged_seconds: list[float] = []
 
     def train(
         self, dataset: DatasetRef, architecture: ArchitectureSpec, config: TrainingConfig
     ) -> TrainResult:
         start = time.perf_counter()
-        result = self.backend.train(dataset, architecture, config)
+        try:
+            result = self.backend.train(dataset, architecture, config)
+        except TrainingDivergedError:
+            self.diverged_seconds.append(time.perf_counter() - start)
+            raise
         self.seconds.append(time.perf_counter() - start)
         return result
 
@@ -120,27 +137,32 @@ def _strategies(
     mock: bool,
     model: str | None,
     *,
+    skip_hosted: bool = False,
     include_tree: bool = False,
     tree_branching: int = 3,
     tree_max_depth: int = 3,
 ) -> dict[str, PlannerStrategy]:
-    if mock:
-        llm = make_scripted_planner_model(
-            [
-                {
-                    "action": "train",
-                    "updated_params": {"dropout": 0.3},
-                    "rationale": "Try dropout.",
-                },
-                {"action": "train", "updated_params": {"augment": True}, "rationale": "Try flips."},
-            ]
-        )
-    else:
-        llm = build_llm(model)
-    strategies: dict[str, PlannerStrategy] = {
-        "react": ReActPlannerStrategy(ExperimentPlanner(model=llm)),
-        "random": RandomSearchPlannerStrategy(seed=seed),
-    }
+    strategies: dict[str, PlannerStrategy] = {}
+    if not skip_hosted:
+        if mock:
+            llm = make_scripted_planner_model(
+                [
+                    {
+                        "action": "train",
+                        "updated_params": {"dropout": 0.3},
+                        "rationale": "Try dropout.",
+                    },
+                    {
+                        "action": "train",
+                        "updated_params": {"augment": True},
+                        "rationale": "Try flips.",
+                    },
+                ]
+            )
+        else:
+            llm = build_llm(model)
+        strategies["react"] = ReActPlannerStrategy(ExperimentPlanner(model=llm))
+    strategies["random"] = RandomSearchPlannerStrategy(seed=seed)
     if include_tree:
         strategies["tree"] = TreeSearchPlannerStrategy(
             seed=seed, branching=tree_branching, max_depth=tree_max_depth
@@ -213,7 +235,8 @@ async def _run_arm(
         "provenance": provenance.model_dump(mode="json") if provenance else None,
         "training_runs": len(state.runs),
         "epochs_run": sum(run.train_result.epochs_run for run in state.runs),
-        "training_seconds": sum(timed.seconds),
+        "training_seconds": sum(timed.seconds) + sum(timed.diverged_seconds),
+        "diverged_training_seconds": sum(timed.diverged_seconds, 0.0),
         "planner_seconds": planner.planner_seconds,
         "wall_seconds": wall,
         "stopped_out_of_scope": planner.stopped_out_of_scope,
@@ -234,6 +257,26 @@ async def _run_arm(
     return row
 
 
+def _paired_difference(by_seed: list[dict], arm: str, reference: str) -> dict:
+    """Compare each arm with its reference at the same seed."""
+    pairs = [(group[arm], group[reference]) for group in by_seed]
+    matched = [min(a["training_runs"], b["training_runs"]) for a, b in pairs]
+    return {
+        "best_val_accuracy": seed_interval(
+            [a["best_val_accuracy"] - b["best_val_accuracy"] for a, b in pairs]
+        ),
+        "test_accuracy": seed_interval([a["test_accuracy"] - b["test_accuracy"] for a, b in pairs]),
+        "matched_runs": matched,
+        "matched_best_val_accuracy": seed_interval(
+            [
+                a["trajectory"][n - 1]["best_val_accuracy"]
+                - b["trajectory"][n - 1]["best_val_accuracy"]
+                for (a, b), n in zip(pairs, matched, strict=True)
+            ]
+        ),
+    }
+
+
 def _summary(by_seed: list[dict]) -> dict:
     """Pair within each seed, including a comparison at equal completed run counts."""
     metrics = (
@@ -242,6 +285,7 @@ def _summary(by_seed: list[dict]) -> dict:
         "training_runs",
         "epochs_run",
         "training_seconds",
+        "diverged_training_seconds",
         "planner_seconds",
         "wall_seconds",
     )
@@ -252,25 +296,13 @@ def _summary(by_seed: list[dict]) -> dict:
         arms[arm] = {key: seed_interval([row[key] for row in rows]) for key in metrics}
         if arm == "random":
             continue
-        pairs = [(group[arm], group["random"]) for group in by_seed]
-        matched = [min(a["training_runs"], b["training_runs"]) for a, b in pairs]
-        paired[arm] = {
-            "best_val_accuracy": seed_interval(
-                [a["best_val_accuracy"] - b["best_val_accuracy"] for a, b in pairs]
-            ),
-            "test_accuracy": seed_interval(
-                [a["test_accuracy"] - b["test_accuracy"] for a, b in pairs]
-            ),
-            "matched_runs": matched,
-            "matched_best_val_accuracy": seed_interval(
-                [
-                    a["trajectory"][n - 1]["best_val_accuracy"]
-                    - b["trajectory"][n - 1]["best_val_accuracy"]
-                    for (a, b), n in zip(pairs, matched, strict=True)
-                ]
-            ),
-        }
-    return {"arms": arms, "paired_minus_random": paired}
+        paired[arm] = _paired_difference(by_seed, arm, "random")
+    summary = {"arms": arms, "paired_minus_random": paired}
+    if "open_weight" in arms and "react" in arms:
+        summary["paired_open_weight_minus_react"] = _paired_difference(
+            by_seed, "open_weight", "react"
+        )
+    return summary
 
 
 def _datasets(
@@ -332,12 +364,17 @@ async def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Paired comparison of experiment planners")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--mock", action="store_true", help="Offline scripted smoke test")
-    mode.add_argument("--data-root", type=Path, help="Real Torch training and hosted ReAct")
+    mode.add_argument("--data-root", type=Path, help="Real Torch training")
     parser.add_argument("--train-dir", default="train_small")
     parser.add_argument("--val-dir", default="val")
     parser.add_argument("--test-root", type=Path)
     parser.add_argument("--classes", default="no_sub,cdm,axion")
     parser.add_argument("--model", help="Hosted ReAct model (defaults to DLENS_LLM)")
+    parser.add_argument(
+        "--skip-hosted",
+        action="store_true",
+        help="Omit hosted ReAct (requires --planner-provider or --include-tree)",
+    )
     parser.add_argument(
         "--planner-provider",
         choices=dlens_config.OPEN_WEIGHT_PROVIDERS,
@@ -361,6 +398,11 @@ async def main(argv: list[str] | None = None) -> int:
         "--out-dir", required=True, type=Path, help="New directory for this comparison"
     )
     args = parser.parse_args(argv)
+    if args.skip_hosted:
+        if args.model is not None:
+            parser.error("--model cannot be used with --skip-hosted")
+        if args.planner_provider is None and not args.include_tree:
+            parser.error("--skip-hosted requires --planner-provider or --include-tree")
     if args.planner_provider is None and (
         args.planner_model is not None or args.planner_port is not None
     ):
@@ -392,7 +434,9 @@ async def main(argv: list[str] | None = None) -> int:
     if args.out_dir.exists():
         parser.error("--out-dir must be a new directory")
     train, val, test = _datasets(parser, args)
-    model = "scripted" if args.mock else _llm_model_id(args.model)
+    model = None
+    if not args.skip_hosted:
+        model = "scripted" if args.mock else _llm_model_id(args.model)
     local_llm = _open_weight_model(args) if args.planner_provider else None
     result_paths = []
     for seed in seeds:
@@ -400,6 +444,7 @@ async def main(argv: list[str] | None = None) -> int:
             seed,
             args.mock,
             model,
+            skip_hosted=args.skip_hosted,
             include_tree=args.include_tree,
             tree_branching=args.tree_branching or 3,
             tree_max_depth=args.tree_max_depth or 3,

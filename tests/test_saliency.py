@@ -890,6 +890,77 @@ def test_script_parse_args_rejects_invalid_cli_flags(
     assert not out_dir.exists()
 
 
+@pytest.mark.parametrize(
+    "case",
+    ["regular_file", "symlink_to_file", "broken_symlink", "path_beneath_file"],
+)
+def test_script_parse_args_rejects_non_directory_output(
+    tmp_path, monkeypatch, capsys, case
+):
+    module = _load_script()
+    existing_file = tmp_path / "existing.txt"
+    existing_file.write_bytes(b"keep-me")
+
+    if case == "regular_file":
+        out_path = existing_file
+    elif case == "symlink_to_file":
+        out_path = tmp_path / "sym_to_file"
+        try:
+            out_path.symlink_to(existing_file)
+        except OSError as exc:
+            pytest.skip(f"symlinks unavailable: {exc}")
+    elif case == "broken_symlink":
+        out_path = tmp_path / "broken_sym"
+        try:
+            out_path.symlink_to(tmp_path / "missing_target")
+        except OSError as exc:
+            pytest.skip(f"symlinks unavailable: {exc}")
+    else:
+        out_path = existing_file / "sub"
+
+    def fail_if_called(*_args, **_kwargs):
+        pytest.fail("run() should not be called for invalid --output")
+
+    monkeypatch.setattr(module, "run", fail_if_called)
+
+    argv = [
+        "--checkpoint",
+        str(tmp_path / "missing.pt"),
+        "--manifest",
+        str(tmp_path / "manifest.json"),
+        "--output",
+        str(out_path),
+    ]
+    with pytest.raises(SystemExit) as exc_info:
+        module.main(argv)
+
+    assert exc_info.value.code == 2
+    assert "--output must be a directory" in capsys.readouterr().err
+    assert existing_file.read_bytes() == b"keep-me"
+
+
+@pytest.mark.parametrize("case", ["existing_empty_dir", "new_dir"])
+def test_script_parse_args_accepts_valid_output_paths(tmp_path, case):
+    module = _load_script()
+    if case == "existing_empty_dir":
+        out_path = tmp_path / "existing_out"
+        out_path.mkdir()
+    else:
+        out_path = tmp_path / "new_out"
+
+    args = module.parse_args(
+        [
+            "--checkpoint",
+            str(tmp_path / "missing.pt"),
+            "--manifest",
+            str(tmp_path / "manifest.json"),
+            "--output",
+            str(out_path),
+        ]
+    )
+    assert args.output == out_path
+
+
 def test_script_parse_args_valid_modes_and_default_groups(tmp_path):
     module = _load_script()
     ckpt = str(tmp_path / "m.pt")

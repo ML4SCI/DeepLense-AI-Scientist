@@ -530,6 +530,34 @@ def test_search_rejects_non_positive_search_params(param, bad_value):
     assert judge.mock_calls == []
 
 
+def test_search_rejects_candidate_epochs_above_the_training_config_limit():
+    # TrainingConfig(epochs=1001) used to fail only in _evaluate, after the
+    # generator and judge had been called.
+    generator = Mock()
+    judge = Mock()
+    with pytest.raises(ValueError, match=r"^candidate_epochs must be <= 1000 .*got 1001$"):
+        ArchitectureSearch(
+            generator=generator,
+            judge=judge,
+            train_backend=_MetricTrainBackend(),
+            infer_backend=_MetricInferBackend([]),
+            candidate_epochs=1001,
+        )
+    assert generator.mock_calls == []
+    assert judge.mock_calls == []
+
+
+def test_search_accepts_candidate_epochs_at_the_training_config_limit():
+    search = ArchitectureSearch(
+        generator=object(),
+        judge=object(),
+        train_backend=_MetricTrainBackend(),
+        infer_backend=_MetricInferBackend([]),
+        candidate_epochs=1000,
+    )
+    assert search.candidate_epochs == 1000
+
+
 @pytest.mark.parametrize("bad_rounds", [0, -1, -3, False, True])
 def test_search_rejects_invalid_rounds(bad_rounds):
     with pytest.raises(ValueError, match=f"^rounds must be >= 1, got {bad_rounds!r}$"):
@@ -1693,12 +1721,12 @@ def test_search_probe_handles_duplicate_candidate_names(monkeypatch):
     ("kwargs", "match"),
     [
         ({"strategy": "unknown"}, "strategy"),
-        ({"halving_eta": 1}, "halving_eta"),
-        ({"halving_eta": True}, "halving_eta"),
-        ({"halving_rungs": []}, "halving_rungs"),
-        ({"halving_rungs": "1,2"}, "halving_rungs"),
-        ({"halving_rungs": [0, 2]}, "halving_rungs"),
-        ({"halving_rungs": [True, 2]}, "halving_rungs"),
+        ({"strategy": "halving", "halving_eta": 1}, "halving_eta must be an integer >= 2"),
+        ({"strategy": "halving", "halving_eta": True}, "halving_eta must be an integer >= 2"),
+        ({"strategy": "halving", "halving_rungs": []}, "halving_rungs must not be empty"),
+        ({"strategy": "halving", "halving_rungs": "1,2"}, "halving_rungs must be a sequence"),
+        ({"strategy": "halving", "halving_rungs": [0, 2]}, "entries must be integers >= 1"),
+        ({"strategy": "halving", "halving_rungs": [True, 2]}, "entries must be integers >= 1"),
         ({"halving_rungs": [4, 2]}, "strictly increasing"),
         ({"halving_rungs": [2, 2]}, "strictly increasing"),
     ],

@@ -13200,6 +13200,129 @@
    "expect": "pass"
   },
   {
+   "id": "c1055",
+   "label": "Issue 675 follow-up: escaped function global write is unresolved",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def g():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "h = g"
+   ]
+  },
+  {
+   "id": "c1056",
+   "label": "Issue 675 follow-up: atexit does not execute a global writer during analysis",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import atexit",
+    "kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def g():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "atexit.register(g)"
+   ]
+  },
+  {
+   "id": "c1057",
+   "label": "Issue 675 follow-up: decorator global writes remain unresolved",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def identity(fn):",
+    "    return fn",
+    "@identity",
+    "def g():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+   ]
+  },
+  {
+   "id": "c1058",
+   "label": "Issue 675 follow-up: literal class global write preserves parameters",
+   "kind": "insert",
+   "expect": "pass",
+   "code": [
+    "kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "class C:",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+   ]
+  },
+  {
+   "id": "c1059",
+   "label": "Issue 675 follow-up: four-step loop parameter chain is rejected",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+   ],
+   "new": [
+    "x0 = 2.5",
+    "x1 = x2 = x3 = x4 = 1.0",
+    "for _ in range(4):",
+    "    x4 = x3",
+    "    x3 = x2",
+    "    x2 = x1",
+    "    x1 = x0",
+    "kwargs_lens = [{'theta_E': x4, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+   ]
+  },
+  {
+   "id": "c1060",
+   "label": "Issue 675 follow-up: eight-pass parameter loop chain is rejected",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "p0 = 2.5",
+    "p1 = p2 = p3 = p4 = p5 = p6 = p7 = 1.0",
+    "for _ in range(8):",
+    "    p7 = p6",
+    "    p6 = p5",
+    "    p5 = p4",
+    "    p4 = p3",
+    "    p3 = p2",
+    "    p2 = p1",
+    "    p1 = p0",
+    "kwargs_lens = [{'theta_E': p7, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+   ]
+  },
+  {
+   "id": "c1061",
+   "label": "Issue 675 follow-up: twenty-name parameter loop chain is rejected",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "p0 = 2.5",
+    "p1 = p2 = p3 = p4 = p5 = p6 = p7 = p8 = p9 = p10 = p11 = p12 = p13 = p14 = p15 = p16 = p17 = p18 = p19 = 1.0",
+    "for _ in range(20):",
+    "    p19 = p18",
+    "    p18 = p17",
+    "    p17 = p16",
+    "    p16 = p15",
+    "    p15 = p14",
+    "    p14 = p13",
+    "    p13 = p12",
+    "    p12 = p11",
+    "    p11 = p10",
+    "    p10 = p9",
+    "    p9 = p8",
+    "    p8 = p7",
+    "    p7 = p6",
+    "    p6 = p5",
+    "    p5 = p4",
+    "    p4 = p3",
+    "    p3 = p2",
+    "    p2 = p1",
+    "    p1 = p0",
+    "kwargs_lens = [{'theta_E': p19, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+   ]
+  },
+  {
    "id": "c1100",
    "label": "class body: a call sets a wrong global, then a correct class-local value and a print call",
    "kind": "insert",
@@ -13557,6 +13680,412 @@
     "    t0 = 2.5",
     "    holder = [kwargs_lens, t10][0]",
     "holder[0]['theta_E'] = 9.9"
+   ]
+  },
+  {
+   "id": "c1121",
+   "label": "Issue 675: setb then class-local then conditional setk is unresolved",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import os",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def setb():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def setk():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "class C:",
+    "    setb()",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    if os.environ.get('UNSET_FLAG'):",
+    "        setk()"
+   ]
+  },
+  {
+   "id": "c1122",
+   "label": "Issue 675: conditional non-converged alias retains parameter targets",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "t0 = t1 = t2 = t3 = t4 = t5 = t6 = t7 = t8 = t9 = t10 = t11 = t12 = 1.0",
+    "for _ in range(14):",
+    "    t12 = t11",
+    "    t11 = t10",
+    "    t10 = t9",
+    "    t9 = t8",
+    "    t8 = t7",
+    "    t7 = t6",
+    "    t6 = t5",
+    "    t5 = t4",
+    "    t4 = t3",
+    "    t3 = t2",
+    "    t2 = t1",
+    "    t1 = t0",
+    "    t0 = 2.5",
+    "    if _ == 0:",
+    "        w = (kwargs_lens[0], t10)[0]",
+    "w['theta_E'] = 9.9"
+   ]
+  },
+  {
+   "id": "c1123",
+   "label": "Issue 675: helper global loop writes remain unresolved at fixed-point cap",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "t0 = t1 = t2 = t3 = t4 = t5 = t6 = t7 = t8 = t9 = t10 = t11 = t12 = 1.0",
+    "def step():",
+    "    global t0, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12",
+    "    t12 = t11",
+    "    t11 = t10",
+    "    t10 = t9",
+    "    t9 = t8",
+    "    t8 = t7",
+    "    t7 = t6",
+    "    t6 = t5",
+    "    t5 = t4",
+    "    t4 = t3",
+    "    t3 = t2",
+    "    t2 = t1",
+    "    t1 = t0",
+    "    t0 = 2.5",
+    "for _ in range(14):",
+    "    step()",
+    "kwargs_lens = [{'theta_E': t12, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+   ]
+  },
+  {
+   "id": "c1124",
+   "label": "Issue 675 follow-up: long alias chain retains a looped parameter object",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "a0 = kwargs_lens[0]",
+    "a1 = a2 = a3 = a4 = a5 = a6 = a7 = a8 = a9 = a10 = a11 = a12 = {}",
+    "for _ in range(14):",
+    "    a12 = a11",
+    "    a11 = a10",
+    "    a10 = a9",
+    "    a9 = a8",
+    "    a8 = a7",
+    "    a7 = a6",
+    "    a6 = a5",
+    "    a5 = a4",
+    "    a4 = a3",
+    "    a3 = a2",
+    "    a2 = a1",
+    "    a1 = a0",
+    "a12['theta_E'] = 9.9"
+   ]
+  },
+  {
+   "id": "c1125",
+   "label": "Issue 675 follow-up: module-level operator overload mutates lens parameters",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def setk():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "class Bumper:",
+    "    def __add__(self, other):",
+    "        kwargs_lens[0]['theta_E'] = 9.9",
+    "        return other",
+    "b = Bumper()",
+    "setk()",
+    "y = b + 1"
+   ]
+  },
+  {
+   "id": "c1200",
+   "label": "class body: a call sets the global, a helper call edits it, then a class-local binding of the same name",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def setk():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def bump():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "class C:",
+    "    setk()",
+    "    bump()",
+    "    kwargs_lens = 'x'"
+   ]
+  },
+  {
+   "id": "c1201",
+   "label": "class body: a call sets the global, the class body edits it before binding the name locally",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def setk():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "class C:",
+    "    setk()",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "    kwargs_lens = 'x'"
+   ]
+  },
+  {
+   "id": "c1202",
+   "label": "class body: a call sets the global, a class-local alias of it is bound and edited",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def setk():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "class C:",
+    "    setk()",
+    "    kwargs_lens = kwargs_lens",
+    "    kwargs_lens[0]['theta_E'] = 9.9"
+   ]
+  },
+  {
+   "id": "c1203",
+   "label": "class body: a call sets the global, a class-local binding, then a helper call edits the global",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def setk():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def bump():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "class C:",
+    "    setk()",
+    "    kwargs_lens = 'x'",
+    "    bump()"
+   ]
+  },
+  {
+   "id": "c1204",
+   "label": "class body: a call sets the global, an alias of an element is taken, a class-local binding, then the alias is edited",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def setk():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "class C:",
+    "    setk()",
+    "    a = kwargs_lens[0]",
+    "    kwargs_lens = 'x'",
+    "    a['theta_E'] = 9.9"
+   ]
+  },
+  {
+   "id": "c1205",
+   "label": "class body: a call sets the global, a class-local binding, then a helper clears and refills the global list",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def setk():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def h():",
+    "    kwargs_lens.clear()",
+    "    kwargs_lens.append({'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0})",
+    "class C:",
+    "    setk()",
+    "    kwargs_lens = 'x'",
+    "    h()"
+   ]
+  },
+  {
+   "id": "c1206",
+   "label": "class body: a call sets the global, a lambda call edits it, then a class-local binding",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def setk():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "class C:",
+    "    setk()",
+    "    (lambda: kwargs_lens[0].update(theta_E=9.9))()",
+    "    kwargs_lens = 'x'"
+   ]
+  },
+  {
+   "id": "c1207",
+   "label": "class body: a call sets the global, a class-local binding, then a nested class edits the global",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def setk():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "class C:",
+    "    setk()",
+    "    kwargs_lens = 'x'",
+    "    class D:",
+    "        kwargs_lens[0]['theta_E'] = 9.9"
+   ]
+  },
+  {
+   "id": "c1208",
+   "label": "class body: a call sets the global, a class-local binding is deleted, then the global is edited",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def setk():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "class C:",
+    "    setk()",
+    "    kwargs_lens = 'x'",
+    "    del kwargs_lens",
+    "    kwargs_lens[0]['theta_E'] = 9.9"
+   ]
+  },
+  {
+   "id": "c1209",
+   "label": "class body: a call sets the global, a class-local binding, then a helper edits the global in a loop",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def setk():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def bump():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "class C:",
+    "    setk()",
+    "    kwargs_lens = 'x'",
+    "    for _ in range(2):",
+    "        bump()"
+   ]
+  },
+  {
+   "id": "c1210",
+   "label": "class body: a call sets the global, an unrelated local, an edit of the global, then a class-local binding",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def setk():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "class C:",
+    "    setk()",
+    "    bump = 0",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "    kwargs_lens = 'x'"
+   ]
+  },
+  {
+   "id": "c1211",
+   "label": "class body: a call sets the global, a class-local binding, then an aliased helper edits the global",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def setk():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def bump():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "f = bump",
+    "class C:",
+    "    setk()",
+    "    kwargs_lens = 'x'",
+    "    f()"
+   ]
+  },
+  {
+   "id": "c1212",
+   "label": "class body: a call sets the global, a class-local alias of the list, a class-local binding, then an edit through the alias",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def setk():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "class C:",
+    "    setk()",
+    "    a = kwargs_lens",
+    "    kwargs_lens = 'x'",
+    "    a[0]['theta_E'] = 9.9"
+   ]
+  },
+  {
+   "id": "c1213",
+   "label": "class body: a call sets the global, a class-local binding, then an overloaded + edits the global",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def setk():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "class Bumper:",
+    "    def __add__(self, o):",
+    "        kwargs_lens[0]['theta_E'] = 9.9",
+    "        return o",
+    "b = Bumper()",
+    "class C:",
+    "    setk()",
+    "    kwargs_lens = 'x'",
+    "    y = b + 1"
+   ]
+  },
+  {
+   "id": "c1214",
+   "label": "class body: a call sets the global, a generator is made, a class-local binding, then iterating it edits the global",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def setk():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def gen():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "    yield 1",
+    "class C:",
+    "    setk()",
+    "    g = gen()",
+    "    kwargs_lens = 'x'",
+    "    for _ in g:",
+    "        pass"
+   ]
+  },
+  {
+   "id": "c1215",
+   "label": "class body: a call sets the global, a class-local binding, then a property read edits the global",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def setk():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "class P:",
+    "    @property",
+    "    def v(self):",
+    "        kwargs_lens[0]['theta_E'] = 9.9",
+    "        return 1",
+    "p = P()",
+    "class C:",
+    "    setk()",
+    "    kwargs_lens = 'x'",
+    "    y = p.v"
+   ]
+  },
+  {
+   "id": "c1216",
+   "label": "class body: a call sets the global, a class-local alias of an element, a class-local binding, then |= on the alias",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def setk():",
+    "    global kwargs_lens",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "class C:",
+    "    setk()",
+    "    a = kwargs_lens[0]",
+    "    kwargs_lens = 'x'",
+    "    a |= {'theta_E': 9.9}"
    ]
   }
  ]

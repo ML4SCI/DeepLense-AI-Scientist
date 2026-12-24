@@ -56,6 +56,11 @@ class DatasetCharacteristics(BaseModel):
     notes: str = Field(default="", description="Free-form notes (e.g. class names, SNR).")
 
 
+# Upper bound of TrainingConfig.epochs. Code that takes an epoch budget and only
+# builds a TrainingConfig later checks against this up front.
+MAX_EPOCHS = 1000
+
+
 # Families the torch backend can actually construct and train. Broadened
 # 2026-08-13: the search could previously only propose convnets, which makes an
 # "unbiased search" claim over that space uninformative about whether convnets
@@ -147,7 +152,7 @@ class TrainingConfig(BaseModel):
         description="Learning rate.",
     )
     batch_size: int = Field(default=64, ge=1, le=4096, description="Batch size.")
-    epochs: int = Field(default=30, ge=1, le=1000, description="Number of epochs.")
+    epochs: int = Field(default=30, ge=1, le=MAX_EPOCHS, description="Number of epochs.")
     weight_decay: float = Field(
         default=1e-4,
         ge=0,

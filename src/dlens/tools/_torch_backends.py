@@ -312,6 +312,42 @@ def _build_scheduler(torch, optimizer, config: TrainingConfig):
     )
 
 
+def _holdout_split(
+    y: np.ndarray, n_hold: int, num_classes: int, seed: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return the (holdout, training) indices for early stopping.
+
+    The holdout is the first ``n_hold`` indices of a seeded permutation. If that
+    leaves a class with no training samples, the fallback walks the same
+    permutation and skips any sample that would remove a class's last training
+    sample, so the same seed always gives the same split. Raises
+    ``RuntimeError`` when no holdout of ``n_hold`` samples can keep every class.
+    """
+    idx = np.random.default_rng(seed).permutation(len(y))
+    hold, keep = idx[:n_hold], idx[n_hold:]
+    if np.all(np.bincount(y[keep], minlength=num_classes) > 0):
+        return hold, keep
+
+    n_train = len(y) - n_hold
+    if n_train < num_classes:
+        raise RuntimeError(
+            "No early-stopping holdout keeps a training sample of every class: "
+            f"holding out {n_hold} of {len(y)} sample(s) leaves {n_train} for "
+            f"{num_classes} classes."
+        )
+    remaining = np.bincount(y, minlength=num_classes)
+    held: list[int] = []
+    for i in idx:
+        if len(held) == n_hold:
+            break
+        if remaining[y[i]] > 1:
+            held.append(int(i))
+            remaining[y[i]] -= 1
+    held_set = set(held)
+    keep = np.array([i for i in idx if int(i) not in held_set], dtype=idx.dtype)
+    return np.array(held, dtype=idx.dtype), keep
+
+
 class TorchTrainBackend:
     """Real CNN training driven by ArchitectureSpec + TrainingConfig."""
 
@@ -445,9 +481,7 @@ class TorchTrainBackend:
                     f"Early stopping requires at least 2 training samples after the "
                     f"10% holdout split (got {n_total} sample(s), holdout={n_hold})."
                 )
-            rng = np.random.default_rng(self._seed)
-            idx = rng.permutation(n_total)
-            hold, keep = idx[:n_hold], idx[n_hold:]
+            hold, keep = _holdout_split(y, n_hold, dataset.num_classes, self._seed)
             es_x, es_y = x[hold], y[hold]
             x, y = x[keep], y[keep]
             counts = np.bincount(y, minlength=dataset.num_classes)
@@ -464,7 +498,7 @@ class TorchTrainBackend:
         # Preserve the float32 statistics used by published runs when finite.
         with np.errstate(over="ignore", invalid="ignore"):
             mean, std = float(x.mean()), float(x.std())
-        if not (np.isfinite(mean) and np.isfinite(std)):
+        if std == 0.0 or not (np.isfinite(mean) and np.isfinite(std)):
             mean, std = float(x.mean(dtype=np.float64)), float(x.std(dtype=np.float64))
         std = std or 1.0
         x = _normalize_images(x, mean, std)

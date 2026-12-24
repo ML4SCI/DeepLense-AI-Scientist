@@ -3679,6 +3679,118 @@ def test_scalar_default_with_the_validated_value_when_the_def_ran_passes():
     assert comp.passed, comp.messages
 
 
+def _escaped_parameter_global_writer(wrapper: str) -> str:
+    """An escaped function's hypothetical write must not update live parameters."""
+    return (
+        "kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]\n"
+        "def g():\n"
+        "    global kwargs_lens\n"
+        "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]\n"
+        + wrapper
+    )
+
+
+def _assert_escaped_parameter_global_is_unresolved(wrapper: str) -> None:
+    code = _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, _escaped_parameter_global_writer(wrapper))
+    comp = compare_code_to_params(code, _PARAMS)
+    assert not comp.passed, comp.messages
+    assert "kwargs_lens" in comp.unresolved, comp.unresolved
+
+
+def test_plain_escaped_function_global_write_is_unresolved():
+    _assert_escaped_parameter_global_is_unresolved("h = g\n")
+
+
+def test_atexit_escaped_function_global_write_is_unresolved():
+    _assert_escaped_parameter_global_is_unresolved("import atexit\natexit.register(g)\n")
+
+
+def test_decorated_function_global_write_is_unresolved():
+    _assert_escaped_parameter_global_is_unresolved(
+        "def identity(fn):\n    return fn\n@identity\ndef wrapped():\n    global kwargs_lens\n"
+        "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "wrapper",
+    [
+        "callbacks = [g]\n",
+        "h = lambda: g()\n",
+        "sorted([], key=g)\n",
+        "import threading\nthread = threading.Thread(target=g)\n",
+    ],
+    ids=["stored-in-list", "wrapped-in-lambda", "empty-sorted-key", "unstarted-thread"],
+)
+def test_other_escaped_function_global_writes_are_unresolved(wrapper):
+    _assert_escaped_parameter_global_is_unresolved(wrapper)
+
+
+def test_literal_class_global_write_keeps_parameter_provenance():
+    snippet = (
+        "kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]\n"
+        "class C:\n"
+        "    global kwargs_lens\n"
+        "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]\n"
+    )
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+    assert comp.passed, comp.messages
+
+
+def test_loop_fixed_point_propagates_five_name_chain_before_stabilizing():
+    import ast
+
+    from dlens.tools._code_param_check import _State, _Walker
+
+    walker = _Walker()
+    state = _State()
+    names = ["kwargs_lens", "lens_alias_1", "lens_alias_2", "lens_alias_3", "lens_alias_4"]
+    iterations = 0
+
+    def propagate_one_parameter_name_per_iteration(body, loop_state):
+        nonlocal iterations
+        iterations += 1
+        loop_state.symbols[names[min(iterations - 1, len(names) - 1)]] = iterations
+        return False
+
+    walker.block = propagate_one_parameter_name_per_iteration
+    node = ast.parse("for _ in range(8):\n    pass\n").body[0]
+    walker.loop(node, state)
+
+    assert iterations >= len(names)
+    assert all(name in state.symbols for name in names)
+
+
+def _loop_parameter_chain(name_count: int, runtime_iterations: int) -> str:
+    names = [f"p{i}" for i in range(name_count)]
+    return (
+        "p0 = 2.5\n"
+        + " = ".join(names[1:]) + " = 1.0\n"
+        + f"for _ in range({runtime_iterations}):\n"
+        + "".join(f"    {names[i]} = {names[i - 1]}\n" for i in range(name_count - 1, 0, -1))
+        + "kwargs_lens = [{'theta_E': " + names[-1]
+        + ", 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]\n"
+    )
+
+
+def test_eight_pass_loop_fixed_point_chain_rejects_rebound_parameter():
+    code = _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, _loop_parameter_chain(8, 8))
+    comp = compare_code_to_params(code, _PARAMS)
+    assert not comp.passed, comp.messages
+    assert "kwargs_lens[0].theta_E" in comp.unresolved or any(
+        item.field == "kwargs_lens[0].theta_E" for item in comp.diverged
+    )
+
+
+def test_twenty_name_loop_fixed_point_chain_rejects_rebound_parameter():
+    code = _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, _loop_parameter_chain(20, 20))
+    comp = compare_code_to_params(code, _PARAMS)
+    assert not comp.passed, comp.messages
+    assert "kwargs_lens[0].theta_E" in comp.unresolved or any(
+        item.field == "kwargs_lens[0].theta_E" for item in comp.diverged
+    )
+
+
 def test_numbers_match_keeps_an_absolute_floor_below_one():
     # The tolerance is relative to max(1.0, |expected|), so a parameter below 1
     # keeps an absolute tolerance of 1e-6. Most lens parameters are below 1
@@ -3826,6 +3938,191 @@ def test_augmented_assignment_reads_target_first(lines: list[str]) -> None:
 def test_augmented_assignment_walrus_correct_value_passes() -> None:
     lines = ["t = 0.5", "t += (t := 0.5)", "kwargs_lens = [{'theta_E': t, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"]
     assert compare_code_to_params(_augmented_program(lines), _PARAMS).passed
+
+
+def test_class_body_global_snapshot_does_not_copy_local_binding():
+    snippet = '''
+def setk():
+    global kwargs_lens
+    kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]
+class C:
+    setk()
+    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]
+    print('x')
+'''
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+    assert not comp.passed, comp.messages
+
+
+@pytest.mark.parametrize(
+    "class_binding",
+    [
+        "kwargs_lens = " + _GOOD_KL,
+        "kwargs_lens: list = " + _GOOD_KL,
+        "kwargs_lens, other = " + _GOOD_KL + ", 1",
+        "(kwargs_lens := " + _GOOD_KL + ")",
+        "if True:\n    kwargs_lens = " + _GOOD_KL,
+        "for kwargs_lens in [" + _GOOD_KL + "]:\n    pass",
+    ],
+    ids=["assign", "annotated", "tuple-unpack", "walrus", "conditional", "loop-target"],
+)
+def test_class_local_binding_forms_do_not_replace_helper_global_snapshot(class_binding):
+    snippet = (
+        "def setk():\n"
+        "    global kwargs_lens\n"
+        "    kwargs_lens = " + _BAD_KL + "\n"
+        "class C:\n"
+        "    setk()\n"
+        + "\n".join("    " + line for line in class_binding.splitlines())
+        + "\n    print('x')\n"
+    )
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+    assert not comp.passed, comp.messages
+
+
+def test_class_global_snapshot_later_helper_mutation_is_unresolved():
+    snippet = f'''
+def setk():
+    global kwargs_lens
+    kwargs_lens = {_GOOD_KL}
+def bump():
+    kwargs_lens[0]['theta_E'] = 9.9
+class C:
+    setk()
+    bump()
+    kwargs_lens = 'x'
+'''
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+    assert not comp.passed, comp.messages
+
+
+def test_class_global_snapshot_alias_mutation_is_unresolved():
+    snippet = f'''
+def setk():
+    global kwargs_lens
+    kwargs_lens = {_GOOD_KL}
+class C:
+    setk()
+    kwargs_lens = kwargs_lens
+    kwargs_lens[0]['theta_E'] = 9.9
+'''
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+    assert not comp.passed, comp.messages
+
+
+def test_class_global_snapshot_operator_mutation_is_unresolved():
+    snippet = f'''
+def setk():
+    global kwargs_lens
+    kwargs_lens = {_GOOD_KL}
+class Bumper:
+    def __add__(self, other):
+        kwargs_lens[0]['theta_E'] = 9.9
+        return other
+b = Bumper()
+class C:
+    setk()
+    kwargs_lens = 'x'
+    y = b + 1
+'''
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+    assert not comp.passed, comp.messages
+
+
+def test_class_body_conditional_global_write_after_local_binding_is_unresolved():
+    snippet = '''
+import os
+kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]
+def setk():
+    global kwargs_lens
+    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]
+class C:
+    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]
+    if os.environ.get('UNSET_FLAG'):
+        setk()
+'''
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+    assert not comp.passed, comp.messages
+
+
+def test_class_body_conditional_write_after_local_binding_stays_unresolved():
+    snippet = '''
+import os
+kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]
+def setb():
+    global kwargs_lens
+    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]
+def setk():
+    global kwargs_lens
+    kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]
+class C:
+    setb()
+    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]
+    if os.environ.get('UNSET_FLAG'):
+        setk()
+'''
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+    assert not comp.passed, comp.messages
+
+
+def test_try_wrapped_literal_class_global_write_passes():
+    snippet = '''
+try:
+    class C:
+        global kwargs_lens
+        kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]
+except Exception:
+    pass
+'''
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+    assert comp.passed, comp.messages
+
+
+def _long_parameter_alias_loop(binding: str = "w") -> str:
+    names = [f"t{i}" for i in range(13)]
+    lines = [" = ".join(names) + " = 1.0", "for _ in range(14):"]
+    lines.extend(f"    {names[i]} = {names[i - 1]}" for i in range(12, 0, -1))
+    lines.append("    t0 = 2.5")
+    if binding == "holder":
+        lines.append("    holder = [kwargs_lens, t10][0]")
+    elif binding == "conditional":
+        lines.append("    if _ == 0:")
+        lines.append("        w = (kwargs_lens[0], t10)[0]")
+    else:
+        lines.append("    w = (kwargs_lens[0], t10)[0]")
+    lines.append("holder[0]['theta_E'] = 9.9" if binding == "holder" else "w['theta_E'] = 9.9")
+    return "\n".join(lines) + "\n"
+
+
+def test_nonconverged_tuple_alias_loop_preserves_parameter_targets():
+    code = _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, _long_parameter_alias_loop())
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+def test_nonconverged_list_holder_loop_preserves_parameter_targets():
+    code = _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, _long_parameter_alias_loop("holder"))
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+def test_nonconverged_conditional_alias_loop_preserves_parameter_targets():
+    code = _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, _long_parameter_alias_loop("conditional"))
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+def test_nonconverged_parameter_helper_global_loop_chain_is_unresolved():
+    names = [f"t{i}" for i in range(13)]
+    snippet = [
+        " = ".join(names) + " = 1.0",
+        "def step():",
+        "    global " + ", ".join(names),
+        *[f"    t{i} = t{i-1}" for i in range(12, 0, -1)],
+        "    t0 = 2.5",
+        "for _ in range(14):",
+        "    step()",
+        "kwargs_lens = [{'theta_E': t12, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    ]
+    code = _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, "\n".join(snippet) + "\n")
+    assert not compare_code_to_params(code, _PARAMS).passed
 
 
 @pytest.mark.parametrize(("lines", "passes"), [
