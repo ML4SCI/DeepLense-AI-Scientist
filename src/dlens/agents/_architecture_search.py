@@ -46,7 +46,12 @@ from dlens.prompts._arch_search import (
     ARCH_JUDGE_PROMPT,
 )
 from dlens.schemas._downstream import DatasetRef
-from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
+from dlens.schemas._model_design import (
+    MAX_EPOCHS,
+    ArchFamily,
+    ArchitectureSpec,
+    TrainingConfig,
+)
 from dlens.tools._analysis import compute_analysis
 from dlens.tools._hashing import ChecksumMismatchError, verify_sha256
 from dlens.tools._inference import InferBackend
@@ -349,6 +354,13 @@ class ArchitectureSearch:
         ):
             if isinstance(value, bool) or value < 1:
                 raise ValueError(f"{name} must be >= 1, got {value!r}")
+        # Otherwise TrainingConfig rejects it only in _evaluate, after the
+        # generator and judge calls.
+        if candidate_epochs > MAX_EPOCHS:
+            raise ValueError(
+                f"candidate_epochs must be <= {MAX_EPOCHS} (the TrainingConfig limit), "
+                f"got {candidate_epochs!r}"
+            )
         if isinstance(explore_k, bool) or explore_k < 0:
             raise ValueError(f"explore_k must be >= 0, got {explore_k!r}")
         if explore_seed is not None and isinstance(explore_seed, bool):
