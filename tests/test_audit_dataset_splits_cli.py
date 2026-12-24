@@ -205,5 +205,5 @@ def test_cli_cross_split_symlink_returns_two(tmp_path):
     )
 
     assert result.returncode == 2
-    assert "Error: split 'train' reaches into split 'val' through train/link" in result.stderrs
+    assert "Error: split 'train' reaches into split 'val' through train/link" in result.stderr
     

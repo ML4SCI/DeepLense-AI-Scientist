@@ -423,7 +423,8 @@ def test_unreadable_subdirectory_raises_error(tmp_path):
             )
     finally:
         os.chmod(unreadable, original_mode)
-        
+
+
 def test_symlink_directory_into_other_split_raises(tmp_path: Path) -> None:
     train = tmp_path / "train"
     val = tmp_path / "val"
