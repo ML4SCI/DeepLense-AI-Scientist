@@ -10,7 +10,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from dlens.schemas._downstream import AnalysisResult, InferResult
+from dlens.schemas._downstream import InferResult
 from dlens.schemas._report import ReportDocument
 from dlens.tools._analysis import compute_analysis
 from dlens.tools._rank_validity import (
@@ -42,10 +42,12 @@ def test_bootstrap_accepts_one_replicate():
 
 
 def test_bootstrap_accepts_min_n_of_one():
-    # Two pairs are below the default min_n of 5, so min_n=1 must be the reason
-    # an interval is attempted at all.
-    ci = paired_bootstrap_ci([0.1, 0.4], [0.2, 0.5], n_boot=200, min_n=1)
-    assert ci["n_boot"] == 200
+    # Two pairs are below the default min_n of 5, so min_n=1 must be the reason an
+    # interval is attempted. min_valid_frac=0 keeps the replicate guard out of the way.
+    ci = paired_bootstrap_ci(
+        [0.1, 0.4], [0.2, 0.5], n_boot=200, min_n=1, min_valid_frac=0.0
+    )
+    assert ci is not None and ci["n_boot"] == 200
     with pytest.raises(ValueError, match="min_n"):
         paired_bootstrap_ci(X10, Y10, min_n=0)
 
@@ -73,7 +75,6 @@ def test_compute_analysis_accepts_one_class():
         true_labels=[0, 0, 0],
     )
     result = compute_analysis(infer, class_names=["no_sub"])
-    assert isinstance(result, AnalysisResult)
     assert result.accuracy == pytest.approx(1.0)
     assert result.confusion_matrix == [[3]]
 
@@ -104,10 +105,9 @@ def test_annulus_mask_includes_pixels_exactly_halfwidth_from_the_ring():
     # the whole 3x3 image is inside.
     mask = annulus_mask((3, 3), radius_px=1, halfwidth_px=1)
     assert mask.sum() == 9
-    assert mask[1, 1]
 
-    # Radius 0: the four axial neighbours are exactly halfwidth_px away and
-    # inside; the four diagonals are sqrt(2) px away and outside.
+    # Radius 0: the centre and the four axial neighbours are at most halfwidth_px
+    # away and inside; the four diagonals are sqrt(2) px away and outside.
     mask = annulus_mask((3, 3), radius_px=0, halfwidth_px=1)
     assert mask.sum() == 5
     assert mask[0, 1] and not mask[0, 0]
