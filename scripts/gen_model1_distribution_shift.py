@@ -231,12 +231,16 @@ def generate(
             raise ValueError("Cannot combine --smoke with --seed-namespace")
         ns_root, ns_sub = seed_namespace
         if (
-            isinstance(ns_root, bool)
+            not isinstance(ns_root, int)
+            or not isinstance(ns_sub, int)
+            or isinstance(ns_root, bool)
             or isinstance(ns_sub, bool)
-            or ns_root < 0
-            or ns_sub < 0
+            or not (0 <= ns_root < 2**32)
+            or not (0 <= ns_sub < 2**32)
         ):
-            raise ValueError(f"Seed namespace must be non-negative integers: {seed_namespace!r}")
+            raise ValueError(
+                f"Seed namespace must be integers in [0, 2**32): {seed_namespace!r}"
+            )
         if [ns_root, ns_sub] in ([360, 1], [360, 2]):
             raise ValueError(
                 f"Holdout seed namespace {[ns_root, ns_sub]} collides with reserved #360 namespace"

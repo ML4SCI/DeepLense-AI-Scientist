@@ -237,12 +237,50 @@ def test_campaign_and_namespace_validation(tmp_path: Path):
     assert hold["manifest"]["campaign"] == "holdout"
     assert hold["manifest"]["namespace"] == [731, 1]
 
-    # Holdout rejects reserved #360 namespaces and malformed values.
-    for bad_ns in ([360, 1], [360, 2], [731], ["731", 1], [-1, 1], [True, 1]):
+    # Holdout rejects reserved #360 namespaces, values >= 2**32, floats, and malformed values.
+    for bad_ns in (
+        [360, 1],
+        [360, 2],
+        [360, 4294967298],
+        [360, 4294967297],
+        [4294967656, 1],
+        [2**32, 1],
+        [731.5, 1],
+        [731],
+        ["731", 1],
+        [-1, 1],
+        [True, 1],
+    ):
         manifest["namespace"] = bad_ns
         (bench / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
         with pytest.raises(ValueError, match="Unexpected benchmark campaign/namespace"):
             ev.load_and_verify_benchmark(bench, expected_groups=2, allow_development=True)
+
+    # Evaluation manifest records development_run=False for a holdout campaign.
+    pytest.importorskip("torch")
+    manifest["campaign"] = "holdout"
+    manifest["namespace"] = [731, 1]
+    (bench / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    train_dir = tmp_path / "train_hold"
+    _make_synthetic_train(train_dir, per_class=4, rng_seed=333)
+    out_hold = tmp_path / "out_holdout"
+    ev.run_evaluation(
+        train_dir=train_dir,
+        benchmark_dir=bench,
+        out_dir=out_hold,
+        seeds=[0],
+        epochs=1,
+        n_boot=10,
+        bootstrap_seed=0,
+        expected_groups=2,
+        expected_train_per_class=4,
+        device="cpu",
+        saliency_groups=(0, 1),
+    )
+    eval_manifest = json.loads((out_hold / "manifest.json").read_text(encoding="utf-8"))
+    assert eval_manifest["benchmark"]["campaign"] == "holdout"
+    assert eval_manifest["benchmark"]["namespace"] == [731, 1]
+    assert eval_manifest["benchmark"]["development_run"] is False
 
 
 def test_leakage_and_manifest_integrity_checks(tmp_path: Path):

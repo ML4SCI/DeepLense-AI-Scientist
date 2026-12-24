@@ -197,6 +197,21 @@ def test_holdout_seed_namespace(tmp_path, monkeypatch):
     assert m["namespace"] == [731, 1]
     assert len(m["images"]) == 66
 
+    # Confirm generate() actually used the [731, 1] seed streams and distinct images.
+    expected_streams = [g.seeds(i, 1, seed_root=731) for i in range(2)]
+    actual_streams = [
+        {k: v for k, v in s.items() if k != "exposure"} for s in m["streams"]
+    ]
+    assert actual_streams == expected_streams
+    hold_hashes = {r["sha256"] for r in m["images"]}
+    for name, is_smoke in (("default", False), ("smoke", True)):
+        ref_out = tmp_path / name
+        g.generate(ref_out, 2, is_smoke, include_observational=True)
+        ref_hashes = {
+            r["sha256"] for r in json.loads((ref_out / "manifest.json").read_text())["images"]
+        }
+        assert hold_hashes.isdisjoint(ref_hashes)
+
     # Confirm streams are disjoint from reserved #360 namespaces.
     hold_streams = {
         s
@@ -207,7 +222,7 @@ def test_holdout_seed_namespace(tmp_path, monkeypatch):
         ref_streams = {s for i in range(100) for s in g.seeds(i, ns).values()}
         assert not hold_streams.intersection(ref_streams)
 
-    # Reject combining --smoke with --seed-namespace, reserved #360, or negatives.
+    # Reject combining --smoke with --seed-namespace, reserved #360, negatives, floats, and >= 2**32.
     for bad_smoke, bad_ns in (
         (True, (731, 1)),
         (False, (360, 1)),
@@ -215,9 +230,15 @@ def test_holdout_seed_namespace(tmp_path, monkeypatch):
         (False, (-1, 1)),
         (False, (731, -1)),
         (False, (True, 1)),
+        (False, (731.5, 1)),
+        (False, (360, 4294967298)),
+        (False, (360, 4294967297)),
+        (False, (4294967656, 1)),
     ):
+        bad_out = tmp_path / "bad_ns"
         with pytest.raises(ValueError):
-            g.generate(tmp_path / "bad_ns", 1, bad_smoke, seed_namespace=bad_ns)
+            g.generate(bad_out, 1, bad_smoke, seed_namespace=bad_ns)
+        assert not bad_out.exists()
 
 
 def test_simulator_equivalence(tmp_path):

@@ -278,7 +278,10 @@ def load_and_verify_benchmark(
         valid_ns = (
             isinstance(namespace, list)
             and len(namespace) == 2
-            and all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in namespace)
+            and all(
+                isinstance(v, int) and not isinstance(v, bool) and 0 <= v < 2**32
+                for v in namespace
+            )
             and namespace not in (BENCHMARK_NAMESPACE, DEVELOPMENT_NAMESPACE)
         )
         if not valid_ns:
