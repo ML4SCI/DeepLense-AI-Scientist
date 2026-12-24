@@ -539,9 +539,10 @@ def test_torch_train_rejects_missing_classes(
 
 
 def test_train_rejects_missing_class_after_holdout(tmp_path: Path):
+    # One sample per class: any holdout leaves a class with no training samples.
     rng = np.random.default_rng(0)
 
-    for name in ("a_0000", "a_0001", "b_0000"):
+    for name in ("a_0000", "b_0000"):
         np.save(
             tmp_path / f"{name}.npy",
             rng.random((16, 16)).astype(np.float32),
@@ -551,7 +552,7 @@ def test_train_rejects_missing_class_after_holdout(tmp_path: Path):
         root=str(tmp_path),
         class_names=["a", "b"],
         image_shape=(16, 16),
-        num_samples=3,
+        num_samples=2,
     )
 
     arch = ArchitectureSpec(
@@ -580,10 +581,69 @@ def test_train_rejects_missing_class_after_holdout(tmp_path: Path):
         seed=0,
     )
 
-    with pytest.raises(RuntimeError, match=r"holdout.*\['b'\]"):
+    with pytest.raises(RuntimeError, match=r"holding out 1 of 2 sample\(s\) leaves 1 for 2 classes"):
         backend.train(ds, arch, cfg)
 
     assert not output_root.exists()
+
+@pytest.mark.parametrize("seed", [0, 81])
+def test_holdout_keeps_minority_class_in_training(tmp_path: Path, seed: int):
+    # 18 "a" and 2 "b": seed 81's permutation put both "b" samples in the
+    # 2-sample holdout and training stopped with a RuntimeError (#851).
+    rng = np.random.default_rng(42)
+    for cls, n in (("a", 18), ("b", 2)):
+        for i in range(n):
+            np.save(tmp_path / f"{cls}_{i:04d}.npy", rng.normal(size=(16, 16)).astype(np.float32))
+    ds = DatasetRef(root=str(tmp_path), class_names=["a", "b"], image_shape=(16, 16), num_samples=20)
+    arch = ArchitectureSpec(
+        name="resnet18", family=ArchFamily.RESNET, input_shape=(16, 16), channels=1, num_classes=2
+    )
+    cfg = TrainingConfig(loss="cross_entropy", epochs=1, batch_size=4, early_stop_patience=1)
+    tr = TorchTrainBackend(output_root=str(tmp_path / "models"), device="cpu", seed=seed).train(
+        ds, arch, cfg
+    )
+    assert tr.epochs_run == 1
+
+
+def test_holdout_split_is_todays_split_when_every_class_is_kept():
+    from dlens.tools._torch_backends import _holdout_split
+
+    y = np.array([0] * 18 + [1] * 2)
+    checked = 0
+    for seed in range(200):
+        idx = np.random.default_rng(seed).permutation(len(y))
+        if set(y[idx[2:]].tolist()) != {0, 1}:
+            continue
+        hold, keep = _holdout_split(y, 2, 2, seed)
+        assert hold.tolist() == idx[:2].tolist()
+        assert keep.tolist() == idx[2:].tolist()
+        checked += 1
+    assert checked > 150
+
+
+def test_holdout_split_fallback_is_seeded_and_keeps_every_class():
+    from dlens.tools._torch_backends import _holdout_split
+
+    # Seed 81 puts both "b" samples in today's 2-sample holdout (#851).
+    y = np.array([0] * 18 + [1] * 2)
+    idx = np.random.default_rng(81).permutation(len(y))
+    assert set(y[idx[2:]].tolist()) == {0}
+
+    hold, keep = _holdout_split(y, 2, 2, 81)
+    again_hold, again_keep = _holdout_split(y, 2, 2, 81)
+    assert hold.tolist() == again_hold.tolist()
+    assert keep.tolist() == again_keep.tolist()
+    assert len(hold) == 2
+    assert sorted(np.concatenate([hold, keep]).tolist()) == list(range(len(y)))
+    assert set(y[keep].tolist()) == {0, 1}
+
+
+def test_holdout_split_raises_when_no_split_keeps_every_class():
+    from dlens.tools._torch_backends import _holdout_split
+
+    with pytest.raises(RuntimeError, match=r"leaves 2 for 3 classes"):
+        _holdout_split(np.array([0, 1, 2]), 1, 3, 0)
+
 
 def test_train_drops_single_sample_last_batch(tmp_path: Path):
     # 9 samples with batch_size=4 give batches of 4, 4 and 1. 16x16 inputs reach 1x1
