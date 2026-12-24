@@ -38,7 +38,13 @@ from pydantic_ai.models import Model
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
 
-from dlens.agents._models import LlamaCppModel, OllamaModel, OpenAIModel, VLLMModel
+from dlens.agents._models import (
+    LlamaCppModel,
+    OllamaModel,
+    OpenAIModel,
+    VLLMModel,
+    needs_responses_api,
+)
 
 DEFAULT_PROVIDER = "ollama"
 DEFAULT_MODEL = "qwen3:8b"
@@ -61,15 +67,6 @@ def _env(name: str) -> str | None:
     empty provider instead of the default.
     """
     return (os.getenv(name) or "").strip() or None
-
-
-def needs_responses_api(model_id: str) -> bool:
-    """Whether an OpenAI model id must use the Responses API, not chat completions.
-
-    gpt-5.6* models reject function tools on chat completions when reasoning
-    is enabled (HTTP 400), which breaks pydantic-ai structured output.
-    """
-    return model_id.startswith("gpt-5.6")
 
 
 @dataclass(frozen=True)

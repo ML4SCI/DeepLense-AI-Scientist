@@ -20,11 +20,11 @@ import os
 import re
 import time
 
-from dlens.agents._models import OpenAIModel
-from dlens.config import needs_responses_api
+from dlens.agents._models import OpenAIModel, needs_responses_api
 from dlens.agents._simulation_codegen import SimulationCodegenAgent, validate_output
 from dlens.schemas._codegen import SimSpec
 from dlens.tools._sandbox import get_sandbox
+
 
 def _build_openai_model(model_id: str):
     """Build the OpenAI model for an id (gpt-5.6* needs the Responses API)."""
@@ -33,6 +33,7 @@ def _build_openai_model(model_id: str):
 
         return OpenAIResponsesModel(model_id)
     return OpenAIModel(model_name=model_id)
+
 
 FAILURE_PATTERNS = [
     ("wrong_signature", r"unexpected keyword argument|takes \d+ positional|got multiple values"),

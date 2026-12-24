@@ -13,9 +13,9 @@ from __future__ import annotations
 import argparse
 import asyncio
 
+from dlens.agents._models import needs_responses_api
 from dlens.agents._scripted_codegen import make_scripted_codegen_model
 from dlens.agents._simulation_codegen import DEFAULT_CODEGEN_MODEL, SimulationCodegenAgent
-from dlens.config import needs_responses_api
 from dlens.data import SYNTHETIC_PROMPTS
 from dlens.schemas._codegen import SimSpec
 from dlens.tools._sandbox import LocalSandbox, get_sandbox

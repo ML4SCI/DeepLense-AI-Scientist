@@ -22,8 +22,7 @@ import os
 import time
 from pathlib import Path
 
-from dlens.agents._models import OpenAIModel
-from dlens.config import needs_responses_api
+from dlens.agents._models import OpenAIModel, needs_responses_api
 from dlens.agents._simulation_codegen import SimulationCodegenAgent, validate_output
 from dlens.data import SYNTHETIC_PROMPTS
 from dlens.schemas._codegen import SimSpec
