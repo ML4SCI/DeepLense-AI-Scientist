@@ -4344,6 +4344,32 @@ def test_586_star_import_shadowed_builders():
             "    f()\n"
             "helper(kwargs_lens[0])"
         ),
+        # conditional global redef does not overwrite outer mutating helper
+        (
+            "def helper(d):\n"
+            "    d['theta_E'] = 9.9\n"
+            "def f():\n"
+            "    global helper\n"
+            "    def helper(d):\n"
+            "        pass\n"
+            "if len(sys.argv) > 5:\n"
+            "    f()\n"
+            "helper(kwargs_lens[0])"
+        ),
+        # class method with same name does not overwrite global helper
+        (
+            "def helper(d):\n"
+            "    d['theta_E'] = 9.9\n"
+            "def f():\n"
+            "    global helper\n"
+            "    def helper(d):\n"
+            "        d['theta_E'] = 9.9\n"
+            "class K:\n"
+            "    f()\n"
+            "    def helper(d):\n"
+            "        pass\n"
+            "helper(kwargs_lens[0])"
+        ),
     ],
 )
 def test_586_review_followups_report_unresolved(snippet):

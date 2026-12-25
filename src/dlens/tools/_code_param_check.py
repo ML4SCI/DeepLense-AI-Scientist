@@ -1494,6 +1494,7 @@ class _Walker:
         self._walrus_iso_depth = 0
         self._global_writes: list[set[str]] = []
         self._nonlocal_writes: list[set[tuple[str, int]]] = []
+        self._frame_defs: list[list[ast.FunctionDef | ast.AsyncFunctionDef]] = []
 
     def _alloc(self) -> int:
         self._next_obj_id += 1
@@ -2116,6 +2117,8 @@ class _Walker:
                     return True
             self._capture_defaults(node, state)
             self.functions[node.name] = node  # the body runs only where it is called
+            if self._frame_defs:
+                self._frame_defs[-1].append(node)
             self._defs += 1
             for deco in reversed(node.decorator_list):
                 # A decorator is called with the function: the function escapes into it.
@@ -2341,10 +2344,14 @@ class _Walker:
         self._isolated_scope_depth += 1
         self._global_writes.append(set(class_globals))
         self._nonlocal_writes.append(set(class_nonlocals))
+        self._frame_defs.append([])
         try:
             ended = self.block(node.body, body)  # class scope: local bindings stay in the class
         finally:
             self._isolated_scope_depth -= 1
+            frame_defs = self._frame_defs.pop()
+            if self._frame_defs:
+                self._frame_defs[-1].extend(frame_defs)
             propagated_class_globals = self._global_writes.pop()
             if self._global_writes:
                 self._global_writes[-1].update(propagated_class_globals)
@@ -2367,16 +2374,7 @@ class _Walker:
         class_globals |= propagated_class_globals
         class_nonlocals |= propagated_class_nonlocals
         class_shared = class_globals | {name for name, _ in class_nonlocals}
-        saved_shared_fns = {
-            name: self.functions[name]
-            for name in class_shared
-            if name in self.functions
-        }
-        dropped_shared_fns = {name for name in class_shared if name not in self.functions}
-        self.functions = saved
-        for name in dropped_shared_fns:
-            self.functions.pop(name, None)
-        self.functions.update(saved_shared_fns)
+        changed_shared = self._restore_functions(saved, class_shared)
         self._defs += 1
         self.invalidate(body.mutated, state)
         state.found = _merge([state, body]).found
@@ -2416,6 +2414,9 @@ class _Walker:
                         state.found[f"assigned:{_CONVENTIONAL[name]}"] = UNRESOLVED
         if ended:
             return True
+        for d in frame_defs:
+            if d.name in changed_shared:
+                self.escape_function(d, state)
         for stmt in node.body:
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 self.escape_function(stmt, state)
@@ -3717,6 +3718,18 @@ class _Walker:
             )
         )
 
+    def _restore_functions(
+        self,
+        saved: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
+        shared: set[str],
+    ) -> set[str]:
+        """Restore ``self.functions`` to ``saved``, dropping any ``shared`` entries that changed."""
+        changed = {name for name in shared if self.functions.get(name) is not saved.get(name)}
+        self.functions = saved
+        for name in changed:
+            self.functions.pop(name, None)
+        return changed
+
     def run(
         self,
         fn: ast.FunctionDef | ast.AsyncFunctionDef,
@@ -3891,6 +3904,7 @@ class _Walker:
         shared = set(fn_globals | fn_nonlocals)
         self._global_writes.append(set(fn_globals))
         self._nonlocal_writes.append(set(fn_nonlocal_pairs))
+        self._frame_defs.append([])
         saved_functions = dict(self.functions)
         self.active.append(fn.name)
         self._call_frames.append((fn_globals, fn_nonlocals, fn_locals, self._isolated_scope_depth))
@@ -3899,6 +3913,9 @@ class _Walker:
         paths = self.returns.pop() + ([] if ended else [local])
         self._call_frames.pop()
         self.active.pop()
+        frame_defs = self._frame_defs.pop()
+        if self._frame_defs:
+            self._frame_defs[-1].extend(frame_defs)
         functions_changed = self.functions != saved_functions
         propagated_globals = self._global_writes.pop()
         if self._global_writes:
@@ -3917,16 +3934,7 @@ class _Walker:
         if self._nonlocal_writes:
             self._nonlocal_writes[-1].update(propagated_nonlocals)
         shared |= propagated_globals | {name for name, _ in propagated_nonlocals}
-        saved_shared_fns = {
-            name: self.functions[name]
-            for name in shared
-            if name in self.functions
-        }
-        dropped_shared_fns = {name for name in shared if name not in self.functions}
-        self.functions = saved_functions
-        for name in dropped_shared_fns:
-            self.functions.pop(name, None)
-        self.functions.update(saved_shared_fns)
+        changed_shared = self._restore_functions(saved_functions, shared)
         if functions_changed:
             self._defs += 1
         if not paths:
@@ -3945,6 +3953,9 @@ class _Walker:
             state.symbols[name] = UNRESOLVED
             state.aliases.pop(name, None)
             state.value_aliases.pop(name, None)
+        for d in frame_defs:
+            if d.name in changed_shared:
+                self.escape_function(d, state)
         self._record_exc_point(state)
         return False
 

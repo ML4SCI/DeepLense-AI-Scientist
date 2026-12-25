@@ -14590,7 +14590,7 @@
    ]
   },
   {
-   "id": "c0908",
+   "id": "c1312",
    "label": "586 star import followed by lenstronomy re-imports passes",
    "kind": "replace",
    "expect": "pass",
@@ -14609,7 +14609,7 @@
    ]
   },
   {
-   "id": "c0909",
+   "id": "c1313",
    "label": "586 nested def binding does not hide free read in cut",
    "kind": "insert",
    "expect": "fail",
@@ -14625,7 +14625,7 @@
    ]
   },
   {
-   "id": "c0910",
+   "id": "c1314",
    "label": "586 indirect call in cut still escapes free reads",
    "kind": "insert",
    "expect": "fail",
@@ -14643,7 +14643,7 @@
    ]
   },
   {
-   "id": "c0911",
+   "id": "c1315",
    "label": "586 popped global helper stays dropped after frame ends",
    "kind": "insert",
    "expect": "fail",
@@ -14662,7 +14662,7 @@
    ]
   },
   {
-   "id": "c0912",
+   "id": "c1316",
    "label": "586 captured default escapes at recursive cut",
    "kind": "insert",
    "expect": "fail",
@@ -14678,7 +14678,7 @@
    ]
   },
   {
-   "id": "c0913",
+   "id": "c1317",
    "label": "586 nonlocal write not swallowed by mid own helper",
    "kind": "replace",
    "expect": "fail",
@@ -14704,7 +14704,7 @@
    ]
   },
   {
-   "id": "c0914",
+   "id": "c1318",
    "label": "586 nonlocal write in comprehension (replace render)",
    "kind": "replace",
    "expect": "fail",
@@ -14724,7 +14724,7 @@
    ]
   },
   {
-   "id": "c0915",
+   "id": "c1319",
    "label": "586 nonlocal write in lambda (replace render)",
    "kind": "replace",
    "expect": "fail",
@@ -14744,7 +14744,7 @@
    ]
   },
   {
-   "id": "c0916",
+   "id": "c1320",
    "label": "586 class attribute does not hide nonlocal write (replace render)",
    "kind": "replace",
    "expect": "fail",
@@ -14766,7 +14766,7 @@
    ]
   },
   {
-   "id": "c0917",
+   "id": "c1321",
    "label": "586 class body preserves redefined global helper",
    "kind": "insert",
    "expect": "fail",
