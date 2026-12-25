@@ -2259,6 +2259,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.train_dir is None or args.benchmark_dir is None:
         raise SystemExit("--train-dir and --benchmark-dir are required unless --recalculate-only is set")
     seeds = parse_seeds(args.seeds)
+    if any(seed >= 2**64 for seed in seeds):
+        raise ValueError("--seeds requires distinct unsigned 64-bit integers")
     saliency_groups = tuple(parse_seeds(args.saliency_groups))
     if args.epochs < 1:
         raise ValueError(f"--epochs must be >= 1, got {args.epochs}")

@@ -461,6 +461,8 @@ def parse_seeds(raw: str) -> list[int]:
     seeds = [int(s) for s in raw.split(",") if s.strip()]
     if not seeds or len(set(seeds)) != len(seeds) or any(s < 0 for s in seeds):
         raise argparse.ArgumentTypeError(f"invalid seed list {raw!r}")
+    if any(seed >= 2**64 for seed in seeds):
+        raise argparse.ArgumentTypeError("--seeds requires distinct unsigned 64-bit integers")
     return seeds
 
 
