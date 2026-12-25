@@ -687,6 +687,10 @@ def test_run_experiment_loop_accepts_matching_dataset_manifests(
     assert manifest["datasets"]["training"]["seed"] == 11
     assert manifest["datasets"]["training"]["seed_rule"] == "rule-11"
     assert manifest["datasets"]["validation"]["seed"] == 22
+    # The manifests are unhashed, so this digest can only come from the folder (#867).
+    assert manifest["datasets"]["training"]["sha256"] == canonical_dataset_sha256(
+        manifest_data / "train_small", _MANIFEST_CLASSES
+    )
     stages = {record["stage"]: record["path"] for record in manifest["stage_records"]}
     assert Path(stages["training_dataset"]) == Path("data/train_small/manifest.json")
     assert Path(stages["validation_dataset"]) == Path("data/val/manifest.json")
