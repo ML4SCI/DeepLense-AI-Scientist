@@ -1087,7 +1087,7 @@ def test_loop_still_trains_when_an_unknown_key_comes_with_a_real_change():
     assert state.runs[1].training_config.dropout == 0.3
 
 
-@pytest.mark.parametrize("patience", [0, -1, False, True])
+@pytest.mark.parametrize("patience", [0, -1, False, True, 2.5, "2"])
 def test_loop_rejects_invalid_patience_before_calling_backends(patience):
     train = _CountingTrain()
 
@@ -1120,6 +1120,38 @@ def test_loop_rejects_invalid_patience_before_calling_backends(patience):
         ))
     assert train.calls == []
     assert infer.calls == 0
+
+
+@pytest.mark.parametrize("max_iterations", [True, False, 0, -1, 2.0, "2"])
+def test_loop_rejects_invalid_max_iterations_before_calling_backends(max_iterations):
+    train = _CountingTrain()
+
+    class _RaisingStrategy:
+        name = "should-not-run"
+
+        async def decide(self, state):
+            raise AssertionError("strategy.decide should not be called")
+
+    loop = ExperimentLoop(
+        strategy=_RaisingStrategy(),
+        train_backend=train,
+        infer_backend=MockInferBackend(),
+    )
+    with pytest.raises(ValueError, match="max_iterations must be an integer >= 1"):
+        asyncio.run(loop.run(
+            hypothesis="h", train_ref=_ref(), val_ref=_ref(),
+            architecture=_arch(), training_config=_cfg(),
+            max_iterations=max_iterations, gap_threshold=0.06, patience=2,
+        ))
+    assert train.calls == []
+
+
+def test_loop_allows_max_iterations_two():
+    state = _run_scripted(
+        train_accs=[0.8333, 0.9167], val_accs=[0.75, 0.75],
+        decisions=_DECISIONS, max_iterations=2, gap_threshold=0.06, patience=5,
+    )
+    assert len(state.runs) == 2
 
 
 def test_loop_allows_patience_one():
