@@ -17767,6 +17767,88 @@
    ]
   },
   {
+   "id": "c1179",
+   "label": "Issue 675 known limitation: save in an exception type expression",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os, numpy as np",
+    "OUT = os.environ[\"DLENS_OUTPUT\"]",
+    "U = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
+    "np.save(OUT, image)",
+    "try:",
+    "    1 / 0",
+    "except (np.save(OUT, U) or ZeroDivisionError):",
+    "    pass"
+   ]
+  },
+  {
+   "id": "c1180",
+   "label": "Issue 675 known limitation: save in a subscripted for-loop target",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os, numpy as np",
+    "OUT = os.environ[\"DLENS_OUTPUT\"]",
+    "U = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
+    "np.save(OUT, image)",
+    "L = [0]",
+    "for L[np.save(OUT, U) or 0] in [1]:",
+    "    pass"
+   ]
+  },
+  {
+   "id": "c1181",
+   "label": "Issue 675 known limitation: save in a type-parameter bound",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os, numpy as np",
+    "OUT = os.environ[\"DLENS_OUTPUT\"]",
+    "U = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
+    "np.save(OUT, image)",
+    "def f[T: np.save(OUT, U)]():",
+    "    pass",
+    "f.__type_params__[0].__bound__"
+   ]
+  },
+  {
+   "id": "c1182",
+   "label": "Issue 675 known limitation: recursive helper reaches a global render rebinding",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os, numpy as np",
+    "OUT = os.environ[\"DLENS_OUTPUT\"]",
+    "U = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
+    "np.save(OUT, image)",
+    "def f(n):",
+    "    global image",
+    "    if n:",
+    "        f(n - 1)",
+    "    else:",
+    "        image = U",
+    "f(2)",
+    "np.save(OUT, image)"
+   ]
+  },
+  {
    "id": "c1200",
    "label": "class body: a call sets the global, a helper call edits it, then a class-local binding of the same name",
    "kind": "insert",
