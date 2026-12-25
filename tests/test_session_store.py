@@ -262,3 +262,255 @@ def test_data_simulation_agent_arun_stream_respects_pending_plan(tmp_path):
         assert r2 is not None
 
     asyncio.run(run())
+
+
+def test_conversational_agent_guards_overlapping_arun_and_clear_session():
+    import pytest
+    from dlens.agents._base import BaseAgentConfig, DLensConversationalAgent
+
+    async def run():
+        entered, release = asyncio.Event(), asyncio.Event()
+        calls = 0
+
+        async def respond(messages, info):
+            nonlocal calls
+            calls += 1
+            entered.set()
+            await release.wait()
+            return ModelResponse(parts=[TextPart(f"reply {calls}")])
+
+        agent = DLensConversationalAgent(
+            config=BaseAgentConfig(
+                name="conv",
+                description="test",
+                custom_system_prompt="You are helpful.",
+                model=FunctionModel(respond),
+            )
+        )
+        sid = agent.create_session()
+        first = asyncio.create_task(agent.arun("turn 1", session_id=sid))
+        await asyncio.wait_for(entered.wait(), timeout=5)
+
+        try:
+            with pytest.raises(RuntimeError, match="already in progress"):
+                await asyncio.wait_for(
+                    agent.arun("overlapping", session_id=sid), timeout=5
+                )
+
+            with pytest.raises(RuntimeError, match="Cannot clear a session"):
+                agent.clear_session(sid)
+        finally:
+            release.set()
+
+        await asyncio.wait_for(first, timeout=5)
+        assert calls == 1
+
+        # Cleared session can be reused and sends the system prompt again.
+        agent.clear_session(sid)
+        await agent.arun("fresh turn", session_id=sid)
+        assert any(_has_system_prompt(m) for m in agent._session_store.get_history(sid))
+
+    asyncio.run(run())
+
+
+def test_conversational_agent_stream_guard_and_token_ownership():
+    import pytest
+    from pydantic_ai import AgentRunResultEvent
+
+    from dlens.agents._base import BaseAgentConfig, DLensConversationalAgent
+
+    async def run():
+        entered, release = asyncio.Event(), asyncio.Event()
+        second_entered, second_release = asyncio.Event(), asyncio.Event()
+        turn = 0
+
+        async def stream_respond(messages, info):
+            nonlocal turn
+            turn += 1
+            if turn == 1:
+                entered.set()
+                await release.wait()
+                yield "one"
+            else:
+                second_entered.set()
+                await second_release.wait()
+                yield "two"
+
+        agent = DLensConversationalAgent(
+            config=BaseAgentConfig(
+                name="conv",
+                description="test",
+                custom_system_prompt="rules",
+                model=FunctionModel(stream_function=stream_respond),
+            )
+        )
+        sid = agent.create_session()
+        stream = agent._arun_stream_events("first", session_id=sid)
+        next_task = asyncio.create_task(anext(stream))
+        await asyncio.wait_for(entered.wait(), timeout=5)
+
+        async def drain(s):
+            async for _ in s:
+                pass
+
+        with pytest.raises(RuntimeError, match="already in progress"):
+            await asyncio.wait_for(
+                drain(agent._arun_stream_events("overlap", session_id=sid)), timeout=5
+            )
+
+        release.set()
+        first_event = await asyncio.wait_for(next_task, timeout=5)
+        assert not isinstance(first_event, AgentRunResultEvent)
+
+        # Break on AgentRunResultEvent; guard must already be released.
+        async for event in stream:
+            if isinstance(event, AgentRunResultEvent):
+                break
+
+        assert sid not in agent._in_progress
+
+        # Start a second turn and then close the first generator; the old finally
+        # must not release the second turn's guard.
+        second_stream = agent._arun_stream_events("second", session_id=sid)
+        second_task = asyncio.create_task(anext(second_stream))
+        await asyncio.wait_for(second_entered.wait(), timeout=5)
+
+        await stream.aclose()
+        assert sid in agent._in_progress
+
+        with pytest.raises(RuntimeError, match="already in progress"):
+            await asyncio.wait_for(agent.arun("blocked", session_id=sid), timeout=5)
+
+        second_release.set()
+        await asyncio.wait_for(second_task, timeout=5)
+        async for _ in second_stream:
+            pass
+        assert sid not in agent._in_progress
+
+    asyncio.run(run())
+
+
+def test_conversational_agent_concurrent_different_sessions_and_none():
+    from dlens.agents._base import BaseAgentConfig, DLensConversationalAgent
+
+    async def run():
+        both_entered = asyncio.Event()
+        release = asyncio.Event()
+        active = 0
+
+        async def respond(messages, info):
+            nonlocal active
+            active += 1
+            if active >= 2:
+                both_entered.set()
+            await release.wait()
+            return ModelResponse(parts=[TextPart("ok")])
+
+        agent = DLensConversationalAgent(
+            config=BaseAgentConfig(name="conv", description="test", model=FunctionModel(respond))
+        )
+        s1, s2 = agent.create_session(), agent.create_session()
+        t1 = asyncio.create_task(agent.arun("a", session_id=s1))
+        t2 = asyncio.create_task(agent.arun("b", session_id=s2))
+        await asyncio.wait_for(both_entered.wait(), timeout=5)
+        release.set()
+        await asyncio.wait_for(asyncio.gather(t1, t2), timeout=5)
+
+        # session_id=None runs stay independent and concurrent.
+        active = 0
+        both_entered.clear()
+        release.clear()
+        n1 = asyncio.create_task(agent.arun("x", session_id=None))
+        n2 = asyncio.create_task(agent.arun("y", session_id=None))
+        await asyncio.wait_for(both_entered.wait(), timeout=5)
+        release.set()
+        await asyncio.wait_for(asyncio.gather(n1, n2), timeout=5)
+
+    asyncio.run(run())
+
+
+def test_arun_stream_closes_stream_and_releases_guard_on_loop_exception(monkeypatch):
+    import pytest
+    import dlens.agents._base as base_mod
+    from dlens.agents._base import BaseAgentConfig, DLensConversationalAgent
+
+    orig_info = base_mod.logger.info
+
+    def fail_on_started(msg, *args, **kwargs):
+        if str(msg).startswith("[STARTED]"):
+            raise RuntimeError("boom in stream loop")
+        return orig_info(msg, *args, **kwargs)
+
+    monkeypatch.setattr(base_mod.logger, "info", fail_on_started)
+
+    async def stream_respond(messages, info):
+        yield "hello"
+
+    async def run():
+        agent = DLensConversationalAgent(
+            config=BaseAgentConfig(
+                name="conv",
+                description="test",
+                model=FunctionModel(stream_function=stream_respond),
+            )
+        )
+        sid = agent.create_session()
+        with pytest.raises(RuntimeError, match="boom in stream loop"):
+            await agent.arun_stream("hello", session_id=sid)
+        assert sid not in agent._in_progress
+
+    asyncio.run(run())
+
+
+def test_conversational_agent_concurrent_first_turns_do_not_duplicate_system_prompt():
+    from dlens.agents._base import BaseAgentConfig, DLensConversationalAgent
+
+    async def run():
+        entered, release = asyncio.Event(), asyncio.Event()
+        per_call_sys_counts: list[int] = []
+
+        async def respond(messages, info):
+            per_call_sys_counts.append(
+                sum(isinstance(p, SystemPromptPart) for m in messages for p in m.parts)
+            )
+            entered.set()
+            await release.wait()
+            return ModelResponse(parts=[TextPart("ok")])
+
+        agent = DLensConversationalAgent(
+            config=BaseAgentConfig(
+                name="conv",
+                description="test",
+                custom_system_prompt="rules",
+                max_history_messages=4,
+                model=FunctionModel(respond),
+            )
+        )
+        sid = agent.create_session()
+
+        tasks = [
+            asyncio.create_task(agent.arun(f"first {i}", session_id=sid))
+            for i in range(3)
+        ]
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        release.set()
+        results = await asyncio.wait_for(
+            asyncio.gather(*tasks, return_exceptions=True), timeout=5
+        )
+
+        successes = [r for r in results if not isinstance(r, BaseException)]
+        errors = [r for r in results if isinstance(r, RuntimeError)]
+        assert len(successes) == 1
+        assert len(errors) == 2
+
+        for i in range(3):
+            await agent.arun(f"follow-up {i}", session_id=sid)
+
+        assert per_call_sys_counts == [1, 1, 1, 1]
+        stored_counts = [
+            sum(isinstance(p, SystemPromptPart) for p in m.parts)
+            for m in agent._session_store.get_history(sid)
+        ]
+        assert stored_counts == [1, 0, 0, 0]
+
+    asyncio.run(run())

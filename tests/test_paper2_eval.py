@@ -204,3 +204,40 @@ def test_valid_numeric_flags_run_normally(
     assert seen["agent_max_retries"] == 1
     assert all(call == (1, 1.5) for call in seen["calls"])
     assert out.exists()
+
+
+def test_main_builds_responses_model_for_gpt56(monkeypatch, tmp_path):
+    from pydantic_ai.models.openai import OpenAIResponsesModel
+
+    built_models = []
+
+    class FakeAgent:
+        def __init__(self, *, model, sandbox, max_retries, grounded):
+            built_models.append(model)
+
+    async def fake_eval_one(*_args, **_kwargs):
+        return {"ok": True, "n_attempts": 1, "wall_s": 0.0, "attempts": []}
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "paper2_eval.py",
+            "--model",
+            "gpt-5.6-luna",
+            "--prompts",
+            "canonical",
+            "--arms",
+            "grounded",
+            "--out",
+            str(tmp_path / "results.json"),
+        ],
+    )
+    monkeypatch.setattr(paper2_eval, "get_sandbox", lambda *_args: object())
+    monkeypatch.setattr(paper2_eval, "SimulationCodegenAgent", FakeAgent)
+    monkeypatch.setattr(paper2_eval, "eval_one", fake_eval_one)
+
+    assert asyncio.run(paper2_eval.main()) == 0
+    assert len(built_models) == 1
+    assert isinstance(built_models[0], OpenAIResponsesModel)
+    assert built_models[0].model_name == "gpt-5.6-luna"

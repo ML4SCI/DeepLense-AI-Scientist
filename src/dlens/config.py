@@ -38,7 +38,13 @@ from pydantic_ai.models import Model
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
 
-from dlens.agents._models import LlamaCppModel, OllamaModel, OpenAIModel, VLLMModel
+from dlens.agents._models import (
+    LlamaCppModel,
+    OllamaModel,
+    OpenAIModel,
+    VLLMModel,
+    needs_responses_api,
+)
 
 DEFAULT_PROVIDER = "ollama"
 DEFAULT_MODEL = "qwen3:8b"
@@ -99,6 +105,14 @@ class ModelSettings:
                 api_key=self.api_key,
             )
         if self.provider == "openai":
+            if needs_responses_api(self.model):
+                from pydantic_ai.models.openai import OpenAIResponsesModel
+
+                if self.api_key:
+                    return OpenAIResponsesModel(
+                        self.model, provider=OpenAIProvider(api_key=self.api_key)
+                    )
+                return OpenAIResponsesModel(self.model)
             if self.api_key:
                 return OpenAIChatModel(self.model, provider=OpenAIProvider(api_key=self.api_key))
             return OpenAIModel(model_name=self.model)
@@ -216,7 +230,7 @@ def build_llm(
     name = (provider or "").strip().lower()
     if not name:
         mid = _llm_model_id(model_id)
-        if mid.startswith("gpt-5.6"):
+        if needs_responses_api(mid):
             from pydantic_ai.models.openai import OpenAIResponsesModel
 
             return OpenAIResponsesModel(mid)

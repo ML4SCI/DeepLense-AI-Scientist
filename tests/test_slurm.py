@@ -540,3 +540,41 @@ def test_render_and_write_job_revalidate_mutated_container_and_seed(tmp_path: Pa
     cfg.seed = -5
     with pytest.raises(ValueError, match="seed"):
         render_sbatch(cfg)
+
+
+@pytest.mark.parametrize("field", ["job_name", "partition", "output_dir"])
+def test_empty_single_line_sbatch_fields_are_rejected(field: str):
+    with pytest.raises(ValueError, match=field):
+        SlurmJobConfig(**{field: ""})
+
+
+def test_empty_chdir_is_rejected_while_none_omits_optional_directives():
+    with pytest.raises(ValueError, match="chdir"):
+        render_sbatch(SlurmJobConfig(), chdir="")
+
+    script = render_sbatch(SlurmJobConfig(partition=None), chdir=None)
+    assert "--partition" not in script
+    assert "--chdir" not in script
+
+
+@pytest.mark.parametrize("bad", ["-", "-v", "--parents"])
+def test_output_dir_rejects_leading_dash(bad: str):
+    with pytest.raises(ValueError, match="output_dir"):
+        SlurmJobConfig(output_dir=bad)
+
+
+def test_render_and_write_job_revalidate_mutated_empty_and_dash_fields(tmp_path: Path):
+    work = tmp_path / "job"
+    for field, bad in (
+        ("job_name", ""),
+        ("partition", ""),
+        ("output_dir", ""),
+        ("output_dir", "-v"),
+    ):
+        cfg = SlurmJobConfig()
+        setattr(cfg, field, bad)
+        with pytest.raises(ValueError, match=field):
+            render_sbatch(cfg)
+        with pytest.raises(ValueError, match=field):
+            write_job(str(work), "print('hi')\n", cfg)
+        assert not work.exists()
