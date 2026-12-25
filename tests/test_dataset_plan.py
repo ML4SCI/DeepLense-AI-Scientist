@@ -5,7 +5,10 @@ from __future__ import annotations
 import importlib.metadata
 import hashlib
 import json
+import os
 import shutil
+import stat
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -1197,6 +1200,46 @@ def test_loaders_read_custom_class_name_override_and_train_backends_roundtrip(tm
     torch_infer = TorchInferBackend(device="cpu").infer(torch_train.weights_path, ref)
     assert torch_train.num_classes == 3
     assert torch_infer.num_samples == 18 and torch_infer.num_classes == 3
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
+@pytest.mark.parametrize(
+    ("umask", "expected"), [(0o022, 0o644), (0o002, 0o664), (0o077, 0o600)]
+)
+def test_dataset_plan_files_follow_the_umask(tmp_path: Path, umask: int, expected: int):
+    class FailsOnCdm:
+        name = "mock"
+
+        def generate(self, config, *, seed=None):
+            if config.substructure_type == SubstructureType.CDM:
+                raise OSError("simulated failure")
+            return MockBackend().generate(config, seed=seed)
+
+    def modes() -> dict[str, int]:
+        return {p.name: stat.S_IMODE(p.stat().st_mode) for p in (tmp_path / "run").iterdir()}
+
+    plan = DatasetPlan(
+        classes=[
+            DatasetClassSpec(substructure_type=SubstructureType.NO_SUBSTRUCTURE, num_images=1),
+            DatasetClassSpec(substructure_type=SubstructureType.CDM, num_images=1),
+        ],
+        model_config_name=SimModelConfig.MODEL_II,
+        seed=1,
+    )
+    previous = os.umask(umask)
+    try:
+        with pytest.raises(OSError, match="simulated failure"):
+            execute_dataset_plan(plan, backend=FailsOnCdm(), output_root=tmp_path, plan_id="run")
+        assert modes() == {"manifest.json": expected, "no_sub_00000.npy": expected}
+
+        resume_dataset_plan(tmp_path / "run", backend=MockBackend())
+        assert modes() == {
+            "manifest.json": expected,
+            "no_sub_00000.npy": expected,
+            "cdm_00000.npy": expected,
+        }
+    finally:
+        os.umask(previous)
 
 
 def test_resume_seeded_plan_handles_partial_chunk_writes_and_matches_full_run(
