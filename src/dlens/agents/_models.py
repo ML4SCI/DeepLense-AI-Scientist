@@ -62,7 +62,10 @@ class LlamaCppModel(OpenAIChatModel):
         # key to the local server.
         super().__init__(
             model_name=model_name,
-            provider=OpenAIProvider(base_url=f"http://localhost:{port}/v1", api_key=api_key),
+            provider=OpenAIProvider(
+                base_url=f"http://localhost:{port}/v1",
+                api_key=(api_key or "").strip() or "local",
+            ),
         )
 
 
