@@ -74,6 +74,7 @@ from __future__ import annotations
 
 import ast
 import re
+import warnings
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator
@@ -860,25 +861,38 @@ def _arguments(
 
     Keyword arguments are kept under their own names. An argument the call does
     not pass is absent, or UNRESOLVED when a ``*`` or ``**`` expansion that cannot
-    be resolved might be passing it.
+    be resolved might be passing it. An argument passed more than once (by
+    position and by keyword, or by a keyword and a ``**`` mapping) is UNRESOLVED:
+    Python raises TypeError on that call.
     """
     out: dict[str, Any] = {}
+    given_twice: set[str] = set()
+
+    def bind(name: str, value: Any) -> None:
+        if name in out:
+            given_twice.add(name)
+        out[name] = value
+
     opaque = False
     for i, arg in enumerate(call.args):
         if isinstance(arg, ast.Starred):
             opaque = True
             break
         if i < len(names):
-            out[names[i]] = _resolve(arg, symbols, alloc, built, mutated, bound)
+            bind(names[i], _resolve(arg, symbols, alloc, built, mutated, bound))
     for keyword in call.keywords:
         if keyword.arg is not None:
-            out[keyword.arg] = _resolve(keyword.value, symbols, alloc, built, mutated, bound)
+            bind(keyword.arg, _resolve(keyword.value, symbols, alloc, built, mutated, bound))
             continue
         mapping = _resolve(keyword.value, symbols, alloc, built, mutated, bound)
         if isinstance(mapping, dict):
-            out.update({k: v for k, v in mapping.items() if isinstance(k, str)})
+            for k, v in mapping.items():
+                if isinstance(k, str):
+                    bind(k, v)
         else:
             opaque = True
+    for name in given_twice:
+        out[name] = UNRESOLVED
     if opaque:
         for name in names:
             out.setdefault(name, UNRESOLVED)
@@ -4024,11 +4038,28 @@ def compare_code_to_params(code: str, params: LensParameterSet) -> CodeParamComp
     values at runtime cannot silently pass.
     """
     try:
-        found = extract_lenstronomy_inputs(code)
-    except SyntaxError as exc:
+        # compile() runs nothing, but rejects what ast.parse accepts and Python
+        # does not: a module-level return, break, continue, yield or await, a
+        # module-level nonlocal, a name assigned before its global statement,
+        # and return or yield in a class body. A script
+        # nested too deeply for Python to parse or compile raises RecursionError,
+        # so Python could not run it either.
+        with warnings.catch_warnings():
+            # Compiling can warn (e.g. `x is 1`); the check reports, it does not print.
+            warnings.simplefilter("ignore")
+            compile(code, "<script>", "exec", dont_inherit=True)
+    except (SyntaxError, RecursionError) as exc:
         return CodeParamComparison(
             passed=False, matched=[], diverged=[], missing=["<script>"],
             unresolved=[], messages=[f"script is not parseable: {exc}"],
+        )
+    try:
+        found = extract_lenstronomy_inputs(code)
+    except RecursionError:
+        # Python compiles and runs the script, but the walk can't finish.
+        return CodeParamComparison(
+            passed=False, matched=[], diverged=[], missing=[],
+            unresolved=["<script>"], messages=["script too deeply nested to check"],
         )
 
     matched: list[str] = []
