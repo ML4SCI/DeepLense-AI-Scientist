@@ -83,7 +83,7 @@ from dlens.tools._saliency import (
     randomized_model,
     seed_from_digest,
 )
-from dlens.tools._torch_backends import _normalize_images, build_model
+from dlens.tools._torch_backends import _normalize_images, build_model, check_device
 
 AGREED_GROUPS = (0, 50, 99)
 PIXEL_SCALE = 0.05  # arcsec per pixel in the Model I simulations
@@ -419,6 +419,10 @@ def parse_args(argv: Optional[list[str]] = None):
     p.add_argument("--device", default="cpu")
     p.add_argument("--output", type=Path, required=True)
     args = p.parse_args(argv)
+    try:
+        check_device(args.device)
+    except ValueError as exc:
+        p.error(str(exc))
     if args.manifest is not None:
         if args.files is not None:
             p.error("--files can only be used with --image-dir")

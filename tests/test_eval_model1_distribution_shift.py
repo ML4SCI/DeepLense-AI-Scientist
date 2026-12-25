@@ -1658,6 +1658,16 @@ def test_phase3_additive_preserves_phase2_artifacts_on_disk(tmp_path: Path):
     assert (out11 / "saliency_sample_selection.json").is_file()
 
 
+def test_main_rejects_an_invalid_device_before_creating_the_output(tmp_path):
+    out = tmp_path / "out"
+    with pytest.raises(ValueError, match="device must be cpu, cuda, cuda:<index> or mps"):
+        ev.main([
+            str(out),
+            "--train-dir", str(tmp_path / "train"),
+            "--benchmark-dir", str(tmp_path / "bench"),
+            "--device", "gpu",
+        ])
+    assert not out.exists()
 def test_architecture_registry_param_counts_and_roles():
     """Verify exact approved Model I architecture specs, roles, and param counts (#731)."""
     pytest.importorskip("torch")
