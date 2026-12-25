@@ -9,10 +9,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 from pydantic import ValidationError
+from pydantic_ai import exceptions as pydantic_ai_exceptions
+from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError
 from pydantic_ai.models.function import FunctionModel
 
 from dlens.agents._experiment_loop import (
     ExperimentLoop,
+    PlannerCallError,
     _apply,
     best_run_by_val_accuracy,
     compact_state,
@@ -2004,3 +2007,71 @@ def test_loop_patience_counts_only_consecutive_stalls():
     )
     assert len(state.runs) == 5
     assert "not improved" not in state.runs[-1].planner_decision.rationale
+
+
+class _FailsOnSecondDecision:
+    """Proposes one change, then raises ``error`` once two runs have trained."""
+
+    name = "fails-on-second"
+
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+
+    async def decide(self, state):
+        if len(state.runs) == 2:
+            raise self.error
+        return PlannerDecision(
+            action=PlannerAction.TRAIN, rationale="add dropout", updated_params={"dropout": 0.3}
+        )
+
+
+def _run_with_planner_error(error: Exception) -> ExperimentState:
+    loop = ExperimentLoop(
+        strategy=_FailsOnSecondDecision(error),
+        train_backend=MockTrainBackend(),
+        infer_backend=MockInferBackend(),
+    )
+    return asyncio.run(loop.run(
+        hypothesis="h", train_ref=_ref(), val_ref=_ref(),
+        architecture=_arch(), training_config=_cfg(),
+        max_iterations=4, patience=4,
+    ))
+
+
+@pytest.mark.parametrize(
+    ("error", "class_name"),
+    [
+        (
+            ModelHTTPError(status_code=429, model_name="fake", body="secret-request-detail"),
+            "ModelHTTPError",
+        ),
+        (
+            ModelAPIError(model_name="fake", message="Connection error. secret-request-detail"),
+            "ModelAPIError",
+        ),
+    ],
+    ids=["http-429", "connection"],
+)
+def test_planner_api_error_keeps_completed_runs(capsys, error, class_name):
+    with pytest.raises(PlannerCallError) as exc_info:
+        _run_with_planner_error(error)
+
+    assert exc_info.value.__cause__ is error
+    state = exc_info.value.state
+    assert [run.iteration for run in state.runs] == [0, 1]
+    assert state.runs[0].planner_decision.source == "planner"
+    guard = state.runs[1].planner_decision
+    assert guard.action == PlannerAction.REPORT
+    assert guard.source == "loop_guard"
+    assert guard.rationale == f"[loop guard] planner call failed ({class_name})"
+    # The class name is recorded; the error's own text is not.
+    assert "secret-request-detail" not in state.model_dump_json()
+    assert "secret-request-detail" not in str(exc_info.value)
+    assert "secret-request-detail" not in capsys.readouterr().out
+
+
+def test_unexpected_model_behavior_still_propagates_unchanged():
+    error = pydantic_ai_exceptions.UnexpectedModelBehavior("invalid planner output")
+    with pytest.raises(pydantic_ai_exceptions.UnexpectedModelBehavior) as exc_info:
+        _run_with_planner_error(error)
+    assert exc_info.value is error

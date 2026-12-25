@@ -19,10 +19,11 @@ import argparse
 import asyncio
 import json
 import os
+import sys
 import time
 from pathlib import Path
 
-from dlens.agents._experiment_loop import ExperimentLoop
+from dlens.agents._experiment_loop import ExperimentLoop, PlannerCallError
 from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStrategy
 from dlens.agents._models import OpenAIModel
 from dlens.config import needs_responses_api
@@ -237,16 +238,22 @@ async def main() -> int:
         infer_backend=TorchInferBackend(),
     )
     t0 = time.monotonic()
-    state = await loop.run(
-        hypothesis=(
-            "Starting from a resnet34 that overfits DeepLense Model_I (train>>val), "
-            "can iterative planner-driven changes close the generalization gap?"
-        ),
-        train_ref=train_ref, val_ref=val_ref,
-        architecture=arch, training_config=cfg,
-        max_iterations=args.max_iterations,
-        shadow_planner=args.shadow_planner,
-    )
+    error_class = None
+    try:
+        state = await loop.run(
+            hypothesis=(
+                "Starting from a resnet34 that overfits DeepLense Model_I (train>>val), "
+                "can iterative planner-driven changes close the generalization gap?"
+            ),
+            train_ref=train_ref, val_ref=val_ref,
+            architecture=arch, training_config=cfg,
+            max_iterations=args.max_iterations,
+            shadow_planner=args.shadow_planner,
+        )
+    except PlannerCallError as exc:
+        # Keep the completed runs, but still exit 1 below.
+        state = exc.state
+        error_class = type(exc.__cause__).__name__
     wall = time.monotonic() - t0
 
     # ---- trajectory table ----
@@ -298,9 +305,15 @@ async def main() -> int:
             wall_seconds=wall,
             tree=strategy.trace(),
         )
+    if error_class is not None:
+        compact.update(completed=False, error_class=error_class)
     with open(out, "w") as fh:
         json.dump(compact, fh, indent=2)
     print(f"trajectory -> {out}")
+    if error_class is not None:
+        # No run manifest: it describes a completed experiment-loop run.
+        print(f"planner call failed ({error_class}); the run is incomplete", file=sys.stderr)
+        return 1
     if args.write_run_manifest:
         manifest_path = os.path.splitext(out)[0] + ".run_manifest.json"
 

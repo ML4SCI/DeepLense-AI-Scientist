@@ -34,6 +34,7 @@ import math
 from typing import Any, Literal, Optional, Protocol, runtime_checkable
 
 from pydantic import ValidationError
+from pydantic_ai.exceptions import ModelAPIError
 
 from dlens.agents._architecture_search import _structure_key
 from dlens.schemas._downstream import DatasetRef
@@ -81,6 +82,18 @@ def _safe_shadow_error(exc: Exception) -> str:
     if isinstance(name, str) and name.isidentifier() and len(name) <= _MAX_SHADOW_ERROR_LEN:
         return name
     return "PlannerError"
+
+
+class PlannerCallError(RuntimeError):
+    """The planner's model API call failed after at least one completed run.
+
+    Raised ``from`` the API error, with the completed runs in ``state``, so callers
+    still fail loudly but can save what finished.
+    """
+
+    def __init__(self, message: str, *, state: ExperimentState) -> None:
+        super().__init__(message)
+        self.state = state
 
 
 @runtime_checkable
@@ -289,15 +302,26 @@ class ExperimentLoop:
                 break
 
             # --- REASON: one concrete change from the strategy ---
-            decision = await self._decide(
-                state,
-                gap_threshold=gap_threshold,
-                val_floor=val_floor,
-                patience=patience,
-                no_improve=no_improve,
-                min_val_delta=min_val_delta,
-                max_val_regression=max_val_regression,
-            )
+            try:
+                decision = await self._decide(
+                    state,
+                    gap_threshold=gap_threshold,
+                    val_floor=val_floor,
+                    patience=patience,
+                    no_improve=no_improve,
+                    min_val_delta=min_val_delta,
+                    max_val_regression=max_val_regression,
+                )
+            except ModelAPIError as exc:
+                # Class name only: error bodies can carry request details.
+                failure = f"planner call failed ({_safe_shadow_error(exc)})"
+                print(f"    [guard] {failure}", flush=True)
+                run.planner_decision = PlannerDecision(
+                    action=PlannerAction.REPORT,
+                    rationale=f"[loop guard] {failure}",
+                    source="loop_guard",
+                )
+                raise PlannerCallError(failure, state=state) from exc
             # Attribute decisions to the strategy, never to a model-supplied source.
             declared = getattr(self.strategy, "decision_source", None)
             source = declared if declared in ("random_search", "tree_search") else "planner"
