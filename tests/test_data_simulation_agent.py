@@ -1972,3 +1972,33 @@ def test_format_plan_without_backend_is_unchanged():
     box = format_plan(cfg)
     assert "Backend" not in box
     assert box.splitlines()[-2].startswith("  Cosmology:")
+
+
+def test_breaking_arun_stream_events_on_result_allows_immediate_reject(tmp_path: Path):
+    from pydantic_ai import AgentRunResultEvent
+
+    async def run():
+        def respond(messages, info):
+            return _report(info)
+
+        async def stream_respond(messages, info):
+            yield _stream_image_count(2)
+
+        agent = _agent(
+            tmp_path,
+            model=FunctionModel(respond, stream_function=stream_respond),
+        )
+        sid = agent.create_session()
+        stream = agent._arun_stream_events("Propose a plan.", session_id=sid)
+        try:
+            async for event in stream:
+                if isinstance(event, AgentRunResultEvent):
+                    break
+
+            assert sid not in agent._in_progress
+            res = await agent.reject("No thanks.", session_id=sid)
+            assert isinstance(res.output, SimReport)
+        finally:
+            await stream.aclose()
+
+    asyncio.run(run())

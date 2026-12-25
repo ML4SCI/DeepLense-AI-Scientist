@@ -64,6 +64,8 @@ def _validate_no_whitespace_quotes_or_control(
     as ";" or "$", are handled separately (for example by shlex.quote).
     """
     _validate_single_line(field_name, value)
+    if not value:
+        raise ValueError(f"{field_name} must not be empty")
     if any(
         char.isspace() or char in "'\"" or ord(char) < 32 or ord(char) == 127
         for char in value
@@ -95,7 +97,13 @@ def _validate_mem(value: str) -> str:
 
 
 def _validate_output_dir(value: str) -> str:
-    return _validate_no_whitespace_quotes_or_control("output_dir", value)
+    value = _validate_no_whitespace_quotes_or_control("output_dir", value)
+    if value.startswith("-"):
+        raise ValueError(
+            "output_dir must not start with '-' "
+            f"(would be parsed as a mkdir option), got {value!r}"
+        )
+    return value
 
 
 def _validate_partition(value: Optional[str]) -> Optional[str]:

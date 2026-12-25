@@ -223,6 +223,65 @@ def test_campaign_and_namespace_validation(tmp_path: Path):
     ok = ev.load_and_verify_benchmark(bench, expected_groups=2)
     assert ok["manifest"]["campaign"] == "benchmark"
 
+    # Benchmark rejects a holdout namespace.
+    manifest["namespace"] = [731, 1]
+    (bench / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="Unexpected benchmark campaign/namespace"):
+        ev.load_and_verify_benchmark(bench, expected_groups=2)
+
+    # Disjoint holdout campaign/namespace passes without allow_development.
+    manifest["campaign"] = "holdout"
+    manifest["namespace"] = [731, 1]
+    (bench / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    hold = ev.load_and_verify_benchmark(bench, expected_groups=2)
+    assert hold["manifest"]["campaign"] == "holdout"
+    assert hold["manifest"]["namespace"] == [731, 1]
+
+    # Holdout rejects reserved #360 namespaces, values >= 2**32, floats, and malformed values.
+    for bad_ns in (
+        [360, 1],
+        [360, 2],
+        [360, 4294967298],
+        [360, 4294967297],
+        [4294967656, 1],
+        [2**32, 1],
+        [731.5, 1],
+        [731],
+        ["731", 1],
+        [-1, 1],
+        [True, 1],
+    ):
+        manifest["namespace"] = bad_ns
+        (bench / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        with pytest.raises(ValueError, match="Unexpected benchmark campaign/namespace"):
+            ev.load_and_verify_benchmark(bench, expected_groups=2, allow_development=True)
+
+    # Evaluation manifest records development_run=False for a holdout campaign.
+    pytest.importorskip("torch")
+    manifest["campaign"] = "holdout"
+    manifest["namespace"] = [731, 1]
+    (bench / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    train_dir = tmp_path / "train_hold"
+    _make_synthetic_train(train_dir, per_class=4, rng_seed=333)
+    out_hold = tmp_path / "out_holdout"
+    ev.run_evaluation(
+        train_dir=train_dir,
+        benchmark_dir=bench,
+        out_dir=out_hold,
+        seeds=[0],
+        epochs=1,
+        n_boot=10,
+        bootstrap_seed=0,
+        expected_groups=2,
+        expected_train_per_class=4,
+        device="cpu",
+        saliency_groups=(0, 1),
+    )
+    eval_manifest = json.loads((out_hold / "manifest.json").read_text(encoding="utf-8"))
+    assert eval_manifest["benchmark"]["campaign"] == "holdout"
+    assert eval_manifest["benchmark"]["namespace"] == [731, 1]
+    assert eval_manifest["benchmark"]["development_run"] is False
+
 
 def test_leakage_and_manifest_integrity_checks(tmp_path: Path):
     bench = tmp_path / "bench"
@@ -1658,6 +1717,16 @@ def test_phase3_additive_preserves_phase2_artifacts_on_disk(tmp_path: Path):
     assert (out11 / "saliency_sample_selection.json").is_file()
 
 
+def test_main_rejects_an_invalid_device_before_creating_the_output(tmp_path):
+    out = tmp_path / "out"
+    with pytest.raises(ValueError, match="device must be cpu, cuda, cuda:<index> or mps"):
+        ev.main([
+            str(out),
+            "--train-dir", str(tmp_path / "train"),
+            "--benchmark-dir", str(tmp_path / "bench"),
+            "--device", "gpu",
+        ])
+    assert not out.exists()
 def test_architecture_registry_param_counts_and_roles():
     """Verify exact approved Model I architecture specs, roles, and param counts (#731)."""
     pytest.importorskip("torch")
@@ -1676,8 +1745,66 @@ def test_architecture_registry_param_counts_and_roles():
     assert ev.TIMING_GATED_ARCHITECTURES == ("hybrid_matched_256",)
     assert ev.default_cnn_architecture() == ev.build_architecture("cnn_medium_s4")
 
+    expected_specs = {
+        "cnn_medium_s4": {
+            "name": "cnn_medium_s4",
+            "family": "cnn",
+            "input_shape": [150, 150],
+            "channels": 1,
+            "num_classes": 3,
+            "depths": [2, 3, 3, 4],
+            "widths": [32, 64, 128, 256],
+            "physics_informed": False,
+            "rationale": "",
+        },
+        "resnet_small_s4": {
+            "name": "resnet_small_s4",
+            "family": "resnet",
+            "input_shape": [150, 150],
+            "channels": 1,
+            "num_classes": 3,
+            "depths": [2, 2, 2, 2],
+            "widths": [32, 64, 128, 256],
+            "physics_informed": False,
+            "rationale": "",
+        },
+        "c4_equiv_matched": {
+            "name": "c4_equiv_matched",
+            "family": "equivariant",
+            "input_shape": [150, 150],
+            "channels": 1,
+            "num_classes": 3,
+            "depths": [2, 3, 3, 4],
+            "widths": [16, 32, 64, 128],
+            "physics_informed": True,
+            "rationale": "",
+        },
+        "c4_equiv_small": {
+            "name": "c4_equiv_small",
+            "family": "equivariant",
+            "input_shape": [150, 150],
+            "channels": 1,
+            "num_classes": 3,
+            "depths": [2, 2, 2, 2],
+            "widths": [16, 32, 64, 128],
+            "physics_informed": True,
+            "rationale": "",
+        },
+        "hybrid_matched_256": {
+            "name": "hybrid_matched_256",
+            "family": "hybrid",
+            "input_shape": [150, 150],
+            "channels": 1,
+            "num_classes": 3,
+            "depths": [2, 2, 2, 3],
+            "widths": [32, 64, 128, 256],
+            "physics_informed": False,
+            "rationale": "",
+        },
+    }
     for name, want in expected_params.items():
         spec = ev.build_architecture(name)
+        assert spec.model_dump(mode="json") == expected_specs[name], f"{name}: spec mismatch"
         model = build_model(spec, dropout=0.0)
         got = sum(p.numel() for p in model.parameters())
         assert got == want, f"{name}: expected {want} params, got {got}"

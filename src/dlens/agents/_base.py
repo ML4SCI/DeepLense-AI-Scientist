@@ -8,7 +8,8 @@ from pydantic_ai.messages import (
     TextPart,
     ThinkingPart,
 )
-from typing import Optional, Any, Callable, AsyncIterator
+from typing import Optional, Any, Callable, AsyncIterator, Literal
+import contextlib
 import textwrap
 from loguru import logger
 from dlens.memory import InMemorySessionStore
@@ -154,34 +155,37 @@ class DLensBaseAgent:
             query = str(query)
 
         # Use run_stream to get both streaming events and final result
-        async for event in self._arun_stream_events(query, deps=deps, **kwargs):
-            last_event = (
-                event  # explicitly store the last event to avoid race condition
-            )
+        async with contextlib.aclosing(
+            self._arun_stream_events(query, deps=deps, **kwargs)
+        ) as events:
+            async for event in events:
+                last_event = (
+                    event  # explicitly store the last event to avoid race condition
+                )
 
-            # Stream through all events
-            if isinstance(event, PartStartEvent):
-                logger.info(f"[STARTED] {event.part.__class__.__name__}\n")
+                # Stream through all events
+                if isinstance(event, PartStartEvent):
+                    logger.info(f"[STARTED] {event.part.__class__.__name__}\n")
 
-            if isinstance(event, PartEndEvent):
-                if isinstance(event.part, ThinkingPart):
-                    if event.part.content:
-                        logger.info(f"[THINKING]\n{event.part.content}\n")
-                elif isinstance(event.part, TextPart):
-                    if event.part.content:
-                        logger.info(f"[TEXT]\n{event.part.content}\n")
-                elif isinstance(event.part, BaseToolCallPart):
-                    logger.info(
-                        f"[TOOL CALL INVOKED]\nTool: {event.part.tool_name}\n"
-                    )
-                    if self.config.debug:
+                if isinstance(event, PartEndEvent):
+                    if isinstance(event.part, ThinkingPart):
+                        if event.part.content:
+                            logger.info(f"[THINKING]\n{event.part.content}\n")
+                    elif isinstance(event.part, TextPart):
+                        if event.part.content:
+                            logger.info(f"[TEXT]\n{event.part.content}\n")
+                    elif isinstance(event.part, BaseToolCallPart):
                         logger.info(
-                            f"[TOOL CALL ARGUMENTS] {event.part.args_as_json_str()}\n"
+                            f"[TOOL CALL INVOKED]\nTool: {event.part.tool_name}\n"
                         )
+                        if self.config.debug:
+                            logger.info(
+                                f"[TOOL CALL ARGUMENTS] {event.part.args_as_json_str()}\n"
+                            )
 
-            # Capture the final result
-            if isinstance(event, FinalResultEvent):
-                logger.info("[RUN COMPLETE]")
+                # Capture the final result
+                if isinstance(event, FinalResultEvent):
+                    logger.info("[RUN COMPLETE]")
 
         if isinstance(last_event, AgentRunResultEvent):
             result = last_event.result
@@ -231,6 +235,37 @@ class DLensConversationalAgent(DLensBaseAgent):
         self._session_store = InMemorySessionStore(
             max_messages_per_session=config.max_history_messages
         )
+        # A session can have only one request (or decision in subclasses) in flight.
+        self._in_progress: dict[str, Literal["arun", "decision"]] = {}
+        self._in_progress_tokens: dict[str, object] = {}
+
+    def _acquire_session_guard(
+        self,
+        session_id: Optional[str],
+        operation: Literal["arun", "decision"] = "arun",
+    ) -> Optional[object]:
+        """Acquire the per-session in-flight guard and return an ownership token."""
+        if not session_id:
+            return None
+        current = self._in_progress.get(session_id)
+        if current == "arun":
+            raise RuntimeError("A request for this session is already in progress.")
+        if current == "decision":
+            raise RuntimeError("A decision for this session is already in progress.")
+        token = object()
+        self._in_progress[session_id] = operation
+        self._in_progress_tokens[session_id] = token
+        return token
+
+    def _release_session_guard(
+        self, session_id: Optional[str], token: Optional[object]
+    ) -> None:
+        """Release the session guard only if ``token`` still owns it."""
+        if not session_id or token is None:
+            return
+        if self._in_progress_tokens.get(session_id) is token:
+            self._in_progress_tokens.pop(session_id, None)
+            self._in_progress.pop(session_id, None)
 
     def create_session(self) -> str:
         """Create a new conversation session."""
@@ -248,7 +283,7 @@ class DLensConversationalAgent(DLensBaseAgent):
             return self._session_store.get_history(session_id)
         return kwargs.pop("message_history", None)
 
-    async def arun(
+    async def _arun_unguarded(
         self,
         query: str | InputSchema,
         *,
@@ -256,14 +291,6 @@ class DLensConversationalAgent(DLensBaseAgent):
         deps: Any | None = None,
         **kwargs: Any,
     ) -> Any:
-        """
-        Run the agent with conversation memory.
-
-        Args:
-            query: User input
-            session_id: Session ID for conversation continuity (None = stateless)
-            deps: Runtime dependencies
-        """
         if isinstance(query, InputSchema):
             query = query.model_dump_json()
         else:
@@ -280,7 +307,31 @@ class DLensConversationalAgent(DLensBaseAgent):
 
         return result
 
-    async def _arun_stream_events(
+    async def arun(
+        self,
+        query: str | InputSchema,
+        *,
+        session_id: Optional[str] = None,
+        deps: Any | None = None,
+        **kwargs: Any,
+    ) -> Any:
+        """
+        Run the agent with conversation memory.
+
+        Args:
+            query: User input
+            session_id: Session ID for conversation continuity (None = stateless)
+            deps: Runtime dependencies
+        """
+        token = self._acquire_session_guard(session_id)
+        try:
+            return await self._arun_unguarded(
+                query, session_id=session_id, deps=deps, **kwargs
+            )
+        finally:
+            self._release_session_guard(session_id, token)
+
+    async def _stream_events_unguarded(
         self,
         query: str | InputSchema,
         *,
@@ -298,15 +349,42 @@ class DLensConversationalAgent(DLensBaseAgent):
         async with self._agent.run_stream_events(
             query, deps=deps, message_history=message_history, **kwargs
         ) as events:
-            async for event in events:
-                if session_id and isinstance(event, AgentRunResultEvent):
-                    self._session_store.add_messages(
-                        session_id, event.result.new_messages()
-                    )
-                yield event
+            async with contextlib.aclosing(events) as aevents:
+                async for event in aevents:
+                    if session_id and isinstance(event, AgentRunResultEvent):
+                        self._session_store.add_messages(
+                            session_id, event.result.new_messages()
+                        )
+                    yield event
+
+    async def _arun_stream_events(
+        self,
+        query: str | InputSchema,
+        *,
+        session_id: Optional[str] = None,
+        deps: Any | None = None,
+        **kwargs: Any,
+    ) -> AsyncIterator[AgentStreamEvent | AgentRunResultEvent]:
+        token = self._acquire_session_guard(session_id)
+        try:
+            async with contextlib.aclosing(
+                self._stream_events_unguarded(
+                    query, session_id=session_id, deps=deps, **kwargs
+                )
+            ) as events:
+                async for event in events:
+                    if session_id and isinstance(event, AgentRunResultEvent):
+                        self._release_session_guard(session_id, token)
+                    yield event
+        finally:
+            self._release_session_guard(session_id, token)
 
     def clear_session(self, session_id: str) -> None:
         """Clear conversation history for a session."""
+        if session_id in self._in_progress:
+            raise RuntimeError(
+                "Cannot clear a session while a request or decision is in progress."
+            )
         self._session_store.clear_session(session_id)
 
 

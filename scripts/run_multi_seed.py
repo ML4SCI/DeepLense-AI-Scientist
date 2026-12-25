@@ -592,13 +592,18 @@ async def main() -> int:
     ):
         if val > MAX_EPOCHS:
             p.error(f"{flag} must be <= {MAX_EPOCHS} (the TrainingConfig limit), got {val}")
-    args.seeds = [int(s) for s in args.seeds.split(",") if s.strip() != ""]
+    try:
+        args.seeds = [int(s) for s in args.seeds.split(",") if s.strip() != ""]
+    except ValueError:
+        p.error("--seeds requires comma-separated integers")
     if not args.seeds:
         p.error("--seeds must contain at least one seed")
     if any(s < 0 for s in args.seeds):
         p.error("--seeds must contain only non-negative integers")
     if len(set(args.seeds)) != len(args.seeds):
         p.error("--seeds must contain unique integers")
+    if any(s >= 2**64 for s in args.seeds):
+        p.error("--seeds requires distinct unsigned 64-bit integers")
 
     train_path = os.path.join(args.data_root, args.train_dir)
     val_path = os.path.join(args.data_root, args.val_dir)

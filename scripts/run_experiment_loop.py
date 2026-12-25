@@ -19,12 +19,14 @@ import argparse
 import asyncio
 import json
 import os
+import sys
 import time
 from pathlib import Path
 
-from dlens.agents._experiment_loop import ExperimentLoop
+from dlens.agents._experiment_loop import ExperimentLoop, PlannerCallError
 from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStrategy
 from dlens.agents._models import OpenAIModel
+from dlens.config import needs_responses_api
 from dlens.agents._random_planner import RandomSearchPlannerStrategy
 from dlens.agents._tree_planner import TreeSearchPlannerStrategy
 from dlens.schemas._dataset_plan import DatasetManifest
@@ -36,6 +38,14 @@ from dlens.tools._training import require_distinct_dirs
 from dlens.tools._dataset_plan import load_manifest
 from dlens.tools._run_manifest import build_run_manifest, write_run_manifest
 
+
+def _build_openai_model(model_id: str):
+    """Build the OpenAI model for an id (gpt-5.6* needs the Responses API)."""
+    if needs_responses_api(model_id):
+        from pydantic_ai.models.openai import OpenAIResponsesModel
+
+        return OpenAIResponsesModel(model_id)
+    return OpenAIModel(model_name=model_id)
 
 def _load_matching_manifest(
     p: argparse.ArgumentParser, flag: str, manifest_arg: str, data_ref: DatasetRef
@@ -210,7 +220,7 @@ async def main() -> int:
         label = f"tree search (seed={seed}, branching={branching}, max depth={max_depth})"
     else:
         planner = ExperimentPlanner(
-            model=OpenAIModel(model_name=args.model),
+            model=_build_openai_model(args.model),
             include_diagnostics=args.planner_diagnostics,
         )
         strategy = ReActPlannerStrategy(planner)
@@ -228,16 +238,22 @@ async def main() -> int:
         infer_backend=TorchInferBackend(),
     )
     t0 = time.monotonic()
-    state = await loop.run(
-        hypothesis=(
-            "Starting from a resnet34 that overfits DeepLense Model_I (train>>val), "
-            "can iterative planner-driven changes close the generalization gap?"
-        ),
-        train_ref=train_ref, val_ref=val_ref,
-        architecture=arch, training_config=cfg,
-        max_iterations=args.max_iterations,
-        shadow_planner=args.shadow_planner,
-    )
+    error_class = None
+    try:
+        state = await loop.run(
+            hypothesis=(
+                "Starting from a resnet34 that overfits DeepLense Model_I (train>>val), "
+                "can iterative planner-driven changes close the generalization gap?"
+            ),
+            train_ref=train_ref, val_ref=val_ref,
+            architecture=arch, training_config=cfg,
+            max_iterations=args.max_iterations,
+            shadow_planner=args.shadow_planner,
+        )
+    except PlannerCallError as exc:
+        # Keep the completed runs, but still exit 1 below.
+        state = exc.state
+        error_class = type(exc.__cause__).__name__
     wall = time.monotonic() - t0
 
     # ---- trajectory table ----
@@ -289,9 +305,15 @@ async def main() -> int:
             wall_seconds=wall,
             tree=strategy.trace(),
         )
+    if error_class is not None:
+        compact.update(completed=False, error_class=error_class)
     with open(out, "w") as fh:
         json.dump(compact, fh, indent=2)
     print(f"trajectory -> {out}")
+    if error_class is not None:
+        # No run manifest: it describes a completed experiment-loop run.
+        print(f"planner call failed ({error_class}); the run is incomplete", file=sys.stderr)
+        return 1
     if args.write_run_manifest:
         manifest_path = os.path.splitext(out)[0] + ".run_manifest.json"
 
