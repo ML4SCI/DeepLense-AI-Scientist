@@ -24,7 +24,11 @@ from dlens.schemas._downstream import DatasetRef, InferResult
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.tools._analysis import compute_analysis
 from dlens.tools._seed_intervals import seed_interval
-from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
+from dlens.tools._torch_backends import (
+    TorchInferBackend,
+    TorchTrainBackend,
+    check_device,
+)
 from dlens.tools._training import _iter_class_files, build_dataset_ref
 
 CLASSES = ("no_sub", "cdm", "axion")
@@ -62,6 +66,7 @@ DEFAULT_N_BOOT = 2000
 DEFAULT_BOOTSTRAP_SEED = 0
 BENCHMARK_CAMPAIGN = "benchmark"
 BENCHMARK_NAMESPACE = [360, 2]
+HOLDOUT_CAMPAIGN = "holdout"
 DEVELOPMENT_CAMPAIGN = "development"
 DEVELOPMENT_NAMESPACE = [360, 1]
 IMAGE_SHAPE = (150, 150)
@@ -280,11 +285,25 @@ def load_and_verify_benchmark(
         BENCHMARK_CAMPAIGN: BENCHMARK_NAMESPACE,
         DEVELOPMENT_CAMPAIGN: DEVELOPMENT_NAMESPACE,
     }
-    if campaign not in valid_campaigns or namespace != valid_campaigns[campaign]:
+    if campaign == HOLDOUT_CAMPAIGN:
+        valid_ns = (
+            isinstance(namespace, list)
+            and len(namespace) == 2
+            and all(
+                isinstance(v, int) and not isinstance(v, bool) and 0 <= v < 2**32
+                for v in namespace
+            )
+            and namespace not in (BENCHMARK_NAMESPACE, DEVELOPMENT_NAMESPACE)
+        )
+        if not valid_ns:
+            raise ValueError(
+                f"Unexpected benchmark campaign/namespace: campaign={campaign!r}, namespace={namespace!r}"
+            )
+    elif campaign not in valid_campaigns or namespace != valid_campaigns[campaign]:
         raise ValueError(
             f"Unexpected benchmark campaign/namespace: campaign={campaign!r}, namespace={namespace!r}"
         )
-    if campaign != BENCHMARK_CAMPAIGN:
+    if campaign == DEVELOPMENT_CAMPAIGN:
         if not allow_development:
             raise ValueError(
                 "Refusing non-benchmark manifest "
@@ -2085,7 +2104,7 @@ def run_evaluation(
                 "total_images": n_groups * len(CLASSES) * len(active_conditions),
                 "campaign": bench["manifest"].get("campaign"),
                 "namespace": bench["manifest"].get("namespace"),
-                "development_run": bench["manifest"].get("campaign") != BENCHMARK_CAMPAIGN,
+                "development_run": bench["manifest"].get("campaign") == DEVELOPMENT_CAMPAIGN,
                 "generator_commit": bench["manifest"].get("commit"),
                 "generator_script_sha256": bench["manifest"].get("script_sha256"),
                 "generator_packages": bench["manifest"].get("packages"),
@@ -2249,6 +2268,7 @@ def main(argv: list[str] | None = None) -> int:
         raise ValueError(
             f"--expected-train-per-class must be >= 1, got {args.expected_train_per_class}"
         )
+    check_device(args.device)
 
     n_boot = DEFAULT_N_BOOT if args.n_boot is None else args.n_boot
     bootstrap_seed = (

@@ -5,6 +5,13 @@ from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.providers.litellm import LiteLLMProvider
 
 
+def needs_responses_api(model_id: str) -> bool:
+    """Whether an OpenAI model id must use the Responses API, not chat completions.
+
+    gpt-5.6* models reject function tools on chat completions when reasoning
+    is enabled (HTTP 400), which breaks pydantic-ai structured output.
+    """
+    return model_id.startswith("gpt-5.6")
 def _validate_local_port(port: int | str) -> str:
     if isinstance(port, bool):
         valid = False

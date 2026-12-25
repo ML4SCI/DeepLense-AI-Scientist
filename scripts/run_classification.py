@@ -36,6 +36,7 @@ from dlens.agents._analysis import AnalysisAgent
 from dlens.agents._inference import InferAgent
 from dlens.agents._model_design import ModelDesignAgent
 from dlens.agents._models import OpenAIModel
+from dlens.config import needs_responses_api
 from dlens.agents._train import TrainAgent
 from dlens.schemas._downstream import DatasetRef, InferResult, TrainResult
 from dlens.schemas._model_design import (
@@ -48,6 +49,14 @@ from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
 from dlens.tools._training import _iter_class_files
 from dlens.tools._training import build_dataset_ref as _ref
 from dlens.tools._training import require_distinct_dirs
+
+def _build_openai_model(model_id: str):
+    """Build the OpenAI model for an id (gpt-5.6* needs the Responses API)."""
+    if needs_responses_api(model_id):
+        from pydantic_ai.models.openai import OpenAIResponsesModel
+
+        return OpenAIResponsesModel(model_id)
+    return OpenAIModel(model_name=model_id)
 
 RULE = "-" * 68
 _PROB_SUM_TOL = 1e-3
@@ -297,7 +306,7 @@ async def main() -> int:
 
     train_ref = _ref(train_path, classes)
     val_ref = _ref(val_path, classes)
-    llm = OpenAIModel(model_name=args.model)
+    llm = _build_openai_model(args.model)
 
     print(RULE)
     print(f"  dataset: {train_ref.num_samples} train / {val_ref.num_samples} val, "
