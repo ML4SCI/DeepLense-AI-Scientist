@@ -14087,6 +14087,253 @@
     "    kwargs_lens = 'x'",
     "    a |= {'theta_E': 9.9}"
    ]
+  },
+  {
+   "id": "c1217",
+   "label": "586 run() keeps g's local def over the global helper f() installed (harmful helper called after g())",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def helper(d):",
+    "    d['theta_E'] = 9.9",
+    "def f():",
+    "    global helper",
+    "    def helper(d):",
+    "        d['theta_E'] = 9.9",
+    "def g():",
+    "    f()",
+    "    def helper(d):",
+    "        pass",
+    "g()",
+    "helper(kwargs_lens[0])"
+   ]
+  },
+  {
+   "id": "c1218",
+   "label": "586 class_def keeps a method named like the global helper f() installed from the class body",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def helper(d):",
+    "    d['theta_E'] = 9.9",
+    "def f():",
+    "    global helper",
+    "    def helper(d):",
+    "        d['theta_E'] = 9.9",
+    "class K:",
+    "    f()",
+    "    def helper(d):",
+    "        pass",
+    "helper(kwargs_lens[0])"
+   ]
+  },
+  {
+   "id": "c1219",
+   "label": "586 run() keeps g's local def over f()'s global helper (no module-level helper)",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def f():",
+    "    global helper",
+    "    def helper(d):",
+    "        d['theta_E'] = 9.9",
+    "def g():",
+    "    f()",
+    "    def helper(d):",
+    "        pass",
+    "g()",
+    "helper(kwargs_lens[0])"
+   ]
+  },
+  {
+   "id": "c1220",
+   "label": "586 class_def keeps a method over f()'s global helper (no module-level helper)",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def f():",
+    "    global helper",
+    "    def helper(d):",
+    "        d['theta_E'] = 9.9",
+    "class K:",
+    "    f()",
+    "    def helper(d):",
+    "        pass",
+    "helper(kwargs_lens[0])"
+   ]
+  },
+  {
+   "id": "c1221",
+   "label": "586 run() keeps mid's local def over inner()'s nonlocal helper",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def outer():",
+    "    def helper(d):",
+    "        d['theta_E'] = 9.9",
+    "    def inner():",
+    "        nonlocal helper",
+    "        def helper(d):",
+    "            d['theta_E'] = 9.9",
+    "    def mid():",
+    "        inner()",
+    "        def helper(d):",
+    "            pass",
+    "    mid()",
+    "    helper(kwargs_lens[0])",
+    "outer()"
+   ]
+  },
+  {
+   "id": "c1222",
+   "label": "586 class_def keeps a global helper redefined in a loop that never runs",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def helper(d):",
+    "    d['theta_E'] = 9.9",
+    "class K:",
+    "    global helper",
+    "    for _ in range(0):",
+    "        def helper(d):",
+    "            pass",
+    "helper(kwargs_lens[0])"
+   ]
+  },
+  {
+   "id": "c1223",
+   "label": "586 class_def keeps a global helper redefined under an unknown if (false at runtime)",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def helper(d):",
+    "    d['theta_E'] = 9.9",
+    "class K:",
+    "    global helper",
+    "    if len(sys.argv) > 5:",
+    "        def helper(d):",
+    "            pass",
+    "helper(kwargs_lens[0])"
+   ]
+  },
+  {
+   "id": "c1224",
+   "label": "586 run() keeps a global helper redefined under an unknown if (false at runtime)",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def helper(d):",
+    "    d['theta_E'] = 9.9",
+    "def f():",
+    "    global helper",
+    "    if len(sys.argv) > 5:",
+    "        def helper(d):",
+    "            pass",
+    "f()",
+    "helper(kwargs_lens[0])"
+   ]
+  },
+  {
+   "id": "c1225",
+   "label": "586 run() keeps a global helper redefined in a loop that never runs",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def helper(d):",
+    "    d['theta_E'] = 9.9",
+    "def f():",
+    "    global helper",
+    "    for _ in range(0):",
+    "        def helper(d):",
+    "            pass",
+    "f()",
+    "helper(kwargs_lens[0])"
+   ]
+  },
+  {
+   "id": "c1226",
+   "label": "586 class_def keeps a nonlocal helper redefined under an unknown if (false at runtime)",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def go():",
+    "    def helper(d):",
+    "        d['theta_E'] = 9.9",
+    "    class K:",
+    "        nonlocal helper",
+    "        if len(sys.argv) > 5:",
+    "            def helper(d):",
+    "                pass",
+    "    helper(kwargs_lens[0])",
+    "go()"
+   ]
+  },
+  {
+   "id": "c1227",
+   "label": "586 class_def keeps a global helper redefined in a while loop with an unknown test",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def helper(d):",
+    "    d['theta_E'] = 9.9",
+    "class K:",
+    "    global helper",
+    "    while len(sys.argv) > 5:",
+    "        def helper(d):",
+    "            pass",
+    "        break",
+    "helper(kwargs_lens[0])"
+   ]
+  },
+  {
+   "id": "c1228",
+   "label": "586 run() keeps f()'s global helper although f() is only called under an unknown if",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def helper(d):",
+    "    d['theta_E'] = 9.9",
+    "def f():",
+    "    global helper",
+    "    def helper(d):",
+    "        pass",
+    "if len(sys.argv) > 5:",
+    "    f()",
+    "helper(kwargs_lens[0])"
+   ]
+  },
+  {
+   "id": "c1229",
+   "label": "586 class_def keeps a global helper from a class defined under an unknown if",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def helper(d):",
+    "    d['theta_E'] = 9.9",
+    "if len(sys.argv) > 5:",
+    "    class K:",
+    "        global helper",
+    "        def helper(d):",
+    "            pass",
+    "helper(kwargs_lens[0])"
+   ]
+  },
+  {
+   "id": "c1230",
+   "label": "586 run() keeps f()'s global helper although f() is called in a loop that never runs",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def helper(d):",
+    "    d['theta_E'] = 9.9",
+    "def f():",
+    "    global helper",
+    "    def helper(d):",
+    "        pass",
+    "for _ in range(0):",
+    "    f()",
+    "helper(kwargs_lens[0])"
+   ]
   }
  ]
 }
