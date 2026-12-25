@@ -197,6 +197,80 @@ def test_reports_missing_and_empty_split_classes_together(tmp_path):
     assert not out.parent.exists()
 
 
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("frac", ["-0.5", "-0.01", "1.01", "1.5"])
+def test_rejects_out_of_range_val_frac(tmp_path, dry_run, frac):
+    src = tmp_path / "raw"
+    src.mkdir()
+    for i in range(10):
+        (src / f"no_sub_{i}.npy").touch()
+
+    out = tmp_path / "new-parent" / "out"
+    result = run(src, out, frac=frac, dry_run=dry_run)
+
+    assert result.returncode == 2
+    assert "--val-frac must be between 0 and 1" in result.stderr
+    assert not out.parent.exists()
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize(
+    "classes",
+    ["no_sub,no_sub", "no_sub, no_sub", "no_sub,cdm,no_sub"],
+)
+def test_rejects_duplicate_class_names(tmp_path, dry_run, classes):
+    src = tmp_path / "raw"
+    src.mkdir()
+    for cls in ("no_sub", "cdm"):
+        for i in range(10):
+            (src / f"{cls}_{i}.npy").touch()
+
+    out = tmp_path / "new-parent" / "out"
+    result = run(src, out, classes=classes, dry_run=dry_run)
+
+    assert result.returncode == 2
+    assert "--classes must contain unique, nonempty class names" in result.stderr
+    assert not out.parent.exists()
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("classes", ["", "no_sub,", ",no_sub", "no_sub, ,cdm"])
+def test_rejects_empty_class_names(tmp_path, dry_run, classes):
+    src = tmp_path / "raw"
+    src.mkdir()
+    for prefix in ("no_sub", "cdm", ""):
+        for i in range(10):
+            (src / f"{prefix}_{i}.npy").touch()
+
+    out = tmp_path / "new-parent" / "out"
+    result = run(src, out, classes=classes, dry_run=dry_run)
+
+    assert result.returncode == 2
+    assert "--classes must contain unique, nonempty class names" in result.stderr
+    assert not out.parent.exists()
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize(
+    "classes",
+    ["../no_sub", "./no_sub", "sub/no_sub", "no_sub/", "."],
+)
+def test_rejects_non_plain_class_names(tmp_path, dry_run, classes):
+    src = tmp_path / "raw"
+    sub = src / "sub"
+    sub.mkdir(parents=True)
+    for folder in (tmp_path, src, sub):
+        for i in range(10):
+            (folder / f"no_sub_{i}.npy").touch()
+
+    out = tmp_path / "new-parent" / "out"
+    result = run(src, out, classes=classes, dry_run=dry_run)
+
+    assert result.returncode == 2
+    assert "--classes must contain unique, nonempty class names" in result.stderr
+    assert not out.parent.exists()
+
+
 @pytest.mark.parametrize(
     ("classes_arg", "files_by_class", "val_frac"),
     [
