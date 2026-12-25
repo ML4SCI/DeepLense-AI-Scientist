@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import copy
 
@@ -4142,3 +4143,63 @@ def test_chain_or_identity(lines: list[str], passes: bool) -> None:
     code = _IMAGE_MODEL_PROGRAM.replace(render, "\n".join(lines), 1)
     assert code != _IMAGE_MODEL_PROGRAM
     assert compare_code_to_params(code, _PARAMS).passed is passes
+
+
+# Issue 745: the check must not raise on a script that parses, and must not pass a
+# script Python refuses to compile or run.
+
+def _long_num_pix(terms: int) -> str:
+    return _IMAGE_MODEL_PROGRAM.replace("numPix = 64", "numPix = 64" + " + 0" * terms, 1)
+
+
+@pytest.mark.parametrize("terms", [600, 2000])
+def test_long_expression_fails_closed_instead_of_raising(terms: int) -> None:
+    code = _long_num_pix(terms)
+    compile(code, "<script>", "exec")  # Python compiles (and runs) it
+    comp = compare_code_to_params(code, _PARAMS)
+    assert not comp.passed
+    assert comp.unresolved == ["<script>"]
+    assert comp.messages == ["script too deeply nested to check"]
+
+
+def test_expression_too_deep_for_python_to_compile_is_not_parseable() -> None:
+    code = _long_num_pix(12000)
+    with pytest.raises(RecursionError):
+        compile(code, "<script>", "exec")
+    comp = compare_code_to_params(code, _PARAMS)
+    assert not comp.passed
+    assert comp.missing == ["<script>"]
+    assert comp.messages[0].startswith("script is not parseable")
+
+
+@pytest.mark.parametrize("lines", [
+    ["return 1"],
+    ["break"],
+    ["continue"],
+    ["yield 1"],
+    ["await sim_util.data_configure_simple(numPix, deltaPix)"],
+    ["nonlocal kwargs_lens"],
+    ["y = 1", "global y"],
+    ["class C:", "    return 1"],
+    ["class C:", "    yield 1"],
+])
+def test_script_that_parses_but_does_not_compile_is_not_parseable(lines: list[str]) -> None:
+    code = _IMAGE_MODEL_PROGRAM + "\n".join(lines) + "\n"
+    ast.parse(code)
+    comp = compare_code_to_params(code, _PARAMS)
+    assert not comp.passed
+    assert comp.missing == ["<script>"]
+    assert comp.messages[0].startswith("script is not parseable")
+
+
+@pytest.mark.parametrize("render", [
+    "image = image_model.image([{'theta_E': 2.5}], kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = image_model.image(**{'kwargs_lens': kwargs_lens}, kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+])
+def test_argument_given_twice_is_unresolved(render: str) -> None:
+    call = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    code = _IMAGE_MODEL_PROGRAM.replace(call, render, 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    comp = compare_code_to_params(code, _PARAMS)
+    assert not comp.passed
+    assert "kwargs_lens" in comp.unresolved
