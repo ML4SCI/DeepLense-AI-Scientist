@@ -23,7 +23,7 @@ import sys
 import time
 from pathlib import Path
 
-from dlens.agents._experiment_loop import ExperimentLoop, PlannerCallError
+from dlens.agents._experiment_loop import ExperimentLoop, ExperimentLoopError
 from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStrategy
 from dlens.agents._models import OpenAIModel
 from dlens.config import needs_responses_api
@@ -238,7 +238,7 @@ async def main() -> int:
         infer_backend=TorchInferBackend(),
     )
     t0 = time.monotonic()
-    error_class = None
+    error_class = failure = None
     try:
         state = await loop.run(
             hypothesis=(
@@ -250,10 +250,11 @@ async def main() -> int:
             max_iterations=args.max_iterations,
             shadow_planner=args.shadow_planner,
         )
-    except PlannerCallError as exc:
+    except ExperimentLoopError as exc:
         # Keep the completed runs, but still exit 1 below.
         state = exc.state
         error_class = type(exc.__cause__).__name__
+        failure = str(exc)
     wall = time.monotonic() - t0
 
     # ---- trajectory table ----
@@ -312,7 +313,7 @@ async def main() -> int:
     print(f"trajectory -> {out}")
     if error_class is not None:
         # No run manifest: it describes a completed experiment-loop run.
-        print(f"planner call failed ({error_class}); the run is incomplete", file=sys.stderr)
+        print(f"{failure}; the run is incomplete", file=sys.stderr)
         return 1
     if args.write_run_manifest:
         manifest_path = os.path.splitext(out)[0] + ".run_manifest.json"

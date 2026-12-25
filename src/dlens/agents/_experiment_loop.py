@@ -84,16 +84,24 @@ def _safe_shadow_error(exc: Exception) -> str:
     return "PlannerError"
 
 
-class PlannerCallError(RuntimeError):
-    """The planner's model API call failed after at least one completed run.
+class ExperimentLoopError(RuntimeError):
+    """The experiment loop failed after at least one completed run.
 
-    Raised ``from`` the API error, with the completed runs in ``state``, so callers
-    still fail loudly but can save what finished.
+    Raised ``from`` the original error, with the completed runs in ``state``, so
+    callers still fail loudly but can save what finished.
     """
 
     def __init__(self, message: str, *, state: ExperimentState) -> None:
         super().__init__(message)
         self.state = state
+
+
+class PlannerCallError(ExperimentLoopError):
+    """The planner's model API call failed."""
+
+
+class RunFailedError(ExperimentLoopError):
+    """Training, the checksum check or inference failed."""
 
 
 @runtime_checkable
@@ -196,8 +204,13 @@ class ExperimentLoop:
                   f"augment={cfg.augment} wd={cfg.weight_decay} epochs={cfg.epochs} "
                   f"es_patience={cfg.early_stop_patience} ===", flush=True)
 
+            stage = "training"
             try:
                 tr = self.train_backend.train(train_ref, arch, cfg)
+                stage = "checksum check"
+                verify_sha256(tr.weights_path, tr.weights_sha256)
+                stage = "inference"
+                ir = self.infer_backend.infer(tr.weights_path, val_ref)
             except TrainingDivergedError as exc:
                 if not state.runs:
                     raise
@@ -213,8 +226,20 @@ class ExperimentLoop:
                     planner_decision=prev_decision,
                 )
                 break
-            verify_sha256(tr.weights_path, tr.weights_sha256)
-            ir = self.infer_backend.infer(tr.weights_path, val_ref)
+            except Exception as exc:
+                if not state.runs:
+                    raise
+                # Class name only, as for a failed planner call.
+                failure = f"{stage} failed ({type(exc).__name__})"
+                print(f"    [guard] {failure}", flush=True)
+                prev_run = state.runs[-1]
+                prev_run.planner_decision = PlannerDecision(
+                    action=PlannerAction.REPORT,
+                    rationale=f"[loop guard] {failure}",
+                    source="loop_guard",
+                    planner_decision=prev_run.planner_decision,
+                )
+                raise RunFailedError(failure, state=state) from exc
             ar = compute_analysis(ir, val_ref.class_names)
             run = ExperimentRun(
                 iteration=i, architecture=arch, training_config=cfg,
