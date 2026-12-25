@@ -25,6 +25,7 @@ from pathlib import Path
 from dlens.agents._experiment_loop import ExperimentLoop
 from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStrategy
 from dlens.agents._models import OpenAIModel
+from dlens.config import needs_responses_api
 from dlens.agents._random_planner import RandomSearchPlannerStrategy
 from dlens.agents._tree_planner import TreeSearchPlannerStrategy
 from dlens.schemas._dataset_plan import DatasetManifest
@@ -36,6 +37,14 @@ from dlens.tools._training import require_distinct_dirs
 from dlens.tools._dataset_plan import load_manifest
 from dlens.tools._run_manifest import build_run_manifest, write_run_manifest
 
+
+def _build_openai_model(model_id: str):
+    """Build the OpenAI model for an id (gpt-5.6* needs the Responses API)."""
+    if needs_responses_api(model_id):
+        from pydantic_ai.models.openai import OpenAIResponsesModel
+
+        return OpenAIResponsesModel(model_id)
+    return OpenAIModel(model_name=model_id)
 
 def _load_matching_manifest(
     p: argparse.ArgumentParser, flag: str, manifest_arg: str, data_ref: DatasetRef
@@ -210,7 +219,7 @@ async def main() -> int:
         label = f"tree search (seed={seed}, branching={branching}, max depth={max_depth})"
     else:
         planner = ExperimentPlanner(
-            model=OpenAIModel(model_name=args.model),
+            model=_build_openai_model(args.model),
             include_diagnostics=args.planner_diagnostics,
         )
         strategy = ReActPlannerStrategy(planner)

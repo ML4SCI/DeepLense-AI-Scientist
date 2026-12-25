@@ -64,7 +64,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from dlens.config import _env
+from dlens.config import _env, needs_responses_api
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BASE_STATE = REPO_ROOT / "docs" / "paper_run.json"
@@ -75,6 +75,16 @@ DEFAULT_DIAGNOSTICS_OUT = (
     REPO_ROOT / "docs" / "agent_reliability" / "e1_planner_v2_diagnostics.json"
 )
 
+
+def _build_openai_model(model_id: str):
+    """Build the OpenAI model for an id (gpt-5.6* needs the Responses API)."""
+    if needs_responses_api(model_id):
+        from pydantic_ai.models.openai import OpenAIResponsesModel
+
+        return OpenAIResponsesModel(model_id)
+    from dlens.agents._models import OpenAIModel
+
+    return OpenAIModel(model_name=model_id)
 
 def _base_run_state() -> dict:
     """A real serialized ExperimentState to use as the template."""
@@ -362,12 +372,11 @@ async def main() -> int:
     )
 
     from dlens.agents._experiment_planner import ExperimentPlanner
-    from dlens.agents._models import OpenAIModel
     from dlens.schemas._experiment import ExperimentState
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     planner = ExperimentPlanner(
-        model=OpenAIModel(model_name=args.model),
+        model=_build_openai_model(args.model),
         include_diagnostics=args.planner_diagnostics,
     )
 
