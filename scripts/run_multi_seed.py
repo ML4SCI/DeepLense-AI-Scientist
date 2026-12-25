@@ -593,6 +593,9 @@ def seed_summary(manifest: dict) -> dict:
     """Summarise Experiment A seeds and Experiment B pipeline runs.
 
     Experiment A is grouped by architecture and has one observation per unique seed.
+    ``experiment_a_paired`` reports same-seed differences for
+    ``cnn_medium_s4 - resnet34`` across every metric, including only seeds with finite
+    values in both arms and recording the seeds used and dropped.
     Experiment B pools pipeline runs, including repeated training seeds; its per-metric
     ``unit`` and run/seed counts make that unit explicit. Existing statistics are
     calculated from every finite pipeline-run result, since fresh LLM sampling is part
@@ -608,23 +611,15 @@ def seed_summary(manifest: dict) -> dict:
             n_runs=len(finite_runs),
             n_distinct_seeds=len({seed for seed, _ in finite_runs if seed is not None}),
         )
-    experiment_a_rows = [
-        {
-            **row,
-            "seed": int(row["seed"])
-            if isinstance(row.get("seed"), Integral)
-            and not isinstance(row.get("seed"), bool)
-            else row.get("seed"),
-        }
-        for row in manifest["experiment_a"]
-        if isinstance(row, dict)
-    ]
     return {
         "method": "student_t",
         "confidence": 0.95,
         "min_n_for_interval": MIN_N_FOR_INTERVAL,
         "metrics": list(SEED_METRICS),
-        "experiment_a": summarize_seeds(experiment_a_rows, group_by="architecture"),
+        "experiment_a": summarize_seeds(
+            manifest["experiment_a"],
+            group_by="architecture",
+        ),
         "experiment_a_paired": _experiment_a_paired_summary(manifest["experiment_a"]),
         "experiment_b": experiment_b,
     }
@@ -674,6 +669,9 @@ Each `<run_id>/` directory is self-describing:
 architecture. Experiment B reports one observation per pipeline run, with `unit`,
 `n_runs`, and `n_distinct_seeds` on every metric. Repeated seeds are still distinct
 pipeline runs because fresh LLM sampling is part of that experiment.
+`experiment_a_paired` gives the same-seed difference cnn_medium_s4 - resnet34 for
+each metric, over the seeds where both arms have a finite value, with the seeds used
+and dropped.
 
 ## Reading a trajectory
 

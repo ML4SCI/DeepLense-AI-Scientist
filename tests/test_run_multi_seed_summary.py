@@ -190,7 +190,7 @@ def test_malformed_records_are_counted_and_do_not_crash():
         _row("resnet34", 1, {"test_accuracy": 0.80}),
     ]
 
-    paired = _summary(rows)["experiment_a_paired"]
+    paired = run_multi_seed._experiment_a_paired_summary(rows)
 
     assert paired["malformed_seed_record_count"] == 12
     assert paired["metrics"]["test_accuracy"]["included_seeds"] == [1]
