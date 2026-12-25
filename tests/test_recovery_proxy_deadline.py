@@ -46,7 +46,11 @@ def test_proxy_forwards_deadline_and_output_root_and_skips_probe_recording(tmp_p
     runs_root = str(tmp_path / "runs")
     inner = _RecordingFakeBackend(runs_root)
     proxy = _RecordingTrainBackend(inner)
+    # Generator/judge are never called here; passing stubs keeps the test
+    # offline (the defaults build a real LLM client, needing credentials).
     search = ArchitectureSearch(
+        generator=types.SimpleNamespace(),
+        judge=types.SimpleNamespace(),
         train_backend=proxy,
         infer_backend=MockInferBackend(),
         time_cap_s=60.0,
