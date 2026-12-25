@@ -3945,3 +3945,31 @@ def test_lenstronomy_group3_with_mock_patch_object_fails() -> None:
     code = _IMAGE_MODEL_PROGRAM.replace(render, replacement, 1)
     assert code != _IMAGE_MODEL_PROGRAM
     assert compare_code_to_params(code, _PARAMS).passed is False
+
+
+@pytest.mark.parametrize("snippet", [
+    # Class-body lenstronomy bindings
+    "class K:\n    IM = ImageModel\nK.IM.image = lambda self, **k: [[0.0]]",
+    "class K:\n    IM: type = ImageModel\nK.IM.image = lambda self, **k: [[0.0]]",
+    "class K:\n    from lenstronomy.ImSim.image_model import ImageModel as IM\nK.IM.image = lambda self, **k: [[0.0]]",
+    "class K:\n    import lenstronomy.ImSim.image_model as m\nK.m.ImageModel.image = lambda self, **k: [[0.0]]",
+    "class K:\n    IM = ImageModel\nK().IM.image = lambda self, **k: [[0.0]]",
+    "class K:\n    IM = ImageModel\nsetattr(K.IM, 'image', lambda self, **k: [[0.0]])",
+    "class K:\n    IM = ImageModel\ndel K.IM.image",
+    "def f():\n    class K:\n        IM = ImageModel\n    K.IM.image = lambda self, **k: [[0.0]]\nf()",
+    # setattr storing a lenstronomy value
+    "class Box: pass\no = Box()\nsetattr(o, 'x', ImageModel)\no.x.image = lambda self, **k: [[0.0]]",
+    "import lenstronomy.ImSim.image_model as m\nclass Box: pass\no = Box()\nsetattr(o, 'mod', m)\no.mod.ImageModel.image = lambda self, **k: [[0.0]]",
+    # Loop fixpoint with lenstronomy_targets / mutated_lenstronomy
+    "IM = sys.argv\ni = sys.argv\nfor i in range(2):\n    if i > 0:\n        IM.image = lambda self, **k: [[0.0]]\n    IM = ImageModel",
+    "IM = sys.argv\ni = sys.argv\nfor i in range(2):\n    if i > 0:\n        setattr(IM, 'image', lambda self, **k: [[0.0]])\n    IM = ImageModel",
+    "IM = sys.argv\nwhile True:\n    if len(sys.argv) > 1:\n        IM.image = lambda self, **k: [[0.0]]\n        break\n    IM = ImageModel",
+    "m = sys.argv\nfor i in range(2):\n    if i > 0:\n        m.ImageModel.image = lambda self, **k: [[0.0]]\n    import lenstronomy.ImSim.image_model as m",
+    # global IM set inside a called function (_copy_shared_bindings)
+    "IM = None\ndef bind_im():\n    global IM\n    IM = ImageModel\nbind_im()\nIM.image = lambda self, **k: [[0.0]]",
+])
+def test_lenstronomy_review_followup_patches_fail(snippet: str) -> None:
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    code = _IMAGE_MODEL_PROGRAM.replace(render, f"{snippet}\n{render}", 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert compare_code_to_params(code, _PARAMS).passed is False

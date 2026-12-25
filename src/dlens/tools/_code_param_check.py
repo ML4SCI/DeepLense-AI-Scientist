@@ -562,11 +562,29 @@ def _root_name(node: ast.AST) -> str | None:
     return node.id if isinstance(node, ast.Name) else None
 
 def _has_lenstronomy_escape(tree: ast.Module) -> bool:
+    parents: dict[ast.AST, ast.AST] = {}
+    for parent in ast.walk(tree):
+        for child in ast.iter_child_nodes(parent):
+            parents[child] = parent
+
+    def _in_class_body_scope(node: ast.AST) -> bool:
+        cur: ast.AST = node
+        while cur in parents:
+            parent = parents[cur]
+            if isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                return False
+            if isinstance(parent, ast.ClassDef):
+                return cur in parent.body
+            cur = parent
+        return False
+
     lens_names: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.name == "lenstronomy" or alias.name.startswith("lenstronomy."):
+                    if _in_class_body_scope(node):
+                        return True
                     lens_names.add(alias.asname or alias.name.split(".")[0])
         elif isinstance(node, ast.ImportFrom):
             if (
@@ -574,6 +592,8 @@ def _has_lenstronomy_escape(tree: ast.Module) -> bool:
                 and node.module is not None
                 and (node.module == "lenstronomy" or node.module.startswith("lenstronomy."))
             ):
+                if _in_class_body_scope(node):
+                    return True
                 for alias in node.names:
                     if alias.name != "*":
                         lens_names.add(alias.asname or alias.name)
@@ -591,6 +611,8 @@ def _has_lenstronomy_escape(tree: ast.Module) -> bool:
         changed = False
         for node in ast.walk(tree):
             if isinstance(node, ast.Assign) and _root_name(node.value) in lens_names:
+                if _in_class_body_scope(node):
+                    return True
                 for target in node.targets:
                     if isinstance(target, ast.Name) and target.id not in lens_names:
                         lens_names.add(target.id)
@@ -600,15 +622,12 @@ def _has_lenstronomy_escape(tree: ast.Module) -> bool:
                 and node.value is not None
                 and isinstance(node.target, ast.Name)
                 and _root_name(node.value) in lens_names
-                and node.target.id not in lens_names
             ):
-                lens_names.add(node.target.id)
-                changed = True
-
-    parents: dict[ast.AST, ast.AST] = {}
-    for parent in ast.walk(tree):
-        for child in ast.iter_child_nodes(parent):
-            parents[child] = parent
+                if _in_class_body_scope(node):
+                    return True
+                if node.target.id not in lens_names:
+                    lens_names.add(node.target.id)
+                    changed = True
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute) and node.attr in ("__setattr__", "__delattr__"):
@@ -636,13 +655,20 @@ def _has_lenstronomy_escape(tree: ast.Module) -> bool:
             if (
                 isinstance(parent, ast.Call)
                 and isinstance(parent.func, ast.Name)
-                and parent.func.id in ("isinstance", "issubclass", "setattr", "delattr")
+                and (
+                    parent.func.id in ("isinstance", "issubclass")
+                    or (
+                        parent.func.id in ("setattr", "delattr")
+                        and bool(parent.args)
+                        and parent.args[0] is cur
+                    )
+                )
             ):
                 continue
             return True
 
     return False
-    
+
 def _resolve(
     node: ast.AST,
     symbols: dict[str, Any],
@@ -1237,7 +1263,7 @@ def _same_snapshot(a: tuple[Any, ...], b: tuple[Any, ...]) -> bool:
 class _State:
     """The names bound on one control-flow path, and what that path built and rendered."""
 
-    def __init__(self, 
+    def __init__(self,
                  symbols: dict[str, Any] | None = None,
                  found: dict[str, Any] | None = None,
                  mutated: set[int] | None = None,
@@ -1311,7 +1337,7 @@ def _merge(paths: list[_State]) -> _State:
         ):
             merged.walked[key] = (names, _snapshot(merged, names))
     merged.lenstronomy_targets = set().union(*(p.lenstronomy_targets for p in paths))
-    merged.mutated_lenstronomy = any(p.mutated_lenstronomy for p in paths)        
+    merged.mutated_lenstronomy = any(p.mutated_lenstronomy for p in paths)
     return merged
 
 
@@ -1882,8 +1908,6 @@ class _Walker:
             state.aliases[name] = set(alias_ids)
 
     def _bind_loop_target(self, target: ast.AST, iter_node: ast.AST, state: _State) -> None:
-        if isinstance(target, ast.Attribute) and _root_name(target.value) in state.lenstronomy_targets:
-            state.mutated_lenstronomy = True
         self.bind(target, UNRESOLVED, state)
         paired = (isinstance(target, (ast.Tuple, ast.List))
                   and not any(isinstance(el, ast.Starred) for el in target.elts))
@@ -2344,7 +2368,7 @@ class _Walker:
                 self.bind(ast.Name(id=name, ctx=ast.Store()), UNRESOLVED, state)
                 if is_lens:
                     state.lenstronomy_targets.add(name)
-                
+
 
         return False
 
@@ -2795,7 +2819,9 @@ class _Walker:
                 self.invalidate(body.mutated, joined)
             if (joined.symbols == entry.symbols and joined.found == entry.found
                     and joined.mutated == entry.mutated and joined.aliases == entry.aliases
-                    and joined.value_aliases == entry.value_aliases):
+                    and joined.value_aliases == entry.value_aliases
+                    and joined.lenstronomy_targets == entry.lenstronomy_targets
+                    and joined.mutated_lenstronomy == entry.mutated_lenstronomy):
                 break
             entry = joined
         # A break exits the loop directly and skips orelse; normal completion runs orelse.
@@ -3499,7 +3525,7 @@ class _Walker:
         if name in ("setattr", "delattr") and call.args and _root_name(call.args[0]) in state.lenstronomy_targets:
             state.mutated_lenstronomy = True
             self._record_exc_point(state)
-            modeled = True        
+            modeled = True
         return modeled
 
     def _model_method_call(
@@ -3686,7 +3712,7 @@ class _Walker:
         given = _arguments(call, state.symbols, tuple(positional), self._alloc, built, state.mutated, self.bound_names)
         for v in given.values():
             self._record_built(v)
-        local = _State(state.symbols, state.found, aliases=state.aliases, value_aliases=state.value_aliases,lenstronomy_targets=state.lenstronomy_targets,
+        local = _State(state.symbols, state.found, aliases=state.aliases, value_aliases=state.value_aliases, lenstronomy_targets=state.lenstronomy_targets,
             mutated_lenstronomy=state.mutated_lenstronomy)
         local.walked = dict(state.walked)  # what is already walked for these names stays walked
         defaults = dict(zip(positional[len(positional) - len(a.defaults):], a.defaults))
@@ -3851,7 +3877,7 @@ class _Walker:
             return True
         final = _merge(paths)
         if final.mutated_lenstronomy:
-                state.mutated_lenstronomy = True
+            state.mutated_lenstronomy = True
         state.walked = final.walked
         state.found = final.found
         self.invalidate(final.mutated, state)
