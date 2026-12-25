@@ -757,18 +757,18 @@ def _numpy_save_path_info(tree: ast.Module) -> tuple[frozenset[str], frozenset[i
             stores.setdefault(node.id, []).append(ast.Constant(None))
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             stores.setdefault(node.name, []).append(ast.Constant(None))
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-            args = node.args
-            for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs):
-                stores.setdefault(arg.arg, []).append(ast.Constant(None))
-            if args.vararg:
-                stores.setdefault(args.vararg.arg, []).append(ast.Constant(None))
-            if args.kwarg:
-                stores.setdefault(args.kwarg.arg, []).append(ast.Constant(None))
+        elif isinstance(node, ast.arg):
+            stores.setdefault(node.arg, []).append(ast.Constant(None))
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
             for item in node.names:
                 bound = item.asname or (item.name.split('.')[0] if isinstance(node, ast.Import) else item.name)
                 stores.setdefault(bound, []).append(ast.Constant(None))
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            stores.setdefault(node.name, []).append(ast.Constant(None))
+        elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
+            stores.setdefault(node.name, []).append(ast.Constant(None))
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            stores.setdefault(node.rest, []).append(ast.Constant(None))
 
     trusted_names = frozenset(
         name for name, values in stores.items()
@@ -1005,7 +1005,7 @@ def _numpy_save_output_info(tree: ast.Module) -> tuple[frozenset[str], frozenset
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign):
             targets, value = node.targets, node.value
-        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
             targets, value = [node.target], node.value
         else:
             continue
