@@ -34,7 +34,7 @@ def _run_main(monkeypatch, tmp_path, seeds_arg):
             "--test-root",
             "t",
             "--artifact-root",
-            "a",
+            str(tmp_path / "artifacts"),
             f"--seeds={seeds_arg}",
         ],
     )
@@ -65,7 +65,31 @@ def test_run_multi_seed_rejects_empty_seed_list(
     assert "--seeds must contain at least one seed" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("seeds_arg", ["1", "1,2", "10,20,30"])
+@pytest.mark.parametrize("seeds_arg", [str(2**64), str(2**65), f"0,{2**64}"])
+def test_run_multi_seed_rejects_out_of_range_seeds(
+    monkeypatch, tmp_path, capsys, seeds_arg
+):
+    with pytest.raises(SystemExit) as exc_info:
+        _run_main(monkeypatch, tmp_path, seeds_arg)
+    assert exc_info.value.code == 2
+    assert "--seeds requires distinct unsigned 64-bit integers" in capsys.readouterr().err
+    assert not (tmp_path / "artifacts").exists()
+
+
+@pytest.mark.parametrize("seeds_arg", ["0,x", "1.5"])
+def test_run_multi_seed_rejects_malformed_seeds(
+    monkeypatch, tmp_path, capsys, seeds_arg
+):
+    with pytest.raises(SystemExit) as exc_info:
+        _run_main(monkeypatch, tmp_path, seeds_arg)
+    assert exc_info.value.code == 2
+    assert "--seeds requires comma-separated integers" in capsys.readouterr().err
+    assert not (tmp_path / "artifacts").exists()
+
+
+@pytest.mark.parametrize(
+    "seeds_arg", ["1", "1,2", "10,20,30", str(2**64 - 1), f"0,{2**64 - 1}"]
+)
 def test_run_multi_seed_accepts_nonempty_seed_lists(monkeypatch, tmp_path, seeds_arg):
     with pytest.raises(_Parsed):
         _run_main(monkeypatch, tmp_path, seeds_arg)
