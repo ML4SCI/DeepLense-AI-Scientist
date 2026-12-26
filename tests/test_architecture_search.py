@@ -2858,6 +2858,65 @@ def test_search_keeps_finished_rounds_when_a_later_round_fails_entirely(monkeypa
     assert len(result.rounds) == 2
 
 
+def _default_size(name: str, family: str = "resnet") -> dict:
+    return {**_cand(name, family), "depths": None, "widths": None}
+
+
+@pytest.mark.parametrize(
+    ("second_round", "unbuildable", "duplicate"),
+    [
+        pytest.param(
+            [_cand("r2_a"), _cand("r2_b", "cnn")],
+            [],
+            ["r2_a", "r2_b"],
+            id="duplicates",
+        ),
+        pytest.param(
+            [_default_size("resnet50"), _default_size("r2_vit", "vit")],
+            ["resnet50", "r2_vit"],
+            [],
+            id="unbuildable",
+        ),
+        pytest.param(
+            [_cand("r2_a"), _default_size("resnet50")],
+            ["resnet50"],
+            ["r2_a"],
+            id="mixed",
+        ),
+    ],
+)
+def test_search_records_the_round_that_stops_it_early(
+    monkeypatch, second_round, unbuildable, duplicate
+):
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+    search, backend = _failing_search(
+        [[_cand("r1_a"), _cand("r1_b", "cnn")], second_round],
+        {},
+        {"r1_a": 1.0, "r1_b": 0.5},
+        rounds=3,
+    )
+
+    result = _run(search)
+
+    assert backend.trained == ["r1_a", "r1_b"]
+    assert result.winner.name == "r1_a"
+    assert [r.round_index for r in result.round_records] == [1, 2]
+    assert "round3_generate_s" not in result.timings
+    stopped = result.round_records[1]
+    assert [c.name for c in stopped.proposed] == [c["name"] for c in second_round]
+    assert stopped.dropped_unbuildable == unbuildable
+    assert stopped.dropped_duplicate == duplicate
+    assert stopped.judge_ranking == []
+    assert stopped.shortlist == []
+    assert stopped.evals == []
+    assert stopped.failed == []
+    assert stopped.round_winner == ""
+    assert len(result.rounds) == 2 and result.rounds[1] == []
+    assert [c.name for r in result.round_records for c in r.proposed] == [
+        c.name for c in result.proposed
+    ]
+
+
 def test_search_keeps_the_incumbent_when_every_candidate_fails_to_build(monkeypatch):
     def params_m(spec):
         if spec.name.startswith("r2_"):

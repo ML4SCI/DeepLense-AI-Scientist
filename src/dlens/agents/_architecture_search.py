@@ -641,11 +641,7 @@ class ArchitectureSearch:
                     cand_params = [v for i, v in enumerate(cand_params) if i not in dropped]
 
             if not candidates:
-                if not round_failures:
-                    print("[search] no usable candidates this round; stopping early", flush=True)
-                    break
-                print(f"[search] round-{rnd} winner: none (every candidate failed); "
-                      "keeping the incumbent", flush=True)
+                # Record the round even if it ends the search; `proposed` already lists it.
                 rounds_evals.append([])
                 records.append(RoundRecord(
                     round_index=rnd, proposed=proposed,
@@ -657,6 +653,11 @@ class ArchitectureSearch:
                     failed=round_failures, round_winner="",
                     generate_s=generate_s, judge_s=0.0, train_s=0.0,
                 ))
+                if not round_failures:
+                    print("[search] no usable candidates this round; stopping early", flush=True)
+                    break
+                print(f"[search] round-{rnd} winner: none (every candidate failed); "
+                      "keeping the incumbent", flush=True)
                 continue
 
             t0 = time.monotonic()
