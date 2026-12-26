@@ -85,6 +85,59 @@ def test_alias_across_splits(tmp_path, dry_run):
     assert not out.exists()
 
 
+def symlink_or_skip(link, target):
+    try:
+        link.symlink_to(target)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"File symlinks unavailable: {exc}")
+
+
+@pytest.mark.parametrize("relative", [True, False], ids=["relative", "absolute"])
+def test_symlink_inputs_produce_hard_links_to_images(tmp_path, relative):
+    images = [tmp_path / f"image_{i}.npy" for i in range(4)]
+    for i, image in enumerate(images):
+        image.touch()
+        symlink_or_skip(tmp_path / f"no_sub_{i}.npy", image.name if relative else image)
+
+    out = tmp_path / "out"
+    result = run(tmp_path, out, frac="0.5")
+    assert result.returncode == 0, result.stderr
+    random.Random(0).shuffle(images)
+    for split, sources in (("val", images[:2]), ("train", images[2:])):
+        for i, source in enumerate(sources):
+            output = out / split / f"no_sub_{i:05d}.npy"
+            assert not output.is_symlink()
+            assert output.samefile(source)
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_dangling_symlink_rejected_before_output(tmp_path, dry_run):
+    (tmp_path / "no_sub_0.npy").touch()
+    dangling = tmp_path / "no_sub_1.npy"
+    symlink_or_skip(dangling, "missing.npy")
+
+    out = tmp_path / "out"
+    result = run(tmp_path, out, frac="0.5", dry_run=dry_run)
+    assert result.returncode == 2
+    assert dangling.name in result.stderr
+    assert "Traceback" not in result.stderr
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_symlinks_to_same_image_across_splits_are_rejected(tmp_path, dry_run):
+    image = tmp_path / "image.npy"
+    image.touch()
+    symlink_or_skip(tmp_path / "no_sub_0.npy", image.name)
+    symlink_or_skip(tmp_path / "no_sub_1.npy", image)
+
+    out = tmp_path / "out"
+    result = run(tmp_path, out, frac="0.5", dry_run=dry_run)
+    assert result.returncode == 2
+    assert "both train and val" in result.stderr
+    assert not out.exists()
+
+
 def test_dry_run_counts_match_real_split_without_creating_output(tmp_path):
     for cls, count in (("no_sub", 10), ("cdm", 8)):
         for i in range(count):
