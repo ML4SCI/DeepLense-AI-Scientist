@@ -1,0 +1,188 @@
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+import json
+import pytest
+
+from scripts import run_recovery_search_comparison as script
+
+REPO = Path(script.__file__).resolve().parents[1]
+SOURCE = str(REPO / "docs" / "paper_run.json")
+
+
+def _base_args(tmp_path: Path, *extra: str) -> list[str]:
+    return [
+        "--source",
+        SOURCE,
+        "--data-root",
+        str(tmp_path),
+        "--out",
+        str(tmp_path / "out.json"),
+        *extra,
+    ]
+
+
+# --- _guard_output_path() checks (never call main() on a real docs/ file) ---
+
+
+def test_guard_allows_new_docs_file_with_allow_docs_new() -> None:
+    parser = argparse.ArgumentParser(prog="run_recovery_search_comparison.py")
+    new_docs_path = REPO / "docs" / "no_such_new_file.json"
+    # Should return cleanly without raising SystemExit.
+    script._guard_output_path(
+        parser,
+        "--out",
+        str(new_docs_path),
+        allow_docs_new=True,
+    )
+
+
+def test_guard_refuses_existing_docs_file_even_with_overwrite(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    parser = argparse.ArgumentParser(prog="run_recovery_search_comparison.py")
+    existing_docs_file = REPO / "docs" / "paper_run.json"
+    with pytest.raises(SystemExit) as exc_info:
+        script._guard_output_path(
+            parser,
+            "--out",
+            str(existing_docs_file),
+            allow_docs_new=True,
+            overwrite=True,
+        )
+    assert exc_info.value.code == 2
+    assert "refusing to overwrite existing file" in capsys.readouterr().err
+
+
+def test_guard_allows_overwrite_outside_docs(tmp_path: Path) -> None:
+    parser = argparse.ArgumentParser(prog="run_recovery_search_comparison.py")
+    existing = tmp_path / "old.json"
+    existing.write_text("{}", encoding="utf-8")
+    # Should return cleanly without raising SystemExit.
+    script._guard_output_path(
+        parser,
+        "--out",
+        str(existing),
+        overwrite=True,
+    )
+
+
+# --- _run_resummarize() check ---
+
+
+def test_resummarize_missing_file_exits_2(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    missing = Path("no_such_dir") / "saved.json"
+    args = [
+        "--data-root",
+        str(tmp_path),
+        "--out",
+        str(tmp_path / "out.json"),
+        "--resummarize",
+        str(missing),
+    ]
+    with pytest.raises(SystemExit) as exc_info:
+        script.main(args)
+    assert exc_info.value.code == 2
+    assert f"--resummarize file does not exist: {missing}" in capsys.readouterr().err
+
+
+# --- main() startup validation checks ---
+
+
+@pytest.mark.parametrize(
+    ("extra_args", "expected_msg"),
+    [
+        (["--data-root", ""], "--data-root is required unless --resummarize is set"),
+        (["--seed", "-1"], "--seed must be nonnegative"),
+        (["--candidate-epochs", "0"], "--candidate-epochs must be >= 1"),
+        (
+            ["--max-rounds", "2"],
+            "paired comparison only supports --max-rounds 1 so both arms see the same pool",
+        ),
+        (
+            ["--recheck-top-n", "0", "--recheck-epochs", "8"],
+            "--recheck-epochs requires --recheck-top-n > 0",
+        ),
+        (
+            ["--classes", "no_sub,,axion"],
+            "--classes must contain unique, nonempty class names",
+        ),
+        (
+            ["--classes", "no_sub,cdm,cdm"],
+            "--classes must contain unique, nonempty class names",
+        ),
+    ],
+)
+def test_main_rejects_invalid_startup_args(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    extra_args: list[str],
+    expected_msg: str,
+) -> None:
+    args = _base_args(tmp_path, *extra_args)
+    if "--data-root" in extra_args:
+        # Remove the default --data-root from _base_args so "" is actually used.
+        idx = args.index("--data-root")
+        del args[idx : idx + 2]
+
+    with pytest.raises(SystemExit) as exc_info:
+        script.main(args)
+    assert exc_info.value.code == 2
+    assert expected_msg in capsys.readouterr().err
+
+
+def test_main_accepts_candidate_epochs_1_edge(tmp_path: Path) -> None:
+    # Should pass startup checks and fail only when reading the empty data root.
+    with pytest.raises(ValueError, match="No .npy samples found"):
+        script.main(_base_args(tmp_path, "--candidate-epochs", "1"))
+
+
+def test_main_defaults_recheck_epochs_to_twice_candidate_epochs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import dlens.tools._torch_backends as torch_backends
+    from tests import test_recovery_search_comparison_script as existing
+
+    existing._write_tiny_dataset(tmp_path, splits=("train_small", "val", "test"))
+    source = tmp_path / "source.json"
+    existing._write_source_json(source)
+    out_json = tmp_path / "comparison.json"
+
+    monkeypatch.setattr(torch_backends, "TorchTrainBackend", existing._EpochAwareStubTrain)
+    monkeypatch.setattr(torch_backends, "TorchInferBackend", existing._SplitAndBudgetStubInfer)
+
+    rc = script.main(
+        [
+            "--source",
+            str(source),
+            "--data-root",
+            str(tmp_path),
+            "--train-dir",
+            "train_small",
+            "--val-dir",
+            "val",
+            "--test-dir",
+            "test",
+            "--top-k",
+            "1",
+            "--candidate-epochs",
+            "4",
+            "--explore-k",
+            "2",
+            "--halving-rungs",
+            "2,4",
+            "--recheck-top-n",
+            "2",
+            "--out",
+            str(out_json),
+        ]
+    )
+
+    assert rc == 0
+    report = json.loads(out_json.read_text(encoding="utf-8"))
+    assert report["config"]["recheck_epochs"] == 8

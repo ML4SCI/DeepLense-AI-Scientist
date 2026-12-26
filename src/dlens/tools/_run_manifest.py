@@ -20,6 +20,7 @@ from dlens.schemas._run_manifest import (
     StageRecordReference,
     TrainingRunProvenance,
 )
+from dlens.tools._dataset_integrity import DATASET_SHA256_RULE
 from dlens.tools._dataset_plan import _collect_software_versions
 from dlens.tools._provenance import _git_commit, _git_dirty
 from dlens.tools._hashing import sha256_file
@@ -63,13 +64,24 @@ def build_run_manifest(
     state: ExperimentState,
     datasets: Mapping[str, DatasetRef] | None = None,
     dataset_manifests: Mapping[str, DatasetManifest] | None = None,
+    dataset_digests: Mapping[str, str] | None = None,
     planner_model: str | None = None,
     planner_seed: int | None = None,
     image_id: str | None = None,
     stage_records: Mapping[str, str | Path] | None = None,
 ) -> RunManifest:
-    """Build a run manifest from explicitly supplied experiment records."""
+    """Build a run manifest from explicitly supplied experiment records.
+
+    ``dataset_digests`` maps a name in ``datasets`` to the dataset's
+    ``canonical_dataset_sha256``, computed by the caller. Each digest is
+    recorded with ``DATASET_SHA256_RULE``; a dataset without one keeps
+    ``sha256=None``.
+    """
     target = Path(manifest_path)
+    digests = dict(dataset_digests or {})
+    unknown = sorted(set(digests) - set(datasets or {}))
+    if unknown:
+        raise ValueError(f"dataset_digests has no matching dataset for {unknown}.")
 
     training_runs = []
     artifacts = []
@@ -110,12 +122,14 @@ def build_run_manifest(
 
     for name, dataset in (datasets or {}).items():
         dataset_manifest = (dataset_manifests or {}).get(name)
+        digest = digests.get(name)
 
         dataset_identities[name] = DatasetIdentity(
             dataset=dataset,
             seed=dataset_manifest.seed if dataset_manifest else None,
             seed_rule=dataset_manifest.seed_rule if dataset_manifest else None,
-            sha256=None,
+            sha256=digest,
+            sha256_rule=DATASET_SHA256_RULE if digest is not None else None,
         )
 
     record_references = []

@@ -38,6 +38,7 @@ SMALL_SAMPLE_WARNING_THRESHOLD = 30
 MIN_TEMPERATURE_FIT_SAMPLES = 20
 # Tolerance in log(T) space around _LOG_TEMP_BOUNDS for reporting boundary-saturated fits.
 TEMPERATURE_BOUND_LOG_TOL = 0.05
+TEMPERATURE_FLAT_NLL_TOL = 1e-12
 _PROB_SUM_TOL = 1e-3
 _LOG_TEMP_BOUNDS = (-5.0, 5.0)
 _ALLOWED_TEMPERATURE_SPLITS = frozenset({"val", "validation"})
@@ -695,16 +696,36 @@ def fit_temperature_scaling(
         }
 
     logits = _logits_from_probabilities(probs, eps)
-    temperature = _optimize_temperature_from_logits(logits, labels)
-    scaled_probs, scaled_nll = _softmax_and_nll_from_logits(logits, labels, temperature)
-
-    if scaled_nll > pre["nll"]:
-        # Only possible if clipping altered exact-zero probabilities at T=1.0; retain raw probs.
+    # Probe the objective, since equal class probabilities can differ by a rounding bit.
+    losses = [
+        _softmax_and_nll_from_logits(logits, labels, math.exp(u))[1]
+        for u in (*_LOG_TEMP_BOUNDS, 0.0)
+    ]
+    if max(losses) - min(losses) < TEMPERATURE_FLAT_NLL_TOL:
         temperature = 1.0
         scaled_probs = probs.copy()
+        boundary_hit = None
+        warnings_list = [{
+            "code": "temperature_unidentifiable",
+            "bound": None,
+            "log_temperature": 0.0,
+            "bound_value": None,
+            "tolerance": TEMPERATURE_FLAT_NLL_TOL,
+            "message": (
+                "Temperature is not identifiable because validation NLL is flat "
+                "across the search range. Keeping T=1 and the original probabilities."
+            ),
+        }]
+    else:
+        temperature = _optimize_temperature_from_logits(logits, labels)
+        scaled_probs, scaled_nll = _softmax_and_nll_from_logits(logits, labels, temperature)
+        if scaled_nll > pre["nll"]:
+            # Clipping exact zeros can make the scaled NLL worse even at T=1.
+            temperature = 1.0
+            scaled_probs = probs.copy()
+        boundary_hit, warnings_list = _temperature_boundary_status(temperature)
 
     post = _compute_core_metrics(scaled_probs, labels, num_bins=num_bins, log_eps=eps)
-    boundary_hit, warnings_list = _temperature_boundary_status(temperature)
 
     return {
         "enabled": True,
@@ -771,7 +792,8 @@ def bootstrap_calibration_intervals(
     Returns ``available=False`` with ``ci95=None`` (or ``ci<level>=None``) when
     ``n_samples < MIN_BOOTSTRAP_SAMPLES`` or ``n_replicates == 0`` instead of
     emitting misleading bounds. When ``refit_temperature=True``, post-scaling
-    bootstrap intervals are explicitly marked ``in_sample=True``.
+    bootstrap intervals are explicitly marked ``in_sample=True``. A flat full-sample
+    NLL leaves the identity estimates in place but disables post-scaling intervals.
     """
     if not _is_int(n_replicates) or int(n_replicates) < 0:
         raise ValueError(
@@ -863,7 +885,14 @@ def bootstrap_calibration_intervals(
             "omitting percentile bootstrap intervals to avoid misleading bounds."
         )
 
-    can_refit_temp = bool(refit_temperature and n_samples >= MIN_TEMPERATURE_FIT_SAMPLES)
+    ts_full = _get_full_ts() if refit_temperature else None
+    flat_reason = None
+    if ts_full is not None:
+        flat_reason = next(
+            (w["message"] for w in ts_full["warnings"] if w["code"] == "temperature_unidentifiable"),
+            None,
+        )
+    can_refit_temp = ts_full is not None and ts_full["available"] and flat_reason is None
 
     rng = np.random.default_rng(int(seed))
     ece_reps = np.empty(reps, dtype=np.float64)
@@ -937,10 +966,9 @@ def bootstrap_calibration_intervals(
     if warning is not None:
         result["warning"] = warning
 
-    if refit_temperature:
-        ts_full = _get_full_ts()
-        if not can_refit_temp or not ts_full.get("available", True):
-            result["post_scaling"] = _unavailable_post_scaling(ts_full)
+    if ts_full is not None:
+        if not can_refit_temp:
+            result["post_scaling"] = _unavailable_post_scaling(ts_full, reason=flat_reason)
         else:
             post_full = ts_full["post_scaling"]
             result["post_scaling"] = {

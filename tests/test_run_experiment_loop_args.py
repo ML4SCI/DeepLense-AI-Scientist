@@ -244,6 +244,7 @@ def test_planner_api_error_writes_partial_json_and_exits_1(monkeypatch, tmp_path
     monkeypatch.setattr(module, "OpenAIModel", lambda model_name: FunctionModel(rate_limited_llm))
     monkeypatch.setattr(module, "TorchTrainBackend", lambda output_root: MockTrainBackend())
     monkeypatch.setattr(module, "TorchInferBackend", MockInferBackend)
+    monkeypatch.setattr(module, "canonical_dataset_sha256", lambda root, class_names: "0" * 64)
 
     assert asyncio.run(module.main()) == 1
 

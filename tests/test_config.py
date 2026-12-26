@@ -443,3 +443,28 @@ def test_model_settings_openai_other_ids_unchanged(monkeypatch):
     assert type(with_key) is OpenAIChatModel
     without_key = ModelSettings(provider="openai", model="gpt-5.2").build()
     assert type(without_key) is OpenAIModel
+
+
+@pytest.mark.parametrize(
+    "provider", ("llamacpp", "ollama", "vllm", "openai_compatible")
+)
+def test_local_factory_does_not_use_the_hosted_key(monkeypatch, provider):
+    _clear(monkeypatch)
+    monkeypatch.setenv("DLENS_MODEL_PROVIDER", provider)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-hosted")
+    monkeypatch.setenv("DLENS_MODEL_BASE_URL", "https://gateway.example/v1")
+
+    settings = ModelSettings.from_env()
+    assert settings.api_key is None
+    assert "api_key=none" in settings.describe()
+    assert build_model_from_env().client.api_key != "sk-hosted"
+
+
+def test_local_factory_openai_still_uses_the_hosted_key(monkeypatch):
+    _clear(monkeypatch)
+    monkeypatch.setenv("DLENS_MODEL_PROVIDER", "openai")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-hosted")
+
+    settings = ModelSettings.from_env()
+    assert "api_key=set" in settings.describe()
+    assert build_model_from_env().client.api_key == "sk-hosted"
