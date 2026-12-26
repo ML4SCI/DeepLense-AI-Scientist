@@ -586,7 +586,17 @@ def test_real_backends_chain(tmp_path: Path):
     assert set(ar.per_class) == {"a", "b"}
     assert ar.macro_auc is not None and 0.0 <= ar.macro_auc <= 1.0
 
+def test_centroid_reports_one_epoch_run(tmp_path: Path):
+    ds = _make_dataset(tmp_path)
+    backend = CentroidTrainBackend(output_root=str(tmp_path / "models"))
 
+    tr30 = backend.train(ds, _arch(), TrainingConfig(loss="cross_entropy", epochs=30))
+    assert tr30.epochs_run == 1
+    assert tr30.provenance.training_config.epochs == 30
+
+    tr1 = backend.train(ds, _arch(), TrainingConfig(loss="cross_entropy", epochs=1))
+    assert tr1.epochs_run == 1
+    
 def test_mock_backends_are_deterministic():
     ds = _ref()
     t1 = MockTrainBackend().train(ds, _arch(), _cfg())
