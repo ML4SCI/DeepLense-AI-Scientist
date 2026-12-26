@@ -18,6 +18,7 @@ import dlens.agents._models as models
 from dlens.schemas._downstream import InferResult
 from dlens.schemas._experiment import ExperimentState
 from dlens.tools._analysis import compute_analysis
+from scripts import run_planner_reliability_v2 as script
 from scripts.run_planner_reliability_v2 import (
     AI_SCIENTIST_STATE,
     BASE_STATE,
@@ -175,6 +176,46 @@ def test_output_path_guard_follows_symlink_to_published_e1_artifact(tmp_path: Pa
     with pytest.raises(ValueError, match="published E1 artifact"):
         _validate_out_path(alias)
 
+def test_output_path_guard_rejects_hard_link_to_published_e1_artifact(
+    tmp_path: Path, monkeypatch
+):
+    published = tmp_path / "e1_planner.json"
+    published.write_bytes(b"published artifact")
+    alias = tmp_path / "e1_hardlink.json"
+
+    try:
+        os.link(published, alias)
+    except OSError as exc:
+        pytest.skip(f"hard links not supported here: {exc}")
+
+    monkeypatch.setattr(script, "PUBLISHED_E1_ARTIFACT", published)
+
+    with pytest.raises(ValueError, match="published E1 artifact"):
+        _validate_out_path(alias)
+
+    assert published.read_bytes() == b"published artifact"
+
+
+def test_output_path_guard_rejects_different_case_on_case_insensitive_fs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    published = tmp_path / "e1_planner.json"
+    published.write_bytes(b"published artifact")
+
+    probe = tmp_path / "probe.txt"
+    probe.write_text("probe", encoding="utf-8")
+
+    if not (tmp_path / "PROBE.TXT").exists():
+        pytest.skip("filesystem is case-sensitive")
+
+    alias = tmp_path / "E1_PLANNER.JSON"
+
+    monkeypatch.setattr(script, "PUBLISHED_E1_ARTIFACT", published)
+
+    with pytest.raises(ValueError, match="published E1 artifact"):
+        _validate_out_path(alias)
+
+    assert published.read_bytes() == b"published artifact"
 
 def test_resolve_out_path_combinations_and_diagnostics_protection(tmp_path: Path):
     assert DEFAULT_DIAGNOSTICS_OUT.name == "e1_planner_v2_diagnostics.json"

@@ -90,7 +90,12 @@ def main() -> int:
 
     out_resolved = Path(args.out).expanduser().resolve()
     for protected in PUBLISHED_E4_ARTIFACTS:
-        if out_resolved == protected.resolve():
+        protected_resolved = protected.resolve()
+        if out_resolved == protected_resolved or (
+            out_resolved.exists()
+            and protected_resolved.exists()
+            and out_resolved.samefile(protected_resolved)
+        ):
             p.error(
                 f"argument --out: refusing to overwrite the published E4 artifact "
                 f"{protected}; pass a separate output path"

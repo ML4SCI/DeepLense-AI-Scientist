@@ -388,7 +388,13 @@ def entropy(counter: Counter) -> float:
 
 def _validate_out_path(out_path: str | Path) -> Path:
     resolved = Path(out_path).expanduser().resolve()
-    if resolved == PUBLISHED_E1_ARTIFACT.resolve():
+    published = PUBLISHED_E1_ARTIFACT.resolve()
+    
+    if resolved == published or (
+        resolved.exists()
+        and published.exists()
+        and resolved.samefile(published)
+    ):
         raise ValueError(
             "Refusing to overwrite published E1 artifact "
             f"{PUBLISHED_E1_ARTIFACT}; pass a separate E1 v2 output path."
