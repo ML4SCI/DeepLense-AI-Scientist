@@ -106,6 +106,13 @@ def images_from_manifest(
     missing = sorted(set(groups) - known)
     if missing:
         raise ValueError(f"groups {missing} are not in {manifest_path}")
+    if conditions is not None:
+        known_conditions = {r["condition"] for r in rows}
+        missing_conditions = sorted(set(conditions) - known_conditions)
+        if missing_conditions:
+            raise ValueError(
+                f"conditions {missing_conditions} are not in {manifest_path}"
+            )
     radius = {
         r["group"]: r["target"] for r in rows
         if r["condition"] == "ring_matched" and r.get("target") is not None
