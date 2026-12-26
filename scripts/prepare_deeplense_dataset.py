@@ -61,7 +61,8 @@ def main() -> None:
             for fp in glob.glob(
                 os.path.join(glob.escape(args.src), f"{glob.escape(cls)}_*.npy")
             )
-            if not os.path.normcase(os.path.basename(fp)).startswith(longer_prefixes)
+            if os.path.basename(fp).startswith(f"{cls}_")
+            and not os.path.normcase(os.path.basename(fp)).startswith(longer_prefixes)
         )
         if not files:
             invalid.append(f"No files for class {cls!r} under {args.src}")
