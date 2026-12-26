@@ -1,18 +1,17 @@
 """Complete the broadened search: round 3, ReAct tuning of the winner, held-out test.
 
-The 2026-08-15 run finished rounds 1 and 2 and was stopped partway through round 3
-because its first candidate, an equivariant model, was projected at ~180 minutes
-for a 10-epoch evaluation. This script finishes what is affordable and records
-what is not, rather than quietly re-running the whole search.
+The 2026-08-15 run finished rounds 1 and 2 and was stopped partway through round 3,
+after 7 of 10 epochs of its first candidate, an equivariant model. This script trains
+the other three candidates and records the one it leaves out, rather than quietly
+re-running the whole search.
 
   --stage round3  train round 3's remaining candidates at the search's own budget
   --stage tune    ReAct-tune the global winner, then evaluate ONCE on the held-out
                   test set
 
-Round 3's equivariant candidate is deliberately NOT trained here. At ~1080 s/epoch
-a 10-epoch evaluation costs ~3 hours, roughly 36x the three convolutional
-candidates in the same shortlist combined. That is recorded as a result about the
-search's affordability, not hidden as a gap.
+Round 3's equivariant candidate is deliberately NOT trained here, so it was never
+evaluated. The output lists it under "deferred" to keep that gap visible. No raw file
+has a training time for it: see the correction note in docs/BUDGET_FAIRNESS.md.
 """
 
 from __future__ import annotations
@@ -31,7 +30,8 @@ ROUND3 = [
 ]
 # Not trained; see the module docstring.
 ROUND3_DEFERRED = [
-    ("equivariant_c4_wider", "equivariant", [4, 3, 2], [24, 48, 96], "~1080 s/epoch"),
+    ("equivariant_c4_wider", "equivariant", [4, 3, 2], [24, 48, 96],
+     "never evaluated: the original run stopped after 7 of 10 epochs, with no recorded time"),
 ]
 
 # Best of rounds 1-2, from the same log.
@@ -157,8 +157,8 @@ async def main() -> int:
                "n_train": train_ref.num_samples, "n_val": val_ref.num_samples,
                "results": [],
                "deferred": [{"name": n, "family": f, "depths": d, "widths": w,
-                             "reason": f"projected {c} -> ~3 h for a 10-epoch evaluation"}
-                            for n, f, d, w, c in ROUND3_DEFERRED]}
+                             "reason": reason}
+                            for n, f, d, w, reason in ROUND3_DEFERRED]}
         print(f"=== ROUND 3 (remaining candidates, {args.candidate_epochs} epochs) ===", flush=True)
         for name, fam, depths, widths in ROUND3:
             spec = _spec(name, fam, depths, widths, train_ref.image_shape, len(classes))
