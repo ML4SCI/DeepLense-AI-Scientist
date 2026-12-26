@@ -304,6 +304,7 @@ def test_training_error_writes_partial_json_and_exits_1(monkeypatch, tmp_path, c
     )
     monkeypatch.setattr(module, "TorchTrainBackend", lambda output_root: OutOfMemoryOnThirdRun())
     monkeypatch.setattr(module, "TorchInferBackend", MockInferBackend)
+    monkeypatch.setattr(module, "canonical_dataset_sha256", lambda root, class_names: "0" * 64)
 
     assert asyncio.run(module.main()) == 1
 
@@ -326,3 +327,5 @@ def test_training_error_writes_partial_json_and_exits_1(monkeypatch, tmp_path, c
     captured = capsys.readouterr()
     assert "TRAJECTORY (2 iterations" in captured.out
     assert "training failed (RuntimeError)" in captured.err
+    assert "MPS backend out of memory" in captured.err
+    assert "out of memory" not in captured.out
