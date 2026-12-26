@@ -4,7 +4,7 @@ Confirmatory cross-architecture evaluation on the fresh **`[731, 1]` holdout** (
 
 Existing documents [`docs/model1_distribution_shift.md`](../model1_distribution_shift.md) and [`docs/model1_reference_run/`](../model1_reference_run/) are untouched. Machine-readable outputs are in [`phase4_analysis.json`](phase4_analysis.json) and per-seed confusion matrices (770 rows: 2 sets × 7 arms × 11 conditions × 5 seeds) are in [`confusion_counts.csv`](confusion_counts.csv).
 
-> **Pending follow-up (`Part of #731`):** Integrated Gradients saliency on the 63 benchmark images from the frozen protocol has **not** been run in this PR and will follow in a separate small PR closing `#731` (`#865` asks a separate question and does not cover it).
+> **Pending follow-up (`Part of #731`):** Integrated Gradients saliency on the 63 benchmark images from the frozen protocol has **not** been run in this PR and will follow in a separate small PR adding `saliency_63.md` in this folder and closing `#731` (`#865` asks a separate question and does not cover it).
 
 ---
 
@@ -12,7 +12,7 @@ Existing documents [`docs/model1_distribution_shift.md`](../model1_distribution_
 
 In short, **the `ring_matched` failure is not specific to `cnn_medium_s4`**: `resnet_small_s4` (`-51.9 pp`) and `c4_equiv_matched` (`-41.9 pp`) drop about as much as the 60-epoch CNN (`-48.7 pp`).
 
-1. **Primary Holm-adjusted contrasts (`m = 3`, two-sided Welch's t-test vs. frozen 25-ep MPS `cnn_medium_s4` on `[731, 1]`):** **no primary arm is significant after Holm correction at `α = 0.05`** (`p_holm = 0.0930`, `0.7478`, `0.0930`). `c4_equiv_matched` shows a small estimate (`-1.2 pp`, unadjusted 95% CI `[-10.7, +8.2]`), while `resnet_small_s4` (`-10.4 pp`, `[-19.8, -0.9]`) and `hybrid_matched_256` (`+10.9 pp`, `[+1.5, +20.3]`) remain **inconclusive** rather than null — both unadjusted intervals exclude zero and lie just below the ~13 pp 5-seed MDE.
+1. **Primary Holm-adjusted contrasts (`m = 3`, two-sided Welch's t-test vs. frozen 25-ep MPS `cnn_medium_s4` on `[731, 1]`):** **no primary arm is significant after Holm correction at `α = 0.05`** (`p_holm = 0.0930`, `0.7478`, `0.0930`). `c4_equiv_matched` shows a small estimate (`-1.2 pp`, unadjusted 95% CI `[-10.7, +8.2]`), while `resnet_small_s4` (`-10.4 pp`, `[-19.8, -0.9]`) and `hybrid_matched_256` (`+10.9 pp`, `[+1.5, +20.3]`) remain **inconclusive** rather than null — both unadjusted intervals exclude zero, and both estimates lie just below the ~13 pp 5-seed MDE.
 2. **Hardware control (`cnn_medium_s4`, 25 ep T4 vs. 25 ep MPS):** mean `Δ̄₉` agrees closely (`-20.01` vs. `-20.69 pp`, `diff = +0.67 pp`, 95% CI **`[-10.90, +12.24]`**, `p_raw = 0.896`), though five seeds cannot rule out a ~10 pp difference (seed 4 differs by ~11 pp) and PyTorch versions differ (`2.11.0+cu130` vs. `2.13.0`).
 3. **Epoch control (`cnn_medium_s4`, 60 ep T4 vs. 25 ep T4):** separates epochs from hardware. Training to 60 epochs gives `Δ̄₉ = -7.13 pp` (SE `3.73`, df `4.41`, `p_raw = 0.122`, 95% CI `[-17.12, +2.86]`) and nominal accuracy `+9.33 pp` (`[-1.48, +20.15]`). Both mean intervals cover zero; the clearest difference is **seed spread**, where `Δ̄₉` SD drops from **`8.13` to `1.84 pp`**.
 4. **Among the 60-epoch arms (descriptive, matched epoch budget):**
@@ -78,7 +78,7 @@ Primary endpoint $\bar{\Delta}_9$ = equally weighted mean paired accuracy change
 |---|---:|---|---:|---:|---:|---:|
 | `cnn_medium_s4` (25 ep T4) − frozen ref (25 ep MPS) *(hardware, `Δ̄₉`)* | `+0.67` | `[-10.90, +12.24]` | `5.01` | `7.98` | `+0.134` | `0.8964` |
 | `cnn_medium_s4` (60 ep T4) − `cnn_medium_s4` (25 ep T4) *(epoch, `Δ̄₉`)* | `-7.13` | `[-17.12, +2.86]` | `3.73` | `4.41` | `-1.912` | `0.1218` |
-| `cnn_medium_s4` (60 ep T4) − `cnn_medium_s4` (25 ep T4) *(epoch, nominal)* | `+9.33` | `[-1.48, +20.15]` | `3.99` | `4.27` | `+2.337` | `0.07542` |
+| `cnn_medium_s4` (60 ep T4) − `cnn_medium_s4` (25 ep T4) *(epoch, nominal)* | `+9.33` | `[-1.48, +20.15]` | `3.99` | `4.27` | `+2.338` | `0.07542` |
 | `cnn_medium_s4` (60 ep T4) − frozen ref (25 ep MPS) *(epochs + hardware, `Δ̄₉`)* | `-6.46` | `[-15.93, +3.01]` | `3.55` | `4.45` | `-1.820` | `0.1355` |
 | `c4_equiv_small` (60 ep) − frozen ref (25 ep MPS) *(`Δ̄₉`)* | `+4.24` | `[-5.20, +13.69]` | `3.58` | `4.60` | `+1.186` | `0.2933` |
 | `resnet_small_s4` (60 ep) − `cnn_medium_s4` (60 ep) *(`Δ̄₉`)* | `-3.93` | `[-6.77, -1.09]` | `1.23` | `7.92` | `-3.199` | `0.01281` |
@@ -148,13 +148,16 @@ Primary endpoint $\bar{\Delta}_9$ = equally weighted mean paired accuracy change
 
 ### Re-Scoring Commands
 
-`scripts/eval_model1_distribution_shift.py --checkpoints-dir` expects `radial_baseline.npz` inside the checkpoints folder and a matching parent `manifest.json` one level up (the `v2.0.0-phase4-checkpoints` tarball stores raw `.pt` checkpoints only; `radial_baseline.npz` is in `v1.0.0-checkpoints`, and the holdout `manifest.json` is attached separately on `v2.0.0-phase4-checkpoints`):
+`scripts/eval_model1_distribution_shift.py --checkpoints-dir` expects `radial_baseline.npz` inside the checkpoints folder and a matching **evaluator** parent `manifest.json` one level up (`"artifact_type": "distribution_shift_evaluation"`, listing training images, training config, seeds, and checkpoint hashes). Do **not** place the holdout image `manifest.json` (`28a5291b…5004`, attached separately on `v2.0.0-phase4-checkpoints`) there—it describes the 3,300 holdout images and fails validation with `Unexpected artifact_type None`. The `v2.0.0-phase4-checkpoints` tarball stores raw `.pt` checkpoints only, `radial_baseline.npz` is in `v1.0.0-checkpoints`, and the per-arm evaluator parent manifests aren't released:
 
 ```sh
-# Regenerate the frozen [731, 1] holdout and compare manifest.json SHA-256
+# Regenerate the frozen [731, 1] holdout in the pinned simulator environment,
+# then compare each image's sha256 with the attached manifest.json
+# (the generator writes the current git commit into manifest.json, so the
+# file's own SHA-256 only matches when run at ecd4c8b)
 python scripts/gen_model1_distribution_shift.py ~/model1-holdout-731-1 \
     --groups 100 --include-observational --seed-namespace 731 1
-# Score any arm once radial_baseline.npz + parent manifest.json are co-located
+# Score any arm once radial_baseline.npz + evaluator parent manifest.json are co-located
 uv run python scripts/eval_model1_distribution_shift.py <out_dir> \
     --train-dir ~/model1-nominal-train-1800 --benchmark-dir ~/model1-holdout-731-1 \
     --checkpoints-dir <wrapper>/checkpoints --architecture <arch_name> --epochs <25|60> \
