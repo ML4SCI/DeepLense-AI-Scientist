@@ -20319,6 +20319,202 @@
     "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
     "tweak()"
    ]
+  },
+  {
+   "id": "c1500",
+   "kind": "insert",
+   "expect": "fail",
+   "label": "except-type-inline: a call inside an except type runs before the handler body",
+   "code": [
+    "try:",
+    "    1 / 0",
+    "except (kwargs_lens[0].update(theta_E=2.5) or ZeroDivisionError):",
+    "    pass"
+   ]
+  },
+  {
+   "id": "c1501",
+   "kind": "insert",
+   "expect": "fail",
+   "label": "except-type-helper: an except type that calls a helper which mutates the lens",
+   "code": [
+    "def bad():",
+    "    kwargs_lens[0].update(theta_E=2.5)",
+    "    return ZeroDivisionError",
+    "try:",
+    "    1 / 0",
+    "except bad():",
+    "    pass"
+   ]
+  },
+  {
+   "id": "c1502",
+   "kind": "insert",
+   "expect": "fail",
+   "label": "except-star-type: a call inside an except* type runs before the handler body",
+   "code": [
+    "try:",
+    "    raise ExceptionGroup('e', [ValueError()])",
+    "except* (kwargs_lens[0].update(theta_E=2.5) or ValueError):",
+    "    pass"
+   ]
+  },
+  {
+   "id": "c1503",
+   "kind": "insert",
+   "expect": "fail",
+   "label": "for-target-subscript: a call in the index of a for-loop target runs before the name is bound",
+   "code": [
+    "L = [0]",
+    "for L[kwargs_lens[0].update(theta_E=2.5) or 0] in [1]:",
+    "    pass"
+   ]
+  },
+  {
+   "id": "c1504",
+   "kind": "insert",
+   "expect": "fail",
+   "label": "with-as-subscript: a call in the index of a with-as target runs before the name is bound",
+   "code": [
+    "import contextlib",
+    "L = [0]",
+    "with contextlib.nullcontext(1) as L[kwargs_lens[0].update(theta_E=2.5) or 0]:",
+    "    pass"
+   ]
+  },
+  {
+   "id": "c1505",
+   "kind": "insert",
+   "expect": "fail",
+   "label": "comprehension-target: a call in the index of a comprehension target runs before the name is bound",
+   "code": [
+    "L = [0]",
+    "[0 for L[kwargs_lens[0].update(theta_E=2.5) or 0] in [1]]"
+   ]
+  },
+  {
+   "id": "c1506",
+   "kind": "insert",
+   "expect": "fail",
+   "label": "function-type-param-bound: a call in a PEP 695 function type-parameter bound counts as running",
+   "code": [
+    "def f[T: kwargs_lens[0].update(theta_E=2.5)]():",
+    "    pass",
+    "f.__type_params__[0].__bound__"
+   ]
+  },
+  {
+   "id": "c1507",
+   "kind": "insert",
+   "expect": "fail",
+   "label": "class-type-param-bound: a call in a PEP 695 class type-parameter bound counts as running",
+   "code": [
+    "class C[T: kwargs_lens[0].update(theta_E=2.5)]:",
+    "    pass",
+    "C.__type_params__[0].__bound__"
+   ]
+  },
+  {
+   "id": "c1508",
+   "kind": "insert",
+   "expect": "fail",
+   "label": "a call in an except type runs on the shared clause state, in clause order",
+   "code": [
+    "try:",
+    "    1 / 0",
+    "except (kwargs_lens[0].update(theta_E=2.5) or ValueError):",
+    "    raise",
+    "except ZeroDivisionError:",
+    "    pass"
+   ]
+  },
+  {
+   "id": "c1509",
+   "kind": "insert",
+   "expect": "fail",
+   "label": "a comprehension target index can use a name bound just before it",
+   "code": [
+    "L = [0]",
+    "[0 for alias, L[alias.update(theta_E=2.5) or 0] in [(kwargs_lens[0], 1)]]"
+   ]
+  },
+  {
+   "id": "c1510",
+   "kind": "insert",
+   "expect": "fail",
+   "label": "a plain assignment target index can use a name bound just before it",
+   "code": [
+    "L = [0]",
+    "alias, L[alias.update(theta_E=2.5) or 0] = kwargs_lens[0], 1"
+   ]
+  },
+  {
+   "id": "c1511",
+   "kind": "insert",
+   "expect": "fail",
+   "label": "a lens dict stored through a loop target is still tracked",
+   "code": [
+    "L = [0]",
+    "for L[0] in kwargs_lens:",
+    "    pass",
+    "L[0].update(theta_E=2.5)"
+   ]
+  },
+  {
+   "id": "c1512",
+   "kind": "insert",
+   "expect": "fail",
+   "label": "a type-parameter bound whose names were rebound before it is read fails closed",
+   "code": [
+    "target = {}",
+    "def f[T: target.update(theta_E=2.5)]():",
+    "    pass",
+    "target = kwargs_lens[0]",
+    "f.__type_params__[0].__bound__"
+   ]
+  },
+  {
+   "id": "c1513",
+   "kind": "replace",
+   "expect": "fail",
+   "label": "save in a type that does not match, with a later clause that does",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os, numpy as np",
+    "OUT = os.environ[\"DLENS_OUTPUT\"]",
+    "U = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
+    "np.save(OUT, image)",
+    "try:",
+    "    1 / 0",
+    "except (np.save(OUT, U) or ValueError):",
+    "    raise",
+    "except ZeroDivisionError:",
+    "    pass"
+   ]
+  },
+  {
+   "id": "c1514",
+   "kind": "replace",
+   "expect": "fail",
+   "label": "save in a bound whose array name is rebound before the bound is read",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os, numpy as np",
+    "OUT = os.environ[\"DLENS_OUTPUT\"]",
+    "U = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
+    "np.save(OUT, image)",
+    "arr = U",
+    "def f[T: np.save(OUT, arr)]():",
+    "    pass",
+    "arr = U",
+    "f.__type_params__[0].__bound__"
+   ]
   }
  ]
 }
