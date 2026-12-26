@@ -2464,10 +2464,55 @@ def _runs_later(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     return False
 
 
-def _propagated_nonlocals(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
-    """Names declared ``nonlocal`` in ``fn`` or nested defs that resolve outside ``fn``."""
-    direct: set[str] = set()
-    nested: set[str] = set()
+def _direct_nonlocals(stmts: list[ast.stmt]) -> set[str]:
+    """Return names declared ``nonlocal`` directly in ``stmts`` (not nested defs/classes)."""
+    names: set[str] = set()
+    stack: list[ast.AST] = list(stmts)
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        if isinstance(node, ast.Nonlocal):
+            names.update(node.names)
+        else:
+            stack.extend(ast.iter_child_nodes(node))
+    return names
+
+
+def _reachable_shared_writes(
+    fn: ast.FunctionDef | ast.AsyncFunctionDef,
+    functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
+) -> tuple[set[str], set[tuple[str, int]], set[str], set[int]]:
+    """Return ``(globals, nonlocals, free_reads, reached_fn_ids)`` reachable from ``fn``."""
+    g_names: set[str] = set()
+    nl_names: set[tuple[str, int]] = set()
+    free_reads: set[str] = set()
+    seen: set[int] = {id(fn)}
+    todo: list[ast.FunctionDef | ast.AsyncFunctionDef] = [fn]
+    while todo:
+        cur = todo.pop()
+        cur_locals = _direct_local_bindings(cur)
+        for node in ast.walk(cur):
+            if isinstance(node, ast.Global):
+                g_names.update(node.names)
+            elif isinstance(node, ast.Nonlocal):
+                nl_names.update((name, id(cur)) for name in node.names)
+            elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                if node.id not in cur_locals:
+                    free_reads.add(node.id)
+                callee = functions.get(node.id)
+                if callee is not None and id(callee) not in seen:
+                    seen.add(id(callee))
+                    todo.append(callee)
+    return g_names, nl_names, free_reads, seen
+
+
+def _propagated_nonlocals(
+    fn: ast.FunctionDef | ast.AsyncFunctionDef,
+) -> set[tuple[str, int]]:
+    """``(name, id(declaring_scope))`` pairs declared ``nonlocal`` in ``fn`` or nested defs resolving outside ``fn``."""
+    direct: set[tuple[str, int]] = set()
+    nested: set[tuple[str, int]] = set()
     stack: list[ast.AST] = list(fn.body)
     while stack:
         node = stack.pop()
@@ -2476,10 +2521,11 @@ def _propagated_nonlocals(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str
         elif isinstance(node, ast.ClassDef):
             continue
         elif isinstance(node, ast.Nonlocal):
-            direct.update(node.names)
+            direct.update((name, id(fn)) for name in node.names)
         else:
             stack.extend(ast.iter_child_nodes(node))
-    return direct | (nested - _direct_local_bindings(fn))
+    local_names = _direct_local_bindings(fn)
+    return direct | {(name, decl_id) for name, decl_id in nested if name not in local_names}
 
 
 def _is_modeled_loop_iter_call(call: ast.Call, bound_names: frozenset[str]) -> bool:
@@ -2918,6 +2964,11 @@ class _Walker:
         self.shadowed_exits = shadowed_exits
         self.numpy_aliases = numpy_aliases
         self.functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
+        self._shadowed_builders: set[str] = set()
+        # Names that may hold another function than the def in ``functions``.
+        self._maybe_rebound: set[str] = set()
+        # Set once a known value became unknown: a branch may then be walked that never runs.
+        self._forgot_value = False
         self.active: list[str] = []
         self.returns: list[list[_State]] = []  # one list per running function
         self.loop_breaks: list[list[_State]] = []  # break exits per running loop
@@ -2954,6 +3005,8 @@ class _Walker:
         self._isolated_scope_depth = 0
         self._walrus_iso_depth = 0
         self._global_writes: list[set[str]] = []
+        self._nonlocal_writes: list[set[tuple[str, int]]] = []
+        self._frame_defs: list[list[ast.FunctionDef | ast.AsyncFunctionDef]] = []
 
     def _alloc(self) -> int:
         self._next_obj_id += 1
@@ -3953,7 +4006,9 @@ class _Walker:
                 if self.calls(expr, state):  # default values run when the def does
                     return True
             self._capture_defaults(node, state)
-            self.functions[node.name] = node  # the body runs only where it is called
+            self._replace_def(node.name, node, state)  # the body runs only where it is called
+            if self._frame_defs:
+                self._frame_defs[-1].append(node)
             self._defs += 1
             for deco in reversed(node.decorator_list):
                 # A decorator is called with the function: the function escapes into it.
@@ -3961,7 +4016,7 @@ class _Walker:
                 if self.calls(apply, state):
                     return True
             if node.decorator_list:
-                self.functions.pop(node.name, None)  # the name now holds what the decorators returned
+                self._replace_def(node.name, None, state)  # the name now holds what the decorators returned
             state.symbols[node.name] = UNRESOLVED
             state.aliases.pop(node.name, None)
             state.value_aliases.pop(node.name, None)
@@ -4120,12 +4175,20 @@ class _Walker:
         elif isinstance(node, ast.Import):
             for alias in node.names:
                 name = alias.asname or alias.name.split(".")[0]
+                self._shadowed_builders.discard(name)
                 self.bind(ast.Name(id=name, ctx=ast.Store()), UNRESOLVED, state)
         elif isinstance(node, ast.ImportFrom):
             for alias in node.names:
                 if alias.name == "*":
+                    kept = dict(self.functions)
+                    self._maybe_rebound.update(kept)
+                    self._shadowed_builders.update(state.symbols)
+                    for name in list(state.symbols):
+                        self.bind(ast.Name(id=name, ctx=ast.Store()), UNRESOLVED, state)
+                    self.functions = kept  # bind() drops them
                     continue
                 name = alias.asname or alias.name
+                self._shadowed_builders.discard(name)
                 self.bind(ast.Name(id=name, ctx=ast.Store()), UNRESOLVED, state)
         return False
 
@@ -4184,18 +4247,27 @@ class _Walker:
         for expr in (*node.bases, *(k.value for k in node.keywords)):
             if self.calls(expr, state):
                 return True
-        saved = dict(self.functions)
+        saved, saved_maybe = dict(self.functions), set(self._maybe_rebound)
         body = state.copy()
         class_globals = _direct_globals(node.body)
+        class_nonlocals = {(name, id(node)) for name in _direct_nonlocals(node.body)}
         self._isolated_scope_depth += 1
         self._global_writes.append(set(class_globals))
+        self._nonlocal_writes.append(set(class_nonlocals))
+        self._frame_defs.append([])
         try:
             ended = self.block(node.body, body)  # class scope: local bindings stay in the class
         finally:
             self._isolated_scope_depth -= 1
+            frame_defs = self._frame_defs.pop()
+            if self._frame_defs:
+                self._frame_defs[-1].extend(frame_defs)
             propagated_class_globals = self._global_writes.pop()
             if self._global_writes:
                 self._global_writes[-1].update(propagated_class_globals)
+            propagated_class_nonlocals = self._nonlocal_writes.pop()
+            if self._nonlocal_writes:
+                self._nonlocal_writes[-1].update(propagated_class_nonlocals)
         class_bindings = _direct_local_bindings(
             ast.FunctionDef(
                 name=node.name,
@@ -4205,22 +4277,28 @@ class _Walker:
             )
         )
         overwritten_globals = (propagated_class_globals - class_globals) & class_bindings
+        overwritten_nonlocals = (
+            {name for name, _ in propagated_class_nonlocals} - _direct_nonlocals(node.body)
+        ) & class_bindings
+        overwritten_shared = overwritten_globals | overwritten_nonlocals
         class_globals |= propagated_class_globals
-        self.functions = saved
+        class_nonlocals |= propagated_class_nonlocals
+        class_shared = class_globals | {name for name, _ in class_nonlocals}
+        changed_shared = self._restore_functions(saved, saved_maybe, class_shared)
         self._defs += 1
         self.invalidate(body.mutated, state)
         state.found = _merge([state, body]).found
         for event in body.save_events:
             if event not in state.save_events:
                 state.save_events.append(event)
-        if class_globals:
+        if class_shared:
             # Literal-only class writes cannot fail between assignment and class creation.
             safe_literal_globals = all(
-                isinstance(stmt, (ast.Global, ast.Pass))
+                isinstance(stmt, (ast.Global, ast.Nonlocal, ast.Pass))
                 or (
                     isinstance(stmt, ast.Assign)
                     and all(
-                        isinstance(target, ast.Name) and target.id in class_globals
+                        isinstance(target, ast.Name) and target.id in class_shared
                         for target in stmt.targets
                     )
                     and _is_literal_expression(stmt.value)
@@ -4228,33 +4306,33 @@ class _Walker:
                 or (
                     isinstance(stmt, ast.AnnAssign)
                     and isinstance(stmt.target, ast.Name)
-                    and stmt.target.id in class_globals
+                    and stmt.target.id in class_shared
                     and stmt.value is not None
                     and _is_literal_expression(stmt.value)
                 )
                 for stmt in node.body
             )
             if self._exc_scopes and not safe_literal_globals:
-                for name in class_globals:
+                for name in class_shared:
                     state.symbols[name] = UNRESOLVED
                     state.aliases.pop(name, None)
                     state.value_aliases.pop(name, None)
                     state.render_values[name] = UNRESOLVED
             else:
-                _copy_shared_bindings(class_globals - overwritten_globals, body, state)
-                for name in overwritten_globals:
-                    state.symbols[name] = UNRESOLVED
-                    state.aliases.pop(name, None)
-                    state.value_aliases.pop(name, None)
-                    state.render_values[name] = UNRESOLVED
+                _copy_shared_bindings(class_shared - overwritten_shared, body, state)
+                self._may_rebind(overwritten_shared, state)
+                for name in overwritten_shared:
                     if name in _CONVENTIONAL:
                         state.found[f"assigned:{_CONVENTIONAL[name]}"] = UNRESOLVED
         if ended:
             return True
+        for d in frame_defs:
+            if d.name in changed_shared:
+                self.escape_function(d, state)
         for stmt in node.body:
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 self.escape_function(stmt, state)
-        self.functions.pop(node.name, None)
+        self._replace_def(node.name, None, state)
         state.symbols[node.name] = UNRESOLVED
         state.aliases.pop(node.name, None)
         state.value_aliases.pop(node.name, None)
@@ -4295,6 +4373,7 @@ class _Walker:
         trial = state.copy()
         was, self._escaping = self._escaping, True
         self._global_writes.append(set())
+        self._nonlocal_writes.append(set())
         try:
             self.run(fn, ast.Call(func=ast.Name(id=fn.name, ctx=ast.Load()), args=[], keywords=[]), trial,
                      escaped=True)
@@ -4303,6 +4382,9 @@ class _Walker:
             escaped_globals = self._global_writes.pop()
             if self._global_writes:
                 self._global_writes[-1].update(escaped_globals)
+            escaped_nonlocals = self._nonlocal_writes.pop()
+            if self._nonlocal_writes:
+                self._nonlocal_writes[-1].update(escaped_nonlocals)
         state.walked = trial.walked
         self.invalidate(trial.mutated, state)
         state.found = _merge([state, trial]).found
@@ -4314,16 +4396,10 @@ class _Walker:
                 state.save_events.append(event)
 
         shared = {n for node in ast.walk(fn) if isinstance(node, ast.Global) for n in node.names}
-        shared |= _propagated_nonlocals(fn) | escaped_globals
+        shared |= {name for name, _ in _propagated_nonlocals(fn) | escaped_nonlocals} | escaped_globals
         # Escaping only means the function could run later. Its trial walk is not
         # evidence that its global assignments have already happened.
-        for name in shared:
-            # Escaping does not prove that a function ran. Its global writes are
-            # unknown until a direct call is analyzed, so invalidate these bindings.
-            state.symbols[name] = UNRESOLVED
-            state.aliases.pop(name, None)
-            state.value_aliases.pop(name, None)
-            state.render_values[name] = UNRESOLVED
+        self._may_rebind(shared, state)
         names = tuple(sorted(self.read_names(fn) - self.safe_rebound_names(fn)))
         state.walked[id(fn)] = (names, _snapshot(state, names))
         self._record_exc_point(state)
@@ -5048,7 +5124,7 @@ class _Walker:
     ) -> None:
         self._record_built(value)
         if isinstance(target, ast.Name):
-            self.functions.pop(target.id, None)  # no longer the def that was bound to this name
+            self._replace_def(target.id, None, state)  # no longer the def that was bound to this name
             state.render_values.pop(target.id, None)
             state.symbols[target.id] = value
             if alias_ids:
@@ -5256,6 +5332,7 @@ class _Walker:
             comp = state.copy()
             self._isolated_scope_depth += 1
             self._global_writes.append(set())
+            self._nonlocal_writes.append(set())
             try:
                 for gen in node.generators:
                     if self.calls(gen.iter, comp, built, in_loop_iter=True, walrus_state=enclosing):
@@ -5282,17 +5359,16 @@ class _Walker:
                 comp_globals = self._global_writes.pop()
                 if self._global_writes:
                     self._global_writes[-1].update(comp_globals)
+                comp_nonlocals = self._nonlocal_writes.pop()
+                if self._nonlocal_writes:
+                    self._nonlocal_writes[-1].update(comp_nonlocals)
             self._comp_value_ids[id(node)] = comp_ids
             self.invalidate(comp.mutated, state)
             state.found = _merge([state, comp]).found
             for event in comp.save_events:
                 if event not in state.save_events:
                     state.save_events.append(event)
-            for name in comp_globals:
-                state.symbols[name] = UNRESOLVED
-                state.render_values[name] = UNRESOLVED
-                state.aliases.pop(name, None)
-                state.value_aliases.pop(name, None)
+            self._may_rebind(comp_globals | {n for n, _ in comp_nonlocals}, state)
             return False
         if isinstance(node, ast.Call):
             if isinstance(node.func, ast.Attribute):
@@ -5485,7 +5561,14 @@ class _Walker:
         in_loop_iter: bool = False,
     ) -> bool:
         name = _call_name(call)
-        if name in _BUILDERS:
+        shadowed = (
+            isinstance(call.func, ast.Name) and call.func.id in self._shadowed_builders
+        ) or (
+            isinstance(call.func, ast.Attribute)
+            and isinstance(call.func.value, ast.Name)
+            and call.func.value.id in self._shadowed_builders
+        )
+        if name in _BUILDERS and not shadowed:
             self._model_builder_call(call, name, state, built)
             modeled = True
         elif name == "image" and isinstance(call.func, ast.Attribute):
@@ -5510,6 +5593,8 @@ class _Walker:
             return True
         if isinstance(call.func, ast.Name) and call.func.id in self.functions:
             fn = self.functions[call.func.id]
+            if call.func.id in self._maybe_rebound:
+                return self._call_maybe_rebound(fn, call, state, built)
             if _runs_later(fn):
                 # The call only creates a generator or coroutine: the body runs when that is
                 # advanced or awaited, if ever, with the names as they are then.
@@ -5520,6 +5605,25 @@ class _Walker:
         if not modeled and not self._is_safe_unmodeled_builtin(call, state, built, in_loop_iter):
             self._escape_call_args(call, state, built, include_receiver=True)
             self.run_escaped(state)
+        return False
+
+    def _call_maybe_rebound(
+        self,
+        fn: ast.FunctionDef | ast.AsyncFunctionDef,
+        call: ast.Call,
+        state: _State,
+        built: dict[int, Any] | None,
+    ) -> bool:
+        """The name may still hold ``fn``, or a function the check can't see: join both."""
+        known = state.copy()
+        if _runs_later(fn):
+            self._escape_call_args(call, known, built)
+            self.escape_function(fn, known)
+        else:
+            self.run(fn, call, known, built)
+        self._escape_call_args(call, state, built, include_receiver=True)
+        self.run_escaped(state)
+        state.take(_merge([known, state]))
         return False
 
     def _model_builder_call(self, call: ast.Call, name: str, state: _State, built: dict[int, Any] | None) -> None:
@@ -5752,6 +5856,61 @@ class _Walker:
             )
         )
 
+    def _restore_functions(
+        self,
+        saved: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
+        saved_maybe: set[str],
+        shared: set[str],
+    ) -> set[str]:
+        """Restore the function table and return the ``shared`` names the frame may have rebound.
+
+        Those keep their old def, marked: the frame may not have run, or not rebound them.
+        """
+        changed = {
+            name for name in shared
+            if name in self._maybe_rebound or self.functions.get(name) is not saved.get(name)
+        }
+        self.functions = saved
+        self._maybe_rebound = saved_maybe | changed
+        return changed
+
+    def _replace_def(
+        self, name: str, new: ast.FunctionDef | ast.AsyncFunctionDef | None, state: _State
+    ) -> None:
+        """``name`` now holds ``new``, or something that is not a def (None).
+
+        After a value was forgotten, this may be a branch that doesn't run: the old def stays possible.
+        """
+        old = self.functions.get(name)
+        if old is not None and self._forgot_value:
+            if old is not new:  # a loop body is walked more than once: the same def again changes nothing
+                self.escape_function(old, state)
+                self._maybe_rebound.add(name)
+                self.functions[name] = new or old
+            return
+        self._maybe_rebound.discard(name)
+        if new is None:
+            self.functions.pop(name, None)
+        else:
+            self.functions[name] = new
+
+    def _may_rebind(self, names: set[str], state: _State) -> None:
+        """The value of each name is unknown now, but it may still hold the objects it held."""
+        for name in names:
+            old = state.symbols.get(name)
+            if old is not None and old != UNRESOLVED:
+                self._forgot_value = True
+            ids = state.aliases.get(name, set()) | _obj_ids(old)
+            value_ids = state.value_aliases.get(name, set()) | _all_tracked_ids(old)
+            state.symbols[name] = UNRESOLVED
+            state.render_values[name] = UNRESOLVED
+            state.aliases.pop(name, None)
+            state.value_aliases.pop(name, None)
+            if ids:
+                state.aliases[name] = ids
+            if value_ids:
+                state.value_aliases[name] = value_ids
+
     def run(
         self,
         fn: ast.FunctionDef | ast.AsyncFunctionDef,
@@ -5769,6 +5928,24 @@ class _Walker:
         """
         if fn.name in self.active or len(self.active) >= _MAX_CALL_DEPTH:
             self._escape_call_args(call, state, built)
+            cut_globals, cut_nonlocals, cut_reads, cut_reached = _reachable_shared_writes(fn, self.functions)
+            escaped_ids: set[int] = set()
+            for name in cut_reads:
+                escaped_ids.update(
+                    self._expr_tracked_ids(ast.Name(id=name, ctx=ast.Load()), state, built, include_self=True)
+                )
+            for fn_id in cut_reached:
+                for ids in self._default_ids.get(fn_id, {}).values():
+                    escaped_ids.update(ids)
+            if escaped_ids:
+                self.invalidate(escaped_ids, state)
+            if self._global_writes:
+                self._global_writes[-1].update(cut_globals)
+            if self._nonlocal_writes:
+                self._nonlocal_writes[-1].update(cut_nonlocals)
+            cut_names = cut_globals | {n for n, _ in cut_nonlocals}
+            self._maybe_rebound |= cut_names
+            self._may_rebind(cut_names, state)
             return False
         a = fn.args
         positional = [p.arg for p in (*a.posonlyargs, *a.args)]
@@ -5957,10 +6134,13 @@ class _Walker:
             else:
                 local.aliases.pop(a.kwarg.arg, None)
         fn_globals = frozenset(n for node in ast.walk(fn) if isinstance(node, ast.Global) for n in node.names)
-        fn_nonlocals = frozenset(_propagated_nonlocals(fn))
+        fn_nonlocal_pairs = _propagated_nonlocals(fn)
+        fn_nonlocals = frozenset(name for name, _ in fn_nonlocal_pairs)
         fn_locals = frozenset(_direct_local_bindings(fn))
         shared = set(fn_globals | fn_nonlocals)
-        saved_functions = dict(self.functions)
+        self._nonlocal_writes.append(set(fn_nonlocal_pairs))
+        self._frame_defs.append([])
+        saved_functions, saved_maybe = dict(self.functions), set(self._maybe_rebound)
         self.active.append(fn.name)
         self._call_frames.append((fn_globals, fn_nonlocals, fn_locals, self._isolated_scope_depth))
         self._global_writes.append(set(fn_globals))
@@ -5975,8 +6155,25 @@ class _Walker:
         paths = self.returns.pop() + ([] if ended else [local])
         self._call_frames.pop()
         self.active.pop()
+        frame_defs = self._frame_defs.pop()
+        if self._frame_defs:
+            self._frame_defs[-1].extend(frame_defs)
         functions_changed = self.functions != saved_functions
-        self.functions = saved_functions
+        propagated_nonlocals = self._nonlocal_writes.pop()
+        nested_scopes = {
+            id(n)
+            for n in ast.walk(fn)
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n is not fn
+        }
+        propagated_nonlocals = {
+            (name, decl_id)
+            for name, decl_id in propagated_nonlocals
+            if not (name in fn_locals and decl_id in nested_scopes)
+        }
+        if self._nonlocal_writes:
+            self._nonlocal_writes[-1].update(propagated_nonlocals)
+        shared |= propagated_globals | {name for name, _ in propagated_nonlocals}
+        changed_shared = self._restore_functions(saved_functions, saved_maybe, shared)
         if functions_changed:
             self._defs += 1
         if not paths:
@@ -6001,14 +6198,16 @@ class _Walker:
         state.render_expr_values[id(call)] = returned_provenance
         self.invalidate(final.mutated, state)
         overwritten_globals = (propagated_globals - fn_globals) & fn_locals
-        _copy_shared_bindings(shared - overwritten_globals, final, state)
-        for name in overwritten_globals:
-            state.symbols[name] = UNRESOLVED
-            state.aliases.pop(name, None)
-            state.value_aliases.pop(name, None)
-            state.render_values[name] = UNRESOLVED
+        overwritten_nonlocals = {name for name, _ in propagated_nonlocals} & fn_locals
+        overwritten_shared = overwritten_globals | overwritten_nonlocals
+        _copy_shared_bindings(shared - overwritten_shared, final, state)
+        self._may_rebind(overwritten_shared, state)
+        for name in overwritten_shared:
             if name in _CONVENTIONAL:
                 state.found[f"assigned:{_CONVENTIONAL[name]}"] = UNRESOLVED
+        for d in frame_defs:
+            if d.name in changed_shared:
+                self.escape_function(d, state)
         self._record_exc_point(state)
         return False
 

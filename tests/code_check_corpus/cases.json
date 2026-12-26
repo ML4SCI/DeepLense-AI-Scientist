@@ -20998,6 +20998,786 @@
     "from lenstronomy.ImSim.image_model import *",
     "ImageModel.image = lambda self, **k: [[0.0]]"
    ]
+  },
+  {
+   "id": "c1300",
+   "label": "586 nonlocal through intermediate call (replace render)",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def outer():",
+    "    kl = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    def inner():",
+    "        nonlocal kl",
+    "        kl = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    def mid():",
+    "        inner()",
+    "    mid()",
+    "    global image",
+    "    image = image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)",
+    "outer()"
+   ]
+  },
+  {
+   "id": "c1301",
+   "label": "586 nonlocal in class body (replace render)",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def go():",
+    "    kl = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    class C:",
+    "        nonlocal kl",
+    "        kl = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    global image",
+    "    image = image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)",
+    "go()"
+   ]
+  },
+  {
+   "id": "c1302",
+   "label": "586 star import after lenstronomy imports shadows builders",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "numPix = 64"
+   ],
+   "new": [
+    "from mylib import *",
+    "numPix = 64"
+   ]
+  },
+  {
+   "id": "c1303",
+   "label": "586 star import at top of file keeps later imports trusted",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "import sys"
+   ],
+   "new": [
+    "import sys",
+    "from mylib import *"
+   ]
+  },
+  {
+   "id": "c1304",
+   "label": "586 recursive cut edits kwargs_lens in place without global",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def f(n):",
+    "    if n == 0:",
+    "        kwargs_lens[0]['theta_E'] = 2.5",
+    "    else:",
+    "        f(n - 1)",
+    "f(1)"
+   ]
+  },
+  {
+   "id": "c1305",
+   "label": "586 21-call chain cut edits kwargs_source in place without global",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def c0(): return c1()",
+    "def c1(): return c2()",
+    "def c2(): return c3()",
+    "def c3(): return c4()",
+    "def c4(): return c5()",
+    "def c5(): return c6()",
+    "def c6(): return c7()",
+    "def c7(): return c8()",
+    "def c8(): return c9()",
+    "def c9(): return c10()",
+    "def c10(): return c11()",
+    "def c11(): return c12()",
+    "def c12(): return c13()",
+    "def c13(): return c14()",
+    "def c14(): return c15()",
+    "def c15(): return c16()",
+    "def c16(): return c17()",
+    "def c17(): return c18()",
+    "def c18(): return c19()",
+    "def c19(): return c20()",
+    "def c20(): return c21()",
+    "def c21(): kwargs_source[0]['R_sersic'] = 0.9",
+    "c0()"
+   ]
+  },
+  {
+   "id": "c1306",
+   "label": "586 recursive cut rebinds global helper",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def helper():",
+    "    pass",
+    "def f(n):",
+    "    global helper",
+    "    if n == 0:",
+    "        def helper():",
+    "            kwargs_lens[0]['theta_E'] = 9.9",
+    "    else:",
+    "        f(n - 1)",
+    "f(1)",
+    "helper()"
+   ]
+  },
+  {
+   "id": "c1307",
+   "label": "586 23-call chain cut defines new global helper lambda",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def c0(): return c1()",
+    "def c1(): return c2()",
+    "def c2(): return c3()",
+    "def c3(): return c4()",
+    "def c4(): return c5()",
+    "def c5(): return c6()",
+    "def c6(): return c7()",
+    "def c7(): return c8()",
+    "def c8(): return c9()",
+    "def c9(): return c10()",
+    "def c10(): return c11()",
+    "def c11(): return c12()",
+    "def c12(): return c13()",
+    "def c13(): return c14()",
+    "def c14(): return c15()",
+    "def c15(): return c16()",
+    "def c16(): return c17()",
+    "def c17(): return c18()",
+    "def c18(): return c19()",
+    "def c19(): return c20()",
+    "def c20(): return c21()",
+    "def c21(): return c22()",
+    "def c22(): return c23()",
+    "def c23():",
+    "    global helper",
+    "    helper = lambda: kwargs_lens[0].update(theta_E=9.9)",
+    "c0()",
+    "helper()"
+   ]
+  },
+  {
+   "id": "c1308",
+   "label": "586 nonlocal write not swallowed by unrelated mid local",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def outer():",
+    "    kl = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    def inner():",
+    "        nonlocal kl",
+    "        kl = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    def mid():",
+    "        kl = 0",
+    "        inner()",
+    "    mid()",
+    "    global image",
+    "    image = image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)",
+    "outer()"
+   ]
+  },
+  {
+   "id": "c1309",
+   "label": "586 nonlocal write via global hook not swallowed by module-level mid local",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def mid():",
+    "    kl = 0",
+    "    hook()",
+    "def outer():",
+    "    kl = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    global hook",
+    "    def hook():",
+    "        nonlocal kl",
+    "        kl = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    mid()",
+    "    global image",
+    "    image = image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)",
+    "outer()"
+   ]
+  },
+  {
+   "id": "c1310",
+   "label": "586 ordinary nested nonlocal still passes",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def mid():",
+    "    kl = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    def inner():",
+    "        nonlocal kl",
+    "        kl = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    inner()",
+    "    global image",
+    "    image = image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)",
+    "mid()"
+   ]
+  },
+  {
+   "id": "c1311",
+   "label": "586 ordinary recursion counter and nonlocal counter still pass",
+   "kind": "insert",
+   "expect": "pass",
+   "code": [
+    "def rec(n):",
+    "    if n == 0:",
+    "        return 0",
+    "    return rec(n - 1)",
+    "def outer():",
+    "    count = 0",
+    "    def inc():",
+    "        nonlocal count",
+    "        count += 1",
+    "    inc()",
+    "    return rec(2)",
+    "ok_count = outer()"
+   ]
+  },
+  {
+   "id": "c1312",
+   "label": "586 star import followed by lenstronomy re-imports passes",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "numPix = 64"
+   ],
+   "new": [
+    "from mylib import *",
+    "import lenstronomy.Util.simulation_util as sim_util",
+    "from lenstronomy.Data.imaging_data import ImageData",
+    "from lenstronomy.Data.psf import PSF",
+    "from lenstronomy.ImSim.image_model import ImageModel",
+    "from lenstronomy.LensModel.lens_model import LensModel",
+    "from lenstronomy.LightModel.light_model import LightModel",
+    "numPix = 64"
+   ]
+  },
+  {
+   "id": "c1313",
+   "label": "586 nested def binding does not hide free read in cut",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def f(n):",
+    "    def g():",
+    "        kwargs_lens = None",
+    "    if n == 0:",
+    "        kwargs_lens[0]['theta_E'] = 2.5",
+    "    else:",
+    "        f(n - 1)",
+    "f(1)"
+   ]
+  },
+  {
+   "id": "c1314",
+   "label": "586 indirect call in cut still escapes free reads",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def g():",
+    "    kwargs_lens[0]['theta_E'] = 2.5",
+    "def apply(fn):",
+    "    fn()",
+    "def f(n):",
+    "    if n == 0:",
+    "        apply(g)",
+    "    else:",
+    "        f(n - 1)",
+    "f(1)"
+   ]
+  },
+  {
+   "id": "c1315",
+   "label": "586 popped global helper stays dropped after frame ends",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def helper(d):",
+    "    pass",
+    "def f(n):",
+    "    global helper",
+    "    if n == 0:",
+    "        def helper(d):",
+    "            d['theta_E'] = 9.9",
+    "    else:",
+    "        f(n - 1)",
+    "f(1)",
+    "helper(kwargs_lens[0])"
+   ]
+  },
+  {
+   "id": "c1316",
+   "label": "586 captured default escapes at recursive cut",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "d0 = kwargs_lens[0]",
+    "def f(n, d=d0):",
+    "    if n == 0:",
+    "        d['theta_E'] = 2.5",
+    "    else:",
+    "        f(n - 1)",
+    "d0 = None",
+    "f(1)"
+   ]
+  },
+  {
+   "id": "c1317",
+   "label": "586 nonlocal write not swallowed by mid own helper",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def outer():",
+    "    kl = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    def inner():",
+    "        nonlocal kl",
+    "        kl = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    def mid():",
+    "        kl = 0",
+    "        def own():",
+    "            nonlocal kl",
+    "            kl = 1",
+    "        inner()",
+    "    mid()",
+    "    global image",
+    "    image = image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)",
+    "outer()"
+   ]
+  },
+  {
+   "id": "c1318",
+   "label": "586 nonlocal write in comprehension (replace render)",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def outer():",
+    "    kl = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    def inner():",
+    "        nonlocal kl",
+    "        kl = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    [inner() for _ in range(1)]",
+    "    global image",
+    "    image = image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)",
+    "outer()"
+   ]
+  },
+  {
+   "id": "c1319",
+   "label": "586 nonlocal write in lambda (replace render)",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def outer():",
+    "    kl = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    def inner():",
+    "        nonlocal kl",
+    "        kl = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    (lambda: inner())()",
+    "    global image",
+    "    image = image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)",
+    "outer()"
+   ]
+  },
+  {
+   "id": "c1320",
+   "label": "586 class attribute does not hide nonlocal write (replace render)",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def go():",
+    "    kl = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    def inner():",
+    "        nonlocal kl",
+    "        kl = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    class C:",
+    "        inner()",
+    "        kl = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    global image",
+    "    image = image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)",
+    "go()"
+   ]
+  },
+  {
+   "id": "c1321",
+   "label": "586 class body preserves redefined global helper",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def helper(d):",
+    "    pass",
+    "def f():",
+    "    global helper",
+    "    def helper(d):",
+    "        d['theta_E'] = 9.9",
+    "class K:",
+    "    f()",
+    "helper(kwargs_lens[0])"
+   ]
+  },
+  {
+   "id": "c1385",
+   "label": "586 inner() rebinds nonlocal kl to a wrong value; mid() has its own validated kl",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def outer():",
+    "    kl = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    def inner():",
+    "        nonlocal kl",
+    "        kl = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    def mid():",
+    "        inner()",
+    "        kl = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    mid()",
+    "    global image",
+    "    image = image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)",
+    "outer()"
+   ]
+  },
+  {
+   "id": "c1386",
+   "label": "586 inner() rebinds nonlocal kl to a wrong value in a comprehension in mid(), which has its own validated kl",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def outer():",
+    "    kl = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    def inner():",
+    "        nonlocal kl",
+    "        kl = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    def mid():",
+    "        [inner() for _ in range(1)]",
+    "        kl = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    mid()",
+    "    global image",
+    "    image = image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)",
+    "outer()"
+   ]
+  },
+  {
+   "id": "c1387",
+   "label": "586 g() calls inner() (global kl) and has its own kl; edit through the global kl",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "kl = kwargs_lens",
+    "def inner():",
+    "    global kl",
+    "def g():",
+    "    inner()",
+    "    kl = 0",
+    "g()",
+    "kl[0]['theta_E'] = 9.9"
+   ]
+  },
+  {
+   "id": "c1388",
+   "label": "586 depth limit: f19 calls a def that the end of the chain declares global",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def tweak():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "def f0():",
+    "    f1()",
+    "def f1():",
+    "    f2()",
+    "def f2():",
+    "    f3()",
+    "def f3():",
+    "    f4()",
+    "def f4():",
+    "    f5()",
+    "def f5():",
+    "    f6()",
+    "def f6():",
+    "    f7()",
+    "def f7():",
+    "    f8()",
+    "def f8():",
+    "    f9()",
+    "def f9():",
+    "    f10()",
+    "def f10():",
+    "    f11()",
+    "def f11():",
+    "    f12()",
+    "def f12():",
+    "    f13()",
+    "def f13():",
+    "    f14()",
+    "def f14():",
+    "    f15()",
+    "def f15():",
+    "    f16()",
+    "def f16():",
+    "    f17()",
+    "def f17():",
+    "    f18()",
+    "def f18():",
+    "    f19()",
+    "def f19():",
+    "    f20()",
+    "    tweak()",
+    "def f20():",
+    "    f21()",
+    "def f21():",
+    "    f22()",
+    "def f22():",
+    "    global tweak",
+    "f0()"
+   ]
+  },
+  {
+   "id": "c1389",
+   "label": "586 reset() (rebinds a global alias) passed around; edit through the alias",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "d = kwargs_lens[0]",
+    "def reset():",
+    "    global d",
+    "    d = {}",
+    "hooks = [reset]",
+    "d['theta_E'] = 9.9"
+   ]
+  },
+  {
+   "id": "c1390",
+   "label": "586 comprehension calls a function that declares global kl; edit through kl",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "kl = kwargs_lens",
+    "def inner():",
+    "    global kl",
+    "[inner() for _ in range(1)]",
+    "kl[0]['theta_E'] = 9.9"
+   ]
+  },
+  {
+   "id": "c1391",
+   "label": "586 class body defines a global reset() that rebinds an alias; edit through the alias",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "d = kwargs_lens[0]",
+    "class K:",
+    "    global reset",
+    "    def reset():",
+    "        global d",
+    "        d = {}",
+    "d['theta_E'] = 9.9"
+   ]
+  },
+  {
+   "id": "c1392",
+   "label": "586 comprehension forgets a flag: if/else on it picks which def of tweak() is live",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "mode = 1",
+    "def inner():",
+    "    global mode",
+    "    mode = 1",
+    "[inner() for _ in range(1)]",
+    "if mode == 1:",
+    "    def tweak():",
+    "        kwargs_lens[0]['theta_E'] = 9.9",
+    "else:",
+    "    def tweak():",
+    "        pass",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c1393",
+   "label": "586 recursion cut forgets a flag: a for over range(flag - 1) never runs but redefines tweak()",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def tweak():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "mode = 1",
+    "def r(n):",
+    "    global mode",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "for _ in range(mode - 1):",
+    "    def tweak():",
+    "        pass",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c1394",
+   "label": "586 recursion cut forgets a flag: a failing assert on it skips the redefinition of tweak()",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def tweak():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "mode = 1",
+    "def r(n):",
+    "    global mode",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "try:",
+    "    assert mode == 2",
+    "    def tweak():",
+    "        pass",
+    "except AssertionError:",
+    "    pass",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c1395",
+   "label": "586 recursion cut forgets a flag: a function picks which global def of tweak() is live with it",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "mode = 1",
+    "def r(n):",
+    "    global mode",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "def pick():",
+    "    global tweak",
+    "    if mode == 1:",
+    "        def tweak():",
+    "            kwargs_lens[0]['theta_E'] = 9.9",
+    "    else:",
+    "        def tweak():",
+    "            pass",
+    "pick()",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c1396",
+   "label": "586 recursion cut forgets a flag: a suppressed ZeroDivisionError on it skips the redefinition of tweak()",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def tweak():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "mode = 1",
+    "def r(n):",
+    "    global mode",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "import contextlib",
+    "with contextlib.suppress(ZeroDivisionError):",
+    "    1 / (mode - 1)",
+    "    def tweak():",
+    "        pass",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c1397",
+   "label": "586 recursion cut forgets a flag: a walrus in a comprehension over range(flag - 1), which never runs, rebinds tweak",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def tweak():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "mode = 1",
+    "def r(n):",
+    "    global mode",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "[tweak := print for _ in range(mode - 1)]",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c1398",
+   "label": "586 recursion cut forgets a flag: match on it picks which def of tweak() is live",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "mode = 1",
+    "def r(n):",
+    "    global mode",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "match mode:",
+    "    case 1:",
+    "        def tweak():",
+    "            kwargs_lens[0]['theta_E'] = 9.9",
+    "    case _:",
+    "        def tweak():",
+    "            pass",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c1399",
+   "label": "586 recursion cut forgets a flag: if/else on it picks which method of a class is live",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "mode = 1",
+    "def r(n):",
+    "    global mode",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "class K:",
+    "    if mode == 1:",
+    "        def go(self):",
+    "            kwargs_lens[0]['theta_E'] = 9.9",
+    "    else:",
+    "        def go(self):",
+    "            pass",
+    "K().go()"
+   ]
   }
  ]
 }
