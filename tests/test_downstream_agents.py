@@ -353,6 +353,26 @@ def test_dataset_ref_rejects_duplicate_class_names():
         )
 
 
+def test_dataset_ref_rejects_blank_class_names():
+    for class_names in ([""], ["a", ""], ["a", "   "], ["a", "\t"]):
+        with pytest.raises(ValidationError, match="blank"):
+            DatasetRef(
+                root="data",
+                class_names=class_names,
+                image_shape=(2, 2),
+            )
+
+
+def test_dataset_ref_accepts_names_with_spaces_unchanged():
+    ref = DatasetRef(
+        root="data",
+        class_names=["no sub", " cdm", "a_b"],
+        image_shape=(2, 2),
+    )
+
+    assert ref.class_names == ["no sub", " cdm", "a_b"]
+
+
 def test_dataset_ref_json_rejects_duplicate_class_names():
     with pytest.raises(ValidationError, match="cdm"):
         DatasetRef.model_validate_json(
