@@ -2061,6 +2061,56 @@ def _safe_plain_dict_owners(tree: ast.Module) -> set[str]:
     return safe_owners
 
 
+def _type_expr_is_static(
+    node: ast.AST, imported: frozenset[str], rebound: frozenset[str]
+) -> bool:
+    """True when a type expression is a name, constant or union that cannot run code."""
+    if isinstance(node, ast.Constant):
+        return True
+    if isinstance(node, ast.Name):
+        return node.id in _BUILTIN_NAMES or (node.id in imported and node.id not in rebound)
+    if isinstance(node, ast.Tuple):
+        return all(_type_expr_is_static(el, imported, rebound) for el in node.elts)
+    if isinstance(node, ast.Attribute):
+        return _type_expr_is_static(node.value, imported, rebound)
+    if isinstance(node, ast.Subscript):
+        return _type_expr_is_static(node.value, imported, rebound) and _type_expr_is_static(
+            node.slice, imported, rebound
+        )
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+        return _type_expr_is_static(node.left, imported, rebound) and _type_expr_is_static(
+            node.right, imported, rebound
+        )
+    return False
+
+
+def _lazy_type_expr_runs_code(tree: ast.Module) -> bool:
+    """True when a lazy type expression anywhere in the script may run code.
+
+    A ``type X = ...`` value, and the bound, constraint or default of any type
+    parameter, runs when something reads it, which can be after the names it uses were
+    rebound, and it can be defined in a helper, a method or a class body that the walk
+    only reaches through a call. Anything the check cannot prove harmless therefore
+    leaves every checked field unresolved, wherever the statement sits.
+    """
+    imported = _imported_names(tree)
+    rebound = _rebound_names(tree)
+    for node in ast.walk(tree):
+        if type(node).__name__ == "TypeAlias":
+            exprs: list[ast.AST] = [node.value]
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            exprs = []
+        else:
+            continue
+        for param in getattr(node, "type_params", ()) or ():
+            for expr in (getattr(param, "bound", None), getattr(param, "default_value", None)):
+                if expr is not None:
+                    exprs.append(expr)
+        if any(not _type_expr_is_static(expr, imported, rebound) for expr in exprs):
+            return True
+    return False
+
+
 def _has_dynamic_escape(tree: ast.Module) -> bool:
     """True when the script mentions dynamic execution or namespace/frame access anywhere.
 
@@ -2069,6 +2119,8 @@ def _has_dynamic_escape(tree: ast.Module) -> bool:
     name, every checked parameter is reported UNRESOLVED rather than matched.
     """
     dynamic_attribute_accessors = {"getattr", "setattr", "delattr"}
+    if _lazy_type_expr_runs_code(tree):
+        return True
     direct_accessor_calls = {
         id(node.func) for node in ast.walk(tree)
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
@@ -2834,6 +2886,9 @@ class _Walker:
         self.bound_names = bound_names
         self.imported_names: frozenset[str] = frozenset()
         self.rebound_names: frozenset[str] = frozenset()
+        # Assignment targets whose sub-expressions were already walked by ``calls``, so
+        # ``bind`` stores without walking them a second time.
+        self._targets_walked: set[int] = set()
         self.binding_sites = binding_sites or Counter()
         self.shadowed_exits = shadowed_exits
         self.numpy_aliases = numpy_aliases
@@ -4105,21 +4160,7 @@ class _Walker:
 
     def _type_expr_is_static(self, node: ast.AST) -> bool:
         """True when a type expression is a name, constant or union that cannot run code."""
-        if isinstance(node, ast.Constant):
-            return True
-        if isinstance(node, ast.Name):
-            return node.id in _BUILTIN_NAMES or (
-                node.id in self.imported_names and node.id not in self.rebound_names
-            )
-        if isinstance(node, ast.Tuple):
-            return all(self._type_expr_is_static(el) for el in node.elts)
-        if isinstance(node, ast.Attribute):
-            return self._type_expr_is_static(node.value)
-        if isinstance(node, ast.Subscript):
-            return self._type_expr_is_static(node.value) and self._type_expr_is_static(node.slice)
-        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
-            return self._type_expr_is_static(node.left) and self._type_expr_is_static(node.right)
-        return False
+        return _type_expr_is_static(node, self.imported_names, self.rebound_names)
 
     def _fail_closed(self, state: _State) -> None:
         """Report every checked field as UNRESOLVED, the way a dynamic escape does."""
@@ -5104,11 +5145,14 @@ class _Walker:
         elif isinstance(target, (ast.Subscript, ast.Attribute)):
             # Python evaluates the base and then the index before it stores, so a call
             # there runs even though the target itself only holds a value. Walk them
-            # here, right before the store, left to right.
-            if self.calls(target.value, state):
+            # here, right before the store, left to right, and only once: an augmented
+            # target was already walked before the right-hand side.
+            already_walked = id(target) in self._targets_walked
+            self._targets_walked.discard(id(target))
+            if not already_walked and self.calls(target.value, state):
                 return
             if isinstance(target, ast.Subscript):
-                if self._walk_slice_exprs(target.slice, state):
+                if not already_walked and self._walk_slice_exprs(target.slice, state):
                     return
                 self._invalidate_render_container_provenance(target.value, state)
             self.invalidate(self._mutable_target_ids(target.value, state), state)
@@ -5355,11 +5399,18 @@ class _Walker:
                     if self.calls(kw.value, state, built, walrus_state=walrus_state):
                         return True
             return self.call(node, state, built, in_loop_iter=in_loop_iter)
-        # Python evaluates RHS before LHS target expressions in assignments.
+        # Python evaluates RHS before LHS target expressions in assignments, and each
+        # target sub-expression runs once. ``bind`` walks the target right before the
+        # store, so walking it here too would run its side effects twice.
         if isinstance(node, ast.Assign):
-            children = [node.value, *node.targets]
+            children = [node.value]
         elif isinstance(node, ast.AnnAssign):
-            children = ([node.value] if node.value is not None else []) + [node.target]
+            children = [node.value] if node.value is not None else []
+        elif isinstance(node, ast.AugAssign):
+            # An augmented target is read before the right-hand side, so walk it first
+            # and tell ``bind`` not to walk it again.
+            self._targets_walked.add(id(node.target))
+            children = [node.target, node.value]
         else:
             children = list(ast.iter_child_nodes(node))
         for child in children:
