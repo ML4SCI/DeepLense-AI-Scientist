@@ -197,8 +197,12 @@ are computed solely from `predictions/` and `manifest.json`, so deleting
 `manifest.json` records `seeds`, `bootstrap.n_boot`, and
 `bootstrap.bootstrap_seed`: `--recalculate-only` reads those recorded settings
 from `manifest.json`, rejects partial or malformed bootstrap sections as well as
-inconsistent CLI overrides and missing/extra/mismatched prediction files before
-modifying `metrics.json`. For genuine legacy manifests lacking a `bootstrap`
+inconsistent CLI overrides, missing/extra/mismatched prediction files, and
+recorded `checkpoint_sha256` digests on `cnn_seed*.json` payloads that
+contradict `manifest.json` (while preserving legacy artifacts that omit those
+keys; malformed/duplicate/`bool`-seed entries and explicit `null` values are
+rejected) before modifying `metrics.json`. For genuine legacy manifests lacking
+a `bootstrap`
 entry, `--recalculate-only` recovers the original bootstrap settings from the
 existing `metrics.json` when available (rejecting CLI mismatches), and refuses
 recalculation if neither file records them unless both `--n-boot` and
