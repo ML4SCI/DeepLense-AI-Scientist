@@ -81,11 +81,16 @@ def main() -> None:
     for cls, files, n_val in planned:
         for split, chunk in (("val", files[:n_val]), ("train", files[n_val:])):
             for i, fp in enumerate(chunk):
-                stat = os.stat(fp)
+                # On Linux os.link can hard-link the symlink itself, even with follow_symlinks=True.
+                try:
+                    source = os.path.realpath(fp, strict=True)
+                    stat = os.stat(source)
+                except OSError as exc:
+                    p.error(f"cannot resolve input {fp}: {exc.strerror or exc}")
                 identity = (stat.st_dev, stat.st_ino)
                 if membership.setdefault(identity, split) != split:
                     p.error(f"{fp} would appear in both train and val")
-                links.append((fp, out / split / f"{cls}_{i:05d}.npy"))
+                links.append((source, out / split / f"{cls}_{i:05d}.npy"))
 
     if not args.dry_run:
         # Reserve the directory before creating either split, including on concurrent runs.
