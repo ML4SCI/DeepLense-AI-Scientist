@@ -263,3 +263,69 @@ def test_planner_api_error_writes_partial_json_and_exits_1(monkeypatch, tmp_path
     assert "TRAJECTORY (2 iterations" in captured.out
     assert "planner call failed (ModelHTTPError)" in captured.err
     assert "secret-request-detail" not in text + captured.out + captured.err
+
+
+@pytest.mark.parametrize("strategy", ["random", "tree"])
+def test_training_error_writes_partial_json_and_exits_1(monkeypatch, tmp_path, capsys, strategy):
+    data_root = tmp_path / "data"
+    data_root.mkdir()
+    out = tmp_path / "partial.json"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run_experiment_loop.py",
+            "--data-root",
+            str(data_root),
+            "--out-json",
+            str(out),
+            "--strategy",
+            strategy,
+            "--write-run-manifest",
+        ],
+    )
+
+    class OutOfMemoryOnThirdRun(MockTrainBackend):
+        calls = 0
+
+        def train(self, dataset, architecture, config):
+            self.calls += 1
+            if self.calls == 3:
+                raise RuntimeError("MPS backend out of memory")
+            return super().train(dataset, architecture, config)
+
+    module = _load_script()
+    monkeypatch.setattr(
+        module,
+        "_ref",
+        lambda path, classes: DatasetRef(
+            root=path, class_names=classes, image_shape=(8, 8), num_samples=12
+        ),
+    )
+    monkeypatch.setattr(module, "TorchTrainBackend", lambda output_root: OutOfMemoryOnThirdRun())
+    monkeypatch.setattr(module, "TorchInferBackend", MockInferBackend)
+    monkeypatch.setattr(module, "canonical_dataset_sha256", lambda root, class_names: "0" * 64)
+
+    assert asyncio.run(module.main()) == 1
+
+    text = out.read_text(encoding="utf-8")
+    written = json.loads(text)
+    assert written["completed"] is False
+    assert written["error_class"] == "RuntimeError"
+    assert "out of memory" not in text
+    assert len(written["runs"]) == 2
+    guard = written["runs"][-1]["planner_decision"]
+    assert guard["source"] == "loop_guard"
+    assert guard["rationale"] == "[loop guard] training failed (RuntimeError)"
+    assert guard["planner_decision"]["source"] == f"{strategy}_search"
+    if strategy == "tree":
+        # The node whose training failed stays unevaluated.
+        assert sum(node["evaluated"] for node in written["tree"]) == 2
+    # A run manifest describes a completed run, so none is written.
+    assert not out.with_suffix(".run_manifest.json").exists()
+
+    captured = capsys.readouterr()
+    assert "TRAJECTORY (2 iterations" in captured.out
+    assert "training failed (RuntimeError)" in captured.err
+    assert "MPS backend out of memory" in captured.err
+    assert "out of memory" not in captured.out
