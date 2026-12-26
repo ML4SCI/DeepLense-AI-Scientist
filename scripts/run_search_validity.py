@@ -87,6 +87,8 @@ def main() -> int:
         p.error(f"argument --epochs: must be between 1 and 1000 (got {args.epochs})")
     if args.seed < 0:
         p.error(f"argument --seed: must be nonnegative (got {args.seed})")
+    if args.seed >= 2**64:
+        p.error("--seed requires an unsigned 64-bit integer")
     classes = [c.strip() for c in args.classes.split(",")]
     if not all(classes) or len(set(classes)) != len(classes):
         p.error("--classes must contain unique, nonempty class names")
