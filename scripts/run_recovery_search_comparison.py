@@ -139,13 +139,28 @@ class _RecordingTrainBackend:
 
     def __init__(self, inner):
         self._inner = inner
+        self._initial_output_root = getattr(inner, "_output_root", None)
         self.weights_by_key: dict[tuple[str, int], str] = {}
         self.last_weights_by_name: dict[str, str] = {}
 
-    def train(self, dataset, architecture, config):
-        tr = self._inner.train(dataset, architecture, config)
-        self.weights_by_key[(architecture.name, config.epochs)] = tr.weights_path
-        self.last_weights_by_name[architecture.name] = tr.weights_path
+    @property
+    def _output_root(self):
+        return self._inner._output_root
+
+    @_output_root.setter
+    def _output_root(self, value):
+        self._inner._output_root = value
+
+    def train(self, dataset, architecture, config, *, deadline=None):
+        if deadline is None:
+            tr = self._inner.train(dataset, architecture, config)
+        else:
+            tr = self._inner.train(dataset, architecture, config, deadline=deadline)
+        # Probe calls run with _output_root redirected to a temp dir that is
+        # deleted afterwards, so their checkpoints must not be recorded.
+        if getattr(self._inner, "_output_root", None) == self._initial_output_root:
+            self.weights_by_key[(architecture.name, config.epochs)] = tr.weights_path
+            self.last_weights_by_name[architecture.name] = tr.weights_path
         return tr
 
 
