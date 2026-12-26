@@ -488,16 +488,34 @@ def summarize_comparison(
         ev["name"] for ev in rec_evals if ev.get("source") == "explore"
     }
     recheck_evals = recovery.get("recheck_evals") or []
-    pre_recheck_best = None
-    finished_history = [
+    finished_recheck_evals = [
         ev
-        for ev in rec_evals
+        for ev in recheck_evals
         if not ev.get("timed_out") and math.isfinite(float(ev["val_accuracy"]))
     ]
-    if finished_history:
-        pre_recheck_best = max(
-            finished_history, key=lambda ev: float(ev["val_accuracy"])
-        )["name"]
+    # The search already picked the pre-recheck winner from the final-rung
+    # survivors; recomputing it as a budget-blind max over ``rounds`` can
+    # crown an eliminated short-rung candidate and invent (or hide) a flip.
+    # Trust ``round_records[].round_winner`` when recorded, and only fall
+    # back to the old calculation for dumps without round records.
+    pre_recheck_best = None
+    round_winners = [
+        record.get("round_winner")
+        for record in (recovery.get("round_records") or [])
+        if isinstance(record, dict) and record.get("round_winner")
+    ]
+    if round_winners:
+        pre_recheck_best = round_winners[-1]
+    else:
+        finished_history = [
+            ev
+            for ev in rec_evals
+            if not ev.get("timed_out") and math.isfinite(float(ev["val_accuracy"]))
+        ]
+        if finished_history:
+            pre_recheck_best = max(
+                finished_history, key=lambda ev: float(ev["val_accuracy"])
+            )["name"]
 
     base_val_ci = (
         _wilson_ci(sum(baseline_val_correct), len(baseline_val_correct))
@@ -537,7 +555,7 @@ def summarize_comparison(
     )
 
     raw_recheck_copy_val = None
-    for ev in recheck_evals:
+    for ev in finished_recheck_evals:
         if ev["name"] == base_winner:
             raw_recheck_copy_val = float(ev["val_accuracy"])
             break
@@ -545,10 +563,24 @@ def summarize_comparison(
         round(raw_recheck_copy_val, 6) if raw_recheck_copy_val is not None else None
     )
 
+    # Equal-budget values compare a baseline retrain against the recovery
+    # winner's recheck eval. Without a finished recheck for the winner
+    # there is nothing at the recheck budget to compare against, and
+    # without an actual retrain value the recheck copy must not be
+    # relabelled as one.
+    winner_has_finished_recheck = any(
+        ev["name"] == rec_winner for ev in finished_recheck_evals
+    )
+    if not winner_has_finished_recheck:
+        equal_budget_baseline_val = None
+        equal_budget_baseline_val_correct = None
+        equal_budget_baseline_test = None
+        equal_budget_baseline_test_correct = None
+
     raw_eq_base_val = (
         float(equal_budget_baseline_val)
         if equal_budget_baseline_val is not None
-        else raw_recheck_copy_val
+        else None
     )
     eq_base_val = round(raw_eq_base_val, 6) if raw_eq_base_val is not None else None
     eq_base_val_ci = (
@@ -654,7 +686,7 @@ def summarize_comparison(
         "recovery_regret": recovery_regret,
         "recovery_explored_won": rec_winner in explored_names,
         "recovery_recheck_flipped_winner": (
-            bool(recheck_evals)
+            bool(finished_recheck_evals)
             and pre_recheck_best is not None
             and rec_winner != pre_recheck_best
         ),
@@ -663,7 +695,8 @@ def summarize_comparison(
         "recovery_recheck_evals": len(recheck_evals),
         "recovery_timed_out_evals": sum(
             1 for ev in rec_evals if ev.get("timed_out")
-        ),
+        )
+        + sum(1 for ev in recheck_evals if ev.get("timed_out")),
         "baseline_candidate_epochs": base_epochs_total,
         "recovery_candidate_epochs": rec_epochs_total,
         "baseline_wall_s": round(float(baseline_wall_s), 3),
@@ -699,6 +732,7 @@ def format_markdown_report(payload: dict[str, Any]) -> str:
     recheck_by_name = {
         ev["name"]: float(ev["val_accuracy"])
         for ev in (payload["recovery"].get("recheck_evals") or [])
+        if not ev.get("timed_out")
     }
     pool_by_name = {r["name"]: float(r["val_accuracy"]) for r in pool_rows}
     pool_rank_by_name = {r["name"]: idx + 1 for idx, r in enumerate(pool_rows)}
@@ -898,7 +932,8 @@ def format_markdown_report(payload: dict[str, Any]) -> str:
                     f"`{ev['name']}` @ {ep} ep: {b_acc:.4f} vs {r_acc:.4f} ({diff_imgs}/{cfg['n_val']} images)"
                 )
     if (
-        comp.get("recheck_copy_baseline_val") is not None
+        cfg.get("equal_budget_baseline")
+        and comp.get("recheck_copy_baseline_val") is not None
         and comp.get("equal_budget_baseline_val_at_recheck") is not None
     ):
         diff_12 = round(
@@ -914,7 +949,7 @@ def format_markdown_report(payload: dict[str, Any]) -> str:
         pool_by_name = {r["name"]: float(r["val_accuracy"]) for r in pool_rows}
         for ev in payload["recovery"].get("recheck_evals") or []:
             nm = ev["name"]
-            if nm in pool_by_name:
+            if not ev.get("timed_out") and nm in pool_by_name:
                 diff_p = round(abs(float(ev["val_accuracy"]) - pool_by_name[nm]) * cfg["n_val"])
                 noise_notes.append(
                     f"`{nm}` @ {cfg['recheck_epochs']} ep vs validity run: "
@@ -938,7 +973,11 @@ def format_markdown_report(payload: dict[str, Any]) -> str:
         entries: list[str] = []
         if name in recheck_by_name:
             entries.append(f"{recheck_by_name[name]:.4f} (recheck)")
-        if is_baseline and comp.get("equal_budget_baseline_val_at_recheck") is not None:
+        if (
+            is_baseline
+            and cfg.get("equal_budget_baseline")
+            and comp.get("equal_budget_baseline_val_at_recheck") is not None
+        ):
             entries.append(f"{comp['equal_budget_baseline_val_at_recheck']:.4f} (equal-budget retrain)")
         if name in pool_by_name:
             entries.append(f"{pool_by_name[name]:.4f} (pool)")
@@ -1139,7 +1178,7 @@ def _run_resummarize(
     eq_val_corr, eq_base_val = _correct_and_acc(
         details.get("equal_budget_baseline_val_predictions"), val_labels
     )
-    if eq_base_val is None:
+    if eq_base_val is None and cfg.get("equal_budget_baseline"):
         eq_base_val = old_comp.get("equal_budget_baseline_val_at_recheck")
 
     base_test_corr, base_test_acc = _correct_and_acc(
@@ -1155,8 +1194,15 @@ def _run_resummarize(
     eq_test_corr, eq_test_acc = _correct_and_acc(
         details.get("equal_budget_baseline_test_predictions"), test_labels
     )
-    if eq_test_acc is None:
+    if eq_test_acc is None and cfg.get("equal_budget_baseline"):
         eq_test_acc = old_comp.get("equal_budget_baseline_test_accuracy")
+    if not cfg.get("equal_budget_baseline"):
+        # No baseline retrain ran, so any recorded equal-budget value was
+        # the recheck copy relabelled; drop it instead of carrying it over.
+        eq_val_corr = None
+        eq_base_val = None
+        eq_test_corr = None
+        eq_test_acc = None
 
     payload["pool_12ep"] = pool_rows or None
     payload["pool_provenance"] = pool_provenance or None

@@ -1016,3 +1016,263 @@ def test_specs_from_source_preserves_paper_run_specs_and_ranking():
     specs, ranked = script._specs_from_source(paper_section)
     assert [s.name for s in specs] == [c["name"] for c in paper_section["proposed"]]
     assert ranked == [4, 2, 3, 6, 7, 5, 8, 0, 1, 9]
+
+
+def _summary_dump(winner, winner_val, rounds, recheck, round_records="missing"):
+    dump = {
+        "winner": {"name": winner},
+        "winner_eval": {"val_accuracy": winner_val},
+        "rounds": rounds,
+        "recheck_evals": recheck,
+    }
+    if round_records != "missing":
+        dump["round_records"] = round_records
+    return dump
+
+
+def test_pre_recheck_best_from_round_winner_table():
+    """Flip compares against round_winner, not a cross-budget max (#936)."""
+    from scripts.run_recovery_search_comparison import summarize_comparison
+
+    baseline = _summary_dump("A", 0.45, [[{"name": "A", "val_accuracy": 0.45}]], [])
+    # A/B promoted to the 4-epoch rung, C/D eliminated at 2 epochs with
+    # higher short-budget scores; recheck keeps A the winner.
+    rounds = [[
+        {"name": "A", "val_accuracy": 0.45, "epochs_completed": 4},
+        {"name": "B", "val_accuracy": 0.44, "epochs_completed": 4},
+        {"name": "C", "val_accuracy": 0.50, "epochs_completed": 2},
+        {"name": "D", "val_accuracy": 0.49, "epochs_completed": 2},
+    ]]
+    recheck = [
+        {"name": "A", "val_accuracy": 0.46, "epochs_completed": 8},
+        {"name": "B", "val_accuracy": 0.43, "epochs_completed": 8},
+    ]
+    cases = [
+        # (round_records, expected flip)
+        ([{"round_winner": "A"}], False),  # no flip: A already winning
+        ([{"round_winner": "B"}], True),  # real flip: B -> A at recheck
+        ([], True),  # empty records: old cross-budget max crowns C
+        ("missing", True),  # no records key: same old fallback
+        ([{"round_winner": None}], True),  # winner not recorded: fallback
+    ]
+    for round_records, expected in cases:
+        recovery = _summary_dump("A", 0.46, rounds, recheck, round_records)
+        comp = summarize_comparison(
+            baseline, recovery, baseline_wall_s=1.0, recovery_wall_s=1.0
+        )
+        assert comp["recovery_recheck_flipped_winner"] is expected, round_records
+
+
+def test_timed_out_baseline_recheck_variants():
+    """Timed-out recheck evals never supply the baseline copy value."""
+    from scripts.run_recovery_search_comparison import summarize_comparison
+
+    baseline = _summary_dump("base_m", 0.60, [[{"name": "base_m", "val_accuracy": 0.60}]], [])
+    rounds = [[
+        {"name": "rec_m", "val_accuracy": 0.70, "epochs_completed": 4},
+        {"name": "base_m", "val_accuracy": 0.60, "epochs_completed": 4},
+    ]]
+    records = [{"round_winner": "rec_m"}]
+
+    # Baseline recheck timed out: no copy value, and the recheck copy is
+    # not relabelled as an equal-budget retrain.
+    recovery = _summary_dump(
+        "rec_m", 0.72, rounds,
+        [
+            {"name": "rec_m", "val_accuracy": 0.72},
+            {"name": "base_m", "val_accuracy": 0.99, "timed_out": True},
+        ],
+        records,
+    )
+    comp = summarize_comparison(baseline, recovery, baseline_wall_s=1.0, recovery_wall_s=1.0)
+    assert comp["recheck_copy_baseline_val"] is None
+    assert comp["recheck_copy_val_delta"] is None
+    assert comp["equal_budget_baseline_val_at_recheck"] is None
+    assert comp["equal_budget_val_delta"] is None
+    assert comp["recovery_timed_out_evals"] == 1
+
+    # A finished baseline copy after a timed-out one is the one used.
+    recovery["recheck_evals"].append({"name": "base_m", "val_accuracy": 0.61})
+    comp = summarize_comparison(baseline, recovery, baseline_wall_s=1.0, recovery_wall_s=1.0)
+    assert comp["recheck_copy_baseline_val"] == 0.61
+    assert comp["recovery_timed_out_evals"] == 1
+
+    # Timed-out history evals and recheck evals both count.
+    recovery["rounds"][0].append(
+        {"name": "slow_m", "val_accuracy": 0.10, "timed_out": True}
+    )
+    comp = summarize_comparison(baseline, recovery, baseline_wall_s=1.0, recovery_wall_s=1.0)
+    assert comp["recovery_timed_out_evals"] == 2
+
+
+def test_no_finished_winner_recheck_omits_equal_budget():
+    """Every recheck timed out / failed: no flip, no equal-budget values."""
+    from scripts.run_recovery_search_comparison import summarize_comparison
+
+    baseline = _summary_dump("base_m", 0.60, [[{"name": "base_m", "val_accuracy": 0.60}]], [])
+    rounds = [[
+        {"name": "rec_m", "val_accuracy": 0.70, "epochs_completed": 4},
+        {"name": "base_m", "val_accuracy": 0.60, "epochs_completed": 4},
+    ]]
+    records = [{"round_winner": "rec_m"}]
+    eq_keys = [
+        "equal_budget_baseline_val_at_recheck",
+        "equal_budget_baseline_val_ci95",
+        "equal_budget_val_delta",
+        "equal_budget_val_delta_ci95",
+        "equal_budget_baseline_test_accuracy",
+        "equal_budget_baseline_test_ci95",
+        "equal_budget_test_delta",
+        "equal_budget_test_delta_ci95",
+        "equal_budget_test_mcnemar_p",
+    ]
+    variants = [
+        # Every recheck timed out.
+        [
+            {"name": "rec_m", "val_accuracy": 0.72, "timed_out": True},
+            {"name": "base_m", "val_accuracy": 0.61, "timed_out": True},
+        ],
+        # Every recheck raised: no evals recorded at all.
+        [],
+        # Only the baseline copy finished; the winner's recheck timed out.
+        [
+            {"name": "rec_m", "val_accuracy": 0.72, "timed_out": True},
+            {"name": "base_m", "val_accuracy": 0.61},
+        ],
+    ]
+    for recheck in variants:
+        recovery = _summary_dump("rec_m", 0.70, rounds, recheck, records)
+        comp = summarize_comparison(
+            baseline,
+            recovery,
+            baseline_wall_s=1.0,
+            recovery_wall_s=1.0,
+            recovery_test_accuracy=0.71,
+            equal_budget_baseline_val=0.62,
+            equal_budget_baseline_val_correct=[1, 1, 0, 1],
+            recovery_val_correct=[1, 1, 1, 0],
+            equal_budget_baseline_test=0.63,
+            equal_budget_baseline_test_correct=[1, 0, 1, 1],
+            recovery_test_correct=[1, 1, 0, 1],
+        )
+        assert comp["recovery_recheck_flipped_winner"] is False, recheck
+        for key in eq_keys:
+            assert comp[key] is None, (key, recheck)
+    # Timed-out rechecks are counted even when nothing finished.
+    recovery = _summary_dump("rec_m", 0.70, rounds, variants[0], records)
+    comp = summarize_comparison(baseline, recovery, baseline_wall_s=1.0, recovery_wall_s=1.0)
+    assert comp["recovery_timed_out_evals"] == 2
+    assert comp["recheck_copy_baseline_val"] is None
+
+
+def _markdown_payload(equal_budget_baseline):
+    return {
+        "mode": "replay-source",
+        "source": "docs/paper_run.json",
+        "config": {
+            "n_candidates": 4,
+            "top_k": 2,
+            "max_rounds": 1,
+            "train_dir": "train_small",
+            "val_dir": "val",
+            "test_dir": None,
+            "n_train": 100,
+            "n_val": 100,
+            "candidate_epochs": 4,
+            "halving_rungs": [2, 4],
+            "recheck_epochs": 12,
+            "explore_k": 1,
+            "time_cap_s": 60.0,
+            "probe_cost": True,
+            "recheck_top_n": 2,
+            "equal_budget_baseline": equal_budget_baseline,
+        },
+        "baseline": {"rounds": [], "winner": {"name": "base_m"}, "winner_eval": {"val_accuracy": 0.70}},
+        "recovery": {
+            "rounds": [],
+            "round_records": [],
+            "recheck_evals": [
+                {"name": "rec_m", "val_accuracy": 0.99, "timed_out": True},
+                {"name": "rec_m", "val_accuracy": 0.78},
+                {"name": "base_m", "val_accuracy": 0.71},
+            ],
+            "winner": {"name": "rec_m"},
+            "winner_eval": {"val_accuracy": 0.78},
+        },
+        "pool_12ep": [
+            {"name": "base_m", "judge_rank": 1, "status": "shortlisted", "val_accuracy": 0.72, "epochs": 12},
+            {"name": "rec_m", "judge_rank": 2, "status": "shortlisted", "val_accuracy": 0.76, "epochs": 12},
+        ],
+        "comparison": {
+            "baseline_winner": "base_m",
+            "recovery_winner": "rec_m",
+            "winner_changed": True,
+            "baseline_val_accuracy": 0.70,
+            "recovery_val_accuracy": 0.78,
+            "val_accuracy_delta": 0.08,
+            "equal_budget_baseline_val_at_recheck": 0.75,
+            "equal_budget_val_delta": 0.03,
+            "recheck_copy_baseline_val": 0.71,
+            "recheck_copy_val_delta": 0.07,
+            "pool_best_name": "rec_m",
+            "pool_best_val_accuracy": 0.76,
+            "recovery_regret": 0.0,
+            "baseline_regret": 0.04,
+            "recovery_explored_won": False,
+            "recovery_recheck_flipped_winner": True,
+            "baseline_evals": 2,
+            "recovery_evals": 3,
+            "recovery_recheck_evals": 3,
+            "recovery_timed_out_evals": 1,
+            "baseline_candidate_epochs": 8,
+            "recovery_candidate_epochs": 30,
+            "baseline_wall_s": 10.0,
+            "recovery_wall_s": 20.0,
+        },
+    }
+
+
+def test_equal_budget_retrain_notes_only_when_flag_set():
+    """Retrain notes need the flag; timed-out rechecks stay out of notes."""
+    from scripts import run_recovery_search_comparison as script
+
+    md_off = script.format_markdown_report(_markdown_payload(False))
+    assert "equal-budget retrain" not in md_off
+    # The timed-out 0.99 recheck must not appear as a replicate/pool note;
+    # the finished 0.78 copy is the one recorded.
+    assert "0.9900" not in md_off
+    assert "0.7800 (recheck)" in md_off
+
+    md_on = script.format_markdown_report(_markdown_payload(True))
+    assert "0.7500 (equal-budget retrain)" in md_on
+    assert "0.9900" not in md_on
+
+
+def test_resummarize_drops_old_equal_budget_value_without_flag(tmp_path):
+    """Re-summarize must not carry over an invented equal-budget value."""
+    from scripts import run_recovery_search_comparison as script
+
+    def _saved(flag):
+        payload = _markdown_payload(flag)
+        payload["winner_eval_details"] = {}
+        payload["comparison"] = {
+            "baseline_wall_s": 10.0,
+            "recovery_wall_s": 20.0,
+            "equal_budget_baseline_val_at_recheck": 0.75,
+            "equal_budget_baseline_test_accuracy": 0.74,
+        }
+        path = tmp_path / f"saved_{flag}.json"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        return path
+
+    for flag, expected in [(False, None), (True, 0.75)]:
+        out_json = tmp_path / f"out_{flag}.json"
+        rc = script.main(
+            ["--resummarize", str(_saved(flag)), "--out", str(out_json)]
+        )
+        assert rc == 0
+        comp = json.loads(out_json.read_text(encoding="utf-8"))["comparison"]
+        assert comp["equal_budget_baseline_val_at_recheck"] == expected
+        if not flag:
+            assert comp["equal_budget_val_delta"] is None
+            assert comp["equal_budget_baseline_test_accuracy"] is None
