@@ -180,6 +180,10 @@ New here? Pick one of the [unassigned good first issues](https://github.com/ML4S
 
 Questions? Use GitHub issues and pull requests. See [Community](CONTRIBUTING.md#community) for the ML4SCI chat and how to reach the mentors.
 
+## Maintainer
+
+[Aatmaj Salunke](https://github.com/aatmaj28), a Google Summer of Code 2026 contributor with ML4SCI, maintains this repository day to day. He reviews pull requests, triages issues and guides new contributors. Questions and ideas are welcome: open an issue. To contribute code, follow the steps in [Contributing](#contributing).
+
 ## Citation
 
 If you use DLens in your research, please cite the paper. GitHub's **Cite this repository** button gives the same reference from [CITATION.cff](CITATION.cff). [AAAI publication record](https://doi.org/10.1609/aaaiss.v10i1.43459)

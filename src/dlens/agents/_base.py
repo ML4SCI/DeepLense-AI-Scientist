@@ -30,7 +30,7 @@ class BaseAgentConfig(BaseModel):
     description: str = Field(description="The description of the agent.")
     custom_system_prompt: Optional[str] = None
     model: Any
-    max_history_messages: int = 10
+    max_history_messages: int = Field(default=10, ge=1, strict=True)
     debug: bool = False
 
 

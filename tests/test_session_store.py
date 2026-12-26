@@ -514,3 +514,33 @@ def test_conversational_agent_concurrent_first_turns_do_not_duplicate_system_pro
         assert stored_counts == [1, 0, 0, 0]
 
     asyncio.run(run())
+    
+
+def test_session_store_rejects_invalid_max_messages():
+    import pytest
+
+    for bad in (0, -1, -5, True, False, 2.5, "10"):
+        with pytest.raises(ValueError, match="positive integer"):
+            InMemorySessionStore(max_messages_per_session=bad)
+
+    assert InMemorySessionStore(max_messages_per_session=1)._max_messages == 1
+
+
+def test_base_agent_config_rejects_invalid_max_history_messages():
+    import pytest
+    from pydantic import ValidationError
+    from pydantic_ai.models.test import TestModel
+
+    from dlens.agents._base import BaseAgentConfig
+
+    for bad in (0, -1, -5, True, False, 2.5, 3.0, "3"):
+        with pytest.raises(ValidationError):
+            BaseAgentConfig(
+                name="conv",
+                description="test",
+                model=TestModel(),
+                max_history_messages=bad,
+            )
+
+    default_cfg = BaseAgentConfig(name="conv", description="test", model=TestModel())
+    assert default_cfg.max_history_messages == 10

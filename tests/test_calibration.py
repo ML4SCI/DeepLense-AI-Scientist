@@ -645,3 +645,52 @@ def test_nll_floors_a_zero_true_class_probability():
     nll = compute_nll(probs, [0, 1])
     assert math.isfinite(nll)
     assert math.isclose(nll, 14.162084148244245, rel_tol=1e-12)
+
+
+@pytest.mark.parametrize("row", [[0.5, 0.5], [1 / 3] * 3, [1 / 3, 1 / 3, 1 - 2 / 3]])
+def test_unidentifiable_temperature_preserves_estimates_and_unscaled_intervals(row):
+    probs = np.tile(row, (60, 1))
+    labels = np.arange(60) % len(row)
+    fit = fit_temperature_scaling(probs, labels, split="val")
+    assert fit["available"] and fit["temperature"] == 1.0
+    assert fit["boundary_hit"] is None
+    assert [w["code"] for w in fit["warnings"]] == ["temperature_unidentifiable"]
+    np.testing.assert_array_equal(fit["_scaled_probabilities"], probs)
+    assert fit["post_scaling"] == fit["pre_scaling"]
+
+    raw = bootstrap_calibration_intervals(probs, labels, n_replicates=12)
+    result = bootstrap_calibration_intervals(probs, labels, n_replicates=12, refit_temperature=True)
+    post = result.pop("post_scaling")
+    assert result == raw
+    assert not post["available"] and not post["refitted_per_replicate"]
+    assert "identifiable" in post["reason"]
+    assert post["temperature"] == {"estimate": 1.0, "ci95": None}
+    for metric in ("ece", "brier", "nll", "accuracy"):
+        assert post[metric] == {"estimate": raw[metric]["estimate"], "ci95": None}
+
+
+def test_temperature_keeps_informative_and_boundary_fits():
+    labels = [0, 0, 0, 1, 2] * 6
+    probs = [[0.8, 0.1, 0.1]] * 30
+    for rows in (probs, probs + [[1 / 3] * 3] * 30):
+        fit = fit_temperature_scaling(rows, (labels * 2)[:len(rows)], split="val")
+        assert fit["warnings"] == []
+        assert fit["temperature"] == pytest.approx(1.89278926)
+    result = bootstrap_calibration_intervals(probs, labels, n_replicates=24, seed=0, refit_temperature=True)
+    assert result["post_scaling"]["temperature"]["ci95"] == pytest.approx([1.08519481, 3.30423114])
+
+    boundary = fit_temperature_scaling([[0.3333, 0.3333, 0.3334]] * 30, labels, split="val")
+    assert boundary["boundary_hit"] == "upper"
+    assert boundary["warnings"][0]["code"] == "temperature_upper_bound"
+
+
+def test_temperature_tolerates_nonzero_nll_roundoff():
+    # With balanced labels the probe losses can round to exactly the same value.
+    probs = np.tile([1 / 3, 1 / 3, 1 - 2 / 3], (60, 1))
+    labels = np.zeros(60, dtype=int)
+    fit = fit_temperature_scaling(probs, labels, split="val")
+    assert fit["temperature"] == 1.0
+    assert [w["code"] for w in fit["warnings"]] == ["temperature_unidentifiable"]
+
+    result = bootstrap_calibration_intervals(probs, labels, n_replicates=12, refit_temperature=True)
+    assert result["post_scaling"]["temperature"] == {"estimate": 1.0, "ci95": None}

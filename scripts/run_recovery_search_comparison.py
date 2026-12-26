@@ -60,7 +60,7 @@ def _specs_from_source(
     channels: int = 1,
     num_classes: int = 3,
 ):
-    """Extract round-1 ArchitectureSpecs and their judge ranking order."""
+    """Extract round-1 judged ArchitectureSpecs and their judge ranking order."""
     from dlens.schemas._model_design import ArchitectureSpec
     from dlens.tools._rank_validity import judge_ranks
 
@@ -70,8 +70,11 @@ def _specs_from_source(
         if records
         else (section.get("proposed") or section.get("candidates") or [])
     )
+    ranks = judge_ranks(section)
+    raw_by_name = {raw["name"]: raw for raw in raw_candidates}
     specs: list[ArchitectureSpec] = []
-    for raw in raw_candidates:
+    for name in ranks:
+        raw = raw_by_name[name]
         specs.append(
             ArchitectureSpec.model_validate(
                 {
@@ -80,23 +83,20 @@ def _specs_from_source(
                     "input_shape": raw.get("input_shape", list(input_shape)),
                     "channels": raw.get("channels", channels),
                     "num_classes": raw.get("num_classes", num_classes),
-                    "depths": raw["depths"],
-                    "widths": raw["widths"],
+                    "depths": raw.get("depths"),
+                    "widths": raw.get("widths"),
                     "physics_informed": raw.get("physics_informed", False),
                     "rationale": raw.get("rationale", ""),
                 }
             )
         )
-    ranks = judge_ranks(section)
     ranked_indices = [
         idx
         for idx, _ in sorted(
-            ((i, ranks[s.name]) for i, s in enumerate(specs) if s.name in ranks),
+            ((i, ranks[s.name]) for i, s in enumerate(specs) if ranks[s.name] is not None),
             key=lambda item: item[1],
         )
     ]
-    if not ranked_indices:
-        ranked_indices = list(range(len(specs)))
     return specs, ranked_indices
 
 
@@ -139,13 +139,28 @@ class _RecordingTrainBackend:
 
     def __init__(self, inner):
         self._inner = inner
+        self._initial_output_root = getattr(inner, "_output_root", None)
         self.weights_by_key: dict[tuple[str, int], str] = {}
         self.last_weights_by_name: dict[str, str] = {}
 
-    def train(self, dataset, architecture, config):
-        tr = self._inner.train(dataset, architecture, config)
-        self.weights_by_key[(architecture.name, config.epochs)] = tr.weights_path
-        self.last_weights_by_name[architecture.name] = tr.weights_path
+    @property
+    def _output_root(self):
+        return self._inner._output_root
+
+    @_output_root.setter
+    def _output_root(self, value):
+        self._inner._output_root = value
+
+    def train(self, dataset, architecture, config, *, deadline=None):
+        if deadline is None:
+            tr = self._inner.train(dataset, architecture, config)
+        else:
+            tr = self._inner.train(dataset, architecture, config, deadline=deadline)
+        # Probe calls run with _output_root redirected to a temp dir that is
+        # deleted afterwards, so their checkpoints must not be recorded.
+        if getattr(self._inner, "_output_root", None) == self._initial_output_root:
+            self.weights_by_key[(architecture.name, config.epochs)] = tr.weights_path
+            self.last_weights_by_name[architecture.name] = tr.weights_path
         return tr
 
 

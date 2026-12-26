@@ -109,6 +109,39 @@ def test_train_default_seed_is_zero(tmp_path: Path):
     assert TorchTrainBackend(output_root=str(tmp_path)).seed == 0
 
 
+@pytest.mark.parametrize("bad_seed", [-1, True, False, 2.7])
+def test_train_rejects_invalid_seed_at_construction(bad_seed):
+    with pytest.raises(ValueError, match="seed"):
+        TorchTrainBackend(seed=bad_seed)
+
+
+def test_train_normalizes_numpy_integer_seed_to_plain_int(tmp_path: Path):
+    be = TorchTrainBackend(output_root=str(tmp_path / "m"), device="cpu", seed=np.int64(3))
+    assert be.seed == 3
+    assert type(be.seed) is int
+
+    ds = _tiny_dataset(tmp_path, n_per=4)
+    arch = ArchitectureSpec(
+        name="cnn_seed",
+        family=ArchFamily.CNN,
+        input_shape=(16, 16),
+        channels=1,
+        num_classes=2,
+        depths=[1, 1],
+        widths=[8, 16],
+    )
+    cfg = TrainingConfig(loss="cross_entropy", epochs=1, batch_size=4, early_stop_patience=0)
+    tr = be.train(ds, arch, cfg)
+    assert tr.provenance is not None
+    assert tr.provenance.seed == 3
+    assert type(tr.provenance.seed) is int
+
+
+def test_train_accepts_large_seed_without_upper_bound():
+    be = TorchTrainBackend(seed=2**64, rng_isolation=True)
+    assert be.seed == 2**64
+
+
 def test_train_early_stopping_rejects_single_class(tmp_path: Path):
     np.save(
         tmp_path / "a_0000.npy",

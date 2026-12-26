@@ -1087,7 +1087,7 @@ def test_loop_still_trains_when_an_unknown_key_comes_with_a_real_change():
     assert state.runs[1].training_config.dropout == 0.3
 
 
-@pytest.mark.parametrize("patience", [0, -1, False, True])
+@pytest.mark.parametrize("patience", [0, -1, False, True, 2.5, "2"])
 def test_loop_rejects_invalid_patience_before_calling_backends(patience):
     train = _CountingTrain()
 
@@ -1120,6 +1120,38 @@ def test_loop_rejects_invalid_patience_before_calling_backends(patience):
         ))
     assert train.calls == []
     assert infer.calls == 0
+
+
+@pytest.mark.parametrize("max_iterations", [True, False, 0, -1, 2.0, "2"])
+def test_loop_rejects_invalid_max_iterations_before_calling_backends(max_iterations):
+    train = _CountingTrain()
+
+    class _RaisingStrategy:
+        name = "should-not-run"
+
+        async def decide(self, state):
+            raise AssertionError("strategy.decide should not be called")
+
+    loop = ExperimentLoop(
+        strategy=_RaisingStrategy(),
+        train_backend=train,
+        infer_backend=MockInferBackend(),
+    )
+    with pytest.raises(ValueError, match="max_iterations must be an integer >= 1"):
+        asyncio.run(loop.run(
+            hypothesis="h", train_ref=_ref(), val_ref=_ref(),
+            architecture=_arch(), training_config=_cfg(),
+            max_iterations=max_iterations, gap_threshold=0.06, patience=2,
+        ))
+    assert train.calls == []
+
+
+def test_loop_allows_max_iterations_two():
+    state = _run_scripted(
+        train_accs=[0.8333, 0.9167], val_accs=[0.75, 0.75],
+        decisions=_DECISIONS, max_iterations=2, gap_threshold=0.06, patience=5,
+    )
+    assert len(state.runs) == 2
 
 
 def test_loop_allows_patience_one():
@@ -1246,6 +1278,78 @@ def test_loop_stops_when_family_switch_leaves_unknown_preset(target_family):
     assert "[loop guard]" in last.rationale
     assert "unknown preset 'vit_small'" in last.rationale
     assert "resnet18, resnet34" in last.rationale
+
+
+@pytest.mark.parametrize(
+    ("params", "family", "name"),
+    [
+        ({"name": "vit_large", "family": "vit"}, "vit", "vit_large"),
+        ({"name": "mlpmixer_huge", "family": "mlpmixer"}, "mlpmixer", "mlpmixer_huge"),
+        ({"name": "hybrid_big", "family": "hybrid"}, "hybrid", "hybrid_big"),
+        ({"name": "equivariant_big", "family": "equivariant"}, "equivariant", "equivariant_big"),
+        # Keeping the preset's name: the vit would still be recorded as resnet34.
+        ({"family": "vit"}, "vit", "resnet34"),
+        ({"family": "mlpmixer"}, "mlpmixer", "resnet34"),
+    ],
+)
+def test_loop_stops_when_switch_to_a_family_without_presets_has_no_depths(
+    params, family, name
+):
+    # Families other than cnn/resnet have no presets: without depths,
+    # build_model builds the same default size whatever the name says.
+    state, train = _run_design_change(_arch("resnet34"), params)
+    assert [a.name for a in train.calls] == ["resnet34"]
+    assert len(state.runs) == 1
+    last = state.runs[-1].planner_decision
+    assert last.action == PlannerAction.REPORT
+    assert last.source == "loop_guard"
+    assert "[loop guard]" in last.rationale
+    assert f"{family} architecture {name!r} without depths and widths" in last.rationale
+    assert last.planner_decision is not None
+    assert last.planner_decision.updated_params == params
+
+
+@pytest.mark.parametrize("family", ["mlpmixer", "hybrid"])
+def test_loop_stops_when_a_default_size_start_switches_to_another_family_without_presets(
+    family,
+):
+    # vit_small already has the default size, but a family-only switch would
+    # train a default model of the new family and record it as vit_small.
+    start = ArchitectureSpec(
+        name="vit_small", family=ArchFamily.VIT,
+        input_shape=(8, 8), channels=1, num_classes=2,
+    )
+    state, train = _run_design_change(start, {"family": family})
+    assert [(a.family, a.name) for a in train.calls] == [(ArchFamily.VIT, "vit_small")]
+    assert len(state.runs) == 1
+    last = state.runs[-1].planner_decision
+    assert last.action == PlannerAction.REPORT
+    assert last.source == "loop_guard"
+    assert f"{family} architecture 'vit_small' without depths and widths" in last.rationale
+    assert last.planner_decision.updated_params == {"family": family}
+
+
+def test_loop_keeps_tuning_a_default_size_start_of_a_family_without_presets():
+    # The caller chose this start, so only a name or family the planner changes is checked.
+    start = ArchitectureSpec(
+        name="vit_small", family=ArchFamily.VIT,
+        input_shape=(8, 8), channels=1, num_classes=2,
+    )
+    state, train = _run_design_change(start, {"learning_rate": 5e-4})
+    assert [a.name for a in train.calls[:2]] == ["vit_small", "vit_small"]
+    assert state.runs[1].training_config.learning_rate == 5e-4
+
+
+@pytest.mark.parametrize("family", [ArchFamily.VIT, ArchFamily.MLPMIXER])
+def test_new_name_is_only_a_label_on_a_sized_spec_of_a_family_without_presets(family):
+    # Explicit depths decide what is built, so the new name cannot mislabel it.
+    start = ArchitectureSpec(
+        name="searched", family=family, input_shape=(8, 8), channels=1,
+        num_classes=2, depths=[1, 1], widths=[16, 32],
+    )
+    state, train = _run_design_change(start, {"name": "renamed", "dropout": 0.3})
+    assert [a.name for a in train.calls[:2]] == ["searched", "renamed"]
+    assert state.runs[1].architecture.depths == [1, 1]
 
 
 def test_loop_still_trains_when_family_switch_keeps_valid_preset():
