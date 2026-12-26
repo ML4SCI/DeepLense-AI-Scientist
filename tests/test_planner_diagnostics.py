@@ -1221,3 +1221,184 @@ def test_interventions_keep_small_learning_rates_exact(before, after):
         "training.learning_rate": {"from": before, "to": after}
     }
     assert f"changed from {before} to {after}" in transition["observation"]
+
+
+def test_current_state_reports_holdout_accuracy_and_macro_auc():
+    state = ExperimentState(
+        hypothesis="Complete current-state metrics",
+        current_iteration=0,
+        max_iterations=2,
+        runs=[
+            _make_run(
+                0,
+                train_acc=0.80,
+                val_acc=0.70,
+                final_loss=0.40,
+                holdout_acc=0.72,
+                macro_auc=0.90,
+            )
+        ],
+    )
+
+    curr = build_diagnostic_summary(state)["current_state"]
+
+    assert curr["status"] == "ok"
+    assert curr["holdout_accuracy"] == pytest.approx(0.72)
+    assert curr["macro_auc"] == pytest.approx(0.90)
+
+
+@pytest.mark.parametrize(
+    ("train_acc", "val_acc"),
+    [
+        (None, 0.70),
+        (0.80, None),
+    ],
+)
+def test_current_state_marks_single_missing_accuracy_incomplete_with_null_gap(
+    train_acc: float | None,
+    val_acc: float | None,
+):
+    state = ExperimentState(
+        hypothesis="Single missing accuracy",
+        current_iteration=0,
+        max_iterations=2,
+        runs=[_make_run(0, train_acc=train_acc, val_acc=val_acc)],
+    )
+
+    curr = build_diagnostic_summary(state)["current_state"]
+
+    assert curr["status"] == "incomplete_metrics"
+    assert curr["train_accuracy"] == (
+        pytest.approx(train_acc) if train_acc is not None else None
+    )
+    assert curr["val_accuracy"] == (
+        pytest.approx(val_acc) if val_acc is not None else None
+    )
+    assert curr["signed_gap"] is None
+    assert curr["abs_gap"] is None
+
+
+@pytest.mark.parametrize(
+    ("first_train", "first_val", "second_train", "second_val", "expected_val_dir", "expected_gap_dir", "expected_gap_delta"),
+    [
+        (0.80, 0.70, 0.80, 0.70, "stagnating", "stable", 0.0),
+        (0.80, 0.70, 0.80, 0.75, "improving", "decreasing", -0.05),
+        (0.80, 0.70, 0.90, 0.70, "stagnating", "increasing", 0.10),
+    ],
+)
+def test_metric_trends_cover_stagnating_accuracy_and_signed_gap_directions(
+    first_train: float,
+    first_val: float,
+    second_train: float,
+    second_val: float,
+    expected_val_dir: str,
+    expected_gap_dir: str,
+    expected_gap_delta: float,
+):
+    state = ExperimentState(
+        hypothesis="Accuracy stagnation and signed gap directions",
+        current_iteration=1,
+        max_iterations=3,
+        runs=[
+            _make_run(0, train_acc=first_train, val_acc=first_val),
+            _make_run(1, train_acc=second_train, val_acc=second_val),
+        ],
+    )
+
+    trends = build_diagnostic_summary(state)["metric_trends"]
+
+    assert trends["val_accuracy"]["direction"] == expected_val_dir
+    assert trends["signed_gap"]["direction"] == expected_gap_dir
+    assert trends["signed_gap"]["latest_delta"] == pytest.approx(expected_gap_delta)
+
+
+@pytest.mark.parametrize(
+    ("first_train", "first_val"),
+    [
+        (None, 0.70),
+        (0.80, None),
+    ],
+)
+def test_gap_trend_skips_runs_missing_train_or_val_accuracy(
+    first_train: float | None,
+    first_val: float | None,
+):
+    state = ExperimentState(
+        hypothesis="Missing accuracy in gap trend",
+        current_iteration=1,
+        max_iterations=3,
+        runs=[
+            _make_run(0, train_acc=first_train, val_acc=first_val),
+            _make_run(1, train_acc=0.80, val_acc=0.70),
+        ],
+    )
+
+    trends = build_diagnostic_summary(state)["metric_trends"]
+
+    assert trends["signed_gap"] == {
+        "status": "insufficient_finite_values",
+        "finite_points": 1,
+    }
+    assert trends["abs_gap"] == {
+        "status": "insufficient_finite_values",
+        "finite_points": 1,
+    }
+
+
+def test_intervention_outcomes_report_train_delta_loss_delta_and_macro_auc():
+    state = ExperimentState(
+        hypothesis="Complete intervention outcomes",
+        current_iteration=1,
+        max_iterations=3,
+        runs=[
+            _make_run(0, train_acc=0.80, val_acc=0.70, final_loss=0.40, macro_auc=0.85, dropout=0.0),
+            _make_run(1, train_acc=0.85, val_acc=0.74, final_loss=0.30, macro_auc=0.90, dropout=0.2),
+        ],
+    )
+
+    outcomes = build_diagnostic_summary(state)["previous_interventions"]["transitions"][0][
+        "observed_outcomes"
+    ]
+
+    assert outcomes["val_accuracy"] == pytest.approx(0.74)
+    assert outcomes["val_accuracy_delta"] == pytest.approx(0.04)
+    assert outcomes["train_accuracy"] == pytest.approx(0.85)
+    assert outcomes["train_accuracy_delta"] == pytest.approx(0.05)
+    assert outcomes["final_loss"] == pytest.approx(0.30)
+    assert outcomes["final_loss_delta"] == pytest.approx(-0.10)
+    assert outcomes["macro_auc"] == pytest.approx(0.90)
+
+
+@pytest.mark.parametrize(
+    ("first_val", "second_val", "expected_val", "expected_snippet"),
+    [
+        (None, 0.70, 0.70, "Subsequent observed val_accuracy was 0.7000."),
+        (0.70, None, None, "Subsequent observed val_accuracy was unavailable."),
+    ],
+)
+def test_intervention_val_accuracy_delta_requires_both_runs(
+    first_val: float | None,
+    second_val: float | None,
+    expected_val: float | None,
+    expected_snippet: str,
+):
+    state = ExperimentState(
+        hypothesis="Partial val accuracy across intervention",
+        current_iteration=1,
+        max_iterations=3,
+        runs=[
+            _make_run(0, train_acc=0.80, val_acc=first_val, dropout=0.0),
+            _make_run(1, train_acc=0.80, val_acc=second_val, dropout=0.2),
+        ],
+    )
+
+    transition = build_diagnostic_summary(state)["previous_interventions"]["transitions"][0]
+    outcomes = transition["observed_outcomes"]
+
+    assert outcomes["val_accuracy"] == (
+        pytest.approx(expected_val) if expected_val is not None else None
+    )
+    assert outcomes["val_accuracy_delta"] is None
+    assert expected_snippet in transition["observation"]
+    assert "delta" not in transition["observation"]
+
