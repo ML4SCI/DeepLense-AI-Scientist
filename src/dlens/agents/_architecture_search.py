@@ -37,6 +37,7 @@ from dataclasses import dataclass
 from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field, model_serializer
+from pydantic_ai.exceptions import ModelAPIError
 
 from dlens.agents._base import BaseAgentConfig, DLensBaseAgent, OutputSchema
 from dlens.config import build_llm
@@ -171,6 +172,43 @@ class ArchSearchResult(BaseModel):
         if not self.recheck_failed:
             data.pop("recheck_failed", None)
         return data
+
+
+class SearchCallError(RuntimeError):
+    """A generator or judge model API call failed after at least one finished round.
+
+    Raised ``from`` the API error, with the finished rounds in ``result``, so callers
+    still fail loudly but can save what finished.
+    """
+
+    def __init__(self, message: str, *, result: ArchSearchResult) -> None:
+        super().__init__(message)
+        self.result = result
+
+
+def _partial_result(
+    records: list[RoundRecord],
+    rounds_evals: list[list[CandidateEval]],
+    winner: ArchitectureSpec,
+    winner_eval: CandidateEval,
+    timings: dict[str, float],
+) -> ArchSearchResult:
+    """The finished rounds only, as if the search had been run with that many rounds."""
+    timings["search_total_s"] = round(
+        sum(v for k, v in timings.items() if k != "search_total_s"), 1
+    )
+    return ArchSearchResult(
+        # From the records: the running lists can already hold the unfinished round.
+        proposed=[c for r in records for c in r.proposed],
+        dropped_unbuildable=[n for r in records for n in r.dropped_unbuildable],
+        judge_ranking=records[0].judge_ranking,
+        judge_reasoning=records[0].judge_reasoning,
+        rounds=rounds_evals,
+        round_records=records,
+        winner=winner,
+        winner_eval=winner_eval,
+        timings=timings,
+    )
 
 
 class ArchitectureGenerator(DLensBaseAgent):
@@ -570,7 +608,16 @@ class ArchitectureSearch:
                     history=table, n=self.num_candidates
                 )
             t0 = time.monotonic()
-            gen = await self.generator.arun(prompt)
+            try:
+                gen = await self.generator.arun(prompt)
+            except ModelAPIError as exc:
+                if best_spec is None or best_eval is None:
+                    raise
+                # Class name only: error bodies can carry request details.
+                raise SearchCallError(
+                    f"generator call failed in round {rnd} ({type(exc).__name__})",
+                    result=_partial_result(records, rounds_evals, best_spec, best_eval, timings),
+                ) from exc
             generate_s = round(time.monotonic() - t0, 1)
             timings[f"round{rnd}_generate_s"] = generate_s
             proposed = gen.output.candidates
@@ -680,7 +727,16 @@ class ArchitectureSearch:
                     f"Candidates (probe_call_s = measured 1-epoch training call):\n{listing}\n\n"
                     f"Rank all candidate indices."
                 )
-            verdict = await self.judge.arun(judge_prompt)
+            try:
+                verdict = await self.judge.arun(judge_prompt)
+            except ModelAPIError as exc:
+                if best_spec is None or best_eval is None:
+                    raise
+                # Class name only: error bodies can carry request details.
+                raise SearchCallError(
+                    f"judge call failed in round {rnd} ({type(exc).__name__})",
+                    result=_partial_result(records, rounds_evals, best_spec, best_eval, timings),
+                ) from exc
             judged = list(dict.fromkeys(i for i in verdict.output.ranking if 0 <= i < len(candidates)))
             # The judge may omit indices; append anything it left out so the
             # shortlist is always well defined. The record keeps the judge's own order.

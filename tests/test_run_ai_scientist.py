@@ -8,7 +8,13 @@ from unittest.mock import patch
 
 import numpy as np
 import pytest
+from pydantic_ai import ModelResponse, ToolCallPart
+from pydantic_ai.exceptions import ModelHTTPError
+from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.models.test import TestModel
+
+from dlens.tools._inference import MockInferBackend
+from dlens.tools._training import MockTrainBackend
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/run_ai_scientist.py"
 SPEC = importlib.util.spec_from_file_location("run_ai_scientist", SCRIPT)
@@ -334,3 +340,78 @@ def test_unknown_planner_provider_is_rejected(tmp_path, monkeypatch):
         )
 
     assert exc_info.value.code != 0
+
+
+# --------------------------------------------------------------------------- #
+# Model API outages (#943): what finished is saved to a separate partial file.
+# --------------------------------------------------------------------------- #
+
+
+def _run_with_outage(monkeypatch, tmp_path, failing: str, out: Path, *extra: str) -> int:
+    """Run main() on mock training; the second call that asks for ``failing`` gets a 429."""
+    candidate = {
+        "name": "tiny", "family": "cnn", "input_shape": [4, 4],
+        "depths": [1, 1], "widths": [8, 16], "rationale": "x",
+    }
+    replies = {
+        "candidates": {"reasoning": "x", "candidates": [candidate]},
+        "ranking": {"reasoning": "x", "ranking": [0]},
+        "action": {"action": "train", "rationale": "x", "updated_params": {"dropout": 0.3}},
+    }
+    calls: list[str] = []
+
+    def rate_limited_llm(messages, info):
+        tool = info.output_tools[0]
+        field = next(f for f in replies if f in tool.parameters_json_schema["properties"])
+        calls.append(field)
+        if field == failing and calls.count(field) == 2:
+            raise ModelHTTPError(status_code=429, model_name="fake", body="secret-request-detail")
+        return ModelResponse(parts=[ToolCallPart(tool.name, replies[field])])
+
+    monkeypatch.setattr(MODULE, "build_llm", lambda *a, **kw: FunctionModel(rate_limited_llm))
+    monkeypatch.setattr(MODULE, "TorchTrainBackend", lambda output_root: MockTrainBackend())
+    monkeypatch.setattr(MODULE, "TorchInferBackend", MockInferBackend)
+    _make_dataset_dir(tmp_path / "train_small")
+    _make_dataset_dir(tmp_path / "val")
+    out.write_bytes(b"earlier completed result")
+    return _run_main_with_argv(monkeypatch, ["--data-root", str(tmp_path), *extra])
+
+
+def test_search_outage_writes_partial_json_and_exits_1(tmp_path, monkeypatch, capsys):
+    out = tmp_path / "ai_scientist_run.json"
+
+    assert _run_with_outage(monkeypatch, tmp_path, "candidates", out) == 1
+
+    assert out.read_bytes() == b"earlier completed result"
+    text = (tmp_path / "ai_scientist_run.partial.json").read_text()
+    written = json.loads(text)
+    assert written["completed"] is False
+    assert written["error_class"] == "ModelHTTPError"
+    assert len(written["search"]["round_records"]) == 1
+    assert "tuning" not in written
+
+    captured = capsys.readouterr()
+    assert "PHASE B" not in captured.out
+    assert "generator call failed in round 2 (ModelHTTPError)" in captured.err
+    assert "secret-request-detail" not in text + captured.out + captured.err
+
+
+def test_planner_outage_writes_partial_json_and_exits_1(tmp_path, monkeypatch, capsys):
+    out = tmp_path / "run.v2"
+    extra = ["--out-json", str(out), "--rounds", "1", "--planner-provider", "ollama"]
+
+    assert _run_with_outage(monkeypatch, tmp_path, "action", out, *extra) == 1
+
+    assert out.read_bytes() == b"earlier completed result"
+    text = (tmp_path / "run.v2.partial.json").read_text()
+    written = json.loads(text)
+    assert written["completed"] is False
+    assert written["error_class"] == "ModelHTTPError"
+    assert written["planner"]["provider"] == "ollama"
+    assert written["search"]["winner"]["name"] == "tiny"
+    assert len(written["tuning"]["runs"]) == 2
+    assert "predictions" not in written["tuning"]["runs"][0]["infer_result"]
+
+    captured = capsys.readouterr()
+    assert "planner call failed (ModelHTTPError)" in captured.err
+    assert "secret-request-detail" not in text + captured.out + captured.err
