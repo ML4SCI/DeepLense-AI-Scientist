@@ -62,8 +62,8 @@ import math
 import os
 import statistics
 import sys
-import tempfile
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Optional
 
@@ -205,14 +205,15 @@ def summarize_sanity(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _write_atomic(path: Path, write) -> None:
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    # Not tempfile: it creates files as 0600 whatever the umask, and os.replace keeps that.
+    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
+    fh = open(tmp, "xb")  # outside the try: never remove a file we didn't create
     try:
-        with os.fdopen(fd, "wb") as fh:
+        with fh:
             write(fh)
         os.replace(tmp, path)
     except BaseException:
-        if os.path.exists(tmp):
-            os.remove(tmp)
+        tmp.unlink(missing_ok=True)
         raise
 
 
