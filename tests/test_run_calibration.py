@@ -119,6 +119,7 @@ def test_run_calibration_default_writes_sibling_and_preserves_source(tmp_path: P
     captured = capsys.readouterr().out
     assert "calibration ->" in captured
     assert "ECE (10b):" in captured
+    assert f"ECE note: {report['bootstrap']['ece_note']}" in captured
 
 
 def test_run_calibration_v1_omits_sample_filenames_and_custom_out(tmp_path: Path):
@@ -378,3 +379,38 @@ def test_run_calibration_rejects_predictions_that_contradict_probabilities(tmp_p
     with pytest.raises(ValueError, match="below the row maximum"):
         run_calibration.main(["--probabilities-json", str(prob_path)])
     assert not (tmp_path / "p_calibration.json").exists()
+
+
+def test_run_calibration_nan_metadata_keeps_existing_report(tmp_path: Path):
+    prob_path = _write_probabilities_artifact(tmp_path / "run_probabilities.json")
+    payload = json.loads(prob_path.read_text(encoding="utf-8"))
+    payload["run_metadata"]["training_loss"] = float("nan")
+    prob_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+    out_path = tmp_path / "run_calibration.json"
+    out_path.write_text('{"previous": true}\n', encoding="utf-8")
+
+    with pytest.raises(ValueError):
+        run_calibration.main(
+            ["--probabilities-json", str(prob_path), "--out", str(out_path)]
+        )
+
+    assert out_path.read_text(encoding="utf-8") == '{"previous": true}\n'
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "run_calibration.json",
+        "run_probabilities.json",
+    ]
+
+
+def test_run_calibration_input_named_like_a_temporary_file_is_preserved(tmp_path: Path):
+    prob_path = _write_probabilities_artifact(tmp_path / "r.json.tmp")
+    original_bytes = prob_path.read_bytes()
+
+    out_path = tmp_path / "r.json"
+    rc = run_calibration.main(
+        ["--probabilities-json", str(prob_path), "--out", str(out_path)]
+    )
+
+    assert rc == 0
+    assert prob_path.read_bytes() == original_bytes
+    assert out_path.exists()

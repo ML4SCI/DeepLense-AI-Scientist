@@ -1,9 +1,11 @@
 import errno
+import glob
 import importlib.util
 import os
 import random
 import subprocess
 import sys
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 import pytest
@@ -81,6 +83,59 @@ def test_alias_across_splits(tmp_path, dry_run):
     out = tmp_path / "out"
     result = run(tmp_path, out, "0.5", dry_run=dry_run)
     assert result.returncode != 0
+    assert "both train and val" in result.stderr
+    assert not out.exists()
+
+
+def symlink_or_skip(link, target):
+    try:
+        link.symlink_to(target)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"File symlinks unavailable: {exc}")
+
+
+@pytest.mark.parametrize("relative", [True, False], ids=["relative", "absolute"])
+def test_symlink_inputs_produce_hard_links_to_images(tmp_path, relative):
+    images = [tmp_path / f"image_{i}.npy" for i in range(4)]
+    for i, image in enumerate(images):
+        image.touch()
+        symlink_or_skip(tmp_path / f"no_sub_{i}.npy", image.name if relative else image)
+
+    out = tmp_path / "out"
+    result = run(tmp_path, out, frac="0.5")
+    assert result.returncode == 0, result.stderr
+    random.Random(0).shuffle(images)
+    for split, sources in (("val", images[:2]), ("train", images[2:])):
+        for i, source in enumerate(sources):
+            output = out / split / f"no_sub_{i:05d}.npy"
+            assert not output.is_symlink()
+            assert output.samefile(source)
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_dangling_symlink_rejected_before_output(tmp_path, dry_run):
+    (tmp_path / "no_sub_0.npy").touch()
+    dangling = tmp_path / "no_sub_1.npy"
+    symlink_or_skip(dangling, "missing.npy")
+
+    out = tmp_path / "out"
+    result = run(tmp_path, out, frac="0.5", dry_run=dry_run)
+    assert result.returncode == 2
+    assert dangling.name in result.stderr
+    assert "Traceback" not in result.stderr
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_symlinks_to_same_image_across_splits_are_rejected(tmp_path, dry_run):
+    image = tmp_path / "image.npy"
+    image.touch()
+    symlink_or_skip(tmp_path / "no_sub_0.npy", image.name)
+    symlink_or_skip(tmp_path / "no_sub_1.npy", image)
+
+    out = tmp_path / "out"
+    result = run(tmp_path, out, frac="0.5", dry_run=dry_run)
+    assert result.returncode == 2
     assert "both train and val" in result.stderr
     assert not out.exists()
 
@@ -459,11 +514,57 @@ def load_script():
     return module
 
 
-def run_main(monkeypatch, src, out):
+def run_main(monkeypatch, src, out, *, classes="no_sub", frac="0.2", dry_run=False):
     argv = [str(SCRIPT), "--src", str(src), "--out", str(out),
-            "--classes", "no_sub", "--val-frac", "0.2"]
+            "--classes", classes, "--val-frac", frac]
+    if dry_run:
+        argv.append("--dry-run")
     monkeypatch.setattr(sys, "argv", argv)
     load_script().main()
+
+
+@pytest.fixture
+def case_insensitive_glob(tmp_path, monkeypatch):
+    # Match like Windows, but return the original spelling of each filename.
+    def matching_files(pattern):
+        name = Path(pattern).name.lower()
+        return [str(p) for p in tmp_path.iterdir() if fnmatchcase(p.name.lower(), name)]
+
+    monkeypatch.setattr(glob, "glob", matching_files)
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_split_requires_exact_class_prefix(
+    tmp_path, monkeypatch, capsys, case_insensitive_glob, dry_run
+):
+    for name in ("cdm_0.npy", "cdm_1.npy", "CDM_2.npy"):
+        (tmp_path / name).touch()
+    out = tmp_path / "out"
+
+    run_main(monkeypatch, tmp_path, out, classes="cdm", frac="0.5", dry_run=dry_run)
+
+    assert "cdm: 1 train / 1 val" in capsys.readouterr().out
+    if dry_run:
+        assert not out.exists()
+    else:
+        links = list(out.rglob("*.npy"))
+        assert len(links) == 2
+        assert not any(p.samefile(tmp_path / "CDM_2.npy") for p in links)
+
+
+def test_split_rejects_only_mismatched_class_prefixes(
+    tmp_path, monkeypatch, capsys, case_insensitive_glob
+):
+    for name in ("CDM_0.npy", "CDM_1.npy"):
+        (tmp_path / name).touch()
+    out = tmp_path / "out"
+
+    with pytest.raises(SystemExit) as exc:
+        run_main(monkeypatch, tmp_path, out, classes="cdm", frac="0.5")
+
+    assert exc.value.code == 2
+    assert "No files for class 'cdm'" in capsys.readouterr().err
+    assert not out.exists()
 
 
 def fail_link_on_call(n, error_number):

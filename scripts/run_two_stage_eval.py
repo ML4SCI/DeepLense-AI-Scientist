@@ -110,6 +110,11 @@ async def main() -> int:
     p.add_argument("--offline", action="store_true",
                    help="Scripted models + LocalSandbox: plumbing check only, no LLM/Docker.")
     args = p.parse_args()
+    if args.max_extraction_retries < 0:
+        p.error(
+            f"argument --max-extraction-retries: must be at least 0 "
+            f"(got {args.max_extraction_retries})"
+        )
     if args.max_codegen_passes < 1:
         p.error("--max-codegen-passes must be at least 1")
 

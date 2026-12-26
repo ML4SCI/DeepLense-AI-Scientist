@@ -104,6 +104,11 @@ def test_invalid_prompt_lists_fail_before_output(monkeypatch, tmp_path, capsys, 
     "flag, value, message",
     [
         (
+            "--max-extraction-retries",
+            "-1",
+            "--max-extraction-retries: must be at least 0",
+        ),
+        (
             "--max-codegen-retries",
             "0",
             "--max-codegen-retries: must be at least 1",
@@ -175,6 +180,7 @@ def test_invalid_codegen_settings_fail_before_output(
 @pytest.mark.parametrize(
     "flag, value",
     [
+        ("--max-extraction-retries", "0"),
         ("--max-codegen-retries", "1"),
         ("--timeout", "0.001"),
     ],

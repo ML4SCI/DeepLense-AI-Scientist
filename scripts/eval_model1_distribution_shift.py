@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import uuid
 import warnings
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -1467,13 +1468,15 @@ def recalculate_metrics(
         model_key=model_key,
     )
     payload_text = json.dumps(metrics, indent=2, allow_nan=False) + "\n"
-    fd, tmp_name = tempfile.mkstemp(prefix=".metrics_", suffix=".json", dir=out)
+    # Not tempfile: it creates files as 0600 whatever the umask, and os.replace keeps that.
+    tmp_path = out / f".metrics_{uuid.uuid4().hex[:8]}.json"
+    fh = open(tmp_path, "x", encoding="utf-8")  # outside the try: never remove a file we didn't create
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        with fh:
             fh.write(payload_text)
-        os.replace(tmp_name, out / "metrics.json")
+        os.replace(tmp_path, out / "metrics.json")
     except Exception:
-        Path(tmp_name).unlink(missing_ok=True)
+        tmp_path.unlink(missing_ok=True)
         raise
     return metrics
 

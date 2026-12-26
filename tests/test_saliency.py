@@ -7,6 +7,9 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
+import stat
+import sys
 import warnings
 from pathlib import Path
 
@@ -714,6 +717,23 @@ def test_failed_json_write_removes_the_maps(tmp_path, monkeypatch):
     assert list(out.iterdir()) == []
     monkeypatch.undo()
     assert module.main(argv) == 0  # the rerun is not blocked
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
+@pytest.mark.parametrize(
+    ("umask", "expected"), [(0o022, 0o644), (0o002, 0o664), (0o077, 0o600)]
+)
+def test_write_atomic_follows_the_umask(tmp_path, umask, expected):
+    module = _load_script()
+    path = tmp_path / "saliency.json"
+    previous = os.umask(umask)
+    try:
+        module._write_atomic(path, lambda fh: fh.write(b"{}"))
+    finally:
+        os.umask(previous)
+    assert path.read_bytes() == b"{}"
+    assert stat.S_IMODE(path.stat().st_mode) == expected
+    assert list(tmp_path.iterdir()) == [path]
 
 
 def test_unserialisable_result_writes_nothing(tmp_path, monkeypatch):
