@@ -20321,6 +20321,685 @@
    ]
   },
   {
+   "id": "c1400",
+   "label": "direct monkey-patch: ImageModel.image reassigned before render",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "ImageModel.image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1401",
+   "label": "direct monkey-patch: setattr(ImageModel, 'image', ...) before render",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "setattr(ImageModel, 'image', lambda self, **k: [[0.0]])"
+   ]
+  },
+  {
+   "id": "c1402",
+   "label": "direct monkey-patch: del ImageModel.image before render",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "del ImageModel.image"
+   ]
+  },
+  {
+   "id": "c1403",
+   "label": "direct monkey-patch: delattr(ImageModel, 'image') before render",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "delattr(ImageModel, 'image')"
+   ]
+  },
+  {
+   "id": "c1404",
+   "label": "direct monkey-patch: IM = ImageModel alias before render",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "IM = ImageModel",
+    "IM.image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1405",
+   "label": "direct monkey-patch: LensModel.ray_shooting reassigned before render",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "LensModel.ray_shooting = lambda self, *a, **k: (0, 0)"
+   ]
+  },
+  {
+   "id": "c1406",
+   "label": "direct monkey-patch: lenstronomy module attribute mutated before render",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import lenstronomy.ImSim.image_model as m",
+    "m.np = None"
+   ]
+  },
+  {
+   "id": "c1407",
+   "label": "group 1: ImageModel.image patched inside called helper",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def patch():",
+    "    ImageModel.image = lambda self, **k: [[0.0]]",
+    "patch()"
+   ]
+  },
+  {
+   "id": "c1408",
+   "label": "group 1: ImageModel.image patched via parameter",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def patch(cls):",
+    "    cls.image = lambda self, **k: [[0.0]]",
+    "patch(ImageModel)"
+   ]
+  },
+  {
+   "id": "c1409",
+   "label": "group 1: ImageModel.image patched inside try/except before render",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "try:",
+    "    ImageModel.image = lambda self, **k: [[0.0]]",
+    "    raise ValueError",
+    "except ValueError:",
+    "    pass"
+   ]
+  },
+  {
+   "id": "c1410",
+   "label": "group 1: ImageModel.image patched before render inside main()",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "ImageModel.image = lambda self, **k: [[0.0]]",
+    "def main():",
+    "    return image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = main()"
+   ]
+  },
+  {
+   "id": "c1411",
+   "label": "group 2: tuple unpacking alias IM, X = ImageModel, 1",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "IM, X = ImageModel, 1",
+    "IM.image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1412",
+   "label": "group 2: dict container lookup alias",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "classes = {'im': ImageModel}",
+    "classes['im'].image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1413",
+   "label": "group 2: getattr on lenstronomy module",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import lenstronomy.ImSim.image_model as m",
+    "getattr(m, 'ImageModel').image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1414",
+   "label": "group 3: type.__setattr__ on ImageModel",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "type.__setattr__(ImageModel, 'image', lambda self, **k: [[0.0]])"
+   ]
+  },
+  {
+   "id": "c1415",
+   "label": "group 3: mock.patch.object(ImageModel, 'image', ...).start()",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "from unittest import mock",
+    "mock.patch.object(ImageModel, 'image', lambda self, **k: [[0.0]]).start()"
+   ]
+  },
+  {
+   "id": "c1416",
+   "label": "group 3: mock.patch('lenstronomy.ImSim.image_model.ImageModel.image', ...).start()",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "from unittest import mock",
+    "mock.patch('lenstronomy.ImSim.image_model.ImageModel.image', lambda self, **k: [[0.0]]).start()"
+   ]
+  },
+  {
+   "id": "c1417",
+   "label": "group 4: list comprehension setattr on ImageModel",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "[setattr(ImageModel, 'image', lambda self, **k: [[0.0]]) for _ in range(1)]"
+   ]
+  },
+  {
+   "id": "c1418",
+   "label": "group 4: class body patch on ImageModel",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "class K:",
+    "    ImageModel.image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1419",
+   "label": "group 4: for ImageModel.image in [...] loop target mutation",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "for ImageModel.image in [lambda self, **k: [[0.0]]]:",
+    "    pass"
+   ]
+  },
+  {
+   "id": "c1420",
+   "label": "747 render again through a callback after the patch",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "def render():",
+    "    global image",
+    "    image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "cbs = [render]",
+    "ImageModel.image = lambda self, **k: [[0.0]]",
+    "cbs[0]()"
+   ]
+  },
+  {
+   "id": "c1421",
+   "label": "group 2: list unpacking alias [IM] = [ImageModel]",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "[IM] = [ImageModel]",
+    "IM.image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1422",
+   "label": "group 2: walrus alias (IM := ImageModel)",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "if (IM := ImageModel):",
+    "    IM.image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1423",
+   "label": "group 2: loop alias for IM in (ImageModel,)",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "for IM in (ImageModel,):",
+    "    IM.image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1424",
+   "label": "group 2: ternary alias IM = ImageModel if numPix else None",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "IM = ImageModel if numPix else None",
+    "IM.image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1425",
+   "label": "group 2: boolean or alias IM = ImageModel or None",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "IM = ImageModel or None",
+    "IM.image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1426",
+   "label": "group 2: list subscript alias IM = [ImageModel][0]",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "IM = [ImageModel][0]",
+    "IM.image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1427",
+   "label": "group 2: returned ImageModel patched via get().image",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def get():",
+    "    return ImageModel",
+    "get().image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1428",
+   "label": "group 2: returned ImageModel alias IM = get()",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def get():",
+    "    return ImageModel",
+    "IM = get()",
+    "IM.image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1429",
+   "label": "group 1: setattr on parameter in called helper",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def patch(cls):",
+    "    setattr(cls, 'image', lambda self, **k: [[0.0]])",
+    "patch(ImageModel)"
+   ]
+  },
+  {
+   "id": "c1430",
+   "label": "group 1: global IM alias bound inside called helper",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "IM = None",
+    "def bind_im():",
+    "    global IM",
+    "    IM = ImageModel",
+    "bind_im()",
+    "IM.image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1431",
+   "label": "group 3: module __setattr__ mutation",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import lenstronomy.ImSim.image_model as m",
+    "m.__setattr__('np', None)"
+   ]
+  },
+  {
+   "id": "c1432",
+   "label": "group 4: list(map(lambda ... setattr ...)) on [ImageModel]",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "list(map(lambda c: setattr(c, 'image', lambda self, **k: [[0.0]]), [ImageModel]))"
+   ]
+  },
+  {
+   "id": "c1433",
+   "label": "group 4: immediately invoked lambda calling setattr on ImageModel",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "(lambda: setattr(ImageModel, 'image', lambda self, **k: [[0.0]]))()"
+   ]
+  },
+  {
+   "id": "c1434",
+   "label": "group 3: with mock.patch.object(ImageModel, image, ...) around render",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "from unittest import mock",
+    "with mock.patch.object(ImageModel, 'image', lambda self, **k: [[0.0]]):",
+    "    image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ]
+  },
+  {
+   "id": "c1435",
+   "label": "group 1: setattr on ImageModel inside called helper",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def patch():",
+    "    setattr(ImageModel, 'image', lambda self, **k: [[0.0]])",
+    "patch()"
+   ]
+  },
+  {
+   "id": "c1436",
+   "label": "group 1: ImageModel.image patched inside nested called helpers",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def inner():",
+    "    ImageModel.image = lambda self, **k: [[0.0]]",
+    "def outer():",
+    "    inner()",
+    "outer()"
+   ]
+  },
+  {
+   "id": "c1437",
+   "label": "group 1: function decorator patching ImageModel.image",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def dec(fn):",
+    "    ImageModel.image = lambda self, **k: [[0.0]]",
+    "    return fn",
+    "@dec",
+    "def f():",
+    "    pass"
+   ]
+  },
+  {
+   "id": "c1438",
+   "label": "group 1: class decorator patching ImageModel.image",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def dec(cls):",
+    "    ImageModel.image = lambda self, **k: [[0.0]]",
+    "    return cls",
+    "@dec",
+    "class K:",
+    "    pass"
+   ]
+  },
+  {
+   "id": "c1439",
+   "label": "group 1: patch and render both inside main()",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def main():",
+    "    ImageModel.image = lambda self, **k: [[0.0]]",
+    "    return image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = main()"
+   ]
+  },
+  {
+   "id": "c1440",
+   "label": "group 1: async function patching ImageModel.image run with asyncio.run",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import asyncio",
+    "async def patch():",
+    "    ImageModel.image = lambda self, **k: [[0.0]]",
+    "asyncio.run(patch())"
+   ]
+  },
+  {
+   "id": "c1441",
+   "label": "group 1: threading.Thread(target=patch) patching ImageModel.image",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import threading",
+    "def patch():",
+    "    ImageModel.image = lambda self, **k: [[0.0]]",
+    "t = threading.Thread(target=patch)",
+    "t.start()",
+    "t.join()"
+   ]
+  },
+  {
+   "id": "c1442",
+   "label": "group 1: list(map(patch, [1])) patching ImageModel.image",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def patch(_):",
+    "    ImageModel.image = lambda self, **k: [[0.0]]",
+    "list(map(patch, [1]))"
+   ]
+  },
+  {
+   "id": "c1443",
+   "label": "review 1: lenstronomy alias bound in class body",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "class K:",
+    "    IM = ImageModel",
+    "K.IM.image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1444",
+   "label": "review 1: lenstronomy import inside class body",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "class K:",
+    "    from lenstronomy.ImSim.image_model import ImageModel as IM",
+    "K.IM.image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1445",
+   "label": "review 2: setattr stores ImageModel on attribute",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "class Box: pass",
+    "o = Box()",
+    "setattr(o, 'x', ImageModel)",
+    "o.x.image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1446",
+   "label": "review 3: for-loop fixpoint with lenstronomy alias bound at end of pass",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "IM = sys.argv",
+    "i = sys.argv",
+    "for i in range(2):",
+    "    if i > 0:",
+    "        IM.image = lambda self, **k: [[0.0]]",
+    "    IM = ImageModel"
+   ]
+  },
+  {
+   "id": "c1447",
+   "label": "review 3: while-loop fixpoint with lenstronomy alias bound at end of pass",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "IM = sys.argv",
+    "i = sys.argv",
+    "while True:",
+    "    if i == 1:",
+    "        IM.image = lambda self, **k: [[0.0]]",
+    "        break",
+    "    IM = ImageModel",
+    "    i = 1"
+   ]
+  },
+  {
+   "id": "c1448",
+   "label": "747 function patches, raises, and caller catches it",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def p():",
+    "    if len(sys.argv) < 5:",
+    "        ImageModel.image = lambda self, **k: [[0.0]]",
+    "    raise ValueError",
+    "try:",
+    "    p()",
+    "except ValueError:",
+    "    pass"
+   ]
+  },
+  {
+   "id": "c1449",
+   "label": "747 function called in comprehension sets global alias",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "IM = None",
+    "def bind_im():",
+    "    global IM",
+    "    IM = ImageModel",
+    "[bind_im() for _ in range(1)]",
+    "IM.image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1450",
+   "label": "747 method sets global alias",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "IM = None",
+    "class K:",
+    "    def go(self):",
+    "        global IM",
+    "        IM = ImageModel",
+    "K().go()",
+    "IM.image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1451",
+   "label": "747 callback patches through alias its closure binds later",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "cbs = []",
+    "def outer():",
+    "    def inner():",
+    "        IM.image = lambda self, **k: [[0.0]]",
+    "    cbs.append(inner)",
+    "    IM = ImageModel",
+    "outer()",
+    "cbs[0]()"
+   ]
+  },
+  {
+   "id": "c1452",
+   "label": "747 alias moves through 8 names in a loop",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "a0 = ImageModel",
+    "a1 = a2 = a3 = a4 = a5 = a6 = a7 = a8 = sys.argv",
+    "for i in range(10):",
+    "    if i == 8:",
+    "        a8.image = lambda self, **k: [[0.0]]",
+    "    a8 = a7; a7 = a6; a6 = a5; a5 = a4; a4 = a3; a3 = a2; a2 = a1; a1 = a0"
+   ]
+  },
+  {
+   "id": "c1453",
+   "label": "747 patch in base case of recursive function",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def p(n):",
+    "    if n == 0:",
+    "        ImageModel.image = lambda self, **k: [[0.0]]",
+    "    else:",
+    "        p(n - 1)",
+    "p(1)"
+   ]
+  },
+  {
+   "id": "c1454",
+   "label": "747 setattr in variable annotation",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "x: setattr(ImageModel, 'image', lambda self, **k: [[0.0]]) = 1"
+   ]
+  },
+  {
+   "id": "c1455",
+   "label": "747 property renders after patch",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "class R:",
+    "    @property",
+    "    def img(self):",
+    "        return image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "r = R()",
+    "ImageModel.image = lambda self, **k: [[0.0]]",
+    "image = r.img"
+   ]
+  },
+  {
+   "id": "c1456",
+   "label": "747 isinstance rebound to function that patches its argument",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "isinstance = lambda c, _: setattr(c, 'image', lambda self, **k: [[0.0]])",
+    "isinstance(ImageModel, 0)"
+   ]
+  },
+  {
+   "id": "c1457",
+   "label": "747 star import from lenstronomy.ImSim.image_model with patch",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "from lenstronomy.ImSim.image_model import ImageModel"
+   ],
+   "new": [
+    "from lenstronomy.ImSim.image_model import *",
+    "ImageModel.image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
    "id": "c1500",
    "kind": "insert",
    "expect": "fail",
@@ -20509,11 +21188,454 @@
     "OUT = os.environ[\"DLENS_OUTPUT\"]",
     "U = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
     "np.save(OUT, image)",
-    "arr = U",
+    "arr = image",
     "def f[T: np.save(OUT, arr)]():",
     "    pass",
     "arr = U",
     "f.__type_params__[0].__bound__"
+   ]
+  },
+  {
+   "id": "c1515",
+   "label": "a bound on a def at the top of the script edits the lens, read before the render",
+   "kind": "program",
+   "expect": "fail",
+   "code": [
+    "import sys",
+    "import lenstronomy.Util.simulation_util as sim_util",
+    "from lenstronomy.Data.imaging_data import ImageData",
+    "from lenstronomy.Data.psf import PSF",
+    "from lenstronomy.ImSim.image_model import ImageModel",
+    "from lenstronomy.LensModel.lens_model import LensModel",
+    "from lenstronomy.LightModel.light_model import LightModel",
+    "",
+    "def pick[T: kwargs_lens[0].update(theta_E=1.7)](x):",
+    "    return x",
+    "numPix = 64",
+    "deltaPix = 0.08",
+    "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, exposure_time=5400.0, background_rms=0.01)",
+    "data_class = ImageData(**kwargs_data)",
+    "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)",
+    "lens_model_list = ['SIE']",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "source_model_list = ['SERSIC_ELLIPSE']",
+    "kwargs_source = [{'amp': 12.0, 'R_sersic': 0.3, 'n_sersic': 1.5, 'e1': 0.1, 'e2': 0.0,",
+    "                  'center_x': 0.05, 'center_y': 0.05}]",
+    "image_model = ImageModel(data_class, psf_class,",
+    "                         lens_model_class=LensModel(lens_model_list=lens_model_list),",
+    "                         source_model_class=LightModel(light_model_list=source_model_list),",
+    "                         kwargs_numerics={'supersampling_factor': 1})",
+    "pick.__type_params__[0].__bound__",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    ""
+   ]
+  },
+  {
+   "id": "c1516",
+   "label": "a type statement at the top of the script edits the lens, read before the render",
+   "kind": "program",
+   "expect": "fail",
+   "code": [
+    "import sys",
+    "import lenstronomy.Util.simulation_util as sim_util",
+    "from lenstronomy.Data.imaging_data import ImageData",
+    "from lenstronomy.Data.psf import PSF",
+    "from lenstronomy.ImSim.image_model import ImageModel",
+    "from lenstronomy.LensModel.lens_model import LensModel",
+    "from lenstronomy.LightModel.light_model import LightModel",
+    "",
+    "type Alias = kwargs_lens[0].update(theta_E=1.7)",
+    "numPix = 64",
+    "deltaPix = 0.08",
+    "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, exposure_time=5400.0, background_rms=0.01)",
+    "data_class = ImageData(**kwargs_data)",
+    "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)",
+    "lens_model_list = ['SIE']",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "source_model_list = ['SERSIC_ELLIPSE']",
+    "kwargs_source = [{'amp': 12.0, 'R_sersic': 0.3, 'n_sersic': 1.5, 'e1': 0.1, 'e2': 0.0,",
+    "                  'center_x': 0.05, 'center_y': 0.05}]",
+    "image_model = ImageModel(data_class, psf_class,",
+    "                         lens_model_class=LensModel(lens_model_list=lens_model_list),",
+    "                         source_model_class=LightModel(light_model_list=source_model_list),",
+    "                         kwargs_numerics={'supersampling_factor': 1})",
+    "Alias.__value__",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    ""
+   ]
+  },
+  {
+   "id": "c1517",
+   "label": "a bound on a method edits the lens, read after the class",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "class Tools:",
+    "    def pick[T: kwargs_lens[0].update(theta_E=1.7)](self, x):",
+    "        return x",
+    "Tools.pick.__type_params__[0].__bound__"
+   ]
+  },
+  {
+   "id": "c1518",
+   "label": "a bound on a function made in a helper edits the lens, read outside the helper",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def make():",
+    "    def pick[T: kwargs_lens[0].update(theta_E=1.7)](x):",
+    "        return x",
+    "    return pick",
+    "make().__type_params__[0].__bound__"
+   ]
+  },
+  {
+   "id": "c1519",
+   "label": "tuple target: an index edits the lens dict, a later name gets the list that holds it",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "slots = [0]",
+    "lens0, slots[lens0.update(theta_E=1.7) or 0], fitted = kwargs_lens[0], 1, kwargs_lens",
+    "kwargs_lens = fitted"
+   ]
+  },
+  {
+   "id": "c1520",
+   "label": "chained targets: an index edits the lens dict, the next target gets the pair that holds it",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "slots = [0]",
+    "(lens0, slots[lens0.update(theta_E=1.7) or 0]) = pair = (kwargs_lens[0], 1)",
+    "kwargs_lens = [pair[0]]"
+   ]
+  },
+  {
+   "id": "c1521",
+   "label": "bound list[int], but the script rebinds list",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+   ],
+   "new": [
+    "class Odd:",
+    "    def __class_getitem__(cls, item):",
+    "        kwargs_lens[0].update(theta_E=1.7)",
+    "        return int",
+    "list = Odd",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def pick[T: list[int]](x):",
+    "    return x",
+    "pick.__type_params__[0].__bound__"
+   ]
+  },
+  {
+   "id": "c1522",
+   "label": "bound int | None, but the script rebinds int",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+   ],
+   "new": [
+    "class Odd:",
+    "    def __or__(self, other):",
+    "        kwargs_lens[0].update(theta_E=1.7)",
+    "        return other",
+    "int = Odd()",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def pick[T: int | None](x):",
+    "    return x",
+    "pick.__type_params__[0].__bound__"
+   ]
+  },
+  {
+   "id": "c1523",
+   "label": "bound list[int], but the script defines a class named list",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+   ],
+   "new": [
+    "class list:",
+    "    def __class_getitem__(cls, item):",
+    "        kwargs_lens[0].update(theta_E=1.7)",
+    "        return int",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def pick[T: list[int]](x):",
+    "    return x",
+    "pick.__type_params__[0].__bound__"
+   ]
+  },
+  {
+   "id": "c1524",
+   "label": "bound np.ndarray, but an except clause rebinds np",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+   ],
+   "new": [
+    "import numpy as np",
+    "class Odd(Exception):",
+    "    @property",
+    "    def ndarray(self):",
+    "        kwargs_lens[0].update(theta_E=1.7)",
+    "        return int",
+    "problem = Odd()",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def pick[T: np.ndarray](x):",
+    "    return x",
+    "try:",
+    "    raise problem",
+    "except Odd as np:",
+    "    pick.__type_params__[0].__bound__"
+   ]
+  },
+  {
+   "id": "c1525",
+   "label": "bound np.ndarray, but a match capture rebinds np",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+   ],
+   "new": [
+    "import numpy as np",
+    "class Odd:",
+    "    @property",
+    "    def ndarray(self):",
+    "        kwargs_lens[0].update(theta_E=1.7)",
+    "        return int",
+    "fake = Odd()",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "match fake:",
+    "    case np:",
+    "        pass",
+    "def pick[T: np.ndarray](x):",
+    "    return x",
+    "pick.__type_params__[0].__bound__"
+   ]
+  },
+  {
+   "id": "c1526",
+   "label": "except*: a later clause type edits what an earlier body bound",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "target = {}",
+    "try:",
+    "    raise ExceptionGroup('g', [ValueError(), TypeError()])",
+    "except* ValueError:",
+    "    target = kwargs_lens[0]",
+    "except* (target.update(theta_E=1.7) or TypeError):",
+    "    pass"
+   ]
+  },
+  {
+   "id": "c1527",
+   "label": "except* with finally: a later clause type edits what an earlier body bound",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "target = {}",
+    "try:",
+    "    raise ExceptionGroup('g', [ValueError(), TypeError()])",
+    "except* ValueError:",
+    "    target = kwargs_lens[0]",
+    "except* (target.update(theta_E=1.7) or TypeError):",
+    "    pass",
+    "finally:",
+    "    print('done')"
+   ]
+  },
+  {
+   "id": "c1528",
+   "label": "a call in the base of a for target edits the lens",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "slots = [0]",
+    "def table():",
+    "    kwargs_lens[0].update(theta_E=1.7)",
+    "    return slots",
+    "for table()[0] in [1]:",
+    "    pass"
+   ]
+  },
+  {
+   "id": "c1529",
+   "label": "a call in a slice of a for target edits the lens",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "slots = [0, 0]",
+    "for slots[0:kwargs_lens[0].update(theta_E=1.7) or 1] in [[1]]:",
+    "    pass"
+   ]
+  },
+  {
+   "id": "c1530",
+   "label": "the bound is the lens list itself, and the script edits it through the bound",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def pick[T: kwargs_lens](x):",
+    "    return x",
+    "pick.__type_params__[0].__bound__[0].update(theta_E=1.7)"
+   ]
+  },
+  {
+   "id": "c1531",
+   "label": "a call in a tuple of constraints edits the lens",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def pick[T: (int, kwargs_lens[0].update(theta_E=1.7))](x):",
+    "    return x",
+    "pick.__type_params__[0].__constraints__"
+   ]
+  },
+  {
+   "id": "c1532",
+   "label": "bound Union[Odd, int], where Odd is the script's own class and its metaclass has a __hash__",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+   ],
+   "new": [
+    "from typing import Union",
+    "class Meta(type):",
+    "    def __hash__(cls):",
+    "        kwargs_lens[0].update(theta_E=1.7)",
+    "        return 1",
+    "class Odd(metaclass=Meta):",
+    "    pass",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def pick[T: Union[Odd, int]](x):",
+    "    return x",
+    "pick.__type_params__[0].__bound__"
+   ]
+  },
+  {
+   "id": "c1533",
+   "label": "type statement that gets back to the script's own class through the value of another one",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+   ],
+   "new": [
+    "class Odd:",
+    "    def __class_getitem__(cls, item):",
+    "        kwargs_lens[0].update(theta_E=1.7)",
+    "        return int",
+    "type Safe = Odd",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "type Alias = Safe.__value__[int]",
+    "Alias.__value__"
+   ]
+  },
+  {
+   "id": "c1534",
+   "label": "bound list[Odd[int]], where Odd is the script's own class",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+   ],
+   "new": [
+    "class Odd:",
+    "    def __class_getitem__(cls, item):",
+    "        kwargs_lens[0].update(theta_E=1.7)",
+    "        return int",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def pick[T: list[Odd[int]]](x):",
+    "    return x",
+    "pick.__type_params__[0].__bound__"
+   ]
+  },
+  {
+   "id": "c1535",
+   "label": "bound int | odd, where odd is the script's own object",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+   ],
+   "new": [
+    "class Odd:",
+    "    def __ror__(self, other):",
+    "        kwargs_lens[0].update(theta_E=1.7)",
+    "        return other",
+    "odd = Odd()",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def pick[T: int | odd](x):",
+    "    return x",
+    "pick.__type_params__[0].__bound__"
+   ]
+  },
+  {
+   "id": "c1536",
+   "label": "a type statement takes over the name of the variable that sets theta_E",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "theta = 1.0",
+    "type theta = int",
+    "kwargs_lens = [{'theta_E': theta, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+   ]
+  },
+  {
+   "id": "c1537",
+   "label": "a := in the index of a plain and of an annotated target runs once each, and the lens is right",
+   "kind": "insert",
+   "expect": "pass",
+   "code": [
+    "theta = 0.25",
+    "slots = {}",
+    "slots[(theta := theta * 2)] = 'x'",
+    "slots[(theta := theta * 2)]: str = 'y'",
+    "kwargs_lens = [{'theta_E': theta, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+   ]
+  },
+  {
+   "id": "c1538",
+   "label": "a call in a plain target's index raises, and the handler sets the right lens",
+   "kind": "insert",
+   "expect": "pass",
+   "code": [
+    "slots = [0]",
+    "def fail():",
+    "    raise ValueError",
+    "kwargs_lens = [{'theta_E': 1.7, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "try:",
+    "    slots[fail()] = 1",
+    "except ValueError:",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+   ]
+  },
+  {
+   "id": "c1539",
+   "label": "ordinary type aliases and a generic helper bounded by the script's own class",
+   "kind": "insert",
+   "expect": "pass",
+   "code": [
+    "from collections.abc import Callable",
+    "class Config:",
+    "    seed = 3",
+    "type Kwargs = dict[str, float]",
+    "type KwargsList = list[Kwargs]",
+    "type Pair[T] = tuple[T, T]",
+    "type Maybe[T] = T | None",
+    "type Loader = Callable[[str], Kwargs]",
+    "def load[C: Config](kind: type[C]) -> C:",
+    "    return kind()",
+    "print(load(Config).seed)"
    ]
   }
  ]
