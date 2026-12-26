@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import shutil
+import subprocess
 from pathlib import Path
 import builtins
 
@@ -578,3 +580,73 @@ def test_render_and_write_job_revalidate_mutated_empty_and_dash_fields(tmp_path:
         with pytest.raises(ValueError, match=field):
             write_job(str(work), "print('hi')\n", cfg)
         assert not work.exists()
+
+
+# --- a failed setup step stops the job --------------------------------------
+
+
+def _bash() -> str | None:
+    # On Windows, "bash" can be the WSL launcher without a distribution, so try it.
+    path = shutil.which("bash")
+    try:
+        ok = path and subprocess.run([path, "-c", "exit 0"], capture_output=True, timeout=30).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        ok = False
+    return path if ok else None
+
+
+BASH = _bash()
+
+
+def _run_rendered(tmp_path, config: SlurmJobConfig) -> tuple[subprocess.CompletedProcess, bool]:
+    """Run the rendered script with stubs. Returns the process and whether python was reached."""
+    stubs = (
+        'module() { [ "$2" != missing/1.0 ]; }\n'
+        "python() { echo reached > python_ran; }\n"
+    )
+    done = subprocess.run(
+        [BASH, "-c", stubs + render_sbatch(config)],
+        cwd=tmp_path, capture_output=True, text=True, timeout=30,
+    )
+    return done, (tmp_path / "python_ran").exists()
+
+
+needs_bash = pytest.mark.skipif(BASH is None, reason="needs a working bash")
+
+
+@needs_bash
+@pytest.mark.parametrize("modules", [["missing/1.0", "good/1.0"], ["good/1.0", "missing/1.0"]])
+def test_failed_module_load_stops_the_job(tmp_path, modules):
+    done, python_ran = _run_rendered(tmp_path, SlurmJobConfig(modules=modules, env_setup="true"))
+    assert done.returncode == 1
+    assert not python_ran
+    assert "missing/1.0" in done.stderr
+    assert "good/1.0" not in done.stderr
+
+
+@needs_bash
+@pytest.mark.parametrize("env_setup", [
+    "source ./no-such-venv/bin/activate",
+    "true\nsource ./no-such-venv/bin/activate",
+    "source ./no-such-venv/bin/activate \\",  # must not swallow the check
+])
+def test_failed_env_setup_stops_the_job(tmp_path, env_setup):
+    done, python_ran = _run_rendered(tmp_path, SlurmJobConfig(env_setup=env_setup))
+    assert done.returncode == 1
+    assert not python_ran
+    assert "env_setup" in done.stderr
+
+
+@needs_bash
+@pytest.mark.parametrize("env_setup", ["", "source ./activate", "false\nsource ./activate", "# only a comment"])
+def test_successful_setup_reaches_the_program(tmp_path, env_setup):
+    (tmp_path / "activate").write_text("true\n")
+    done, python_ran = _run_rendered(
+        tmp_path, SlurmJobConfig(modules=["good/1.0", "good/2.0"], env_setup=env_setup)
+    )
+    assert done.returncode == 0, done.stderr
+    assert python_ran
+
+
+def test_script_without_setup_has_no_checks():
+    assert "$?" not in render_sbatch(SlurmJobConfig())

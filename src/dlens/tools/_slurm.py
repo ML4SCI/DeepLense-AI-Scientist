@@ -214,11 +214,14 @@ class SlurmJobConfig(BaseModel):
         "writes its own DLENS_OUTPUT file.",
     )
     modules: list[str] = Field(
-        default_factory=list, description="`module load` lines (e.g. ['python/3.10'])."
+        default_factory=list,
+        description="`module load` lines (e.g. ['python/3.10']). A module that fails "
+        "to load stops the job.",
     )
     env_setup: str = Field(
         default="",
-        description="Environment activation line(s), e.g. 'source ~/venvs/lens/bin/activate'.",
+        description="Environment activation line(s), e.g. 'source ~/venvs/lens/bin/activate'. "
+        "The job stops if the last command fails.",
     )
     output_dir: str = Field(
         default="dlens_out",
@@ -394,9 +397,14 @@ def render_sbatch(
         lines.append(f"#SBATCH {directive}")
 
     lines.append("")
-    lines.extend(f"module load {m}" for m in config.modules)
+    # Without these checks the program would run in the wrong environment.
+    for m in config.modules:
+        lines.append(f"module load {m}")
+        lines.append(f"if [ $? -ne 0 ]; then echo 'module load {m} failed' >&2; exit 1; fi")
     if config.env_setup:
-        lines.append(config.env_setup)
+        # The blank line keeps a trailing backslash in env_setup from swallowing the check.
+        lines.extend([config.env_setup, ""])
+        lines.append("if [ $? -ne 0 ]; then echo 'env_setup failed' >&2; exit 1; fi")
     lines.append("")
     # output_dir reaches shell lines, so quote it for the shell. A plain safe
     # path is left unchanged by shlex.quote; unsafe characters (which the
