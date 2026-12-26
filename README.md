@@ -182,7 +182,7 @@ Questions? Use GitHub issues and pull requests. See [Community](CONTRIBUTING.md#
 
 ## Maintainer
 
-This project is maintained by [Aatmaj Salunke](https://github.com/aatmaj28), Google Summer of Code 2026 contributor with ML4SCI. He reviews pull requests, triages issues and guides new contributors. Questions, ideas and pull requests are welcome. Open an issue to get started.
+[Aatmaj Salunke](https://github.com/aatmaj28), a Google Summer of Code 2026 contributor with ML4SCI, maintains this repository day to day. He reviews pull requests, triages issues and guides new contributors. Questions and ideas are welcome: open an issue. To contribute code, follow the steps in [Contributing](#contributing).
 
 ## Citation
 
