@@ -386,7 +386,7 @@ def compute_reliability_diagram(
     pred_classes = probs.argmax(axis=1)
     correct = (pred_classes == labels).astype(np.float64)
 
-    edges = [round(i / n_bins, 10) for i in range(n_bins + 1)]
+    edges = [i / n_bins for i in range(n_bins + 1)]
     bins: list[dict[str, Any]] = []
     ece = 0.0
 
