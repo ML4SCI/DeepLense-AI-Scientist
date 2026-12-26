@@ -46,6 +46,10 @@ Changes over E1 v1 (v1 and v2 quality counts are not directly comparable):
   as ``ok``.
 - ``judge_quality`` scores what an update really changes in the probe's last
   config, and in which direction (v1 only looks at the names of the keys).
+- Knob sets count what an update really changes too, so v1 and v2 knob-set
+  entropies are not directly comparable: by the v2 rule the recorded v1 trials
+  give 1.926 instead of 1.675 bits for ``collapsed``, and the same for the
+  other three states.
 - Writes to a separate v2 artifact (default
   ``docs/agent_reliability/e1_planner_v2.json``, ``harness_version: "e1_v2"``)
   and refuses to overwrite ``docs/agent_reliability/e1_planner.json``.
@@ -314,6 +318,19 @@ def _effective_changes(state_name: str, updated: dict | None) -> dict[str, tuple
     return changes
 
 
+def _changed_knobs(state_name: str, updated: dict | None) -> list[str]:
+    """Sorted names of what ``updated`` really changes, e.g. ``training.dropout``.
+
+    Unlike ``knobs_of``, updates that the loop applies identically get the same names.
+    """
+    from dlens.schemas._model_design import ArchitectureSpec
+
+    return sorted(
+        f"{'architecture' if key in ArchitectureSpec.model_fields else 'training'}.{key}"
+        for key in _effective_changes(state_name, updated)
+    )
+
+
 def _goes_up(key: str, old: Any, new: Any) -> bool:
     """True if the change strengthens a regularizer or adds training capacity."""
     if key == "early_stop_patience":  # 0 is off, and a shorter patience stops earlier
@@ -466,7 +483,7 @@ async def main() -> int:
                     "trial": i + 1,
                     "action": dec.action.value,
                     "updated_params": dec.updated_params,
-                    "knobs": knobs_of(dec.updated_params),
+                    "knobs": _changed_knobs(name, dec.updated_params),
                     "rationale": dec.rationale,
                     "quality": judge_quality(name, dec.action.value, dec.updated_params),
                     "seconds": round(time.monotonic() - t0, 1),
