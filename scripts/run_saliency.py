@@ -466,6 +466,8 @@ def parse_args(argv: Optional[list[str]] = None):
         p.error("--ring-radius-arcsec must be a finite number >= 0")
     if args.sanity_seed is not None and args.sanity_seed < 0:
         p.error("--sanity-seed must be >= 0")
+    if args.sanity_seed is not None and args.sanity_seed >= 2**64:
+        p.error("--sanity-seed requires an unsigned 64-bit integer")
     if not _is_valid_output_dir(args.output):
         p.error(f"--output must be a directory: {args.output}")
     existing = [name for name in OUTPUTS if (args.output / name).exists()]
