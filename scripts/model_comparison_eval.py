@@ -112,9 +112,14 @@ async def main() -> int:
         p.error(
             f"argument --timeout: must be a finite positive number (got {args.timeout})"
         )
-
+        
     published_out = os.path.realpath(PUBLISHED_MODEL_COMPARISON_RESULTS)
-    if os.path.realpath(args.out) == published_out:
+
+    if os.path.realpath(args.out) == published_out or (
+        os.path.exists(args.out)
+        and os.path.exists(published_out)
+        and os.path.samefile(args.out, published_out)
+    ):
         p.error(
             "argument --out: refusing to overwrite the published model comparison "
             f"artifact {published_out}; pass a separate output path"

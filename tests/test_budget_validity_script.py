@@ -6,6 +6,7 @@ import importlib.util
 import math
 from pathlib import Path
 
+import os
 import pytest
 
 from dlens.tools._rank_validity import kendall_tau_b
@@ -116,6 +117,114 @@ def test_refuses_symlink_to_published_e4_artifact(tmp_path, monkeypatch):
     assert exc.value.code == 2
     if before is not None:
         assert target.read_bytes() == before
+
+def test_refuses_hard_link_to_published_e4_artifact(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    module = _load_script()
+
+    published = tmp_path / "e4_budget.json"
+    published.write_bytes(b"published artifact")
+
+    alias = tmp_path / "e4_hardlink.json"
+
+    try:
+        os.link(published, alias)
+    except OSError as exc:
+        pytest.skip(f"hard links not supported here: {exc}")
+
+    monkeypatch.setattr(
+        module,
+        "PUBLISHED_E4_ARTIFACTS",
+        (published,),
+    )
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "run_budget_validity.py",
+            "--data-root",
+            str(tmp_path),
+            "--train-dir",
+            "train",
+            "--val-dir",
+            "val",
+            "--out",
+            str(alias),
+        ],
+    )
+
+    def _fail(*args, **kwargs):
+        raise AssertionError("reached the dataset scan or a backend")
+
+    monkeypatch.setattr(module, "_ref", _fail)
+    monkeypatch.setattr(
+        "dlens.tools._torch_backends.TorchTrainBackend",
+        _fail,
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        module.main()
+
+    assert exc.value.code == 2
+    assert "refusing to overwrite" in capsys.readouterr().err
+    assert published.read_bytes() == b"published artifact"
+
+
+def test_refuses_different_case_path_on_case_insensitive_fs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    module = _load_script()
+
+    published = tmp_path / "e4_budget.json"
+    published.write_bytes(b"published artifact")
+
+    probe = tmp_path / "probe.txt"
+    probe.write_text("probe", encoding="utf-8")
+
+    if not (tmp_path / "PROBE.TXT").exists():
+        pytest.skip("filesystem is case-sensitive")
+
+    alias = tmp_path / "E4_BUDGET.JSON"
+
+    monkeypatch.setattr(
+        module,
+        "PUBLISHED_E4_ARTIFACTS",
+        (published,),
+    )
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "run_budget_validity.py",
+            "--data-root",
+            str(tmp_path),
+            "--train-dir",
+            "train",
+            "--val-dir",
+            "val",
+            "--out",
+            str(alias),
+        ],
+    )
+
+    def _fail(*args, **kwargs):
+        raise AssertionError("reached the dataset scan or a backend")
+
+    monkeypatch.setattr(module, "_ref", _fail)
+    monkeypatch.setattr(
+        "dlens.tools._torch_backends.TorchTrainBackend",
+        _fail,
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        module.main()
+
+    assert exc.value.code == 2
+    assert "refusing to overwrite" in capsys.readouterr().err
+    assert published.read_bytes() == b"published artifact"
 
 
 def test_allows_separate_out_past_guard(tmp_path, monkeypatch):
