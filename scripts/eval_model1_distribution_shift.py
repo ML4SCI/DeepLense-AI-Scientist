@@ -1407,6 +1407,70 @@ def _load_validated_cnn_predictions(
     return {s: cnn_predictions[s] for s in expected_seeds}
 
 
+
+def _validate_prediction_checkpoint_digests(
+    manifest: dict[str, Any],
+    cnn_predictions: dict[int, dict[str, Any]],
+    *,
+    model_key: str,
+) -> None:
+    """Reject CNN prediction payloads whose checkpoint_sha256 contradicts manifest.json."""
+    if "checkpoints" not in manifest:
+        return
+    raw_ckpts = manifest["checkpoints"]
+    if not isinstance(raw_ckpts, list):
+        raise ValueError(
+            f"Malformed manifest 'checkpoints': expected list, got {type(raw_ckpts).__name__}"
+        )
+
+    # Validate manifest checkpoint entries once up front and index by seed for model_key.
+    by_seed: dict[int, dict[str, Any]] = {}
+    for rec in raw_ckpts:
+        if not isinstance(rec, dict):
+            raise ValueError(f"Malformed checkpoint entry in manifest: {rec!r}")
+        if rec.get("model") != model_key:
+            continue
+        rec_seed = rec.get("seed")
+        if isinstance(rec_seed, bool):
+            raise ValueError(
+                f"Malformed manifest checkpoint seed for model={model_key!r}: {rec_seed!r}"
+            )
+        if not isinstance(rec_seed, int):
+            continue
+        if rec_seed in by_seed:
+            raise ValueError(
+                f"Duplicate manifest checkpoint entries for model={model_key!r}, "
+                f"seed={rec_seed} (cnn_seed{rec_seed}.json)"
+            )
+        by_seed[rec_seed] = rec
+
+    for seed, payload in sorted(cnn_predictions.items()):
+        filename = f"cnn_seed{seed}.json"
+        if "checkpoint_sha256" not in payload:
+            continue
+        payload_sha = payload["checkpoint_sha256"]
+        if not isinstance(payload_sha, str) or not payload_sha.strip():
+            raise ValueError(
+                f"Malformed checkpoint_sha256 in {filename} (seed={seed}): {payload_sha!r}"
+            )
+
+        rec = by_seed.get(seed)
+        if rec is None or "sha256" not in rec:
+            continue
+        manifest_sha = rec["sha256"]
+        if not isinstance(manifest_sha, str) or not manifest_sha.strip():
+            raise ValueError(
+                f"Malformed manifest checkpoint sha256 for model={model_key!r}, "
+                f"seed={seed}: {manifest_sha!r}"
+            )
+
+        if payload_sha != manifest_sha:
+            raise ValueError(
+                f"Checkpoint digest mismatch for {filename} "
+                f"(model={model_key!r}, seed={seed}): "
+                f"payload has {payload_sha!r}, manifest expects {manifest_sha!r}"
+            )
+
 def recalculate_metrics(
     out_dir: str | Path,
     *,
@@ -1456,7 +1520,11 @@ def recalculate_metrics(
             raise ValueError(
                 f"Prediction model mismatch for seed {seed}: payload has {rec_model!r}, manifest expects {model_key!r}"
             )
-
+    _validate_prediction_checkpoint_digests(
+    manifest,
+    cnn_predictions,
+    model_key=model_key,
+    )
     metrics = compute_metrics_from_predictions(
         cnn_predictions=cnn_predictions,
         radial_predictions=radial_predictions,
