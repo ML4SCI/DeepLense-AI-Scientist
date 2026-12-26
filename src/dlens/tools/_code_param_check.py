@@ -78,6 +78,9 @@ Where each field is looked for:
 * PSF ``psf_type``/``fwhm``/``pixel_size``: the ``PSF(...)`` passed to that
   ``ImageModel``, under the same rules. lenstronomy's default ``psf_type`` is
   ``'NONE'``, so leaving it out counts as ``'NONE'``.
+* PSF kernel: ``PSFBlock`` has no kernel field, so a ``'PIXEL'`` PSF is rendered
+  from a ``kernel_point_source`` the check cannot compare to anything. Whenever the
+  rendering PSF is ``'PIXEL'``, ``psf_kernel`` is reported UNRESOLVED.
 """
 
 from __future__ import annotations
@@ -112,6 +115,8 @@ _PARAMETERS = {
     ),
 }
 _PSF_DEFAULT_TYPE = "NONE"
+_PIXEL_PSF_TYPE = "PIXEL"
+_PSF_KERNEL_FIELD = "psf_kernel"
 _RENDER_FLAG_DEFAULTS = {"unconvolved": False, "source_add": True}
 _EXTRA_RENDER_KWARGS = ("kwargs_lens_light", "kwargs_ps", "kwargs_extinction", "kwargs_special")
 # The calls whose results the check follows through names.
@@ -6386,6 +6391,9 @@ def compare_code_to_params(code: str, params: LensParameterSet) -> CodeParamComp
                                     ("psf_pixel_size", psf.pixel_size, found.psf_pixel_size)):
         if expected is not None:
             record(field, expected, actual)
+    if found.psf_type == _PIXEL_PSF_TYPE:
+        # Whatever the parameter set says, the render uses a kernel it has no field for.
+        unresolved.append(_PSF_KERNEL_FIELD)
 
     messages: list[str] = list(found.output_errors)
     for d in diverged:
@@ -6409,6 +6417,12 @@ def compare_code_to_params(code: str, params: LensParameterSet) -> CodeParamComp
             messages.append(
                 f"{f}: extra key not in the validated set cannot be verified — "
                 "remove it or use only the validated profile parameters."
+            )
+        elif f == _PSF_KERNEL_FIELD:
+            messages.append(
+                f"{f}: the script renders with a PIXEL PSF, and the validated parameter "
+                "set has no kernel to compare kernel_point_source against, so the "
+                "rendered PSF cannot be verified."
             )
         else:
             messages.append(

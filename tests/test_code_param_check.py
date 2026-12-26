@@ -579,6 +579,65 @@ def test_psf_type_and_pixel_size_are_compared():
         assert _diverged(comp) == {field: actual}, changed
 
 
+_GAUSSIAN_PSF_LINE = "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)"
+
+
+_CROSS_KERNEL = "np.array([[0, 0.1, 0], [0.1, 0.6, 0.1], [0, 0.1, 0]])"
+_FLAT_KERNEL = "np.array([[0.1, 0.1, 0.1], [0.1, 0.2, 0.1], [0.1, 0.1, 0.1]])"
+
+
+def _pixel_psf_program(psf_call: str) -> str:
+    return "import numpy as np\n" + _IMAGE_MODEL_PROGRAM.replace(
+        _GAUSSIAN_PSF_LINE, f"psf_class = {psf_call}"
+    )
+
+
+def _pixel_params() -> LensParameterSet:
+    params = copy.deepcopy(GOOD_PARAMS)
+    params["kwargs_psf"] = {"psf_type": "PIXEL", "pixel_size": 0.08}
+    return LensParameterSet.model_validate(params)
+
+
+@pytest.mark.parametrize(
+    "psf_call",
+    [
+        f"PSF(psf_type='PIXEL', kernel_point_source={_CROSS_KERNEL}, pixel_size=deltaPix)",
+        f"PSF(psf_type='PIXEL', kernel_point_source={_FLAT_KERNEL}, pixel_size=deltaPix)",
+        "PSF(psf_type='PIXEL', kernel_point_source=np.load(sys.argv[1]), pixel_size=deltaPix)",
+        f"PSF('PIXEL', 0.0, 5, deltaPix, {_CROSS_KERNEL})",
+        "PSF(**{'psf_type': 'PIXEL', 'kernel_point_source': "
+        f"{_CROSS_KERNEL}, 'pixel_size': deltaPix}})",
+    ],
+    ids=["cross-kernel", "flat-kernel", "kernel-from-disk", "positional-args", "dict-kwargs"],
+)
+def test_pixel_psf_kernel_is_unresolved_because_the_parameter_set_has_no_kernel(psf_call):
+    comp = compare_code_to_params(_pixel_psf_program(psf_call), _pixel_params())
+    assert not comp.passed
+    assert comp.unresolved == ["psf_kernel"]
+    assert "psf_type" in comp.matched  # the type itself still matches
+    assert _diverged(comp) == {}
+    assert any("psf_kernel" in m and "PIXEL" in m for m in comp.messages)
+
+
+def test_pixel_psf_is_unresolved_even_when_the_parameter_set_names_another_type():
+    program = _pixel_psf_program(
+        f"PSF(psf_type='PIXEL', kernel_point_source={_CROSS_KERNEL}, pixel_size=deltaPix)"
+    )
+    comp = compare_code_to_params(program, _PARAMS)  # the parameter set says GAUSSIAN
+    assert not comp.passed
+    assert _diverged(comp)["psf_type"] == "PIXEL"
+    assert comp.unresolved == ["psf_kernel"]
+
+
+def test_psf_kernel_is_not_reported_for_other_psf_types():
+    comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM, _PARAMS)
+    assert comp.passed
+    assert "psf_kernel" not in comp.unresolved
+    for other in ("NONE", "GAUSSIAN"):
+        changed = _IMAGE_MODEL_PROGRAM.replace(_GAUSSIAN_PSF_LINE, _GAUSSIAN_PSF_LINE.replace("GAUSSIAN", other))
+        assert "psf_kernel" not in compare_code_to_params(changed, _PARAMS).unresolved
+
+
 def _insert_before(program: str, anchor: str, snippet: str) -> str:
     assert anchor in program
     return program.replace(anchor, f"{snippet}\n{anchor}", 1)
