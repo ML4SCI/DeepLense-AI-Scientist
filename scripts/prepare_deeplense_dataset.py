@@ -50,18 +50,20 @@ def main() -> None:
     invalid = []
 
     for cls in classes:
-        cls_prefix = os.path.normcase(f"{cls}_")
+        cls_prefix = f"{cls}_"
+        normalized_prefix = os.path.normcase(cls_prefix)
         longer_prefixes = tuple(
             os.path.normcase(f"{other}_")
             for other in classes
-            if os.path.normcase(other).startswith(cls_prefix)
+            if os.path.normcase(other).startswith(normalized_prefix)
         )
         files = sorted(
             fp
             for fp in glob.glob(
                 os.path.join(glob.escape(args.src), f"{glob.escape(cls)}_*.npy")
             )
-            if not os.path.normcase(os.path.basename(fp)).startswith(longer_prefixes)
+            if os.path.basename(fp).startswith(cls_prefix)
+            and not os.path.normcase(os.path.basename(fp)).startswith(longer_prefixes)
         )
         if not files:
             invalid.append(f"No files for class {cls!r} under {args.src}")

@@ -1,9 +1,11 @@
 import errno
+import glob
 import importlib.util
 import os
 import random
 import subprocess
 import sys
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 import pytest
@@ -584,3 +586,52 @@ def test_existing_output_is_refused_in_process_and_left_unchanged(
     assert snapshot(out) == original
     assert sorted(out.rglob("*")) == entries
     assert marker.read_text(encoding="utf-8") == "keep me"
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_requires_exact_class_prefix_with_case_insensitive_glob(
+    tmp_path, monkeypatch, capsys, dry_run
+):
+    src = tmp_path / "raw"
+    src.mkdir()
+    expected = [src / "cdm_0.npy", src / "cdm_1.npy"]
+    wrong_case = src / "CDM_2.npy"
+    for path in (*expected, wrong_case):
+        path.touch()
+
+    def case_insensitive_glob(pattern):
+        return [
+            str(path)
+            for path in src.iterdir()
+            if fnmatchcase(path.name.lower(), Path(pattern).name.lower())
+        ]
+
+    out = tmp_path / "split"
+    argv = [
+        str(SCRIPT),
+        "--src",
+        str(src),
+        "--out",
+        str(out),
+        "--classes",
+        "cdm",
+        "--val-frac",
+        "0.5",
+        *(["--dry-run"] if dry_run else []),
+    ]
+    monkeypatch.setattr(glob, "glob", case_insensitive_glob)
+    monkeypatch.setattr(sys, "argv", argv)
+
+    load_script().main()
+
+    stdout = capsys.readouterr().out
+    assert "cdm: 1 train / 1 val" in stdout
+    if dry_run:
+        assert not out.exists()
+    else:
+        linked = list(out.rglob("*.npy"))
+        assert len(linked) == 2
+        assert all(not path.samefile(wrong_case) for path in linked)
+        assert {(p.stat().st_dev, p.stat().st_ino) for p in linked} == {
+            (p.stat().st_dev, p.stat().st_ino) for p in expected
+        }
