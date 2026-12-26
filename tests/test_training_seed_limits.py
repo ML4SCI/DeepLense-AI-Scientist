@@ -117,3 +117,54 @@ def test_search_validity_seed_bound(seed, tmp_path, monkeypatch, capsys):
     else:
         assert "unsigned 64-bit integer" in message
     assert not out.exists()
+
+
+@pytest.mark.parametrize("seed", [2**64, 2**65, MAX_SEED])
+def test_recovery_comparison_seed_bound(seed, tmp_path, capsys):
+    from scripts import run_recovery_search_comparison as script
+
+    out = tmp_path / "out.json"
+    with pytest.raises(SystemExit) as exc:
+        script.main([
+            "--source", str(tmp_path / "source.json"),
+            "--data-root", str(tmp_path),
+            "--out", str(out),
+            "--seed", str(seed),
+            "--classes", "duplicate,duplicate",
+        ])
+    assert exc.value.code == 2
+    message = capsys.readouterr().err
+    if seed == MAX_SEED:
+        assert "--classes must contain unique" in message
+    else:
+        assert "unsigned 64-bit integer" in message
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("seed", [2**64, 2**65, MAX_SEED])
+def test_saliency_sanity_seed_bound(seed, tmp_path, monkeypatch, capsys):
+    from scripts import run_saliency as script
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Invalid sanity seed must be rejected before running saliency")
+
+    monkeypatch.setattr(script, "run", unexpected)
+    monkeypatch.setattr(script, "check_device", lambda *_: None)
+    ckpt = tmp_path / "model.pt"
+    out_file = tmp_path / "not_a_dir"
+    out_file.write_text("x", encoding="utf-8")
+    with pytest.raises(SystemExit) as exc:
+        script.main([
+            "--checkpoint", str(ckpt),
+            "--image-dir", str(tmp_path / "images"),
+            "--ring-radius-arcsec", "1.0",
+            "--output", str(out_file),
+            "--sanity-seed", str(seed),
+        ])
+    assert exc.value.code == 2
+    message = capsys.readouterr().err
+    if seed == MAX_SEED:
+        assert "--output must be a directory" in message
+    else:
+        assert "unsigned 64-bit integer" in message
+    assert out_file.read_text(encoding="utf-8") == "x"
