@@ -1,13 +1,13 @@
 # Code check corpus
 
-`cases.json` holds 1,199 programs for the lenstronomy code check
+`cases.json` holds programs for the lenstronomy code check
 (`dlens.tools._code_param_check.compare_code_to_params`), collected from the
 reviews of the code check pull requests since December 2026.
 
-- `expect: "fail"` (984 cases): the check must not pass the program. Either it
+- `expect: "fail"`: the check must not pass the program. Either it
   changes a parameter at run time, or it does something the check can't prove
   harmless, which the check should report as unresolved.
-- `expect: "pass"` (215 cases): ordinary code that should pass.
+- `expect: "pass"`: ordinary code that should pass.
 
 Every case is built from `program` (the same image model program as
 `tests/test_code_param_check.py`) and checked against `params`:
@@ -46,7 +46,7 @@ tests in `tests/test_code_check_corpus.py` run on the pull request as usual).
 New crashes and new false failures show up as warnings on the pull request.
 
 The corpus is not a pass rate: most `fail` cases were written to break the
-check, and about a third of them still pass today. Those are known gaps, so the
+check, and some of them still pass today. Those are known gaps, so the
 gate only blocks new ones.
 
 ## Adding cases
