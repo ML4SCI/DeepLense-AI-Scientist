@@ -26,7 +26,7 @@ Split directories must be distinct and must not contain one another. Each split 
 
 The audit searches recursively through subdirectories and considers files with the lowercase `.npy` extension. Reported file paths are relative to their respective split directories.
 
-Dangling `.npy` symbolic links are reported as audit errors. Symbolic directory links are traversed safely without repeatedly visiting the same resolved directory.
+Dangling `.npy` symbolic links are reported as audit errors. Symbolic directory links are traversed safely without repeatedly visiting the same resolved directory. A symlink from one split into another counts as overlapping splits (exit code 2).
 
 ## Duplicate Detection
 

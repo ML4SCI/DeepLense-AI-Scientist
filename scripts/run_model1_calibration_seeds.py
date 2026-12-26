@@ -77,7 +77,11 @@ from dlens.tools._calibration import (  # noqa: E402
     validate_probabilities_payload,
 )
 from dlens.tools._seed_intervals import seed_interval  # noqa: E402
-from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend  # noqa: E402
+from dlens.tools._torch_backends import (  # noqa: E402
+    TorchInferBackend,
+    TorchTrainBackend,
+    check_device,
+)
 from dlens.tools._training import _iter_class_files, build_dataset_ref  # noqa: E402
 from scripts.eval_model1_distribution_shift import (  # noqa: E402
     CLASSES,
@@ -457,6 +461,8 @@ def parse_seeds(raw: str) -> list[int]:
     seeds = [int(s) for s in raw.split(",") if s.strip()]
     if not seeds or len(set(seeds)) != len(seeds) or any(s < 0 for s in seeds):
         raise argparse.ArgumentTypeError(f"invalid seed list {raw!r}")
+    if any(seed >= 2**64 for seed in seeds):
+        raise argparse.ArgumentTypeError("--seeds requires distinct unsigned 64-bit integers")
     return seeds
 
 
@@ -477,6 +483,10 @@ def main(argv: list[str] | None = None) -> int:
     a = p.parse_args(argv)
     if a.epochs < 1 or a.bootstrap_replicates < 0:
         p.error("--epochs must be >= 1 and --bootstrap-replicates >= 0")
+    try:
+        check_device(a.device)
+    except ValueError as exc:
+        p.error(str(exc))
     summary = run(
         raw_root=a.raw_root.expanduser(), train_dir=a.train_dir.expanduser(),
         out_dir=a.out_dir.expanduser(), seeds=a.seeds, epochs=a.epochs, device=a.device,

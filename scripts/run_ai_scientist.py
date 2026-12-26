@@ -34,7 +34,7 @@ from dlens.agents._architecture_search import ArchitectureGenerator, Architectur
 from dlens.agents._experiment_loop import ExperimentLoop, best_run_by_val_accuracy
 from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStrategy
 from dlens.config import DEFAULT_LLM, OPEN_WEIGHT_PROVIDERS, _llm_model_id, build_llm
-from dlens.schemas._model_design import TrainingConfig
+from dlens.schemas._model_design import MAX_EPOCHS, TrainingConfig
 from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
 from dlens.tools._training import build_dataset_ref as _ref
 from dlens.tools._training import require_distinct_dirs
@@ -90,6 +90,12 @@ async def main() -> int:
     ):
         if val < 1:
             p.error(f"{flag} must be >= 1")
+    for flag, val in (
+        ("--candidate-epochs", args.candidate_epochs),
+        ("--tune-epochs", args.tune_epochs),
+    ):
+        if val > MAX_EPOCHS:
+            p.error(f"{flag} must be <= {MAX_EPOCHS} (the TrainingConfig limit), got {val}")
     if args.planner_provider is None and (args.planner_model or args.planner_port):
         p.error("--planner-model and --planner-port require --planner-provider")
     if args.planner_provider == "openai_compatible" and args.planner_port:

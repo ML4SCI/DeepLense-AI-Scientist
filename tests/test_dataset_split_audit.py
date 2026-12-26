@@ -425,6 +425,64 @@ def test_unreadable_subdirectory_raises_error(tmp_path):
         os.chmod(unreadable, original_mode)
 
 
+def test_symlink_directory_into_other_split_raises(tmp_path: Path) -> None:
+    train = tmp_path / "train"
+    val = tmp_path / "val"
+    train.mkdir()
+    val.mkdir()
+    np.save(train / "a.npy", np.zeros((2, 2)))
+    np.save(val / "b.npy", np.ones((2, 2)))
+
+    link = train / "link"
+    try:
+        link.symlink_to(val, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks are not supported in this environment")
+
+    with pytest.raises(ValueError) as exc_info:
+        audit_dataset_splits({"train": train, "val": val})
+    assert str(exc_info.value) == "split 'train' reaches into split 'val' through train/link"
+
+
+def test_symlink_npy_file_into_other_split_raises(tmp_path: Path) -> None:
+    train = tmp_path / "train"
+    val = tmp_path / "val"
+    train.mkdir()
+    val.mkdir()
+    np.save(train / "a.npy", np.zeros((2, 2)))
+    target = val / "b.npy"
+    np.save(target, np.ones((2, 2)))
+
+    link = train / "x.npy"
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip("symlinks are not supported in this environment")
+
+    with pytest.raises(ValueError) as exc_info:
+        audit_dataset_splits({"train": train, "val": val})
+    assert str(exc_info.value) == "split 'train' reaches into split 'val' through train/x.npy"
+
+
+def test_symlink_to_parent_directory_holding_both_splits_raises(tmp_path: Path) -> None:
+    train = tmp_path / "train"
+    val = tmp_path / "val"
+    train.mkdir()
+    val.mkdir()
+    np.save(train / "a.npy", np.zeros((2, 2)))
+    np.save(val / "b.npy", np.ones((2, 2)))
+
+    link = train / "up"
+    try:
+        link.symlink_to(tmp_path, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks are not supported in this environment")
+
+    with pytest.raises(ValueError) as exc_info:
+        audit_dataset_splits({"train": train, "val": val})
+    assert str(exc_info.value) == "split 'train' reaches into split 'val' through train/up"
+
+
 def test_uppercase_npy_extension_is_ignored(tmp_path):
     train = tmp_path / "train"
     val = tmp_path / "val"

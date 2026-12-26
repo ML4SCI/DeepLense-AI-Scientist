@@ -84,12 +84,15 @@ def destination(path):
     return resolved
 
 
-def seeds(group, namespace=2):
+def seeds(group, namespace=2, *, seed_root=360):
     # Each group can be regenerated independently.
     return dict(
         zip(
             ("lens", "source", "observation", "redraw"),
-            map(int, np.random.SeedSequence([360, namespace, group]).generate_state(4)),
+            map(
+                int,
+                np.random.SeedSequence([seed_root, namespace, group]).generate_state(4),
+            ),
         )
     )
 
@@ -213,10 +216,41 @@ def redraw(lens, streams):
     return noisy_counts(model, streams["exposure"], background_rms=NOMINAL_BACKGROUND_RMS)
 
 
-def generate(path, groups, smoke, *, include_observational: bool = False):
+def generate(
+    path,
+    groups,
+    smoke,
+    *,
+    include_observational: bool = False,
+    seed_namespace: tuple[int, int] | None = None,
+):
     if not 1 <= groups <= 100:
         raise ValueError("Expected 1–100 groups")
-    namespace = 1 if smoke else 2
+    if seed_namespace is not None:
+        if smoke:
+            raise ValueError("Cannot combine --smoke with --seed-namespace")
+        ns_root, ns_sub = seed_namespace
+        if (
+            not isinstance(ns_root, int)
+            or not isinstance(ns_sub, int)
+            or isinstance(ns_root, bool)
+            or isinstance(ns_sub, bool)
+            or not (0 <= ns_root < 2**32)
+            or not (0 <= ns_sub < 2**32)
+        ):
+            raise ValueError(
+                f"Seed namespace must be integers in [0, 2**32): {seed_namespace!r}"
+            )
+        if [ns_root, ns_sub] in ([360, 1], [360, 2]):
+            raise ValueError(
+                f"Holdout seed namespace {[ns_root, ns_sub]} collides with reserved #360 namespace"
+            )
+        campaign = "holdout"
+        namespace_pair = [int(ns_root), int(ns_sub)]
+    else:
+        ns_root, ns_sub = 360, (1 if smoke else 2)
+        campaign = "development" if smoke else "benchmark"
+        namespace_pair = [360, ns_sub]
     active_conditions = EXTENDED_CONDITIONS if include_observational else CONDITIONS
     root = destination(path)
     make, setup, info = backend()
@@ -268,7 +302,11 @@ def generate(path, groups, smoke, *, include_observational: bool = False):
     previous = np.random.get_state()
     try:
         for group in range(groups):
-            streams = seeds(group, namespace)
+            streams = (
+                seeds(group, ns_sub, seed_root=ns_root)
+                if seed_namespace is not None
+                else seeds(group, ns_sub)
+            )
             # In the pinned simple_sim the first observation draw sets exposure.
             streams["exposure"] = 10 ** np.random.RandomState(
                 streams["observation"]
@@ -347,8 +385,8 @@ def generate(path, groups, smoke, *, include_observational: bool = False):
         np.random.set_state(previous)
     manifest = dict(
         version=2,
-        campaign="development" if smoke else "benchmark",
-        namespace=[360, namespace],
+        campaign=campaign,
+        namespace=namespace_pair,
         commit=commit,
         script_sha256=sha256(Path(__file__).read_bytes()).hexdigest(),
         packages=info,
@@ -379,10 +417,19 @@ if __name__ == "__main__":
         action="store_true",
         help="Include bkg_002, bkg_003, psf_012, and psf_016 conditions (11 total).",
     )
+    parser.add_argument(
+        "--seed-namespace",
+        nargs=2,
+        type=int,
+        metavar=("ROOT", "SUB"),
+        default=None,
+        help="Generate a disjoint holdout campaign using SeedSequence([ROOT, SUB, group]).",
+    )
     args = parser.parse_args()
     generate(
         args.output,
         args.groups,
         args.smoke,
         include_observational=args.include_observational,
+        seed_namespace=tuple(args.seed_namespace) if args.seed_namespace is not None else None,
     )

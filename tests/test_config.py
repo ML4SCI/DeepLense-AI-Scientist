@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from pydantic_ai.models.openai import OpenAIResponsesModel
+from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
 
-from dlens.agents._models import LlamaCppModel, OllamaModel, VLLMModel
+from dlens.agents._models import LlamaCppModel, OllamaModel, OpenAIModel, VLLMModel
 from dlens.config import (
     DEFAULT_LLM,
     DEFAULT_MODEL,
@@ -16,6 +16,7 @@ from dlens.config import (
     _llm_model_id,
     build_llm,
     build_model_from_env,
+    needs_responses_api,
 )
 
 
@@ -291,6 +292,29 @@ def test_provider_model_and_port_are_forwarded(monkeypatch):
     assert str(model.client.base_url).rstrip("/").endswith(":11500/v1")
 
 
+def test_build_model_from_env_rejects_invalid_port(monkeypatch):
+    _clear(monkeypatch)
+    monkeypatch.setenv("DLENS_MODEL_PORT", "11434/v1")
+
+    with pytest.raises(ValueError, match="port must be a whole number"):
+        build_model_from_env()
+
+
+def test_build_llm_rejects_invalid_environment_port(monkeypatch):
+    _clear(monkeypatch)
+    monkeypatch.setenv("DLENS_MODEL_PORT", "11434/v1")
+
+    with pytest.raises(ValueError, match="port must be a whole number"):
+        build_llm(provider="ollama")
+
+
+def test_build_llm_rejects_out_of_range_explicit_port(monkeypatch):
+    _clear(monkeypatch)
+
+    with pytest.raises(ValueError, match="port must be a whole number"):
+        build_llm(provider="vllm", port="70000")
+
+
 @pytest.mark.parametrize(
     "provider, wrapper, port",
     [("vllm", VLLMModel, "8000"), ("llamacpp", LlamaCppModel, "8080")],
@@ -378,3 +402,69 @@ def test_blank_provider_keeps_the_hosted_default(monkeypatch):
     _clear(monkeypatch)
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
     assert isinstance(build_llm(provider="   "), OpenAIResponsesModel)
+
+
+# --------------------------------------------------------------------------- #
+# gpt-5.6* routing on the ModelSettings path (issue #848).
+# --------------------------------------------------------------------------- #
+
+
+def test_needs_responses_api_matches_only_gpt56():
+    assert needs_responses_api("gpt-5.6-luna")
+    assert needs_responses_api("gpt-5.6")
+    assert not needs_responses_api("gpt-5.2")
+    assert not needs_responses_api("gpt-4o-mini")
+
+
+def test_model_settings_openai_gpt56_with_key_uses_responses_api(monkeypatch):
+    _clear(monkeypatch)
+    model = ModelSettings(
+        provider="openai", model="gpt-5.6-luna", api_key="sk-test"
+    ).build()
+    assert isinstance(model, OpenAIResponsesModel)
+    assert model.model_name == "gpt-5.6-luna"
+    assert model.client.api_key == "sk-test"
+
+
+def test_model_settings_openai_gpt56_without_key_uses_responses_api(monkeypatch):
+    _clear(monkeypatch)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-env")
+    model = ModelSettings(provider="openai", model="gpt-5.6-luna").build()
+    assert isinstance(model, OpenAIResponsesModel)
+    assert model.model_name == "gpt-5.6-luna"
+
+
+def test_model_settings_openai_other_ids_unchanged(monkeypatch):
+    _clear(monkeypatch)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-env")
+    with_key = ModelSettings(
+        provider="openai", model="gpt-5.2", api_key="sk-test"
+    ).build()
+    assert type(with_key) is OpenAIChatModel
+    without_key = ModelSettings(provider="openai", model="gpt-5.2").build()
+    assert type(without_key) is OpenAIModel
+
+
+@pytest.mark.parametrize(
+    "provider", ("llamacpp", "ollama", "vllm", "openai_compatible")
+)
+def test_local_factory_does_not_use_the_hosted_key(monkeypatch, provider):
+    _clear(monkeypatch)
+    monkeypatch.setenv("DLENS_MODEL_PROVIDER", provider)
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-hosted")
+    monkeypatch.setenv("DLENS_MODEL_BASE_URL", "https://gateway.example/v1")
+
+    settings = ModelSettings.from_env()
+    assert settings.api_key is None
+    assert "api_key=none" in settings.describe()
+    assert build_model_from_env().client.api_key != "sk-hosted"
+
+
+def test_local_factory_openai_still_uses_the_hosted_key(monkeypatch):
+    _clear(monkeypatch)
+    monkeypatch.setenv("DLENS_MODEL_PROVIDER", "openai")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-hosted")
+
+    settings = ModelSettings.from_env()
+    assert "api_key=set" in settings.describe()
+    assert build_model_from_env().client.api_key == "sk-hosted"

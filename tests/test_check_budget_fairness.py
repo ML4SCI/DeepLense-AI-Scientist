@@ -96,3 +96,115 @@ def test_unusable_artifacts_return_an_error(docs_copy, capsys, problem):
     captured = capsys.readouterr()
     assert expected in captured.err
     assert not captured.out
+
+
+REJECTED = [f"e4_rejected_{epochs}ep.json" for epochs in (10, 25, 50)]
+SHORTLIST = ["e4_budget_validity.json", "e4_shortlist_50ep.json"]
+
+
+def _edit(docs, names, change):
+    for name in names:
+        path = docs / "broader_search" / name
+        report = json.loads(path.read_text(encoding="utf-8"))
+        change(report)
+        path.write_text(json.dumps(report), encoding="utf-8")
+
+
+def _row(report, **where):
+    return next(
+        row for row in report["results"]
+        if all(row[key] == value for key, value in where.items())
+    )
+
+
+def _wrong_epochs(docs):
+    _edit(docs, ["e4_rejected_50ep.json"], lambda report: report.update(epochs=25))
+
+
+def _no_seed(docs):
+    _edit(docs, SHORTLIST + REJECTED, lambda report: report.pop("seed"))
+
+
+def _null_results(docs):
+    _edit(docs, ["e4_rejected_50ep.json"], lambda report: report.update(results=None))
+
+
+def _non_object_result(docs):
+    _edit(docs, ["e4_rejected_50ep.json"], lambda report: report["results"].append(1))
+
+
+def _empty_family(docs):
+    _edit(docs, REJECTED, lambda report: _row(report, family="mlpmixer").update(family=""))
+
+
+def _different_seed(docs):
+    _edit(docs, ["e4_rejected_50ep.json"], lambda report: report.update(seed=report["seed"] + 1))
+
+
+def _candidate_in_both_groups(docs):
+    path = docs / "broader_search" / "e4_shortlist_50ep.json"
+    row = _row(json.loads(path.read_text(encoding="utf-8")), name="cnn_deeper_s4")
+    _edit(docs, REJECTED, lambda report: report["results"].append(row))
+
+
+def _different_short_score(docs):
+    _edit(
+        docs,
+        ["e4_shortlist_50ep.json"],
+        lambda report: _row(report, name="cnn_deeper_s4").update(short_val_accuracy=0.95),
+    )
+
+
+def _constant_short_scores(docs):
+    def change(report):
+        for row in report["results"]:
+            row["short_val_accuracy"] = 0.9
+
+    _edit(docs, SHORTLIST, change)
+
+
+def _no_hybrid(docs):
+    _edit(docs, REJECTED, lambda report: _row(report, family="hybrid").update(family="vit"))
+
+
+def _zero_conv_gain(docs):
+    def change(report):
+        for row in report["results"]:
+            if row["family"] in ("cnn", "resnet"):
+                row["full_val_accuracy"] = row["short_val_accuracy"]
+
+    _edit(docs, ["e4_budget_validity.json"], change)
+
+
+def _no_published_tau(docs):
+    path = docs / "BUDGET_FAIRNESS.md"
+    text = path.read_text(encoding="utf-8")
+    original = "Kendall tau on the round-1 shortlist"
+    assert original in text
+    path.write_text(text.replace(original, "Kendall tau on the shortlist"), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        (_wrong_epochs, "e4_rejected_50ep.json: expected a report for 50 epochs"),
+        (_no_seed, "e4_budget_validity.json: missing or invalid seed or sample counts"),
+        (_null_results, "e4_rejected_50ep.json: expected a nonempty results list"),
+        (_non_object_result, "e4_rejected_50ep.json: expected a result object"),
+        (_empty_family, "e4_rejected_10ep.json: each result needs a candidate name and family"),
+        (_different_seed, "E4 reports must agree on the seed and train/validation sample counts"),
+        (_candidate_in_both_groups, "A candidate appears in both the shortlisted and rejected"),
+        (_different_short_score, "The shortlist reports disagree on the recorded 10-epoch scores"),
+        (_constant_short_scores, "The shortlist scores do not define a Kendall correlation"),
+        (_no_hybrid, "need convolutional and attention-based candidates and one hybrid"),
+        (_zero_conv_gain, "The convolutional mean gain is zero, so the gain ratio is undefined"),
+        (_no_published_tau, "cannot find the published 10-to-50-epoch Kendall tau"),
+    ],
+)
+def test_each_input_check_returns_an_error(docs_copy, capsys, change, expected):
+    change(docs_copy)
+
+    assert checker.main(["--docs", str(docs_copy)]) == 2
+    captured = capsys.readouterr()
+    assert expected in captured.err
+    assert not captured.out

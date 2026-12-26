@@ -13,7 +13,8 @@ Recognized variables (all optional):
     DLENS_MODEL            model name/tag                     (default: qwen3:8b)
     DLENS_MODEL_PORT       port for local servers             (provider default)
     DLENS_MODEL_BASE_URL   base URL for openai_compatible (e.g. a shared vLLM gateway / OpenRouter)
-    DLENS_MODEL_API_KEY    API key for openai_compatible / openai (else OPENAI_API_KEY)
+    DLENS_MODEL_API_KEY    API key for openai_compatible / openai
+                           (OPENAI_API_KEY fallback applies to openai only)
 
 Recommended local models:
     qwen3:8b   (default, ~5.2 GB) — single-GPU friendly, tool calling.
@@ -38,7 +39,13 @@ from pydantic_ai.models import Model
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.openai import OpenAIProvider
 
-from dlens.agents._models import LlamaCppModel, OllamaModel, OpenAIModel, VLLMModel
+from dlens.agents._models import (
+    LlamaCppModel,
+    OllamaModel,
+    OpenAIModel,
+    VLLMModel,
+    needs_responses_api,
+)
 
 DEFAULT_PROVIDER = "ollama"
 DEFAULT_MODEL = "qwen3:8b"
@@ -83,7 +90,11 @@ class ModelSettings:
             model=model,
             port=_env("DLENS_MODEL_PORT"),
             base_url=_env("DLENS_MODEL_BASE_URL"),
-            api_key=_env("DLENS_MODEL_API_KEY") or _env("OPENAI_API_KEY"),
+            # OPENAI_API_KEY belongs to the hosted provider only. Falling back
+            # to it for a local server or gateway would send that key to
+            # another service.
+            api_key=_env("DLENS_MODEL_API_KEY")
+            or (_env("OPENAI_API_KEY") if provider == "openai" else None),
         )
 
     def build(self) -> Model:
@@ -99,6 +110,14 @@ class ModelSettings:
                 api_key=self.api_key,
             )
         if self.provider == "openai":
+            if needs_responses_api(self.model):
+                from pydantic_ai.models.openai import OpenAIResponsesModel
+
+                if self.api_key:
+                    return OpenAIResponsesModel(
+                        self.model, provider=OpenAIProvider(api_key=self.api_key)
+                    )
+                return OpenAIResponsesModel(self.model)
             if self.api_key:
                 return OpenAIChatModel(self.model, provider=OpenAIProvider(api_key=self.api_key))
             return OpenAIModel(model_name=self.model)
@@ -216,7 +235,7 @@ def build_llm(
     name = (provider or "").strip().lower()
     if not name:
         mid = _llm_model_id(model_id)
-        if mid.startswith("gpt-5.6"):
+        if needs_responses_api(mid):
             from pydantic_ai.models.openai import OpenAIResponsesModel
 
             return OpenAIResponsesModel(mid)

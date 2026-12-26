@@ -159,6 +159,88 @@ def test_impossible_mass():
         g.match_factor(1, [dict(center_x=0, center_y=0, theta_E=2)])
 
 
+def test_holdout_seed_namespace(tmp_path, monkeypatch):
+    def setup(lens, i):
+        lens.offset = i
+        if i:
+            lens.kwargs_lens_list.append(dict(center_x=0, center_y=0, theta_E=i * 0.1))
+
+    monkeypatch.setattr(
+        g,
+        "backend",
+        lambda: (
+            lambda label: Lens(),
+            {c: lambda lens, i=i: setup(lens, i) for i, c in enumerate(g.CLASSES)},
+            {},
+        ),
+    )
+    monkeypatch.setattr(
+        g, "host_radius", lambda lens: lens.kwargs_lens_list[0]["theta_E"]
+    )
+    monkeypatch.setattr(
+        g,
+        "render_image_model",
+        lambda lens, *, fwhm=g.NOMINAL_PSF_FWHM, background_rms=0.01: np.full(
+            (150, 150),
+            lens.kwargs_lens_list[0]["theta_E"]
+            + lens.kwargs_source[0]["x"]
+            + lens.offset
+            + float(fwhm),
+        ),
+    )
+    monkeypatch.setattr(g, "noisy_counts", fake_noise)
+
+    out = tmp_path / "holdout"
+    g.generate(out, 2, False, include_observational=True, seed_namespace=(731, 1))
+    m = json.loads((out / "manifest.json").read_text())
+    assert m["campaign"] == "holdout"
+    assert m["namespace"] == [731, 1]
+    assert len(m["images"]) == 66
+
+    # Confirm generate() actually used the [731, 1] seed streams and distinct images.
+    expected_streams = [g.seeds(i, 1, seed_root=731) for i in range(2)]
+    actual_streams = [
+        {k: v for k, v in s.items() if k != "exposure"} for s in m["streams"]
+    ]
+    assert actual_streams == expected_streams
+    hold_hashes = {r["sha256"] for r in m["images"]}
+    for name, is_smoke in (("default", False), ("smoke", True)):
+        ref_out = tmp_path / name
+        g.generate(ref_out, 2, is_smoke, include_observational=True)
+        ref_hashes = {
+            r["sha256"] for r in json.loads((ref_out / "manifest.json").read_text())["images"]
+        }
+        assert hold_hashes.isdisjoint(ref_hashes)
+
+    # Confirm streams are disjoint from reserved #360 namespaces.
+    hold_streams = {
+        s
+        for i in range(100)
+        for s in g.seeds(i, 1, seed_root=731).values()
+    }
+    for ns in (1, 2):
+        ref_streams = {s for i in range(100) for s in g.seeds(i, ns).values()}
+        assert not hold_streams.intersection(ref_streams)
+
+    # Reject combining --smoke with --seed-namespace, reserved #360, negatives, floats, and >= 2**32.
+    for bad_smoke, bad_ns in (
+        (True, (731, 1)),
+        (False, (360, 1)),
+        (False, (360, 2)),
+        (False, (-1, 1)),
+        (False, (731, -1)),
+        (False, (True, 1)),
+        (False, (731.5, 1)),
+        (False, (360, 4294967298)),
+        (False, (360, 4294967297)),
+        (False, (4294967656, 1)),
+    ):
+        bad_out = tmp_path / "bad_ns"
+        with pytest.raises(ValueError):
+            g.generate(bad_out, 1, bad_smoke, seed_namespace=bad_ns)
+        assert not bad_out.exists()
+
+
 def test_simulator_equivalence(tmp_path):
     pytest.importorskip("deeplense.lens")
     base_dir = tmp_path / "real_base"

@@ -37,14 +37,17 @@ def load_npy(path: str) -> np.ndarray:
         (2, 0): np.lib.format.read_array_header_2_0,
     }
     with open(path, "rb") as f:
-        reader = readers.get(np.lib.format.read_magic(f))
-        dtype = reader(f)[2] if reader else None
-        if dtype is None or not dtype.hasobject:
-            f.seek(0)  # a rare header version is left to NumPy, which still refuses pickles
-            return np.load(f, allow_pickle=False)
+        try:
+            reader = readers.get(np.lib.format.read_magic(f))
+            dtype = reader(f)[2] if reader else None
+            if dtype is None or not dtype.hasobject:
+                f.seek(0)  # a rare header version is left to NumPy, which still refuses pickles
+                return np.load(f, allow_pickle=False)
+        except (ValueError, EOFError) as exc:
+            raise ValueError(f"{path}: {exc}") from exc
         try:
             array = _NumpyOnlyUnpickler(f).load()
-        except pickle.UnpicklingError as exc:
+        except (pickle.UnpicklingError, EOFError) as exc:
             raise ValueError(f"{path}: {exc}") from exc
     if not isinstance(array, np.ndarray):
         raise TypeError(f"{path}: not a NumPy array")

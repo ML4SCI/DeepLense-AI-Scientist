@@ -83,7 +83,7 @@ from dlens.tools._saliency import (
     randomized_model,
     seed_from_digest,
 )
-from dlens.tools._torch_backends import _normalize_images, build_model
+from dlens.tools._torch_backends import _normalize_images, build_model, check_device
 
 AGREED_GROUPS = (0, 50, 99)
 PIXEL_SCALE = 0.05  # arcsec per pixel in the Model I simulations
@@ -106,6 +106,13 @@ def images_from_manifest(
     missing = sorted(set(groups) - known)
     if missing:
         raise ValueError(f"groups {missing} are not in {manifest_path}")
+    if conditions is not None:
+        known_conditions = {r["condition"] for r in rows}
+        missing_conditions = sorted(set(conditions) - known_conditions)
+        if missing_conditions:
+            raise ValueError(
+                f"conditions {missing_conditions} are not in {manifest_path}"
+            )
     radius = {
         r["group"]: r["target"] for r in rows
         if r["condition"] == "ring_matched" and r.get("target") is not None
@@ -385,6 +392,14 @@ def _names(text: str) -> list[str]:
     return [s.strip() for s in text.split(",") if s.strip()]
 
 
+def _is_valid_output_dir(path: Path) -> bool:
+    """Return True if path is a directory or can be created as one."""
+    for candidate in (path, *path.parents):
+        if os.path.lexists(candidate):
+            return candidate.is_dir()
+    return True
+
+
 def parse_args(argv: Optional[list[str]] = None):
     p = argparse.ArgumentParser(description="Saliency maps for a trained checkpoint")
     p.add_argument("--checkpoint", type=Path, required=True)
@@ -411,6 +426,10 @@ def parse_args(argv: Optional[list[str]] = None):
     p.add_argument("--device", default="cpu")
     p.add_argument("--output", type=Path, required=True)
     args = p.parse_args(argv)
+    try:
+        check_device(args.device)
+    except ValueError as exc:
+        p.error(str(exc))
     if args.manifest is not None:
         if args.files is not None:
             p.error("--files can only be used with --image-dir")
@@ -446,6 +465,8 @@ def parse_args(argv: Optional[list[str]] = None):
         p.error("--ring-radius-arcsec must be a finite number >= 0")
     if args.sanity_seed is not None and args.sanity_seed < 0:
         p.error("--sanity-seed must be >= 0")
+    if not _is_valid_output_dir(args.output):
+        p.error(f"--output must be a directory: {args.output}")
     existing = [name for name in OUTPUTS if (args.output / name).exists()]
     if existing:
         p.error(f"{args.output} already holds {', '.join(existing)}")

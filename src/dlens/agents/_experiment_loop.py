@@ -34,8 +34,9 @@ import math
 from typing import Any, Literal, Optional, Protocol, runtime_checkable
 
 from pydantic import ValidationError
+from pydantic_ai.exceptions import ModelAPIError
 
-from dlens.agents._architecture_search import _structure_key
+from dlens.agents._architecture_search import _has_default_size, _structure_key
 from dlens.schemas._downstream import DatasetRef
 from dlens.schemas._experiment import (
     ExperimentRun,
@@ -81,6 +82,18 @@ def _safe_shadow_error(exc: Exception) -> str:
     if isinstance(name, str) and name.isidentifier() and len(name) <= _MAX_SHADOW_ERROR_LEN:
         return name
     return "PlannerError"
+
+
+class PlannerCallError(RuntimeError):
+    """The planner's model API call failed after at least one completed run.
+
+    Raised ``from`` the API error, with the completed runs in ``state``, so callers
+    still fail loudly but can save what finished.
+    """
+
+    def __init__(self, message: str, *, state: ExperimentState) -> None:
+        super().__init__(message)
+        self.state = state
 
 
 @runtime_checkable
@@ -151,8 +164,20 @@ class ExperimentLoop:
         max_val_regression: float = 0.10,
         shadow_planner: bool = False,
     ) -> ExperimentState:
-        if isinstance(patience, bool) or patience < 1:
-            raise ValueError(f"patience must be >= 1, got {patience!r}")
+        if (
+            isinstance(max_iterations, bool)
+            or not isinstance(max_iterations, int)
+            or max_iterations < 1
+        ):
+            raise ValueError(
+                f"max_iterations must be an integer >= 1, got {max_iterations!r}"
+            )
+        if (
+            isinstance(patience, bool)
+            or not isinstance(patience, int)
+            or patience < 1
+        ):
+            raise ValueError(f"patience must be an integer >= 1, got {patience!r}")
         _validate_threshold("gap_threshold", gap_threshold)
         _validate_threshold("min_val_delta", min_val_delta, lower=0.0)
         _validate_threshold("min_val_above_chance", min_val_above_chance, lower=0.0)
@@ -289,15 +314,26 @@ class ExperimentLoop:
                 break
 
             # --- REASON: one concrete change from the strategy ---
-            decision = await self._decide(
-                state,
-                gap_threshold=gap_threshold,
-                val_floor=val_floor,
-                patience=patience,
-                no_improve=no_improve,
-                min_val_delta=min_val_delta,
-                max_val_regression=max_val_regression,
-            )
+            try:
+                decision = await self._decide(
+                    state,
+                    gap_threshold=gap_threshold,
+                    val_floor=val_floor,
+                    patience=patience,
+                    no_improve=no_improve,
+                    min_val_delta=min_val_delta,
+                    max_val_regression=max_val_regression,
+                )
+            except ModelAPIError as exc:
+                # Class name only: error bodies can carry request details.
+                failure = f"planner call failed ({_safe_shadow_error(exc)})"
+                print(f"    [guard] {failure}", flush=True)
+                run.planner_decision = PlannerDecision(
+                    action=PlannerAction.REPORT,
+                    rationale=f"[loop guard] {failure}",
+                    source="loop_guard",
+                )
+                raise PlannerCallError(failure, state=state) from exc
             # Attribute decisions to the strategy, never to a model-supplied source.
             declared = getattr(self.strategy, "decision_source", None)
             source = declared if declared in ("random_search", "tree_search") else "planner"
@@ -365,6 +401,33 @@ class ExperimentLoop:
                               f"asks for an {why}; build_model would fall back to "
                               f"resnet18's blocks and the run would be recorded under "
                               f"the wrong name.",
+                    source="loop_guard",
+                    planner_decision=decision,
+                )
+                break
+
+            # The other families have no presets: without `depths`, build_model
+            # builds the same default size whatever the name says, so a switch
+            # to, say, `vit_large` would train vit_tiny's model under that name.
+            # cnn/resnet are left to the guard above.
+            if (
+                arch.family not in (ArchFamily.CNN, ArchFamily.RESNET)
+                and _has_default_size(arch)
+                and (
+                    arch.name != prev_arch.name
+                    or arch.family != prev_arch.family
+                    or not _has_default_size(prev_arch)
+                )
+            ):
+                why = (f"{arch.family.value} architecture {arch.name!r} without "
+                       f"depths and widths")
+                print(f"    [guard] {why} — not training.", flush=True)
+                run.planner_decision = PlannerDecision(
+                    action=PlannerAction.REPORT,
+                    rationale=f"[loop guard] planner decision {decision.updated_params} "
+                              f"asks for {why}; the {arch.family.value} family has "
+                              f"no preset sizes, so build_model would build its default "
+                              f"size and the run would be recorded under the wrong name.",
                     source="loop_guard",
                     planner_decision=decision,
                 )

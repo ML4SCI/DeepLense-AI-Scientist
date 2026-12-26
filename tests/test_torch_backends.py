@@ -20,6 +20,7 @@ from dlens.tools._torch_backends import (  # noqa: E402
     TorchTrainBackend,
     _device,
     _load_images,
+    check_device,
 )
 from dlens.tools._training import get_train_backend  # noqa: E402
 from unittest.mock import MagicMock, patch  # noqa: E402
@@ -106,6 +107,39 @@ def test_train_seed_is_configurable_and_reproducible(tmp_path: Path):
 def test_train_default_seed_is_zero(tmp_path: Path):
     # Default must stay 0 so previously published single-seed runs reproduce.
     assert TorchTrainBackend(output_root=str(tmp_path)).seed == 0
+
+
+@pytest.mark.parametrize("bad_seed", [-1, True, False, 2.7])
+def test_train_rejects_invalid_seed_at_construction(bad_seed):
+    with pytest.raises(ValueError, match="seed"):
+        TorchTrainBackend(seed=bad_seed)
+
+
+def test_train_normalizes_numpy_integer_seed_to_plain_int(tmp_path: Path):
+    be = TorchTrainBackend(output_root=str(tmp_path / "m"), device="cpu", seed=np.int64(3))
+    assert be.seed == 3
+    assert type(be.seed) is int
+
+    ds = _tiny_dataset(tmp_path, n_per=4)
+    arch = ArchitectureSpec(
+        name="cnn_seed",
+        family=ArchFamily.CNN,
+        input_shape=(16, 16),
+        channels=1,
+        num_classes=2,
+        depths=[1, 1],
+        widths=[8, 16],
+    )
+    cfg = TrainingConfig(loss="cross_entropy", epochs=1, batch_size=4, early_stop_patience=0)
+    tr = be.train(ds, arch, cfg)
+    assert tr.provenance is not None
+    assert tr.provenance.seed == 3
+    assert type(tr.provenance.seed) is int
+
+
+def test_train_accepts_large_seed_without_upper_bound():
+    be = TorchTrainBackend(seed=2**64, rng_isolation=True)
+    assert be.seed == 2**64
 
 
 def test_train_early_stopping_rejects_single_class(tmp_path: Path):
@@ -367,6 +401,51 @@ def test_torch_normalization_preserves_finite_inputs(tmp_path: Path, monkeypatch
     np.testing.assert_array_equal(observed[0], training_inputs)
 
 
+def _train_and_load_normalization_checkpoint(tmp_path: Path, images: np.ndarray) -> dict:
+    image_shape = (8, 8)
+    for class_name, image in zip(("a", "b"), images, strict=True):
+        np.save(tmp_path / f"{class_name}_0.npy", image)
+    ds = DatasetRef(root=str(tmp_path), class_names=["a", "b"], image_shape=image_shape)
+    arch = ArchitectureSpec(
+        name="tiny_cnn", family=ArchFamily.CNN, input_shape=image_shape,
+        num_classes=2, depths=[1, 1], widths=[8, 8],
+    )
+    cfg = TrainingConfig(loss="cross_entropy", epochs=1, batch_size=2, early_stop_patience=0)
+    trained = TorchTrainBackend(output_root=str(tmp_path / "models"), device="cpu").train(
+        ds, arch, cfg
+    )
+    return torch.load(trained.weights_path, map_location="cpu", weights_only=True)
+
+
+def test_torch_normalization_recovers_float32_std_underflow(tmp_path: Path):
+    images = np.linspace(-1e-23, 1e-23, 128, dtype=np.float32).reshape(2, 8, 8)
+    assert images.std() == 0.0
+    expected_std = float(images.std(dtype=np.float64))
+    assert expected_std > 0.0
+
+    checkpoint = _train_and_load_normalization_checkpoint(tmp_path, images)
+
+    assert checkpoint["std"] == expected_std
+
+
+def test_torch_normalization_uses_unit_std_for_constant_images(tmp_path: Path):
+    images = np.full((2, 8, 8), 3.0, dtype=np.float32)
+
+    checkpoint = _train_and_load_normalization_checkpoint(tmp_path, images)
+
+    assert checkpoint["std"] == 1.0
+
+
+def test_torch_normalization_preserves_normal_scale_float32_statistics(tmp_path: Path):
+    images = np.linspace(0.1, 1.0, 128, dtype=np.float32).reshape(2, 8, 8)
+    expected_mean, expected_std = float(images.mean()), float(images.std())
+
+    checkpoint = _train_and_load_normalization_checkpoint(tmp_path, images)
+
+    assert checkpoint["mean"] == expected_mean
+    assert checkpoint["std"] == expected_std
+
+
 def test_early_stop_normalization_excludes_holdout_and_preserves_no_holdout(tmp_path: Path):
     held = int(np.random.default_rng(0).permutation(10)[0])
     for i in range(10):
@@ -539,9 +618,10 @@ def test_torch_train_rejects_missing_classes(
 
 
 def test_train_rejects_missing_class_after_holdout(tmp_path: Path):
+    # One sample per class: any holdout leaves a class with no training samples.
     rng = np.random.default_rng(0)
 
-    for name in ("a_0000", "a_0001", "b_0000"):
+    for name in ("a_0000", "b_0000"):
         np.save(
             tmp_path / f"{name}.npy",
             rng.random((16, 16)).astype(np.float32),
@@ -551,7 +631,7 @@ def test_train_rejects_missing_class_after_holdout(tmp_path: Path):
         root=str(tmp_path),
         class_names=["a", "b"],
         image_shape=(16, 16),
-        num_samples=3,
+        num_samples=2,
     )
 
     arch = ArchitectureSpec(
@@ -580,10 +660,69 @@ def test_train_rejects_missing_class_after_holdout(tmp_path: Path):
         seed=0,
     )
 
-    with pytest.raises(RuntimeError, match=r"holdout.*\['b'\]"):
+    with pytest.raises(RuntimeError, match=r"holding out 1 of 2 sample\(s\) leaves 1 for 2 classes"):
         backend.train(ds, arch, cfg)
 
     assert not output_root.exists()
+
+@pytest.mark.parametrize("seed", [0, 81])
+def test_holdout_keeps_minority_class_in_training(tmp_path: Path, seed: int):
+    # 18 "a" and 2 "b": seed 81's permutation put both "b" samples in the
+    # 2-sample holdout and training stopped with a RuntimeError (#851).
+    rng = np.random.default_rng(42)
+    for cls, n in (("a", 18), ("b", 2)):
+        for i in range(n):
+            np.save(tmp_path / f"{cls}_{i:04d}.npy", rng.normal(size=(16, 16)).astype(np.float32))
+    ds = DatasetRef(root=str(tmp_path), class_names=["a", "b"], image_shape=(16, 16), num_samples=20)
+    arch = ArchitectureSpec(
+        name="resnet18", family=ArchFamily.RESNET, input_shape=(16, 16), channels=1, num_classes=2
+    )
+    cfg = TrainingConfig(loss="cross_entropy", epochs=1, batch_size=4, early_stop_patience=1)
+    tr = TorchTrainBackend(output_root=str(tmp_path / "models"), device="cpu", seed=seed).train(
+        ds, arch, cfg
+    )
+    assert tr.epochs_run == 1
+
+
+def test_holdout_split_is_todays_split_when_every_class_is_kept():
+    from dlens.tools._torch_backends import _holdout_split
+
+    y = np.array([0] * 18 + [1] * 2)
+    checked = 0
+    for seed in range(200):
+        idx = np.random.default_rng(seed).permutation(len(y))
+        if set(y[idx[2:]].tolist()) != {0, 1}:
+            continue
+        hold, keep = _holdout_split(y, 2, 2, seed)
+        assert hold.tolist() == idx[:2].tolist()
+        assert keep.tolist() == idx[2:].tolist()
+        checked += 1
+    assert checked > 150
+
+
+def test_holdout_split_fallback_is_seeded_and_keeps_every_class():
+    from dlens.tools._torch_backends import _holdout_split
+
+    # Seed 81 puts both "b" samples in today's 2-sample holdout (#851).
+    y = np.array([0] * 18 + [1] * 2)
+    idx = np.random.default_rng(81).permutation(len(y))
+    assert set(y[idx[2:]].tolist()) == {0}
+
+    hold, keep = _holdout_split(y, 2, 2, 81)
+    again_hold, again_keep = _holdout_split(y, 2, 2, 81)
+    assert hold.tolist() == again_hold.tolist()
+    assert keep.tolist() == again_keep.tolist()
+    assert len(hold) == 2
+    assert sorted(np.concatenate([hold, keep]).tolist()) == list(range(len(y)))
+    assert set(y[keep].tolist()) == {0, 1}
+
+
+def test_holdout_split_raises_when_no_split_keeps_every_class():
+    from dlens.tools._torch_backends import _holdout_split
+
+    with pytest.raises(RuntimeError, match=r"leaves 2 for 3 classes"):
+        _holdout_split(np.array([0, 1, 2]), 1, 3, 0)
+
 
 def test_train_drops_single_sample_last_batch(tmp_path: Path):
     # 9 samples with batch_size=4 give batches of 4, 4 and 1. 16x16 inputs reach 1x1
@@ -1763,6 +1902,74 @@ def test_finite_run_metrics_are_unchanged(tmp_path: Path):
     assert math.isfinite(tr.metrics["final_loss"])
 
 
+def test_check_device_rejects_a_mistyped_or_unsupported_name():
+    for bad in ("gpu", "CPU", "cpu:0", "cuda:zero", ""):
+        with pytest.raises(ValueError, match="device must be cpu, cuda, cuda:<index> or mps"):
+            TorchTrainBackend(output_root="models", device=bad)
+        with pytest.raises(ValueError, match="device must be cpu, cuda, cuda:<index> or mps"):
+            TorchInferBackend(device=bad)
+
+
+def test_check_device_rejects_cuda_when_it_is_not_available(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    for bad in ("cuda", "cuda:0"):
+        with pytest.raises(ValueError, match="CUDA isn't available"):
+            TorchTrainBackend(output_root="models", device=bad)
+        with pytest.raises(ValueError, match="CUDA isn't available"):
+            TorchInferBackend(device=bad)
+
+
+def test_check_device_rejects_mps_when_it_is_not_available(monkeypatch):
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: False)
+    with pytest.raises(ValueError, match="MPS isn't available"):
+        TorchInferBackend(device="mps")
+
+
+def test_check_device_leaves_automatic_selection_and_cpu_alone():
+    assert check_device(None) is None
+    assert check_device("cpu") is None
+    assert TorchTrainBackend(output_root="models", device=None)._device_override is None
+    assert TorchInferBackend(device="cpu")._device_override == "cpu"
+
+
+def test_check_device_compares_the_value_exactly_as_given():
+    # torch does not strip the string either, so a padded value must fail here,
+    # at construction, rather than later inside train().
+    for padded in (" cpu ", "cpu ", " cpu"):
+        with pytest.raises(ValueError, match="device must be cpu, cuda, cuda:<index> or mps"):
+            TorchTrainBackend(output_root="models", device=padded)
+        with pytest.raises(ValueError, match="device must be cpu, cuda, cuda:<index> or mps"):
+            TorchInferBackend(device=padded)
+
+
+def test_check_device_rejects_cuda_indices_torch_itself_would_reject(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    for bad in ("cuda:01", "cuda:\u0660", "cuda:1.0", "cuda:-1", "cuda:"):
+        with pytest.raises(ValueError, match="device must be cpu, cuda, cuda:<index> or mps"):
+            TorchInferBackend(device=bad)
+
+
+def test_check_device_rejects_a_cuda_index_that_is_not_there(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 1)
+    with pytest.raises(ValueError, match="only 1 CUDA device"):
+        TorchTrainBackend(output_root="models", device="cuda:1")
+    with pytest.raises(ValueError, match="only 1 CUDA device"):
+        TorchInferBackend(device="cuda:1")
+    assert TorchInferBackend(device="cuda:0")._device_override == "cuda:0"
+
+
+def test_check_device_imports_torch_only_when_it_has_to(monkeypatch):
+    import dlens.tools._torch_backends as backends
+
+    def boom():
+        raise AssertionError("torch must not be imported here")
+
+    monkeypatch.setattr(backends, "_require_torch", boom)
+    assert backends.check_device(None) is None
+    assert backends.check_device("cpu") is None
+    with pytest.raises(ValueError, match="device must be cpu, cuda, cuda:<index> or mps"):
+        backends.check_device("gpu")
 # --------------------------------------------------------------------------- #
 # augment_mode: one flip/rotation per batch (default) or per image (#744)
 # --------------------------------------------------------------------------- #

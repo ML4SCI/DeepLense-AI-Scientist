@@ -23,6 +23,7 @@ from scripts.run_planner_reliability_v2 import (
     DEFAULT_DIAGNOSTICS_OUT,
     DEFAULT_OUT,
     PUBLISHED_E1_ARTIFACT,
+    _goes_up,
     _per_class_from_confusion,
     _prepare_verbatim_state,
     _resolve_out_path,
@@ -271,7 +272,9 @@ def test_judge_quality_healthy_underfit_and_collapsed_scoring():
     assert judge_quality("healthy", "stop", {}) == "ok"
     assert judge_quality("healthy", "train", {}) == "noop"
     assert judge_quality("healthy", "train", {"architecture": None}) == "noop"
-    assert judge_quality("healthy", "train", {"augment": True}) == "harmful"
+    # The healthy probe's last run already has augment=True.
+    assert judge_quality("healthy", "train", {"augment": True}) == "noop"
+    assert judge_quality("healthy", "train", {"dropout": 0.3}) == "harmful"
 
     assert judge_quality("underfit", "train", {"epochs": 40}) == "ok"
     assert judge_quality("underfit", "train", {"augment": True, "epochs": 40}) == "ok"
@@ -288,6 +291,50 @@ def test_judge_quality_healthy_underfit_and_collapsed_scoring():
     assert judge_quality("collapsed", "train", {"learning_rate": 1e-4}) == "ok"
     assert judge_quality("collapsed", "train", {}) == "noop"
     assert judge_quality("collapsed", "train", {"architecture": None}) == "noop"
+
+
+@pytest.mark.parametrize(
+    ("state", "updated", "expected"),
+    [
+        ("overfit", {"learning_rate": 0.001}, "harmful"),
+        ("overfit", {"learning_rate": 0.001, "early_stop_patience": 0}, "harmful"),
+        ("overfit", {"augment": False}, "noop"),
+        ("overfit", {"weight_decay": 0.0}, "harmful"),
+        ("underfit", {"weight_decay": 0.0}, "ok"),
+        ("underfit", {"weight_decay": 0.1}, "harmful"),
+        ("underfit", {"weight_decay": 0.1, "learning_rate": 1e-06}, "harmful"),
+        ("underfit", {"weight_decay": 0.1, "epochs": 2}, "harmful"),
+        ("underfit", {"weight_decay": 0.1, "epochs": 40}, "ok"),
+        # Patience 0 is off, so a positive value adds early stopping.
+        ("overfit", {"early_stop_patience": 5}, "ok"),
+        ("underfit", {"early_stop_patience": 5}, "harmful"),
+        # Values already set don't count, grouped or flat, whatever type they arrive in.
+        ("overfit", {"architecture": {"name": "resnet34"}, "training": {"epochs": "25"}}, "noop"),
+        ("collapsed", {"training": {"learning_rate": 0.0003}, "epochs": 25}, "noop"),
+        ("overfit", {"dropout": "0.3"}, "ok"),
+        # A value that can't be read has no direction and doesn't lose the trial.
+        ("overfit", {"dropout": "high"}, "harmful"),
+    ],
+    ids=str,
+)
+def test_judge_quality_scores_the_change_not_the_knob_name(
+    state: str, updated: dict, expected: str
+):
+    assert judge_quality(state, "train", updated) == expected
+
+
+@pytest.mark.parametrize("state", ["overfit", "healthy", "underfit", "collapsed"])
+def test_judge_quality_ignores_keys_the_loop_ignores(state: str):
+    assert judge_quality(state, "train", {"label_smoothing": 0.1}) == "noop"
+    assert judge_quality(state, "train", {"architecture": {"widths": [8, 8]}}) == "noop"
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "stronger"),
+    [(0, 5, True), (5, 3, True), (3, 5, False), (5, 0, False)],
+)
+def test_early_stop_patience_gets_stronger_when_it_stops_sooner(old: int, new: int, stronger: bool):
+    assert _goes_up("early_stop_patience", old, new) is stronger
 
 
 def _no_planner(*args, **kwargs):

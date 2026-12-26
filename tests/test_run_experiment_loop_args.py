@@ -1,9 +1,17 @@
 import asyncio
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
 import pytest
+from pydantic_ai.exceptions import ModelHTTPError
+from pydantic_ai.messages import ModelResponse, ToolCallPart
+from pydantic_ai.models.function import FunctionModel
+
+from dlens.schemas._downstream import DatasetRef
+from dlens.tools._inference import MockInferBackend
+from dlens.tools._training import MockTrainBackend
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -194,3 +202,64 @@ def test_valid_boundaries_reach_ref(monkeypatch, tmp_path, flag, value):
         asyncio.run(module.main())
 
     assert len(ref_calls) == 1
+
+
+def test_planner_api_error_writes_partial_json_and_exits_1(monkeypatch, tmp_path, capsys):
+    data_root = tmp_path / "data"
+    data_root.mkdir()
+    out = tmp_path / "partial.json"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run_experiment_loop.py",
+            "--data-root",
+            str(data_root),
+            "--out-json",
+            str(out),
+            "--write-run-manifest",
+        ],
+    )
+
+    llm_calls = 0
+
+    def rate_limited_llm(messages, info):
+        nonlocal llm_calls
+        llm_calls += 1
+        if llm_calls == 2:
+            raise ModelHTTPError(
+                status_code=429, model_name="fake", body="secret-request-detail"
+            )
+        decision = {"action": "train", "rationale": "x", "updated_params": {"dropout": 0.3}}
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, decision)])
+
+    module = _load_script()
+    monkeypatch.setattr(
+        module,
+        "_ref",
+        lambda path, classes: DatasetRef(
+            root=path, class_names=classes, image_shape=(8, 8), num_samples=12
+        ),
+    )
+    monkeypatch.setattr(module, "OpenAIModel", lambda model_name: FunctionModel(rate_limited_llm))
+    monkeypatch.setattr(module, "TorchTrainBackend", lambda output_root: MockTrainBackend())
+    monkeypatch.setattr(module, "TorchInferBackend", MockInferBackend)
+    monkeypatch.setattr(module, "canonical_dataset_sha256", lambda root, class_names: "0" * 64)
+
+    assert asyncio.run(module.main()) == 1
+
+    text = out.read_text(encoding="utf-8")
+    written = json.loads(text)
+    assert written["completed"] is False
+    assert written["error_class"] == "ModelHTTPError"
+    assert len(written["runs"]) == 2
+    guard = written["runs"][-1]["planner_decision"]
+    assert guard["source"] == "loop_guard"
+    assert guard["rationale"] == "[loop guard] planner call failed (ModelHTTPError)"
+    # A run manifest describes a completed run, so none is written.
+    assert not out.with_suffix(".run_manifest.json").exists()
+
+    captured = capsys.readouterr()
+    assert "TRAJECTORY (2 iterations" in captured.out
+    assert "planner call failed (ModelHTTPError)" in captured.err
+    assert "secret-request-detail" not in text + captured.out + captured.err

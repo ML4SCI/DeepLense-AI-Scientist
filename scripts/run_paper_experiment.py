@@ -30,7 +30,7 @@ from dlens.agents._experiment_loop import ExperimentLoop
 from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStrategy
 from dlens.config import _llm_model_id, build_llm
 from dlens.schemas._experiment import ExperimentState
-from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
+from dlens.schemas._model_design import MAX_EPOCHS, ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.tools._analysis import compute_analysis
 from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
 from dlens.tools._training import build_dataset_ref as _ref
@@ -110,6 +110,12 @@ async def main() -> int:
     ):
         if value < 1:
             p.error(f"{flag} must be >= 1, got {value}")
+    for flag, val in (
+        ("--candidate-epochs", args.candidate_epochs),
+        ("--tune-epochs", args.tune_epochs),
+    ):
+        if val > MAX_EPOCHS:
+            p.error(f"{flag} must be <= {MAX_EPOCHS} (the TrainingConfig limit), got {val}")
     if not os.path.isdir(args.data_root):
         p.error(
             f"--data-root does not exist or is not a directory: {args.data_root}"

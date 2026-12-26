@@ -20,10 +20,20 @@ import os
 import re
 import time
 
-from dlens.agents._models import OpenAIModel
+from dlens.agents._models import OpenAIModel, needs_responses_api
 from dlens.agents._simulation_codegen import SimulationCodegenAgent, validate_output
 from dlens.schemas._codegen import SimSpec
 from dlens.tools._sandbox import get_sandbox
+
+
+def _build_openai_model(model_id: str):
+    """Build the OpenAI model for an id (gpt-5.6* needs the Responses API)."""
+    if needs_responses_api(model_id):
+        from pydantic_ai.models.openai import OpenAIResponsesModel
+
+        return OpenAIResponsesModel(model_id)
+    return OpenAIModel(model_name=model_id)
+
 
 FAILURE_PATTERNS = [
     ("wrong_signature", r"unexpected keyword argument|takes \d+ positional|got multiple values"),
@@ -138,7 +148,7 @@ async def main() -> int:
     for arm in arms:
         grounded = arm == "grounded"
         agent = SimulationCodegenAgent(
-            model=OpenAIModel(model_name=args.model), sandbox=sandbox,
+            model=_build_openai_model(args.model), sandbox=sandbox,
             max_retries=args.max_retries, grounded=grounded,
         )
         print(f"\n===== ARM: {arm} (model={args.model}, prompts={len(prompts)}, "

@@ -30,6 +30,7 @@ from dlens.schemas._downstream import DatasetRef, InferResult
 from dlens.schemas._experiment import ExperimentRun, ExperimentState
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.tools._analysis import _macro_auc, compute_analysis
+from dlens.tools._calibration import validate_probabilities_and_labels
 from dlens.tools._inference import CentroidInferBackend, MockInferBackend, get_infer_backend
 from dlens.tools._torch_backends import _load_images
 from dlens.tools._training import (
@@ -615,6 +616,27 @@ def test_mock_infer_accepts_single_class():
     assert dataset.num_classes == result.num_classes == 1
     assert result.num_samples == 4
     assert result.predictions == result.true_labels == [0, 0, 0, 0]
+    
+ 
+def test_mock_infer_single_class_probabilities_sum_to_one():
+    dataset = _ref(class_names=["only"], num_samples=4)
+    result = MockInferBackend().infer("unused", dataset)
+    assert result.probabilities == [[1.0], [1.0], [1.0], [1.0]]
+    validate_probabilities_and_labels(result.probabilities, result.true_labels)
+
+
+def test_mock_infer_multi_class_probabilities_unchanged():
+    two = MockInferBackend().infer("unused", _ref(num_samples=4))
+    for row in two.probabilities:
+        assert sum(row) == pytest.approx(1.0)
+        assert sorted(row) == pytest.approx([0.3, 0.7])
+
+    three = MockInferBackend().infer(
+        "unused", _ref(class_names=["a", "b", "c"], num_samples=6)
+    )
+    for row in three.probabilities:
+        assert sum(row) == pytest.approx(1.0)
+        assert sorted(row) == pytest.approx([0.15, 0.15, 0.7])
 
 
 def test_mock_infer_num_samples_zero_raises():
@@ -1400,3 +1422,14 @@ def test_compute_analysis_weakest_class_uses_unrounded_recall():
     assert analysis.summary.endswith(
         "weakest recall on class 'axion'."
     )
+
+
+def test_load_images_names_the_truncated_second_file(tmp_path: Path):
+    np.save(tmp_path / "cdm_0.npy", np.zeros((4, 4), dtype=np.float32))
+    bad_file = tmp_path / "cdm_1.npy"
+    np.save(bad_file, np.zeros((4, 4), dtype=np.float32))
+    bad_file.write_bytes(bad_file.read_bytes()[:-10])
+
+    ref = _ref(root=str(tmp_path), class_names=["cdm"], image_shape=(4, 4), num_samples=2)
+    with pytest.raises(ValueError, match=bad_file.name):
+        _load_images(ref)

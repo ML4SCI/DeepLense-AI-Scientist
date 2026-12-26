@@ -15,6 +15,7 @@ from __future__ import annotations
 from contextlib import ExitStack, contextmanager
 import hashlib
 import math
+import re
 import time
 import uuid
 from pathlib import Path
@@ -139,6 +140,55 @@ def _device(torch):
     except Exception:
         pass
     return torch.device("cpu")
+
+
+# Exactly the `cuda:<index>` spellings torch accepts: no leading zeros and no
+# non-ASCII digits, which `str.isdigit()` would let through.
+_CUDA_DEVICE = re.compile(r"cuda:(?:0|[1-9][0-9]*)")
+
+
+def check_device(device: str | None) -> None:
+    """Reject a device string that is mistyped or not available on this machine.
+
+    ``None`` keeps automatic selection (CUDA, then MPS, then CPU) exactly as it
+    is. The accepted values are the ones the scripts' help texts name: ``cpu``,
+    ``mps``, ``cuda`` and ``cuda:<index>``, compared exactly as given (torch does
+    not strip either). ``cpu:0`` is refused because torch
+    trains on it and then cannot restore a checkpoint tagged with it. Torch is
+    imported only once a non-CPU device actually has to be checked.
+    """
+    if device is None:
+        return
+    if device == "cpu":
+        return
+    text = device
+    if text != "mps" and text != "cuda" and not (
+        isinstance(text, str) and _CUDA_DEVICE.fullmatch(text)
+    ):
+        raise ValueError(f"device must be cpu, cuda, cuda:<index> or mps, got {device!r}")
+    torch = _require_torch()
+    if text == "mps":
+        available = (
+            hasattr(torch, "backends")
+            and hasattr(torch.backends, "mps")
+            and torch.backends.mps.is_available()
+        )
+        if not available:
+            raise ValueError(
+                f"device {text!r} was requested, but MPS isn't available on this machine"
+            )
+        return
+    if not (hasattr(torch, "cuda") and torch.cuda.is_available()):
+        raise ValueError(
+            f"device {text!r} was requested, but CUDA isn't available on this machine"
+        )
+    if text != "cuda":
+        index = int(text.split(":", 1)[1])
+        count = torch.cuda.device_count()
+        if index >= count:
+            raise ValueError(
+                f"device {text!r} was requested, but only {count} CUDA device(s) are visible"
+            )
 
 
 def build_model(arch: ArchitectureSpec, dropout: float = 0.0):
@@ -312,6 +362,42 @@ def _build_scheduler(torch, optimizer, config: TrainingConfig):
     )
 
 
+def _holdout_split(
+    y: np.ndarray, n_hold: int, num_classes: int, seed: int
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return the (holdout, training) indices for early stopping.
+
+    The holdout is the first ``n_hold`` indices of a seeded permutation. If that
+    leaves a class with no training samples, the fallback walks the same
+    permutation and skips any sample that would remove a class's last training
+    sample, so the same seed always gives the same split. Raises
+    ``RuntimeError`` when no holdout of ``n_hold`` samples can keep every class.
+    """
+    idx = np.random.default_rng(seed).permutation(len(y))
+    hold, keep = idx[:n_hold], idx[n_hold:]
+    if np.all(np.bincount(y[keep], minlength=num_classes) > 0):
+        return hold, keep
+
+    n_train = len(y) - n_hold
+    if n_train < num_classes:
+        raise RuntimeError(
+            "No early-stopping holdout keeps a training sample of every class: "
+            f"holding out {n_hold} of {len(y)} sample(s) leaves {n_train} for "
+            f"{num_classes} classes."
+        )
+    remaining = np.bincount(y, minlength=num_classes)
+    held: list[int] = []
+    for i in idx:
+        if len(held) == n_hold:
+            break
+        if remaining[y[i]] > 1:
+            held.append(int(i))
+            remaining[y[i]] -= 1
+    held_set = set(held)
+    keep = np.array([i for i in idx if int(i) not in held_set], dtype=idx.dtype)
+    return np.array(held, dtype=idx.dtype), keep
+
+
 class TorchTrainBackend:
     """Real CNN training driven by ArchitectureSpec + TrainingConfig."""
 
@@ -325,6 +411,13 @@ class TorchTrainBackend:
         rng_isolation: bool = False,
         augment_mode: str = "batch",
     ) -> None:
+        check_device(device)
+        if (
+            isinstance(seed, bool)
+            or not isinstance(seed, (int, np.integer))
+            or seed < 0
+        ):
+            raise ValueError(f"seed must be a non-negative integer, got {seed!r}.")
         if augment_mode not in _AUGMENT_MODES:
             raise ValueError(
                 f"augment_mode must be one of {_AUGMENT_MODES}, got {augment_mode!r}"
@@ -335,7 +428,7 @@ class TorchTrainBackend:
         # the definitive paper run and the broadened architecture search); vary it
         # for multi-seed replication, where the spread across seeds IS the
         # measurement.
-        self._seed = seed
+        self._seed = int(seed)
         self._rng_isolation = bool(rng_isolation)
         self._augment_mode = augment_mode
 
@@ -445,9 +538,7 @@ class TorchTrainBackend:
                     f"Early stopping requires at least 2 training samples after the "
                     f"10% holdout split (got {n_total} sample(s), holdout={n_hold})."
                 )
-            rng = np.random.default_rng(self._seed)
-            idx = rng.permutation(n_total)
-            hold, keep = idx[:n_hold], idx[n_hold:]
+            hold, keep = _holdout_split(y, n_hold, dataset.num_classes, self._seed)
             es_x, es_y = x[hold], y[hold]
             x, y = x[keep], y[keep]
             counts = np.bincount(y, minlength=dataset.num_classes)
@@ -464,7 +555,7 @@ class TorchTrainBackend:
         # Preserve the float32 statistics used by published runs when finite.
         with np.errstate(over="ignore", invalid="ignore"):
             mean, std = float(x.mean()), float(x.std())
-        if not (np.isfinite(mean) and np.isfinite(std)):
+        if std == 0.0 or not (np.isfinite(mean) and np.isfinite(std)):
             mean, std = float(x.mean(dtype=np.float64)), float(x.std(dtype=np.float64))
         std = std or 1.0
         x = _normalize_images(x, mean, std)
@@ -688,6 +779,7 @@ class TorchInferBackend:
     name = "torch"
 
     def __init__(self, device: str | None = None) -> None:
+        check_device(device)
         self._device_override = device
 
     def infer(self, weights_path: str, dataset: DatasetRef) -> InferResult:
