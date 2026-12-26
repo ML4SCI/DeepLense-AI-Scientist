@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import sys
 
 import pytest
 
@@ -5987,3 +5988,149 @@ def test_class_body_saved_array_events_are_propagated(snippet: str, passes: bool
         + snippet
     )
     assert compare_code_to_params(code, _PARAMS).passed is passes
+
+
+_RENDER_ANCHOR = "image = image_model.image("
+
+_MUTATING_POSITIONS = {
+    "except-type": (
+        "try:\n    1 / 0\n"
+        "except (kwargs_lens[0].update(theta_E=2.5) or ZeroDivisionError):\n    pass"
+    ),
+    "except-type-helper": (
+        "def bad():\n    kwargs_lens[0].update(theta_E=2.5)\n    return ZeroDivisionError\n"
+        "try:\n    1 / 0\nexcept bad():\n    pass"
+    ),
+    "except-star-type": (
+        "try:\n    raise ExceptionGroup('e', [ValueError()])\n"
+        "except* (kwargs_lens[0].update(theta_E=2.5) or ValueError):\n    pass"
+    ),
+    "for-target-subscript": (
+        "L = [0]\nfor L[kwargs_lens[0].update(theta_E=2.5) or 0] in [1]:\n    pass"
+    ),
+    "with-as-subscript": (
+        "import contextlib\nL = [0]\n"
+        "with contextlib.nullcontext(1) as L[kwargs_lens[0].update(theta_E=2.5) or 0]:\n    pass"
+    ),
+    "comprehension-target": (
+        "L = [0]\n[0 for L[kwargs_lens[0].update(theta_E=2.5) or 0] in [1]]"
+    ),
+    "function-type-param-bound": (
+        "def f[T: kwargs_lens[0].update(theta_E=2.5)]():\n    pass\n"
+        "f.__type_params__[0].__bound__"
+    ),
+    "class-type-param-bound": (
+        "class C[T: kwargs_lens[0].update(theta_E=2.5)]:\n    pass\n"
+        "C.__type_params__[0].__bound__"
+    ),
+}
+
+_ORDINARY_POSITIONS = {
+    "except-type": "try:\n    1 / 0\nexcept (ZeroDivisionError, ValueError):\n    pass",
+    "except-star-type": (
+        "try:\n    raise ExceptionGroup('e', [ValueError()])\nexcept* ValueError:\n    pass"
+    ),
+    "for-target-subscript": "L = [0]\nfor L[0] in [1]:\n    pass",
+    "with-as-subscript": (
+        "import contextlib\nL = [0]\nwith contextlib.nullcontext(1) as L[0]:\n    pass"
+    ),
+    "comprehension-target": "L = [0]\n[0 for L[0] in [1]]",
+    "function-type-param-bound": "def f[T: int]():\n    pass\nf.__type_params__[0].__bound__",
+    "class-type-param-bound": "class C[T: int]:\n    pass\nC.__type_params__[0].__bound__",
+}
+
+
+def _insert_before_render(snippet: str) -> str:
+    assert _RENDER_ANCHOR in _IMAGE_MODEL_PROGRAM
+    return _IMAGE_MODEL_PROGRAM.replace(_RENDER_ANCHOR, snippet + "\n" + _RENDER_ANCHOR, 1)
+
+
+@pytest.mark.parametrize(
+    "snippet", list(_MUTATING_POSITIONS.values()), ids=list(_MUTATING_POSITIONS)
+)
+def test_a_call_inside_an_expression_position_is_walked(snippet: str) -> None:
+    # The except type, the sub-expressions of a for/with/comprehension target and a
+    # PEP 695 bound all run before the name is bound; a mutation there must not pass.
+    comp = compare_code_to_params(_insert_before_render(snippet), _PARAMS)
+    assert not comp.passed, f"a mutation in {snippet.splitlines()[0]!r} was not caught"
+
+
+@pytest.mark.parametrize(
+    "snippet", list(_ORDINARY_POSITIONS.values()), ids=list(_ORDINARY_POSITIONS)
+)
+def test_ordinary_code_in_those_positions_still_passes(snippet: str) -> None:
+    comp = compare_code_to_params(_insert_before_render(snippet), _PARAMS)
+    assert comp.passed, comp.messages
+
+
+_CLAUSE_ORDER_AND_ALIAS_POSITIONS = {
+    "except-clause-order": (
+        "try:\n    1 / 0\n"
+        "except (kwargs_lens[0].update(theta_E=2.5) or ValueError):\n    raise\n"
+        "except ZeroDivisionError:\n    pass"
+    ),
+    "comprehension-target-uses-an-earlier-name": (
+        "L = [0]\n[0 for alias, L[alias.update(theta_E=2.5) or 0] in [(kwargs_lens[0], 1)]]"
+    ),
+    "assignment-target-uses-an-earlier-name": (
+        "L = [0]\nalias, L[alias.update(theta_E=2.5) or 0] = kwargs_lens[0], 1"
+    ),
+    "loop-target-lens-dict": (
+        "L = [0]\nfor L[0] in kwargs_lens:\n    pass\nL[0].update(theta_E=2.5)"
+    ),
+    "type-param-bound-after-rebind": (
+        "target = {}\ndef f[T: target.update(theta_E=2.5)]():\n    pass\n"
+        "target = kwargs_lens[0]\nf.__type_params__[0].__bound__"
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "snippet", list(_CLAUSE_ORDER_AND_ALIAS_POSITIONS.values()),
+    ids=list(_CLAUSE_ORDER_AND_ALIAS_POSITIONS),
+)
+def test_clause_order_and_rebinding_positions_are_caught(snippet: str) -> None:
+    comp = compare_code_to_params(_insert_before_render(snippet), _PARAMS)
+    assert not comp.passed, f"{snippet.splitlines()[0]!r} was not caught"
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "try:\n    1 / 0\nexcept (ValueError, TypeError) as exc:\n    print(exc)",
+        "for i, v in enumerate([1, 2]):\n    print(i, v)",
+        "vals = [x * 2 for x in [1, 2, 3]]\nprint(vals)",
+        "import numpy as np\ndef f[T: np.ndarray]():\n    pass\nf.__type_params__[0].__bound__",
+        "def g[T: list[int]]():\n    pass\ng.__type_params__[0].__bound__",
+        "def h[T: int | None]():\n    pass\nh.__type_params__[0].__bound__",
+        "type Alias = list[int]\nprint(Alias)",
+    ],
+    ids=[
+        "named-except",
+        "enumerate-pair",
+        "plain-comprehension",
+        "bound-np-ndarray",
+        "bound-list-int",
+        "bound-int-or-none",
+        "type-alias-static",
+    ],
+)
+def test_static_positions_keep_passing(snippet: str) -> None:
+    comp = compare_code_to_params(_insert_before_render(snippet), _PARAMS)
+    assert comp.passed, comp.messages
+
+
+@pytest.mark.skipif(sys.version_info < (3, 13), reason="type-parameter defaults need Python 3.13")
+def test_type_parameter_default_with_a_call_fails_closed() -> None:
+    snippet = (
+        "def f[T = kwargs_lens[0].update(theta_E=2.5)]():\n    pass\n"
+        "f.__type_params__[0].default_value"
+    )
+    assert not compare_code_to_params(_insert_before_render(snippet), _PARAMS).passed
+
+
+@pytest.mark.skipif(sys.version_info < (3, 13), reason="type-parameter defaults need Python 3.13")
+def test_type_parameter_default_that_is_static_keeps_passing() -> None:
+    snippet = "def f[T = int]():\n    pass\nf.__type_params__[0].default_value"
+    comp = compare_code_to_params(_insert_before_render(snippet), _PARAMS)
+    assert comp.passed, comp.messages
