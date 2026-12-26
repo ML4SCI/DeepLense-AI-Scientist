@@ -13,7 +13,8 @@ Recognized variables (all optional):
     DLENS_MODEL            model name/tag                     (default: qwen3:8b)
     DLENS_MODEL_PORT       port for local servers             (provider default)
     DLENS_MODEL_BASE_URL   base URL for openai_compatible (e.g. a shared vLLM gateway / OpenRouter)
-    DLENS_MODEL_API_KEY    API key for openai_compatible / openai (else OPENAI_API_KEY)
+    DLENS_MODEL_API_KEY    API key for openai_compatible / openai
+                           (OPENAI_API_KEY fallback applies to openai only)
 
 Recommended local models:
     qwen3:8b   (default, ~5.2 GB) — single-GPU friendly, tool calling.
@@ -89,7 +90,11 @@ class ModelSettings:
             model=model,
             port=_env("DLENS_MODEL_PORT"),
             base_url=_env("DLENS_MODEL_BASE_URL"),
-            api_key=_env("DLENS_MODEL_API_KEY") or _env("OPENAI_API_KEY"),
+            # OPENAI_API_KEY belongs to the hosted provider only. Falling back
+            # to it for a local server or gateway would send that key to
+            # another service.
+            api_key=_env("DLENS_MODEL_API_KEY")
+            or (_env("OPENAI_API_KEY") if provider == "openai" else None),
         )
 
     def build(self) -> Model:
