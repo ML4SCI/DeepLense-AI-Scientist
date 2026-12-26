@@ -9,11 +9,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+import numpy as np
 import torch
 from PIL import Image, ImageFont
 
 from dlens.sr_models import SRArchitecture, build_sr_model
-from dlens.sr_visuals import display_font, fixed_sample_ids, render_comparison
+from dlens.sr_visuals import display_font, display_tile, fixed_sample_ids, render_comparison
 from scripts.report_sr_scientist import main, render
 
 
@@ -36,6 +37,36 @@ def _write_scores(path: Path):
 
 
 class VisualTests(unittest.TestCase):
+    def test_display_tile_clips_and_rounds(self):
+        array = np.array([[-1.0, 0.25], [0.5, 2.0]])
+        tile = display_tile(array, 2)
+        self.assertEqual(tile.mode, "RGB")
+        self.assertEqual(np.asarray(tile)[..., 0].tolist(), [[0, 64], [128, 255]])
+
+        edges = np.array([[-0.01, 0.0], [1.0, 1.01]])
+        self.assertEqual(
+            np.asarray(display_tile(edges, 2))[..., 0].tolist(),
+            [[0, 0], [255, 255]],
+        )
+
+    def test_display_tile_applies_sqrt_stretch_after_clipping(self):
+        array = np.array([[-1.0, 0.25], [0.5, 2.0]])
+        tile = display_tile(array, 2, sqrt_stretch=True)
+        self.assertEqual(np.asarray(tile)[..., 0].tolist(), [[0, 128], [180, 255]])
+
+    def test_display_tile_resizes_with_nearest_neighbour(self):
+        checker = np.array([[0.0, 1.0], [1.0, 0.0]])
+        tile = display_tile(checker, 4)
+        self.assertEqual(
+            np.asarray(tile)[..., 0].tolist(),
+            [
+                [0, 0, 255, 255],
+                [0, 0, 255, 255],
+                [255, 255, 0, 0],
+                [255, 255, 0, 0],
+            ],
+        )
+
     def test_display_font_fallback_honours_requested_size(self):
         real_truetype = ImageFont.truetype
 
