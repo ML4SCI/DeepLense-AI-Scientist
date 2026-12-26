@@ -343,12 +343,15 @@ def test_unknown_planner_provider_is_rejected(tmp_path, monkeypatch):
 
 
 # --------------------------------------------------------------------------- #
-# Model API outages (#943): what finished is saved to a separate partial file.
+# Failures after finished work (#943): what finished is saved to a separate partial file.
 # --------------------------------------------------------------------------- #
 
 
 def _run_with_outage(monkeypatch, tmp_path, failing: str, out: Path, *extra: str) -> int:
-    """Run main() on mock training; the second call that asks for ``failing`` gets a 429."""
+    """Run main() on mock training; the second call that asks for ``failing`` gets a 429.
+
+    ``failing="train"`` makes the second tuning run fail in training instead.
+    """
     candidate = {
         "name": "tiny", "family": "cnn", "input_shape": [4, 4],
         "depths": [1, 1], "widths": [8, 16], "rationale": "x",
@@ -368,8 +371,14 @@ def _run_with_outage(monkeypatch, tmp_path, failing: str, out: Path, *extra: str
             raise ModelHTTPError(status_code=429, model_name="fake", body="secret-request-detail")
         return ModelResponse(parts=[ToolCallPart(tool.name, replies[field])])
 
+    class TrainBackend(MockTrainBackend):
+        def train(self, *args):
+            if failing == "train" and "action" in calls:
+                raise OSError("local-training-detail")
+            return super().train(*args)
+
     monkeypatch.setattr(MODULE, "build_llm", lambda *a, **kw: FunctionModel(rate_limited_llm))
-    monkeypatch.setattr(MODULE, "TorchTrainBackend", lambda output_root: MockTrainBackend())
+    monkeypatch.setattr(MODULE, "TorchTrainBackend", lambda output_root: TrainBackend())
     monkeypatch.setattr(MODULE, "TorchInferBackend", MockInferBackend)
     _make_dataset_dir(tmp_path / "train_small")
     _make_dataset_dir(tmp_path / "val")
@@ -396,22 +405,36 @@ def test_search_outage_writes_partial_json_and_exits_1(tmp_path, monkeypatch, ca
     assert "secret-request-detail" not in text + captured.out + captured.err
 
 
-def test_planner_outage_writes_partial_json_and_exits_1(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize(
+    ("failing", "error_class", "runs", "message"),
+    [
+        ("action", "ModelHTTPError", 2, "planner call failed (ModelHTTPError)"),
+        ("train", "OSError", 1, "training failed (OSError)"),
+    ],
+    ids=["planner-429", "training-failure"],
+)
+def test_phase_b_failure_writes_partial_json_and_exits_1(
+    tmp_path, monkeypatch, capsys, failing, error_class, runs, message
+):
     out = tmp_path / "run.v2"
     extra = ["--out-json", str(out), "--rounds", "1", "--planner-provider", "ollama"]
 
-    assert _run_with_outage(monkeypatch, tmp_path, "action", out, *extra) == 1
+    assert _run_with_outage(monkeypatch, tmp_path, failing, out, *extra) == 1
 
     assert out.read_bytes() == b"earlier completed result"
     text = (tmp_path / "run.v2.partial.json").read_text()
     written = json.loads(text)
     assert written["completed"] is False
-    assert written["error_class"] == "ModelHTTPError"
+    assert written["error_class"] == error_class
     assert written["planner"]["provider"] == "ollama"
     assert written["search"]["winner"]["name"] == "tiny"
-    assert len(written["tuning"]["runs"]) == 2
+    assert len(written["tuning"]["runs"]) == runs
     assert "predictions" not in written["tuning"]["runs"][0]["infer_result"]
 
     captured = capsys.readouterr()
-    assert "planner call failed (ModelHTTPError)" in captured.err
+    assert message in captured.err
     assert "secret-request-detail" not in text + captured.out + captured.err
+    # A local training error is shown in full on stderr, but never saved.
+    assert ("Traceback" in captured.err) == (failing == "train")
+    assert ("OSError: local-training-detail" in captured.err) == (failing == "train")
+    assert "local-training-detail" not in text + captured.out

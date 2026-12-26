@@ -30,6 +30,7 @@ import json
 import os
 import sys
 import time
+import traceback
 from typing import Any
 
 from dlens.agents._architecture_search import (
@@ -40,7 +41,8 @@ from dlens.agents._architecture_search import (
 )
 from dlens.agents._experiment_loop import (
     ExperimentLoop,
-    PlannerCallError,
+    ExperimentLoopError,
+    RunFailedError,
     best_run_by_val_accuracy,
 )
 from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStrategy
@@ -54,9 +56,9 @@ RULE = "=" * 78
 
 
 def _save_partial(
-    out: str, payload: dict[str, Any], exc: SearchCallError | PlannerCallError
+    out: str, payload: dict[str, Any], exc: SearchCallError | ExperimentLoopError
 ) -> int:
-    """Save what finished before an API outage and return exit code 1.
+    """Save what finished before the failure and return exit code 1.
 
     It goes in its own file next to ``out``, so an earlier completed result is kept.
     """
@@ -239,8 +241,11 @@ async def main() -> int:
             architecture=result.winner, training_config=cfg,
             max_iterations=args.tune_iterations,
         )
-    except PlannerCallError as exc:
+    except ExperimentLoopError as exc:
         phase_b = time.monotonic() - tB
+        if isinstance(exc, RunFailedError):
+            # A local error, so show all of it. A planner error can carry request details.
+            traceback.print_exception(exc.__cause__)
         best = best_run_by_val_accuracy(exc.state)
         partial["search"] = result.model_dump(mode="json")
         partial["tuning"] = exc.state.model_dump(mode="json", exclude={
