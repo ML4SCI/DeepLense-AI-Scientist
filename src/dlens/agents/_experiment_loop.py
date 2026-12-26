@@ -36,7 +36,7 @@ from typing import Any, Literal, Optional, Protocol, runtime_checkable
 from pydantic import ValidationError
 from pydantic_ai.exceptions import ModelAPIError
 
-from dlens.agents._architecture_search import _structure_key
+from dlens.agents._architecture_search import _has_default_size, _structure_key
 from dlens.schemas._downstream import DatasetRef
 from dlens.schemas._experiment import (
     ExperimentRun,
@@ -401,6 +401,33 @@ class ExperimentLoop:
                               f"asks for an {why}; build_model would fall back to "
                               f"resnet18's blocks and the run would be recorded under "
                               f"the wrong name.",
+                    source="loop_guard",
+                    planner_decision=decision,
+                )
+                break
+
+            # The other families have no presets: without `depths`, build_model
+            # builds the same default size whatever the name says, so a switch
+            # to, say, `vit_large` would train vit_tiny's model under that name.
+            # cnn/resnet are left to the guard above.
+            if (
+                arch.family not in (ArchFamily.CNN, ArchFamily.RESNET)
+                and _has_default_size(arch)
+                and (
+                    arch.name != prev_arch.name
+                    or arch.family != prev_arch.family
+                    or not _has_default_size(prev_arch)
+                )
+            ):
+                why = (f"{arch.family.value} architecture {arch.name!r} without "
+                       f"depths and widths")
+                print(f"    [guard] {why} — not training.", flush=True)
+                run.planner_decision = PlannerDecision(
+                    action=PlannerAction.REPORT,
+                    rationale=f"[loop guard] planner decision {decision.updated_params} "
+                              f"asks for {why}; the {arch.family.value} family has "
+                              f"no preset sizes, so build_model would build its default "
+                              f"size and the run would be recorded under the wrong name.",
                     source="loop_guard",
                     planner_decision=decision,
                 )
