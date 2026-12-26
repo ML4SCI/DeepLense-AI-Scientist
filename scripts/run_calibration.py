@@ -5,6 +5,10 @@ Reads a ``*_probabilities.json`` file produced by ``scripts/run_classification.p
 10-bin reliability diagram data, paired sample bootstrap 95% confidence intervals,
 and optional post-hoc scalar temperature scaling (validation split only).
 
+The ECE intervals, raw and post-scaling, are percentile bootstraps of an upward-biased
+estimate and do not correct for that bias, so they can sit above the true ECE for small
+samples or well-calibrated models. The report says so in ``bootstrap.ece_note``.
+
 No LLMs, PyTorch checkpoints, GPUs, or new training/inference runs are needed.
 
 Usage:
@@ -132,6 +136,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"  bootstrap note: {boot['reason']}")
     elif "warning" in boot:
         print(f"  bootstrap warning: {boot['warning']}")
+    if "ece_note" in boot:
+        print(f"  ECE note: {boot['ece_note']}")
 
     ts = report["temperature_scaling"]
     if ts.get("enabled"):

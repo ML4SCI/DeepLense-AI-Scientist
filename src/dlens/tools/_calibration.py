@@ -34,6 +34,12 @@ DEFAULT_SEED = 0
 DEFAULT_CONFIDENCE_LEVEL = 0.95
 MIN_BOOTSTRAP_SAMPLES = 10
 SMALL_SAMPLE_WARNING_THRESHOLD = 30
+# Reported with every bootstrap ECE interval, raw and post-scaling.
+ECE_INTERVAL_NOTE = (
+    "ECE intervals (raw and post-scaling) are percentile bootstraps of an upward-biased "
+    "estimate and do not correct for that bias, so they can sit above the true ECE for "
+    "small samples or well-calibrated models."
+)
 # Minimum validation sample count required to fit post-hoc scalar temperature scaling.
 MIN_TEMPERATURE_FIT_SAMPLES = 20
 # Tolerance in log(T) space around _LOG_TEMP_BOUNDS for reporting boundary-saturated fits.
@@ -794,6 +800,11 @@ def bootstrap_calibration_intervals(
     emitting misleading bounds. When ``refit_temperature=True``, post-scaling
     bootstrap intervals are explicitly marked ``in_sample=True``. A flat full-sample
     NLL leaves the identity estimates in place but disables post-scaling intervals.
+
+    The ECE intervals, raw and post-scaling, are percentile bootstraps of an
+    upward-biased estimate and do not correct for that bias, so they can sit above
+    the true ECE for small samples or well-calibrated models. Available results say
+    so in ``ece_note``.
     """
     if not _is_int(n_replicates) or int(n_replicates) < 0:
         raise ValueError(
@@ -946,6 +957,7 @@ def bootstrap_calibration_intervals(
         "n_replicates": reps,
         "seed": int(seed),
         "available": True,
+        "ece_note": ECE_INTERVAL_NOTE,
         "ece": {
             "estimate": base["ece"],
             ci_key: _percentile_ci(ece_reps, conf_level),

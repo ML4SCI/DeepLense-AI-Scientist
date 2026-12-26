@@ -119,6 +119,7 @@ def test_run_calibration_default_writes_sibling_and_preserves_source(tmp_path: P
     captured = capsys.readouterr().out
     assert "calibration ->" in captured
     assert "ECE (10b):" in captured
+    assert f"ECE note: {report['bootstrap']['ece_note']}" in captured
 
 
 def test_run_calibration_v1_omits_sample_filenames_and_custom_out(tmp_path: Path):

@@ -694,3 +694,51 @@ def test_temperature_tolerates_nonzero_nll_roundoff():
 
     result = bootstrap_calibration_intervals(probs, labels, n_replicates=12, refit_temperature=True)
     assert result["post_scaling"]["temperature"] == {"estimate": 1.0, "ci95": None}
+
+
+def test_ece_note_is_reported_for_raw_and_post_scaling_intervals():
+    probs, labels = _make_synthetic_dataset(60, seed=19)
+    for refit in (False, True):
+        boot = bootstrap_calibration_intervals(
+            probs, labels, n_replicates=20, seed=0, refit_temperature=refit
+        )
+        note = boot["ece_note"]
+        assert "raw and post-scaling" in note
+        assert "percentile bootstraps" in note
+        assert "upward-biased" in note
+        assert "above the true ECE" in note
+
+    # It sits next to the small-sample warning, not in place of it
+    mid_n = SMALL_SAMPLE_WARNING_THRESHOLD - 5
+    small = bootstrap_calibration_intervals(probs[:mid_n], labels[:mid_n], n_replicates=20, seed=0)
+    assert "warning" in small and "ece_note" in small
+
+    # No interval, nothing to qualify
+    disabled = bootstrap_calibration_intervals(probs, labels, n_replicates=0, seed=0)
+    assert "ece_note" not in disabled
+
+
+def test_ece_note_leaves_every_interval_unchanged():
+    # Bounds recorded before the note was added, so the measured run stays reproducible.
+    raw = {
+        "ece": [0.0458128702311, 0.128269300993],
+        "brier": [0.168507622408, 0.339842881315],
+        "nll": [0.311610453503, 0.594525808418],
+        "accuracy": [0.774375, 0.892083333333],
+    }
+    post = {
+        "temperature": [1.07461887434, 1.69262911095],
+        "ece": [0.029519278223, 0.117996549452],
+        "brier": [0.169084058224, 0.310883505729],
+        "nll": [0.305369827222, 0.520642757803],
+        "accuracy": [0.774375, 0.892083333333],
+    }
+    probs, labels = _make_synthetic_dataset(120, seed=11, temperature_mismatch=3.0)
+    boot = bootstrap_calibration_intervals(
+        probs, labels, n_replicates=40, seed=0, refit_temperature=True
+    )
+    for metric, bounds in raw.items():
+        assert boot[metric]["ci95"] == pytest.approx(bounds, abs=1e-9)
+    # The refitted temperature comes from a numerical search, so allow for its tolerance
+    for metric, bounds in post.items():
+        assert boot["post_scaling"][metric]["ci95"] == pytest.approx(bounds, abs=1e-6)
