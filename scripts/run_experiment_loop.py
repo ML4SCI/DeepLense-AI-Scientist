@@ -110,7 +110,14 @@ async def main() -> int:
     p.add_argument("--model", default="gpt-5.2", help="Ignored with --strategy random or tree.")
     p.add_argument("--max-iterations", type=int, default=4)
     p.add_argument("--epochs", type=int, default=12, help="Baseline epochs (iteration 0).")
-    p.add_argument("--out-json", default=None)
+    p.add_argument(
+        "--out-json", default=None,
+        help=(
+            "New trajectory JSON path. Neither this file nor its .run_manifest.json "
+            "sibling may already exist. Use a fresh --out-json for subsequent runs "
+            "when the default output is taken."
+        ),
+    )
     p.add_argument(
         "--train-manifest",
         default=None,
@@ -189,6 +196,10 @@ async def main() -> int:
             f"argument --out-json: {out} is a directory; "
             f"pass a file path such as {os.path.join(out, filename)}"
         )
+    manifest_path = os.path.splitext(out)[0] + ".run_manifest.json"
+    for path in (out, manifest_path):
+        if os.path.exists(path):
+            p.error(f"Output file {path} already exists; choose a new output path with --out-json.")
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
 
     train_path = os.path.join(args.data_root, args.train_dir)
@@ -336,8 +347,6 @@ async def main() -> int:
         print(f"planner call failed ({error_class}); the run is incomplete", file=sys.stderr)
         return 1
     if args.write_run_manifest:
-        manifest_path = os.path.splitext(out)[0] + ".run_manifest.json"
-
         manifest = build_run_manifest(
             manifest_path=manifest_path,
             state=state,

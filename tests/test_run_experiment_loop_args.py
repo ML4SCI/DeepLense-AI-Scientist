@@ -2,6 +2,7 @@ import asyncio
 import importlib.util
 import json
 import sys
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -73,6 +74,80 @@ def test_out_json_existing_directory_fails_before_ref(monkeypatch, tmp_path, cap
     assert not ref_calls
     assert out_dir.is_dir()
     assert not (out_dir / "experiment_loop_random.json").exists()
+
+
+@pytest.fixture(params=["custom", "react", "random", "tree"])
+def loop_output(request, tmp_path):
+    data_root = tmp_path / "data"
+    data_root.mkdir()
+    strategy = "react" if request.param == "custom" else request.param
+    argv = ["run_experiment_loop.py", "--data-root", str(data_root), "--strategy", strategy]
+    if request.param == "custom":
+        out = tmp_path / "nested" / "trajectory.json"
+        argv += ["--out-json", str(out)]
+    else:
+        out = data_root / {
+            "react": "experiment_loop_trajectory.json",
+            "random": "experiment_loop_random.json",
+            "tree": "experiment_loop_tree.json",
+        }[strategy]
+    return out, argv
+
+
+@pytest.mark.parametrize("write_manifest", [False, True], ids=["without-manifest", "with-manifest"])
+@pytest.mark.parametrize("occupied", ["both", "trajectory", "manifest"])
+def test_occupied_output_fails_before_ref(
+    monkeypatch, tmp_path, capsys, loop_output, write_manifest, occupied,
+):
+    out, argv = loop_output
+    manifest = out.with_suffix(".run_manifest.json")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    trajectory_bytes = b'{"completed": true, "runs": []}\n'
+    manifest_bytes = json.dumps({
+        "stage_records": [{
+            "stage": "trajectory", "path": out.name,
+            "sha256": sha256(trajectory_bytes).hexdigest(),
+        }],
+    }).encode("utf-8")
+    existing = {}
+    if occupied in ("both", "trajectory"):
+        existing[out] = trajectory_bytes
+    if occupied in ("both", "manifest"):
+        existing[manifest] = manifest_bytes
+    for path, contents in existing.items():
+        path.write_bytes(contents)
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+
+    module = _load_script()
+    ref_calls = []
+    _patch_ref(monkeypatch, module, ref_calls)
+    monkeypatch.setattr(sys, "argv", argv + (["--write-run-manifest"] if write_manifest else []))
+    with pytest.raises(SystemExit) as exc_info:
+        asyncio.run(module.main())
+
+    assert exc_info.value.code == 2
+    error = capsys.readouterr().err
+    assert str(out if out in existing else manifest) in error
+    assert "already exists" in error
+    assert "new output path" in error
+    assert not ref_calls
+    assert {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == before
+
+
+@pytest.mark.parametrize("write_manifest", [False, True], ids=["without-manifest", "with-manifest"])
+def test_free_output_reaches_ref(monkeypatch, loop_output, write_manifest):
+    out, argv = loop_output
+    module = _load_script()
+    ref_calls = []
+    _patch_ref(monkeypatch, module, ref_calls)
+    monkeypatch.setattr(sys, "argv", argv + (["--write-run-manifest"] if write_manifest else []))
+
+    with pytest.raises(_ReachedRef):
+        asyncio.run(module.main())
+
+    assert len(ref_calls) == 1
+    assert not out.exists()
+    assert not out.with_suffix(".run_manifest.json").exists()
 
 
 @pytest.mark.parametrize("epochs", [0, 1001])
