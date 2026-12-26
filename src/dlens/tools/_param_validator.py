@@ -185,14 +185,19 @@ def _blurred_centre(profile, sigma_r: float, sigma_t: float) -> float:
 
 
 def _tangential_stretch(params: LensParameterSet, src: dict[str, float]) -> float:
-    """Tangential magnification of the source centre's outer image, treating the
-    first lens with a theta_E as an SIS: mu_t = 1 + theta_E / beta (radial mu = 1)."""
+    """Tangential magnification of the source centre's outer image, treating the lens
+    with the largest theta_E (on a tie, the one closest to the source) as an SIS:
+    mu_t = 1 + theta_E / beta (radial mu = 1). The order of the lenses doesn't matter."""
+    lenses = []
     for kw in params.kwargs_lens:
         if kw.get("theta_E", 0.0) > 0:
             beta = math.hypot(src.get("center_x", 0.0) - kw.get("center_x", 0.0),
                               src.get("center_y", 0.0) - kw.get("center_y", 0.0))
-            return min(1.0 + kw["theta_E"] / beta, _MAX_STRETCH) if beta > 0 else _MAX_STRETCH
-    return 1.0
+            lenses.append((kw["theta_E"], beta))
+    if not lenses:
+        return 1.0
+    theta_e, beta = min(lenses, key=lambda lens: (-lens[0], lens[1]))
+    return min(1.0 + theta_e / beta, _MAX_STRETCH) if beta > 0 else _MAX_STRETCH
 
 
 def _source_peak(params: LensParameterSet, name: str, kw: dict[str, float], sigma: float) -> float | None:

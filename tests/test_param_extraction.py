@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import itertools
 import math
 
 import pytest
@@ -421,6 +422,42 @@ def test_validator_snr_is_not_estimated_for_several_sources():
     res = validate_parameters(LensParameterSet.model_validate(two))
     assert "snr" not in res.checks and res.snr_estimate is None
     assert res.passed, res.messages
+
+
+_MAIN_LENS = ("SIE", {"theta_E": 1.0, "e1": 0.1, "e2": 0.0, "center_x": 0.0, "center_y": 0.0})
+
+
+def _snr_result(*lenses):
+    """Validate GOOD_PARAMS at source amp 2.5 with these (profile, kwargs) lenses, in this order."""
+    params = copy.deepcopy(GOOD_PARAMS)
+    params["kwargs_source"][0]["amp"] = 2.5
+    params["lens_model_list"] = [name for name, _ in lenses]
+    params["kwargs_lens"] = [dict(kw) for _, kw in lenses]
+    return validate_parameters(LensParameterSet.model_validate(params))
+
+
+# The second perturber almost covers the source, so it also has the larger theta_E / beta.
+@pytest.mark.parametrize("position", [(1.0, 0.0), (0.051, 0.05)])
+def test_validator_snr_ignores_the_order_of_the_lenses(position):
+    # lenstronomy adds the deflections of all lenses, so their order doesn't change the image.
+    small = ("SIS", {"theta_E": 0.12, "center_x": position[0], "center_y": position[1]})
+    shear = ("SHEAR", {"gamma1": 0.03, "gamma2": 0.02})
+    alone = _snr_result(_MAIN_LENS)
+    assert alone.checks["snr"] is True
+    for lenses in ([_MAIN_LENS, small], [_MAIN_LENS, small, shear]):
+        for order in itertools.permutations(lenses):
+            res = _snr_result(*order)
+            assert res.snr_estimate == alone.snr_estimate, [name for name, _ in order]
+            assert res.passed, res.messages
+
+
+def test_validator_snr_of_equal_lenses_uses_the_one_closest_to_the_source():
+    near = ("SIS", {"theta_E": 0.8, "center_x": 0.0, "center_y": 0.0})
+    far = ("SIS", {"theta_E": 0.8, "center_x": 1.0, "center_y": 0.0})
+    expected = _snr_result(near).snr_estimate
+    assert expected != _snr_result(far).snr_estimate
+    assert _snr_result(near, far).snr_estimate == expected
+    assert _snr_result(far, near).snr_estimate == expected
 
 
 def test_blurred_centre_matches_the_gaussian_closed_form():
