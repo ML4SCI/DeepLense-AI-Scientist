@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import time
 from pathlib import Path
@@ -134,10 +135,13 @@ def main() -> int:
         t0 = time.monotonic()
         tr = train_backend.train(train_ref, spec, cfg)
         ir = infer_backend.infer(tr.weights_path, val_ref)
+        val_acc = ir.accuracy
+        if val_acc is None:
+            raise ValueError(f"Missing validation accuracy for {name}.")
+        val_acc = float(val_acc)
         ar = compute_analysis(ir, val_ref.class_names)
         dt = round(time.monotonic() - t0, 1)
         train_acc = float(tr.metrics.get("train_accuracy", float("nan")))
-        val_acc = float("nan") if ir.accuracy is None else float(ir.accuracy)
         row = {
             "name": name, "family": family, "params_m": _params_m(spec),
             "short_val_accuracy": short_val, "short_train_seconds": short_s,
@@ -163,27 +167,43 @@ def main() -> int:
         return 0
     short_rank = [r["name"] for r in sorted(res, key=lambda r: -r["short_val_accuracy"])]
     full_rank = [r["name"] for r in sorted(res, key=lambda r: -r["full_val_accuracy"])]
+    short_acc = {r["name"]: r["short_val_accuracy"] for r in res}
+    full_acc = {r["name"]: r["full_val_accuracy"] for r in res}
     s = [r["short_val_accuracy"] for r in res]
     f = [r["full_val_accuracy"] for r in res]
+    tau = kendall_tau_b(s, f)
     conv = [r for r in res if r["family"] in ("cnn", "resnet")]
     other = [r for r in res if r["family"] not in ("cnn", "resnet")]
     out["comparison"] = {
         "short_budget_ranking": short_rank,
         "full_budget_ranking": full_rank,
-        "kendall_tau": round(kendall_tau_b(s, f), 4),
+        "kendall_tau": None if math.isnan(tau) else round(tau, 4),
         "winner_preserved": short_rank[0] == full_rank[0],
         "mean_delta_convolutional": (
             round(sum(r["delta"] for r in conv) / len(conv), 4) if conv else None),
         "mean_delta_non_convolutional": (
             round(sum(r["delta"] for r in other) / len(other), 4) if other else None),
     }
+    # A tied top score has no single winner, so whether the winner is preserved is
+    # undetermined. The key is added only on a tie, so untied output is unchanged.
+    tie_at_top = {}
+    for budget, rank, acc in (("short", short_rank, short_acc), ("full", full_rank, full_acc)):
+        tied = [n for n in rank if acc[n] == acc[rank[0]]]
+        if len(tied) > 1:
+            tie_at_top[budget] = tied
+    if tie_at_top:
+        out["comparison"]["winner_preserved"] = None
+        out["comparison"]["tie_at_top"] = tie_at_top
     with open(args.out, "w") as fh:
         json.dump(out, fh, indent=2)
 
     c = out["comparison"]
+    kendall = c["kendall_tau"]
     print(f"\n  short-budget ranking : {short_rank}")
     print(f"  full-budget ranking  : {full_rank}")
-    print(f"  Kendall tau          : {c['kendall_tau']:+.4f}")
+    print(f"  Kendall tau          : {'n/a' if kendall is None else f'{kendall:+.4f}'}")
+    if tie_at_top:
+        print(f"  tie at the top       : {tie_at_top}")
     print(f"  winner preserved     : {c['winner_preserved']}")
     print(f"  mean gain, conv      : {c['mean_delta_convolutional']:+.4f}")
     print(f"  mean gain, non-conv  : {c['mean_delta_non_convolutional']:+.4f}")
