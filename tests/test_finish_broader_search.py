@@ -64,6 +64,12 @@ def test_round3_validation_accuracy(tmp_path, monkeypatch, first_accuracy):
     assert "NaN" not in raw
     assert [row["val_accuracy"] for row in report["results"]] == [0.0, 0.5]
     assert report["round3_winner"] == second
+    # No time was ever recorded for this candidate, so its entry can't give one (#940).
+    (deferred,) = report["deferred"]
+    assert deferred["name"] == "equivariant_c4_wider"
+    assert deferred["reason"] == (
+        "never evaluated: the original run stopped after 7 of 10 epochs, with no recorded time"
+    )
 
 
 @pytest.mark.parametrize(

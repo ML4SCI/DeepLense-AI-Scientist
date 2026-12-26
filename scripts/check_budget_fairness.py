@@ -1,8 +1,8 @@
-"""Verify the published Kendall tau, gain ratio, and hybrid deficits offline.
+"""Verify the published Kendall tau, gain ratio, hybrid deficits, and training costs offline.
 
     uv run python scripts/check_budget_fairness.py [--docs docs]
 
-Reads BUDGET_FAIRNESS.md and the five E4 JSON files in broader_search/.
+Reads BUDGET_FAIRNESS.md, and the five E4 JSON files and run_partial.log in broader_search/.
 Exit codes: 0 if the figures match, 1 if they differ, 2 for unusable inputs.
 """
 
@@ -21,6 +21,19 @@ BUDGETS = (10, 25, 50)
 KENDALL = "Shortlist Kendall tau (10 to 50 epochs)"
 GAIN_RATIO = "Attention-based / convolutional mean gain (10 to 25 epochs)"
 DEFICITS = {epochs: f"Hybrid deficit at {epochs} epochs (percentage points)" for epochs in BUDGETS}
+
+# Training costs. The search log times the 10-epoch runs of rounds 1 and 2.
+SEARCH_LOG = "run_partial.log"
+CNN, EQUIVARIANT = "cnn_deeper_s4", ("equivariant_c4_mid", "equivariant_c4_big")
+LOWEST = "Lowest seconds per epoch (10-epoch runs)"
+HIGHEST = "Highest seconds per epoch (10-epoch runs)"
+FACTOR = "Highest / lowest seconds per epoch (10-epoch runs)"
+COST_RATIOS = [f"{name} / {CNN} seconds per epoch (10-epoch runs)" for name in EQUIVARIANT]
+SHARE = "Equivariant share of the training time in rounds 1 and 2 (%)"
+
+
+def _seconds_label(name: str, epochs: int) -> str:
+    return f"Seconds per epoch of {name} ({epochs}-epoch run)"
 
 
 def _read_results(path: Path, epochs: int, *, has_short_scores: bool = False):
@@ -55,6 +68,49 @@ def _read_results(path: Path, epochs: int, *, has_short_scores: bool = False):
 
 def _families(results: dict) -> dict[str, str]:
     return {name: row["family"] for name, row in results.items()}
+
+
+def _read_search_log(path: Path) -> tuple[dict[str, str], dict[str, float]]:
+    """Return the family of every candidate and the training seconds of the timed ones."""
+    log = path.read_text(encoding="utf-8")
+    families = dict(re.findall(r"^\s*\[\d+\] (\S+)\s+(\S+)\s+depths=", log, re.MULTILINE))
+    timed = re.findall(r"^\s*\[round\d+\] (\S+)\s+val=.*\((\d+(?:\.\d+)?)s\)\s*$", log, re.MULTILINE)
+    seconds = {name: float(value) for name, value in timed}
+    if not seconds or len(seconds) != len(timed) or not seconds.keys() <= families.keys():
+        raise ValueError(f"{path.name}: expected one training time per evaluated candidate")
+    if min(seconds.values()) <= 0:
+        raise ValueError(f"{path.name}: training times must be positive")
+    return families, seconds
+
+
+def _cost_figures(log_path: Path, e4_reports: dict[int, list[dict]]) -> dict[str, float]:
+    families, search_seconds = _read_search_log(log_path)
+    candidates = {name for reports in e4_reports.values() for rows in reports for name in rows}
+    costs = {
+        (name, 10): seconds / 10
+        for name, seconds in search_seconds.items()
+        if name in candidates or families[name] == "equivariant"
+    }
+    for epochs, reports in e4_reports.items():
+        for name, row in (item for rows in reports for item in rows.items()):
+            seconds = row.get("full_train_seconds")
+            if type(seconds) not in (int, float) or not 0 < seconds < math.inf:
+                raise ValueError(f"{name}: full_train_seconds must be a positive number")
+            costs[name, epochs] = seconds / epochs
+
+    short = {name: cost for (name, epochs), cost in costs.items() if epochs == 10}
+    untimed = (candidates | {CNN, *EQUIVARIANT}) - short.keys()
+    if untimed:
+        raise ValueError(f"No recorded 10-epoch training time for {', '.join(sorted(untimed))}")
+    equivariant = sum(s for name, s in search_seconds.items() if families[name] == "equivariant")
+    return {
+        **{_seconds_label(name, epochs): cost for (name, epochs), cost in costs.items()},
+        LOWEST: min(short.values()),
+        HIGHEST: max(short.values()),
+        FACTOR: max(short.values()) / min(short.values()),
+        **{label: short[name] / short[CNN] for label, name in zip(COST_RATIOS, EQUIVARIANT, strict=True)},
+        SHARE: 100 * equivariant / sum(search_seconds.values()),
+    }
 
 
 def calculate_figures(data_dir: Path) -> dict[str, float]:
@@ -120,7 +176,11 @@ def calculate_figures(data_dir: Path) -> dict[str, float]:
     for epochs, label in DEFICITS.items():
         accuracy = scores[epochs]
         figures[label] = 100 * (max(accuracy[name] for name in conv) - accuracy[hybrid])
-    return figures
+    return figures | _cost_figures(data_dir / SEARCH_LOG, {
+        10: [rejected10],
+        25: [shortlist25, rejected[25][1]],
+        50: [shortlist50, rejected[50][1]],
+    })
 
 
 def _published_figures(path: Path) -> dict[str, str]:
@@ -147,7 +207,38 @@ def _published_figures(path: Path) -> dict[str, str]:
         rf"{number}\s+points at 10 epochs,\s*{number}\s+at 25,\s*{number}\s+at 50",
         "hybrid deficits",
     )
-    return {KENDALL: tau, GAIN_RATIO: ratio, **dict(zip(DEFICITS.values(), deficits, strict=True))}
+    cost_range = extract(
+        rf"^Range {number} to {number}\s+s/epoch,\s+a\s+factor\s+of\s+about\s+{number}",
+        "range of training costs",
+    )
+    cost_ratios = extract(
+        rf"equivariant\s+model\s+costs\s+{number}x\s+the\s+1\.367\s+M\s+CNN,"
+        rf"\s+and\s+the\s+1\.920\s+M\s+one\s+costs\s+{number}x",
+        "equivariant training costs",
+    )
+    (share,) = extract(
+        rf"{number}% of rounds 1--2 training time went to\s+two\s+equivariant\s+models",
+        "equivariant share of the training time",
+    )
+    # Only the cost table has six columns. A cell without digits says that no time was recorded.
+    seconds = {}
+    for name, *cells in re.findall(
+        r"^\| `(\S+)` \|[^|\n]+\|[^|\n]+\|([^|\n]+)\|([^|\n]+)\|([^|\n]+)\|$", doc, re.MULTILINE
+    ):
+        for epochs, cell in zip(BUDGETS, map(str.strip, cells), strict=True):
+            if re.search(r"\d", cell):
+                if not re.fullmatch(number, cell):
+                    raise ValueError(f"{path.name}: {cell!r} is not a number of seconds for {name}")
+                seconds[_seconds_label(name, epochs)] = cell
+    return {
+        KENDALL: tau,
+        GAIN_RATIO: ratio,
+        **dict(zip(DEFICITS.values(), deficits, strict=True)),
+        **seconds,
+        **dict(zip((LOWEST, HIGHEST, FACTOR), cost_range, strict=True)),
+        **dict(zip(COST_RATIOS, cost_ratios, strict=True)),
+        SHARE: share,
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -157,12 +248,18 @@ def main(argv: list[str] | None = None) -> int:
     try:
         published = _published_figures(args.docs / "BUDGET_FAIRNESS.md")
         calculated = calculate_figures(args.docs / "broader_search")
+        if missing := sorted(calculated.keys() - published.keys()):
+            raise ValueError(f"BUDGET_FAIRNESS.md: cannot find the published {missing[0]}")
     except (OSError, ValueError, ImportError) as exc:
         print(f"error: cannot check the published budget figures: {exc}", file=sys.stderr)
         return 2
 
     mismatches = 0
     for label, expected in published.items():
+        if label not in calculated:
+            print(f"FAIL {label}: published {expected}, but no time was recorded")
+            mismatches += 1
+            continue
         digits = len(expected.partition(".")[2])
         sign = "+" if expected.startswith("+") else ""
         actual = f"{calculated[label]:{sign}.{digits}f}"
@@ -174,7 +271,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if mismatches:
         return 1
-    print("All five budget figures match BUDGET_FAIRNESS.md.")
+    print(f"All {len(published)} budget figures match BUDGET_FAIRNESS.md.")
     return 0
 
 

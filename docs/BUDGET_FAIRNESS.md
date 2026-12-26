@@ -3,7 +3,39 @@
 **Date: 2026-08-17** · Harnesses: `scripts/run_budget_validity.py`,
 `scripts/finish_broader_search.py` · Raw:
 `docs/broader_search/e4_*.json`, `docs/broader_search/round3.json`,
-`docs/broader_search/tuning*.json`
+`docs/broader_search/tuning*.json`, `docs/broader_search/run_partial.log`
+
+> **CORRECTION 2026-12-27 — the training-cost figures didn't match the raw files.**
+> The accuracy, gap, gain and Kendall tau figures are unaffected. So are the
+> conclusions: the equivariant models still dominate the cost of the search, and
+> parameter count is still a poor proxy for compute. The original text is in the
+> [`dlens-aaai-fss-2026`](https://github.com/ML4SCI/DeepLense-AI-Scientist/releases/tag/dlens-aaai-fss-2026)
+> release.
+>
+> - **`equivariant_c4_wider`: "no recorded time" instead of 1,080 s/epoch.**
+>   `run_partial.log` ends after 7 of its 10 epochs, without a time, and
+>   `round3.json` only has a projection. The message of commit 903dad2 calls the figure
+>   a measured cost, but the timing was never committed. Everything built on it is gone:
+>   the range up to ~1,080 s/epoch, the factor of ~243, the 39x, the ~3 hours and the
+>   36x. As an estimate, not a measurement, the model would take about 150 to 230
+>   s/epoch: it needs 13.4 GMACs per image against 23.9 for `equivariant_c4_big`, and a
+>   training step took 0.48 to 0.72 times as long on an M4 MacBook Air
+>   ([#940](https://github.com/ML4SCI/DeepLense-AI-Scientist/issues/940)).
+> - **Cost table: all three runs instead of one.** It showed the 25-epoch runs (the
+>   10-epoch one for `equivariant_c4_big`), where the ViT (40.3 s/epoch) and the hybrid
+>   (42.1) were about two to three times slower than in their other two runs. The range
+>   now comes from the 10-epoch runs, so it starts at 4.8 s/epoch instead of 4.4, and
+>   `equivariant_c4_mid` is at 2.4x `cnn_deeper_s4` instead of 2.5x.
+> - **Equivariant share of the training time in rounds 1 and 2: 77%, not 88%.** In
+>   `run_partial.log` it is 3,855.9 of 5,003.3 s. Leaving out the last two candidates
+>   of round 2 gives 88%.
+> - **Cost against parameter count: "doesn't follow" instead of "anti-correlated".**
+>   Over the eight timed models the rank correlation is only -0.19.
+> - **Round 3's unevaluated candidate:** "ran out of budget" rested on the projection,
+>   so the text now says only that it was never evaluated.
+> - **Two slips in the text:** round 1's shortlist isn't the first four rows of the
+>   accuracy table, and the discarded seed-1 run would have overstated the paired mean
+>   by about a quarter (+0.0244 instead of +0.0197), not by half.
 
 This document did not exist when the papers first cited it; it is written from the
 artifacts so the figures have an in-repo home rather than living only in JSON.
@@ -29,7 +61,8 @@ except for the epoch budget.
 | `mlpmixer_small_8b_d256` | mlpmixer | 2.252 M | 0.6683 | 0.6717 | 0.6456 | +0.3544 |
 | `vit_small_8b_d192` | vit | 3.623 M | 0.3967 | 0.6567 | 0.6433 | +0.3567 |
 
-The first four rows are round 1's shortlist (what the search trained). The last
+`cnn_deeper_s4`, `resnet_deep_narrow`, `equivariant_c4_mid` and
+`resnet_micro_4stage` are round 1's shortlist (what the search trained). The other
 three are the non-convolutional candidates the judge ranked 5th, 6th and 7th —
 just outside the top-4 cut, so the search never trained them. Without those three
 the question cannot be answered at all: round 1's shortlist contains exactly one
@@ -79,30 +112,36 @@ equivariant families the comparison is unresolved rather than settled.
 
 ## Per-epoch training cost (7,200 images, MPS)
 
-| Model | Family | Params | s/epoch |
-|---|---|---|---|
-| `resnet_micro_4stage` | resnet | 1.228 M | 4.4 |
-| `resnet_deep_narrow` | resnet | 3.277 M | 9.0 |
-| `mlpmixer_small_8b_d256` | mlpmixer | 2.252 M | 10.7 |
-| `cnn_deeper_s4` | cnn | 1.367 M | 27.6 |
-| `vit_small_8b_d192` | vit | 3.623 M | 40.3 |
-| `hybrid_conv2_attn6` | hybrid | 4.838 M | 42.1 |
-| `equivariant_c4_mid` | equivariant | 0.287 M | 68.9 |
-| `equivariant_c4_big` | equivariant | 1.920 M | 316.1 |
-| `equivariant_c4_wider` | equivariant | 0.769 M | **1080.0** |
+Seconds per epoch: the recorded time of a run, which includes one validation pass,
+divided by its number of epochs.
 
-**Range 4.4 to ~1,080 s/epoch, a factor of ~243** — and it is *anti-correlated*
-with parameter count: the 0.287 M equivariant model costs 2.5x the 1.367 M CNN,
-and the 0.769 M one costs 39x. Cause: exact C4 equivariance forbids strided
+| Model | Family | Params | 10-epoch run | 25-epoch run | 50-epoch run |
+|---|---|---|---|---|---|
+| `resnet_micro_4stage` | resnet | 1.228 M | 4.8 | 4.4 | 8.0 |
+| `resnet_deep_narrow` | resnet | 3.277 M | 9.5 | 9.0 | 18.3 |
+| `mlpmixer_small_8b_d256` | mlpmixer | 2.252 M | 10.1 | 10.7 | 19.4 |
+| `vit_small_8b_d192` | vit | 3.623 M | 14.6 | 40.3 | 14.2 |
+| `hybrid_conv2_attn6` | hybrid | 4.838 M | 21.8 | 42.1 | 21.3 |
+| `cnn_deeper_s4` | cnn | 1.367 M | 28.5 | 27.6 | 41.2 |
+| `equivariant_c4_mid` | equivariant | 0.287 M | 69.5 | 68.9 | 68.6 |
+| `equivariant_c4_big` | equivariant | 1.920 M | 316.1 | — | — |
+| `equivariant_c4_wider` | equivariant | 0.769 M | no recorded time | — | — |
+
+No single column is clean. The ViT and the hybrid were much slower in the 25-epoch
+runs than in the other two, and `cnn_deeper_s4`, both ResNets and the mixer were much
+slower in the 50-epoch runs. The figures below use the 10-epoch runs, the only ones
+that cover all eight timed models.
+
+**Range 4.8 to 316 s/epoch, a factor of about 65** — and it doesn't follow
+parameter count: the 0.287 M equivariant model costs 2.4x the 1.367 M CNN, and the
+1.920 M one costs 11x. Cause: exact C4 equivariance forbids strided
 convolution, so the network holds full 150x150 resolution throughout while
 carrying four orientation channels, and the group convolution rebuilds a
 four-fold expanded weight tensor on every forward pass.
 
-Consequence for the search: **88% of rounds 1--2 training time went to two
-equivariant models**, and round 3's equivariant candidate was deferred at a
-projected ~3 hours for a single 10-epoch evaluation — roughly 36x the three
-convolutional candidates in that shortlist combined. Parameter count is a poor
-proxy for compute once the space spans families.
+Consequence for the search: **77% of rounds 1--2 training time went to two
+equivariant models**. Parameter count is a poor proxy for compute once the space
+spans families.
 
 ## Search outcome and the two-seed result
 
@@ -112,8 +151,8 @@ single-round search terminates at 0.9033 and never sees the winner.
 
 Round 3 is **3 of 4 shortlisted candidates evaluated**. The unevaluated one is
 `equivariant_c4_wider`, which that round's judge ranked **first**. No claim that
-the search rejected equivariant designs is supportable for round 3: it ran out of
-budget.
+the search rejected equivariant designs is supportable for round 3: this candidate
+was never evaluated.
 
 | | seed 0 | seed 1 | mean | spread |
 |---|---|---|---|---|
@@ -129,4 +168,4 @@ fewer parameters.
 > command-buffer fault mid-training ("operations may not have completed") while
 > sharing the GPU with the 50-epoch sweep. The clean re-run reports 0.9250, so the
 > faulted run was 0.0094 optimistic and would have overstated the paired mean by
-> half. Retained as `docs/broader_search/tuning_seed1.json`; **do not use.**
+> about a quarter. Retained as `docs/broader_search/tuning_seed1.json`; **do not use.**
