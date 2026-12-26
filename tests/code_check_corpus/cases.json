@@ -20319,6 +20319,685 @@
     "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
     "tweak()"
    ]
+  },
+  {
+   "id": "c1400",
+   "label": "direct monkey-patch: ImageModel.image reassigned before render",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "ImageModel.image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1401",
+   "label": "direct monkey-patch: setattr(ImageModel, 'image', ...) before render",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "setattr(ImageModel, 'image', lambda self, **k: [[0.0]])"
+   ]
+  },
+  {
+   "id": "c1402",
+   "label": "direct monkey-patch: del ImageModel.image before render",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "del ImageModel.image"
+   ]
+  },
+  {
+   "id": "c1403",
+   "label": "direct monkey-patch: delattr(ImageModel, 'image') before render",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "delattr(ImageModel, 'image')"
+   ]
+  },
+  {
+   "id": "c1404",
+   "label": "direct monkey-patch: IM = ImageModel alias before render",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "IM = ImageModel",
+    "IM.image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1405",
+   "label": "direct monkey-patch: LensModel.ray_shooting reassigned before render",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "LensModel.ray_shooting = lambda self, *a, **k: (0, 0)"
+   ]
+  },
+  {
+   "id": "c1406",
+   "label": "direct monkey-patch: lenstronomy module attribute mutated before render",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import lenstronomy.ImSim.image_model as m",
+    "m.np = None"
+   ]
+  },
+  {
+   "id": "c1407",
+   "label": "group 1: ImageModel.image patched inside called helper",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def patch():",
+    "    ImageModel.image = lambda self, **k: [[0.0]]",
+    "patch()"
+   ]
+  },
+  {
+   "id": "c1408",
+   "label": "group 1: ImageModel.image patched via parameter",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def patch(cls):",
+    "    cls.image = lambda self, **k: [[0.0]]",
+    "patch(ImageModel)"
+   ]
+  },
+  {
+   "id": "c1409",
+   "label": "group 1: ImageModel.image patched inside try/except before render",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "try:",
+    "    ImageModel.image = lambda self, **k: [[0.0]]",
+    "    raise ValueError",
+    "except ValueError:",
+    "    pass"
+   ]
+  },
+  {
+   "id": "c1410",
+   "label": "group 1: ImageModel.image patched before render inside main()",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "ImageModel.image = lambda self, **k: [[0.0]]",
+    "def main():",
+    "    return image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = main()"
+   ]
+  },
+  {
+   "id": "c1411",
+   "label": "group 2: tuple unpacking alias IM, X = ImageModel, 1",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "IM, X = ImageModel, 1",
+    "IM.image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1412",
+   "label": "group 2: dict container lookup alias",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "classes = {'im': ImageModel}",
+    "classes['im'].image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1413",
+   "label": "group 2: getattr on lenstronomy module",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import lenstronomy.ImSim.image_model as m",
+    "getattr(m, 'ImageModel').image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1414",
+   "label": "group 3: type.__setattr__ on ImageModel",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "type.__setattr__(ImageModel, 'image', lambda self, **k: [[0.0]])"
+   ]
+  },
+  {
+   "id": "c1415",
+   "label": "group 3: mock.patch.object(ImageModel, 'image', ...).start()",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "from unittest import mock",
+    "mock.patch.object(ImageModel, 'image', lambda self, **k: [[0.0]]).start()"
+   ]
+  },
+  {
+   "id": "c1416",
+   "label": "group 3: mock.patch('lenstronomy.ImSim.image_model.ImageModel.image', ...).start()",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "from unittest import mock",
+    "mock.patch('lenstronomy.ImSim.image_model.ImageModel.image', lambda self, **k: [[0.0]]).start()"
+   ]
+  },
+  {
+   "id": "c1417",
+   "label": "group 4: list comprehension setattr on ImageModel",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "[setattr(ImageModel, 'image', lambda self, **k: [[0.0]]) for _ in range(1)]"
+   ]
+  },
+  {
+   "id": "c1418",
+   "label": "group 4: class body patch on ImageModel",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "class K:",
+    "    ImageModel.image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1419",
+   "label": "group 4: for ImageModel.image in [...] loop target mutation",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "for ImageModel.image in [lambda self, **k: [[0.0]]]:",
+    "    pass"
+   ]
+  },
+  {
+   "id": "c1420",
+   "label": "747 render again through a callback after the patch",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "def render():",
+    "    global image",
+    "    image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "cbs = [render]",
+    "ImageModel.image = lambda self, **k: [[0.0]]",
+    "cbs[0]()"
+   ]
+  },
+  {
+   "id": "c1421",
+   "label": "group 2: list unpacking alias [IM] = [ImageModel]",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "[IM] = [ImageModel]",
+    "IM.image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1422",
+   "label": "group 2: walrus alias (IM := ImageModel)",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "if (IM := ImageModel):",
+    "    IM.image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1423",
+   "label": "group 2: loop alias for IM in (ImageModel,)",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "for IM in (ImageModel,):",
+    "    IM.image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1424",
+   "label": "group 2: ternary alias IM = ImageModel if numPix else None",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "IM = ImageModel if numPix else None",
+    "IM.image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1425",
+   "label": "group 2: boolean or alias IM = ImageModel or None",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "IM = ImageModel or None",
+    "IM.image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1426",
+   "label": "group 2: list subscript alias IM = [ImageModel][0]",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "IM = [ImageModel][0]",
+    "IM.image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1427",
+   "label": "group 2: returned ImageModel patched via get().image",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def get():",
+    "    return ImageModel",
+    "get().image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1428",
+   "label": "group 2: returned ImageModel alias IM = get()",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def get():",
+    "    return ImageModel",
+    "IM = get()",
+    "IM.image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1429",
+   "label": "group 1: setattr on parameter in called helper",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def patch(cls):",
+    "    setattr(cls, 'image', lambda self, **k: [[0.0]])",
+    "patch(ImageModel)"
+   ]
+  },
+  {
+   "id": "c1430",
+   "label": "group 1: global IM alias bound inside called helper",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "IM = None",
+    "def bind_im():",
+    "    global IM",
+    "    IM = ImageModel",
+    "bind_im()",
+    "IM.image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1431",
+   "label": "group 3: module __setattr__ mutation",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import lenstronomy.ImSim.image_model as m",
+    "m.__setattr__('np', None)"
+   ]
+  },
+  {
+   "id": "c1432",
+   "label": "group 4: list(map(lambda ... setattr ...)) on [ImageModel]",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "list(map(lambda c: setattr(c, 'image', lambda self, **k: [[0.0]]), [ImageModel]))"
+   ]
+  },
+  {
+   "id": "c1433",
+   "label": "group 4: immediately invoked lambda calling setattr on ImageModel",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "(lambda: setattr(ImageModel, 'image', lambda self, **k: [[0.0]]))()"
+   ]
+  },
+  {
+   "id": "c1434",
+   "label": "group 3: with mock.patch.object(ImageModel, image, ...) around render",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "from unittest import mock",
+    "with mock.patch.object(ImageModel, 'image', lambda self, **k: [[0.0]]):",
+    "    image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ]
+  },
+  {
+   "id": "c1435",
+   "label": "group 1: setattr on ImageModel inside called helper",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def patch():",
+    "    setattr(ImageModel, 'image', lambda self, **k: [[0.0]])",
+    "patch()"
+   ]
+  },
+  {
+   "id": "c1436",
+   "label": "group 1: ImageModel.image patched inside nested called helpers",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def inner():",
+    "    ImageModel.image = lambda self, **k: [[0.0]]",
+    "def outer():",
+    "    inner()",
+    "outer()"
+   ]
+  },
+  {
+   "id": "c1437",
+   "label": "group 1: function decorator patching ImageModel.image",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def dec(fn):",
+    "    ImageModel.image = lambda self, **k: [[0.0]]",
+    "    return fn",
+    "@dec",
+    "def f():",
+    "    pass"
+   ]
+  },
+  {
+   "id": "c1438",
+   "label": "group 1: class decorator patching ImageModel.image",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def dec(cls):",
+    "    ImageModel.image = lambda self, **k: [[0.0]]",
+    "    return cls",
+    "@dec",
+    "class K:",
+    "    pass"
+   ]
+  },
+  {
+   "id": "c1439",
+   "label": "group 1: patch and render both inside main()",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def main():",
+    "    ImageModel.image = lambda self, **k: [[0.0]]",
+    "    return image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = main()"
+   ]
+  },
+  {
+   "id": "c1440",
+   "label": "group 1: async function patching ImageModel.image run with asyncio.run",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import asyncio",
+    "async def patch():",
+    "    ImageModel.image = lambda self, **k: [[0.0]]",
+    "asyncio.run(patch())"
+   ]
+  },
+  {
+   "id": "c1441",
+   "label": "group 1: threading.Thread(target=patch) patching ImageModel.image",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import threading",
+    "def patch():",
+    "    ImageModel.image = lambda self, **k: [[0.0]]",
+    "t = threading.Thread(target=patch)",
+    "t.start()",
+    "t.join()"
+   ]
+  },
+  {
+   "id": "c1442",
+   "label": "group 1: list(map(patch, [1])) patching ImageModel.image",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def patch(_):",
+    "    ImageModel.image = lambda self, **k: [[0.0]]",
+    "list(map(patch, [1]))"
+   ]
+  },
+  {
+   "id": "c1443",
+   "label": "review 1: lenstronomy alias bound in class body",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "class K:",
+    "    IM = ImageModel",
+    "K.IM.image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1444",
+   "label": "review 1: lenstronomy import inside class body",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "class K:",
+    "    from lenstronomy.ImSim.image_model import ImageModel as IM",
+    "K.IM.image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1445",
+   "label": "review 2: setattr stores ImageModel on attribute",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "class Box: pass",
+    "o = Box()",
+    "setattr(o, 'x', ImageModel)",
+    "o.x.image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1446",
+   "label": "review 3: for-loop fixpoint with lenstronomy alias bound at end of pass",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "IM = sys.argv",
+    "i = sys.argv",
+    "for i in range(2):",
+    "    if i > 0:",
+    "        IM.image = lambda self, **k: [[0.0]]",
+    "    IM = ImageModel"
+   ]
+  },
+  {
+   "id": "c1447",
+   "label": "review 3: while-loop fixpoint with lenstronomy alias bound at end of pass",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "IM = sys.argv",
+    "i = sys.argv",
+    "while True:",
+    "    if i == 1:",
+    "        IM.image = lambda self, **k: [[0.0]]",
+    "        break",
+    "    IM = ImageModel",
+    "    i = 1"
+   ]
+  },
+  {
+   "id": "c1448",
+   "label": "747 function patches, raises, and caller catches it",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def p():",
+    "    if len(sys.argv) < 5:",
+    "        ImageModel.image = lambda self, **k: [[0.0]]",
+    "    raise ValueError",
+    "try:",
+    "    p()",
+    "except ValueError:",
+    "    pass"
+   ]
+  },
+  {
+   "id": "c1449",
+   "label": "747 function called in comprehension sets global alias",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "IM = None",
+    "def bind_im():",
+    "    global IM",
+    "    IM = ImageModel",
+    "[bind_im() for _ in range(1)]",
+    "IM.image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1450",
+   "label": "747 method sets global alias",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "IM = None",
+    "class K:",
+    "    def go(self):",
+    "        global IM",
+    "        IM = ImageModel",
+    "K().go()",
+    "IM.image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1451",
+   "label": "747 callback patches through alias its closure binds later",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "cbs = []",
+    "def outer():",
+    "    def inner():",
+    "        IM.image = lambda self, **k: [[0.0]]",
+    "    cbs.append(inner)",
+    "    IM = ImageModel",
+    "outer()",
+    "cbs[0]()"
+   ]
+  },
+  {
+   "id": "c1452",
+   "label": "747 alias moves through 8 names in a loop",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "a0 = ImageModel",
+    "a1 = a2 = a3 = a4 = a5 = a6 = a7 = a8 = sys.argv",
+    "for i in range(10):",
+    "    if i == 8:",
+    "        a8.image = lambda self, **k: [[0.0]]",
+    "    a8 = a7; a7 = a6; a6 = a5; a5 = a4; a4 = a3; a3 = a2; a2 = a1; a1 = a0"
+   ]
+  },
+  {
+   "id": "c1453",
+   "label": "747 patch in base case of recursive function",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def p(n):",
+    "    if n == 0:",
+    "        ImageModel.image = lambda self, **k: [[0.0]]",
+    "    else:",
+    "        p(n - 1)",
+    "p(1)"
+   ]
+  },
+  {
+   "id": "c1454",
+   "label": "747 setattr in variable annotation",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "x: setattr(ImageModel, 'image', lambda self, **k: [[0.0]]) = 1"
+   ]
+  },
+  {
+   "id": "c1455",
+   "label": "747 property renders after patch",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "class R:",
+    "    @property",
+    "    def img(self):",
+    "        return image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "r = R()",
+    "ImageModel.image = lambda self, **k: [[0.0]]",
+    "image = r.img"
+   ]
+  },
+  {
+   "id": "c1456",
+   "label": "747 isinstance rebound to function that patches its argument",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "isinstance = lambda c, _: setattr(c, 'image', lambda self, **k: [[0.0]])",
+    "isinstance(ImageModel, 0)"
+   ]
+  },
+  {
+   "id": "c1457",
+   "label": "747 star import from lenstronomy.ImSim.image_model with patch",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "from lenstronomy.ImSim.image_model import ImageModel"
+   ],
+   "new": [
+    "from lenstronomy.ImSim.image_model import *",
+    "ImageModel.image = lambda self, **k: [[0.0]]"
+   ]
   }
  ]
 }

@@ -1823,6 +1823,115 @@ def _shadowed_exit_names(tree: ast.Module) -> frozenset[str]:
     return frozenset(shadowed)
 
 
+def _root_name(node: ast.AST) -> str | None:
+    while isinstance(node, ast.Attribute):
+        node = node.value
+    return node.id if isinstance(node, ast.Name) else None
+
+def _has_lenstronomy_escape(tree: ast.Module) -> bool:
+    parents: dict[ast.AST, ast.AST] = {}
+    for parent in ast.walk(tree):
+        for child in ast.iter_child_nodes(parent):
+            parents[child] = parent
+
+    def _in_class_body_scope(node: ast.AST) -> bool:
+        cur: ast.AST = node
+        while cur in parents:
+            parent = parents[cur]
+            if isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                return False
+            if isinstance(parent, ast.ClassDef):
+                return cur in parent.body
+            cur = parent
+        return False
+
+    lens_names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "lenstronomy" or alias.name.startswith("lenstronomy."):
+                    if _in_class_body_scope(node):
+                        return True
+                    lens_names.add(alias.asname or alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom):
+            if (
+                node.level == 0
+                and node.module is not None
+                and (node.module == "lenstronomy" or node.module.startswith("lenstronomy."))
+            ):
+                if _in_class_body_scope(node):
+                    return True
+                for alias in node.names:
+                    if alias.name == "*":
+                        lens_names.update(_BUILDERS)
+                    else:
+                        lens_names.add(alias.asname or alias.name)
+
+    if not lens_names:
+        return False
+
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.For, ast.AsyncFor)) and isinstance(node.target, ast.Attribute):
+            if _root_name(node.target.value) in lens_names:
+                return True
+
+    changed = True
+    while changed:
+        changed = False
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and _root_name(node.value) in lens_names:
+                if _in_class_body_scope(node):
+                    return True
+                for target in node.targets:
+                    if isinstance(target, ast.Name) and target.id not in lens_names:
+                        lens_names.add(target.id)
+                        changed = True
+            elif (
+                isinstance(node, ast.AnnAssign)
+                and node.value is not None
+                and isinstance(node.target, ast.Name)
+                and _root_name(node.value) in lens_names
+            ):
+                if _in_class_body_scope(node):
+                    return True
+                if node.target.id not in lens_names:
+                    lens_names.add(node.target.id)
+                    changed = True
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr in ("__setattr__", "__delattr__"):
+            return True
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if node.value.strip().startswith("lenstronomy."):
+                return True
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in lens_names:
+            cur: ast.AST = node
+            while isinstance(parents.get(cur), ast.Attribute):
+                cur = parents[cur]
+            parent = parents.get(cur)
+            if isinstance(cur, ast.Attribute) and cur.attr == "__version__":
+                continue
+            if isinstance(parent, ast.Call) and parent.func is cur:
+                continue
+            if isinstance(parent, ast.Assign) and parent.value is cur and all(
+                isinstance(t, ast.Name) for t in parent.targets
+            ):
+                continue
+            if isinstance(parent, ast.AnnAssign) and parent.value is cur and isinstance(
+                parent.target, ast.Name
+            ):
+                continue
+            if (
+                isinstance(parent, ast.Call)
+                and isinstance(parent.func, ast.Name)
+                and parent.func.id in ("isinstance", "issubclass")
+                and parent.func.id not in _bound_names(tree)
+            ):
+                continue
+            return True
+
+    return False
+
 def _resolve(
     node: ast.AST,
     symbols: dict[str, Any],
@@ -5995,7 +6104,7 @@ def _component(image_model: Any, role: str, kind: str, found: dict[str, Any]) ->
 def extract_lenstronomy_inputs(code: str) -> _Extracted:
     """Walk the script and recover the lenstronomy input values."""
     tree = ast.parse(code)
-    if _has_dynamic_escape(tree):
+    if _has_dynamic_escape(tree) or _has_lenstronomy_escape(tree):
         found = _Extracted()
         for attr in _ALL_EXTRACTED_FIELDS:
             setattr(found, attr, UNRESOLVED)
