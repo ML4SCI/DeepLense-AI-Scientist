@@ -6243,3 +6243,76 @@ _STATIC_TYPE_EXPRESSIONS = {
 def test_static_type_expressions_keep_passing(snippet: str) -> None:
     comp = compare_code_to_params(_insert_before_render(snippet), _PARAMS)
     assert comp.passed, comp.messages
+
+
+def test_a_bare_annotation_still_walks_its_target() -> None:
+    # Nothing is stored, but Python evaluates the base and the index all the same.
+    snippet = "slots = [0]\nslots[kwargs_lens[0].update(theta_E=1.7) or 0]: int"
+    assert not compare_code_to_params(_insert_before_render(snippet), _PARAMS).passed
+
+
+def test_a_later_target_sees_what_an_earlier_target_changed() -> None:
+    # The index edits the lens before the second target is stored, so `fitted` holds
+    # the edited dict, not the one from before the edit.
+    snippet = (
+        "slots = [0]\n"
+        "slots[kwargs_lens[0].update(theta_E=1.7) or 0], fitted = 1, kwargs_lens\n"
+        "kwargs_lens = fitted"
+    )
+    assert not compare_code_to_params(_insert_before_render(snippet), _PARAMS).passed
+
+
+def test_a_call_in_a_target_that_never_returns_ends_the_block() -> None:
+    # The index raises, so the store never happens and the handler's lens is the one
+    # that renders: this is a correct script and has to pass.
+    snippet = (
+        "slots = [0]\n"
+        "def fail():\n    raise ValueError\n"
+        "kwargs_lens = [{'theta_E': 1.7, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]\n"
+        "try:\n    slots[fail()] = 1\nexcept ValueError:\n"
+        "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+    )
+    comp = compare_code_to_params(_insert_before_render(snippet), _PARAMS)
+    assert comp.passed, comp.messages
+
+
+def test_a_rebound_builtin_is_not_static() -> None:
+    # After `list = Odd`, reading `list[int]` runs Odd.__class_getitem__.
+    snippet = (
+        "class Odd:\n"
+        "    def __class_getitem__(cls, item):\n"
+        "        kwargs_lens[0].update(theta_E=1.7)\n"
+        "        return int\n"
+        "list = Odd\n"
+        "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]\n"
+        "def pick[T: list[int]](x):\n    return x\n"
+        "pick.__type_params__[0].__bound__"
+    )
+    assert not compare_code_to_params(_insert_before_render(snippet), _PARAMS).passed
+
+
+def test_the_scripts_own_class_and_aliases_are_static_in_a_bound() -> None:
+    snippet = (
+        "class Config:\n    seed = 3\n"
+        "type Kwargs = dict[str, float]\n"
+        "type KwargsList = list[Kwargs]\n"
+        "def load[C: Config](kind):\n    return kind()\n"
+        "print(load(Config).seed)"
+    )
+    comp = compare_code_to_params(_insert_before_render(snippet), _PARAMS)
+    assert comp.passed, comp.messages
+
+
+def test_a_class_inside_a_larger_bound_is_not_static() -> None:
+    # Even Union[Config, int] can run the script's own class code.
+    snippet = (
+        "from typing import Union\n"
+        "class Config:\n"
+        "    def __class_getitem__(cls, item):\n"
+        "        kwargs_lens[0].update(theta_E=1.7)\n"
+        "        return int\n"
+        "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]\n"
+        "def pick[T: Union[Config, int]](x):\n    return x\n"
+        "pick.__type_params__[0].__bound__"
+    )
+    assert not compare_code_to_params(_insert_before_render(snippet), _PARAMS).passed
