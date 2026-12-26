@@ -1,0 +1,69 @@
+{
+  "method": "scalar_temperature_scaling",
+  "halving_seed": 4,
+  "folds": [
+    {
+      "fold": "fit_A_score_B",
+      "available": true,
+      "temperature": 0.8234169435296733,
+      "before": {
+        "ece": 0.04738541735735225,
+        "brier": 0.2661138306127704,
+        "nll": 0.43778094762224473,
+        "accuracy": 0.8244444444444444
+      },
+      "after": {
+        "ece": 0.02785605277434909,
+        "brier": 0.26288080319836893,
+        "nll": 0.4323591131656885,
+        "accuracy": 0.8244444444444444
+      },
+      "n_fit": 1800,
+      "n_score": 1800
+    },
+    {
+      "fold": "fit_B_score_A",
+      "available": true,
+      "temperature": 0.8357256034536226,
+      "before": {
+        "ece": 0.04923937265630682,
+        "brier": 0.27007415010706415,
+        "nll": 0.4434510419616196,
+        "accuracy": 0.8161111111111111
+      },
+      "after": {
+        "ece": 0.044431673313916786,
+        "brier": 0.26584413299559034,
+        "nll": 0.4373708923014057,
+        "accuracy": 0.8161111111111111
+      },
+      "n_fit": 1800,
+      "n_score": 1800
+    }
+  ],
+  "pooled": {
+    "n": 3600,
+    "before": {
+      "ece": 0.047263030601628876,
+      "brier": 0.26809399035991727,
+      "nll": 0.4406159947919322,
+      "accuracy": 0.8202777777777778
+    },
+    "after": {
+      "ece": 0.032148844703617355,
+      "brier": 0.2643624680969796,
+      "nll": 0.43486500273354706,
+      "accuracy": 0.8202777777777778
+    }
+  },
+  "mean": {
+    "temperature": 0.8295712734916479,
+    "before_ece": 0.04831239500682953,
+    "before_brier": 0.26809399035991727,
+    "before_nll": 0.44061599479193214,
+    "after_ece": 0.03614386304413294,
+    "after_brier": 0.2643624680969796,
+    "after_nll": 0.4348650027335471
+  },
+  "note": "T is fitted on one half and scored on the other; scores are held out from the fit."
+}
