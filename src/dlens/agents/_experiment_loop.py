@@ -164,8 +164,20 @@ class ExperimentLoop:
         max_val_regression: float = 0.10,
         shadow_planner: bool = False,
     ) -> ExperimentState:
-        if isinstance(patience, bool) or patience < 1:
-            raise ValueError(f"patience must be >= 1, got {patience!r}")
+        if (
+            isinstance(max_iterations, bool)
+            or not isinstance(max_iterations, int)
+            or max_iterations < 1
+        ):
+            raise ValueError(
+                f"max_iterations must be an integer >= 1, got {max_iterations!r}"
+            )
+        if (
+            isinstance(patience, bool)
+            or not isinstance(patience, int)
+            or patience < 1
+        ):
+            raise ValueError(f"patience must be an integer >= 1, got {patience!r}")
         _validate_threshold("gap_threshold", gap_threshold)
         _validate_threshold("min_val_delta", min_val_delta, lower=0.0)
         _validate_threshold("min_val_above_chance", min_val_above_chance, lower=0.0)
