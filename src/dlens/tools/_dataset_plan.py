@@ -239,8 +239,9 @@ def _temp_path(path: Path) -> Path:
 
 def _save_npy_atomic(path: Path, array: np.ndarray) -> None:
     tmp_path = _temp_path(path)
+    tmp = open(tmp_path, "xb")  # outside the try: never remove a file we didn't create
     try:
-        with open(tmp_path, "xb") as tmp:
+        with tmp:
             np.save(tmp, np.asarray(array), allow_pickle=False)
         os.replace(tmp_path, path)
     except BaseException:
@@ -250,8 +251,9 @@ def _save_npy_atomic(path: Path, array: np.ndarray) -> None:
 
 def _write_text_atomic(path: Path, text: str) -> None:
     tmp_path = _temp_path(path)
+    tmp = open(tmp_path, "x", encoding="utf-8")  # outside the try, as above
     try:
-        with open(tmp_path, "x", encoding="utf-8") as tmp:
+        with tmp:
             tmp.write(text)
         os.replace(tmp_path, path)
     except BaseException:

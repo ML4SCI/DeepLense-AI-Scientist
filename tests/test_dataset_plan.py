@@ -1242,6 +1242,21 @@ def test_dataset_plan_files_follow_the_umask(tmp_path: Path, umask: int, expecte
         os.umask(previous)
 
 
+def test_atomic_writes_keep_an_existing_file_with_the_temp_name(tmp_path: Path, monkeypatch):
+    from dlens.tools import _dataset_plan as dp_mod
+
+    taken = tmp_path / ".taken.tmp"
+    taken.write_text("not ours")
+    monkeypatch.setattr(dp_mod, "_temp_path", lambda path: taken)
+
+    with pytest.raises(FileExistsError):
+        dp_mod._save_npy_atomic(tmp_path / "a.npy", np.zeros(1))
+    with pytest.raises(FileExistsError):
+        dp_mod._write_text_atomic(tmp_path / "manifest.json", "{}")
+    assert taken.read_text() == "not ours"
+    assert list(tmp_path.iterdir()) == [taken]
+
+
 def test_resume_seeded_plan_handles_partial_chunk_writes_and_matches_full_run(
     tmp_path: Path, monkeypatch
 ):
