@@ -9,6 +9,12 @@ what is not, rather than quietly re-running the whole search.
   --stage tune    ReAct-tune the global winner, then evaluate ONCE on the held-out
                   test set
 
+In the tune output, `winner` is the architecture tuning started from. The test
+numbers come from the best-val iteration (`best_iteration`), and
+`best_architecture` / `best_architecture_spec` is the architecture that iteration
+trained. `architecture_changed` is true when that is a different model from
+`winner`, which happens when the planner switched the architecture while tuning.
+
 Round 3's equivariant candidate is deliberately NOT trained here. At ~1080 s/epoch
 a 10-epoch evaluation costs ~3 hours, roughly 36x the three convolutional
 candidates in the same shortlist combined. That is recorded as a result about the
@@ -130,7 +136,7 @@ async def main() -> int:
     if args.stage == "tune" and not os.path.isdir(os.path.expanduser(args.test_root)):
         p.error(f"--test-root {args.test_root} is not an existing directory")
 
-    from dlens.agents._architecture_search import _params_m
+    from dlens.agents._architecture_search import _params_m, _structure_key
     from dlens.schemas._model_design import TrainingConfig
     from dlens.tools._analysis import compute_analysis
     from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
@@ -246,6 +252,15 @@ async def main() -> int:
     # Select on validation only, then touch the test set exactly once.
     trajectory = trajectory_json(state)
     best_run = max(state.runs, key=lambda r: r.infer_result.accuracy)
+    # The planner may switch the architecture while tuning (design_model), so the
+    # run whose test numbers are reported is not always the winner it started from.
+    # Compare the built model, not the name: a family-only switch keeps the name.
+    best_arch = best_run.architecture
+    architecture_changed = _structure_key(best_arch) != _structure_key(winner)
+    if architecture_changed:
+        print(f"  note: the best-val run trained '{best_arch.name}' "
+              f"({best_arch.family.value}), a different model from the starting "
+              f"'{winner.name}' ({winner.family.value})", flush=True)
     test_ref = _ref(test_path, classes)
     ir = infer_backend.infer(best_run.train_result.weights_path, test_ref)
     ar = compute_analysis(ir, classes)
@@ -255,6 +270,9 @@ async def main() -> int:
         "search_val_accuracy": winner_val,
         "trajectory": trajectory,
         "best_iteration": best_run.iteration,
+        "best_architecture": best_arch.name,
+        "best_architecture_spec": best_arch.model_dump(mode="json"),
+        "architecture_changed": architecture_changed,
         "best_val_accuracy": best_run.infer_result.accuracy,
         "test": {"n_test": test_ref.num_samples, "test_accuracy": ir.accuracy,
                  "test_macro_auc": ar.macro_auc, "per_class": ar.per_class,
