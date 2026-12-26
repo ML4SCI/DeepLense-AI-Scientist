@@ -183,6 +183,49 @@ def test_reliability_diagram_and_ece_exact_boundaries_and_empty_bins():
     assert math.isclose(compute_ece(probs, labels), expected_ece, abs_tol=1e-12)
 
 
+def test_reliability_diagram_assigns_confidences_around_two_thirds():
+    boundary = 2 / 3
+    confidences = [math.nextafter(boundary, 0.0), boundary, math.nextafter(boundary, 1.0)]
+
+    reports = [
+        compute_reliability_diagram([[confidence, 1 - confidence]], [0], num_bins=3)
+        for confidence in confidences
+    ]
+
+    assert [[b["count"] for b in rel["bins"]] for rel in reports] == [[0, 1, 0], [0, 0, 1], [0, 0, 1]]
+    for rel in reports:
+        assert rel["bin_edges"] == [0.0, 1 / 3, boundary, 1.0]
+        assert rel["bins"][1]["upper"] == rel["bins"][2]["lower"] == boundary
+
+
+def test_reliability_diagram_ece_for_samples_on_opposite_sides_of_boundary():
+    confidence = math.nextafter(2 / 3, 1.0)
+    rel = compute_reliability_diagram([[0.6, 0.4], [confidence, 1 - confidence]], [1, 0], num_bins=3)
+
+    assert [b["count"] for b in rel["bins"]] == [0, 1, 1]
+    # The two singleton bins have accuracies of 0 and 1 and equal weights.
+    expected_ece = (abs(0 - 0.6) + abs(1 - confidence)) / 2
+    assert rel["ece"] == pytest.approx(expected_ece, rel=0.0, abs=1e-12)
+
+
+@pytest.mark.parametrize("num_bins", [3, 6, 7, 15])
+def test_reliability_diagram_assigns_internal_edges_to_their_own_bins(num_bins: int):
+    for k in range(1, num_bins):
+        confidence = k / num_bins
+        # Spread the remainder so the requested confidence is the top probability.
+        remainder = (num_bins - k) / (num_bins * (num_bins - 1))
+        probabilities = [[confidence] + [remainder] * (num_bins - 1)]
+        rel = compute_reliability_diagram(probabilities, [0], num_bins=num_bins)
+        assert rel["bins"][k]["count"] == 1, (num_bins, k)
+
+
+def test_reliability_diagram_preserves_default_bin_edges():
+    rel = compute_reliability_diagram([[0.6, 0.4], [0.7, 0.3]], [0, 0])
+
+    assert rel["bin_edges"] == [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
+    assert [b["count"] for b in rel["bins"]] == [0, 0, 0, 0, 0, 0, 1, 1, 0, 0]
+
+
 @pytest.mark.parametrize("num_classes", [2, 3, 4])
 def test_multiclass_brier_matches_sum_over_classes_mean_over_samples(num_classes: int):
     probs, labels = _make_synthetic_dataset(25, num_classes=num_classes, seed=num_classes)
