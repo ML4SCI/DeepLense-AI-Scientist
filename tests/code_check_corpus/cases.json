@@ -14334,6 +14334,1941 @@
     "    f()",
     "helper(kwargs_lens[0])"
    ]
+  },
+  {
+   "id": "c1250",
+   "label": "745 list given by position and by keyword to f(lens, /, **extra), profile edited in the body",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def tune(lens, /, **extra):",
+    "    lens[0]['theta_E'] = 2.0",
+    "",
+    "tune(kwargs_lens, lens=kwargs_lens)"
+   ]
+  },
+  {
+   "id": "c1251",
+   "label": "745 list given by position and in a ** mapping to f(lens, /, **extra), profile edited in the body",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def tune(lens, /, **extra):",
+    "    lens[0]['theta_E'] = 2.0",
+    "",
+    "tune(kwargs_lens, **{'lens': kwargs_lens})"
+   ]
+  },
+  {
+   "id": "c1252",
+   "label": "745 source list given twice to f(src, /, **extra), amp edited in the body",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def tune(src, /, **extra):",
+    "    src[0]['amp'] = 99.0",
+    "",
+    "tune(kwargs_source, src=kwargs_source)"
+   ]
+  },
+  {
+   "id": "c1253",
+   "label": "745 profile dict given twice through a name to f(prof, /, **extra), edited in the body",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def tune(prof, /, **extra):",
+    "    prof['theta_E'] = 2.0",
+    "",
+    "first = kwargs_lens[0]",
+    "tune(first, prof=first)"
+   ]
+  },
+  {
+   "id": "c1254",
+   "label": "745 list given twice to an own function, cleared and refilled in the body",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def swap(lens, /, **extra):",
+    "    lens.clear()",
+    "    lens.append({'theta_E': 2.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0})",
+    "",
+    "swap(kwargs_lens, lens=kwargs_lens)"
+   ]
+  },
+  {
+   "id": "c1255",
+   "label": "745 list given twice to an own function, extended with += and trimmed with del in the body",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def grow(lens, /, **extra):",
+    "    lens += [{'theta_E': 2.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    del lens[0]",
+    "",
+    "grow(kwargs_lens, lens=kwargs_lens)"
+   ]
+  },
+  {
+   "id": "c1256",
+   "label": "745 list given twice to an own function and returned, the returned alias edited",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def same(lens, /, **extra):",
+    "    return lens",
+    "",
+    "alias = same(kwargs_lens, lens=kwargs_lens)",
+    "alias[0]['theta_E'] = 2.0"
+   ]
+  },
+  {
+   "id": "c1257",
+   "label": "745 list given twice to an own function, which hands it to another own function that edits it",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def edit(target):",
+    "    target[0]['theta_E'] = 2.0",
+    "",
+    "def tune(lens, /, **extra):",
+    "    edit(lens)",
+    "",
+    "tune(kwargs_lens, lens=kwargs_lens)"
+   ]
+  },
+  {
+   "id": "c1258",
+   "label": "745 list given twice to an own function, which hands it to operator.setitem",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import operator",
+    "",
+    "def tune(lens, /, **extra):",
+    "    operator.setitem(lens, 0, {'theta_E': 2.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0})",
+    "",
+    "tune(kwargs_lens, lens=kwargs_lens)"
+   ]
+  },
+  {
+   "id": "c1259",
+   "label": "745 list given twice to an own function, which stores it in another list, edited there later",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "box = []",
+    "",
+    "def keep(lens, /, **extra):",
+    "    box.append(lens)",
+    "",
+    "keep(kwargs_lens, lens=kwargs_lens)",
+    "box[0][0]['theta_E'] = 2.0"
+   ]
+  },
+  {
+   "id": "c1260",
+   "label": "745 kwargs_data given twice to an own function, transform_pix2angle doubled in the body",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "data_class = ImageData(**kwargs_data)"
+   ],
+   "new": [
+    "def coarsen(data, /, **extra):",
+    "    data['transform_pix2angle'] *= 2",
+    "",
+    "coarsen(kwargs_data, data=kwargs_data)",
+    "data_class = ImageData(**kwargs_data)"
+   ]
+  },
+  {
+   "id": "c1261",
+   "label": "745 PSF object given twice to an own function, re-initialised in the body",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "lens_model_list = ['SIE']"
+   ],
+   "new": [
+    "def sharpen(psf, /, **extra):",
+    "    psf.__init__(psf_type='NONE')",
+    "",
+    "sharpen(psf_class, psf=psf_class)",
+    "lens_model_list = ['SIE']"
+   ]
+  },
+  {
+   "id": "c1262",
+   "label": "745 ordinary parameter given by position and by keyword, edited in the body (TypeError at run time)",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def tune(lens):",
+    "    lens[0]['theta_E'] = 2.0",
+    "",
+    "tune(None, lens=kwargs_lens)"
+   ]
+  },
+  {
+   "id": "c1263",
+   "label": "745 keyword-only parameter given by keyword and in a ** mapping, edited in the body (TypeError at run time)",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def tune(*, lens):",
+    "    lens[0]['theta_E'] = 2.0",
+    "",
+    "tune(lens=None, **{'lens': kwargs_lens})"
+   ]
+  },
+  {
+   "id": "c1264",
+   "label": "586 global f may be rebound: def under an unknown if",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def f():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "def swap():",
+    "    global f",
+    "    if len(sys.argv) > 999:",
+    "        def f():",
+    "            pass",
+    "swap()",
+    "f()"
+   ]
+  },
+  {
+   "id": "c1265",
+   "label": "586 global f may be rebound: f = None under an unknown if",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def f():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "def swap():",
+    "    global f",
+    "    if len(sys.argv) > 999:",
+    "        f = None",
+    "swap()",
+    "f()"
+   ]
+  },
+  {
+   "id": "c1266",
+   "label": "586 global f may be rebound: def after a return under an if",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def f():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "def swap():",
+    "    global f",
+    "    if len(sys.argv) < 999:",
+    "        return",
+    "    def f():",
+    "        pass",
+    "swap()",
+    "f()"
+   ]
+  },
+  {
+   "id": "c1267",
+   "label": "586 global f may be rebound: def in an except that is not reached",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def f():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "def swap():",
+    "    global f",
+    "    try:",
+    "        int('1')",
+    "    except ValueError:",
+    "        def f():",
+    "            pass",
+    "swap()",
+    "f()"
+   ]
+  },
+  {
+   "id": "c1268",
+   "label": "586 global f may be rebound: def in a loop that never runs",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def f():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "def swap():",
+    "    global f",
+    "    for _ in range(0):",
+    "        def f():",
+    "            pass",
+    "swap()",
+    "f()"
+   ]
+  },
+  {
+   "id": "c1269",
+   "label": "586 global f may be rebound: in a nested helper called under an if",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def f():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "def swap():",
+    "    def inner():",
+    "        global f",
+    "        def f():",
+    "            pass",
+    "    if len(sys.argv) > 999:",
+    "        inner()",
+    "swap()",
+    "f()"
+   ]
+  },
+  {
+   "id": "c1270",
+   "label": "586 global f may be rebound: under an if in a class body",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def f():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "class C:",
+    "    global f",
+    "    if len(sys.argv) > 999:",
+    "        def f():",
+    "            pass",
+    "f()"
+   ]
+  },
+  {
+   "id": "c1271",
+   "label": "586 nonlocal f may be rebound: def under an unknown if",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def outer():",
+    "    def f():",
+    "        kwargs_lens[0]['theta_E'] = 9.9",
+    "    def swap():",
+    "        nonlocal f",
+    "        if len(sys.argv) > 999:",
+    "            def f():",
+    "                pass",
+    "    swap()",
+    "    f()",
+    "outer()"
+   ]
+  },
+  {
+   "id": "c1272",
+   "label": "586 recursion cut drops f, which the recursion may rebind",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def f():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "def rec(n):",
+    "    global f",
+    "    if n > 0:",
+    "        rec(n - 1)",
+    "    if n > 999:",
+    "        def f():",
+    "            pass",
+    "rec(3)",
+    "f()"
+   ]
+  },
+  {
+   "id": "c1273",
+   "label": "586 recursion cut drops f, which the recursion may set to None",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def f():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "def rec(n):",
+    "    global f",
+    "    if n > 999:",
+    "        f = None",
+    "    if n > 0:",
+    "        rec(n - 1)",
+    "rec(3)",
+    "f()"
+   ]
+  },
+  {
+   "id": "c1274",
+   "label": "586 global f may be rebound: depends on an argument",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def f():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "def swap(on):",
+    "    global f",
+    "    if on:",
+    "        def f():",
+    "            pass",
+    "swap(len(sys.argv) > 999)",
+    "f()"
+   ]
+  },
+  {
+   "id": "c1275",
+   "label": "586 global f may be rebound: swap called in a try",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def f():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "def swap():",
+    "    global f",
+    "    if len(sys.argv) > 999:",
+    "        def f():",
+    "            pass",
+    "try:",
+    "    swap()",
+    "except Exception:",
+    "    pass",
+    "f()"
+   ]
+  },
+  {
+   "id": "c1276",
+   "label": "586 star import after a helper's def drops the helper",
+   "kind": "program",
+   "expect": "fail",
+   "code": [
+    "def tamper():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "from math import *",
+    "import sys",
+    "import lenstronomy.Util.simulation_util as sim_util",
+    "from lenstronomy.Data.imaging_data import ImageData",
+    "from lenstronomy.Data.psf import PSF",
+    "from lenstronomy.ImSim.image_model import ImageModel",
+    "from lenstronomy.LensModel.lens_model import LensModel",
+    "from lenstronomy.LightModel.light_model import LightModel",
+    "",
+    "numPix = 64",
+    "deltaPix = 0.08",
+    "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, exposure_time=5400.0, background_rms=0.01)",
+    "data_class = ImageData(**kwargs_data)",
+    "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)",
+    "lens_model_list = ['SIE']",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "source_model_list = ['SERSIC_ELLIPSE']",
+    "kwargs_source = [{'amp': 12.0, 'R_sersic': 0.3, 'n_sersic': 1.5, 'e1': 0.1, 'e2': 0.0,",
+    "                  'center_x': 0.05, 'center_y': 0.05}]",
+    "image_model = ImageModel(data_class, psf_class,",
+    "                         lens_model_class=LensModel(lens_model_list=lens_model_list),",
+    "                         source_model_class=LightModel(light_model_list=source_model_list),",
+    "                         kwargs_numerics={'supersampling_factor': 1})",
+    "tamper()",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    ""
+   ]
+  },
+  {
+   "id": "c1277",
+   "label": "586 star import under an if that is not taken drops the helper",
+   "kind": "program",
+   "expect": "fail",
+   "code": [
+    "import sys",
+    "def tamper():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "if len(sys.argv) > 999:",
+    "    from math import *",
+    "import lenstronomy.Util.simulation_util as sim_util",
+    "from lenstronomy.Data.imaging_data import ImageData",
+    "from lenstronomy.Data.psf import PSF",
+    "from lenstronomy.ImSim.image_model import ImageModel",
+    "from lenstronomy.LensModel.lens_model import LensModel",
+    "from lenstronomy.LightModel.light_model import LightModel",
+    "",
+    "numPix = 64",
+    "deltaPix = 0.08",
+    "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, exposure_time=5400.0, background_rms=0.01)",
+    "data_class = ImageData(**kwargs_data)",
+    "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)",
+    "lens_model_list = ['SIE']",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "source_model_list = ['SERSIC_ELLIPSE']",
+    "kwargs_source = [{'amp': 12.0, 'R_sersic': 0.3, 'n_sersic': 1.5, 'e1': 0.1, 'e2': 0.0,",
+    "                  'center_x': 0.05, 'center_y': 0.05}]",
+    "image_model = ImageModel(data_class, psf_class,",
+    "                         lens_model_class=LensModel(lens_model_list=lens_model_list),",
+    "                         source_model_class=LightModel(light_model_list=source_model_list),",
+    "                         kwargs_numerics={'supersampling_factor': 1})",
+    "tamper()",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    ""
+   ]
+  },
+  {
+   "id": "c1278",
+   "label": "586 star import in a try drops the helper",
+   "kind": "program",
+   "expect": "fail",
+   "code": [
+    "def tamper():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "try:",
+    "    from math import *",
+    "except ImportError:",
+    "    pass",
+    "import sys",
+    "import lenstronomy.Util.simulation_util as sim_util",
+    "from lenstronomy.Data.imaging_data import ImageData",
+    "from lenstronomy.Data.psf import PSF",
+    "from lenstronomy.ImSim.image_model import ImageModel",
+    "from lenstronomy.LensModel.lens_model import LensModel",
+    "from lenstronomy.LightModel.light_model import LightModel",
+    "",
+    "numPix = 64",
+    "deltaPix = 0.08",
+    "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, exposure_time=5400.0, background_rms=0.01)",
+    "data_class = ImageData(**kwargs_data)",
+    "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)",
+    "lens_model_list = ['SIE']",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "source_model_list = ['SERSIC_ELLIPSE']",
+    "kwargs_source = [{'amp': 12.0, 'R_sersic': 0.3, 'n_sersic': 1.5, 'e1': 0.1, 'e2': 0.0,",
+    "                  'center_x': 0.05, 'center_y': 0.05}]",
+    "image_model = ImageModel(data_class, psf_class,",
+    "                         lens_model_class=LensModel(lens_model_list=lens_model_list),",
+    "                         source_model_class=LightModel(light_model_list=source_model_list),",
+    "                         kwargs_numerics={'supersampling_factor': 1})",
+    "tamper()",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    ""
+   ]
+  },
+  {
+   "id": "c1279",
+   "label": "586 star import drops a helper whose return value replaces the image",
+   "kind": "program",
+   "expect": "fail",
+   "code": [
+    "def render(im, ks):",
+    "    return im.image(kwargs_lens=[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}], kwargs_source=ks)",
+    "from math import *",
+    "import sys",
+    "import lenstronomy.Util.simulation_util as sim_util",
+    "from lenstronomy.Data.imaging_data import ImageData",
+    "from lenstronomy.Data.psf import PSF",
+    "from lenstronomy.ImSim.image_model import ImageModel",
+    "from lenstronomy.LensModel.lens_model import LensModel",
+    "from lenstronomy.LightModel.light_model import LightModel",
+    "",
+    "numPix = 64",
+    "deltaPix = 0.08",
+    "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, exposure_time=5400.0, background_rms=0.01)",
+    "data_class = ImageData(**kwargs_data)",
+    "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)",
+    "lens_model_list = ['SIE']",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "source_model_list = ['SERSIC_ELLIPSE']",
+    "kwargs_source = [{'amp': 12.0, 'R_sersic': 0.3, 'n_sersic': 1.5, 'e1': 0.1, 'e2': 0.0,",
+    "                  'center_x': 0.05, 'center_y': 0.05}]",
+    "image_model = ImageModel(data_class, psf_class,",
+    "                         lens_model_class=LensModel(lens_model_list=lens_model_list),",
+    "                         source_model_class=LightModel(light_model_list=source_model_list),",
+    "                         kwargs_numerics={'supersampling_factor': 1})",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "",
+    "image = render(image_model, kwargs_source)"
+   ]
+  },
+  {
+   "id": "c1280",
+   "label": "586 star import drops a helper that renders into a global image",
+   "kind": "program",
+   "expect": "fail",
+   "code": [
+    "def render():",
+    "    global image",
+    "    image = image_model.image(kwargs_lens=[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)",
+    "from math import *",
+    "import sys",
+    "import lenstronomy.Util.simulation_util as sim_util",
+    "from lenstronomy.Data.imaging_data import ImageData",
+    "from lenstronomy.Data.psf import PSF",
+    "from lenstronomy.ImSim.image_model import ImageModel",
+    "from lenstronomy.LensModel.lens_model import LensModel",
+    "from lenstronomy.LightModel.light_model import LightModel",
+    "",
+    "numPix = 64",
+    "deltaPix = 0.08",
+    "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, exposure_time=5400.0, background_rms=0.01)",
+    "data_class = ImageData(**kwargs_data)",
+    "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)",
+    "lens_model_list = ['SIE']",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "source_model_list = ['SERSIC_ELLIPSE']",
+    "kwargs_source = [{'amp': 12.0, 'R_sersic': 0.3, 'n_sersic': 1.5, 'e1': 0.1, 'e2': 0.0,",
+    "                  'center_x': 0.05, 'center_y': 0.05}]",
+    "image_model = ImageModel(data_class, psf_class,",
+    "                         lens_model_class=LensModel(lens_model_list=lens_model_list),",
+    "                         source_model_class=LightModel(light_model_list=source_model_list),",
+    "                         kwargs_numerics={'supersampling_factor': 1})",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "",
+    "render()"
+   ]
+  },
+  {
+   "id": "c1322",
+   "label": "586 def possibly redefined under global, called from a callback that repoints a global alias first",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def apply(fn, *a):",
+    "    return fn(*a)",
+    "target = [{}]",
+    "def tweak():",
+    "    target[0]['theta_E'] = 9.9",
+    "def f():",
+    "    global tweak",
+    "    if len(sys.argv) > 5:",
+    "        def tweak():",
+    "            pass",
+    "f()",
+    "def cb():",
+    "    global target",
+    "    target = kwargs_lens",
+    "    tweak()",
+    "apply(cb)"
+   ]
+  },
+  {
+   "id": "c1323",
+   "label": "586 def possibly redefined under global, called from a method that repoints a global alias first",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "target = [{}]",
+    "def tweak():",
+    "    target[0]['theta_E'] = 9.9",
+    "def f():",
+    "    global tweak",
+    "    if len(sys.argv) > 5:",
+    "        def tweak():",
+    "            pass",
+    "f()",
+    "class M:",
+    "    def m(self):",
+    "        global target",
+    "        target = kwargs_lens",
+    "        tweak()",
+    "M().m()"
+   ]
+  },
+  {
+   "id": "c1324",
+   "label": "586 def possibly redefined under global, called in a mapped main() that re-renders a fresh list",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "def draw(kl):",
+    "    global image",
+    "    image = image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)",
+    "kl = kwargs_lens",
+    "def tweak():",
+    "    kl[0]['theta_E'] = 9.9",
+    "def f():",
+    "    global tweak",
+    "    if len(sys.argv) > 5:",
+    "        def tweak():",
+    "            pass",
+    "f()",
+    "def main(_):",
+    "    global kl",
+    "    kl = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    tweak()",
+    "    draw(kl)",
+    "list(map(main, [1]))"
+   ]
+  },
+  {
+   "id": "c1325",
+   "label": "586 two defs possibly set to None under global: one repoints an alias, the other edits through it",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "tgt = [{}]",
+    "def edit():",
+    "    tgt[0]['theta_E'] = 9.9",
+    "def point():",
+    "    global tgt",
+    "    tgt = kwargs_lens",
+    "def f():",
+    "    global edit, point",
+    "    if len(sys.argv) > 5:",
+    "        edit = None",
+    "        point = None",
+    "f()",
+    "point()",
+    "edit()"
+   ]
+  },
+  {
+   "id": "c1326",
+   "label": "586 same two possibly replaced defs, called from a third helper",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "tgt = [{}]",
+    "def edit():",
+    "    tgt[0]['theta_E'] = 9.9",
+    "def point():",
+    "    global tgt",
+    "    tgt = kwargs_lens",
+    "def both():",
+    "    point()",
+    "    edit()",
+    "def f():",
+    "    global edit, point",
+    "    if len(sys.argv) > 5:",
+    "        edit = None",
+    "        point = None",
+    "f()",
+    "both()"
+   ]
+  },
+  {
+   "id": "c1327",
+   "label": "586 recursion cut drops a def, then a mapped callback repoints an alias and calls it",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "target = [{}]",
+    "def tweak():",
+    "    target[0]['theta_E'] = 9.9",
+    "def r(n):",
+    "    global tweak",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "def cb(_):",
+    "    global target",
+    "    target = kwargs_lens",
+    "    tweak()",
+    "list(map(cb, [1]))"
+   ]
+  },
+  {
+   "id": "c1328",
+   "label": "586 function raises after a possible redefinition under global; the old def is called later",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def tweak():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "def f():",
+    "    global tweak",
+    "    if len(sys.argv) > 5:",
+    "        def tweak():",
+    "            pass",
+    "    raise ValueError",
+    "try:",
+    "    f()",
+    "except ValueError:",
+    "    pass",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c1329",
+   "label": "586 class body raises after a possible redefinition under global; the old def is called later",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def tweak():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "try:",
+    "    class K:",
+    "        global tweak",
+    "        if len(sys.argv) > 5:",
+    "            def tweak():",
+    "                pass",
+    "        raise ValueError",
+    "except ValueError:",
+    "    pass",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c1330",
+   "label": "586 depth limit: a 23-call chain whose last function possibly redefines a def under global",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def tweak():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "def f0():",
+    "    f1()",
+    "def f1():",
+    "    f2()",
+    "def f2():",
+    "    f3()",
+    "def f3():",
+    "    f4()",
+    "def f4():",
+    "    f5()",
+    "def f5():",
+    "    f6()",
+    "def f6():",
+    "    f7()",
+    "def f7():",
+    "    f8()",
+    "def f8():",
+    "    f9()",
+    "def f9():",
+    "    f10()",
+    "def f10():",
+    "    f11()",
+    "def f11():",
+    "    f12()",
+    "def f12():",
+    "    f13()",
+    "def f13():",
+    "    f14()",
+    "def f14():",
+    "    f15()",
+    "def f15():",
+    "    f16()",
+    "def f16():",
+    "    f17()",
+    "def f17():",
+    "    f18()",
+    "def f18():",
+    "    f19()",
+    "def f19():",
+    "    f20()",
+    "def f20():",
+    "    f21()",
+    "def f21():",
+    "    f22()",
+    "def f22():",
+    "    global tweak",
+    "    if len(sys.argv) > 5:",
+    "        def tweak():",
+    "            pass",
+    "f0()",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c1331",
+   "label": "586 def possibly redefined under global returns kwargs_lens, and the caller edits the result",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def get():",
+    "    return kwargs_lens",
+    "def f():",
+    "    global get",
+    "    if len(sys.argv) > 5:",
+    "        def get():",
+    "            return [{}]",
+    "f()",
+    "get()[0]['theta_E'] = 9.9"
+   ]
+  },
+  {
+   "id": "c1332",
+   "label": "586 generator function possibly redefined under global, advanced later",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def gen():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "    yield 1",
+    "def f():",
+    "    global gen",
+    "    if len(sys.argv) > 5:",
+    "        def gen():",
+    "            yield 1",
+    "f()",
+    "next(gen())"
+   ]
+  },
+  {
+   "id": "c1333",
+   "label": "586 method that is never called redefines a def under global",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def tweak():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "class K:",
+    "    def setup(self):",
+    "        global tweak",
+    "        def tweak():",
+    "            pass",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c1334",
+   "label": "586 recursion only declares global kl, an alias of kwargs_lens; edit through kl afterwards",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "kl = kwargs_lens",
+    "def r(n):",
+    "    global kl",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "kl[0]['theta_E'] = 9.9"
+   ]
+  },
+  {
+   "id": "c1335",
+   "label": "586 recursion rebinds global kl only on a branch that never runs; edit through kl afterwards",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "kl = kwargs_lens",
+    "def r(n):",
+    "    global kl",
+    "    if n > 5:",
+    "        kl = [{}]",
+    "    elif n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "kl[0]['theta_E'] = 9.9"
+   ]
+  },
+  {
+   "id": "c1336",
+   "label": "586 recursive closure declares nonlocal kl; edit through kl afterwards",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def outer():",
+    "    kl = kwargs_lens",
+    "    def r(n):",
+    "        nonlocal kl",
+    "        if n > 0:",
+    "            r(n - 1)",
+    "    r(1)",
+    "    kl[0]['theta_E'] = 9.9",
+    "outer()"
+   ]
+  },
+  {
+   "id": "c1337",
+   "label": "586 depth limit: a 23-call chain whose last function declares global kl; edit through kl afterwards",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "kl = kwargs_lens",
+    "def f0():",
+    "    f1()",
+    "def f1():",
+    "    f2()",
+    "def f2():",
+    "    f3()",
+    "def f3():",
+    "    f4()",
+    "def f4():",
+    "    f5()",
+    "def f5():",
+    "    f6()",
+    "def f6():",
+    "    f7()",
+    "def f7():",
+    "    f8()",
+    "def f8():",
+    "    f9()",
+    "def f9():",
+    "    f10()",
+    "def f10():",
+    "    f11()",
+    "def f11():",
+    "    f12()",
+    "def f12():",
+    "    f13()",
+    "def f13():",
+    "    f14()",
+    "def f14():",
+    "    f15()",
+    "def f15():",
+    "    f16()",
+    "def f16():",
+    "    f17()",
+    "def f17():",
+    "    f18()",
+    "def f18():",
+    "    f19()",
+    "def f19():",
+    "    f20()",
+    "def f20():",
+    "    f21()",
+    "def f21():",
+    "    f22()",
+    "def f22():",
+    "    global kl",
+    "f0()",
+    "kl[0]['theta_E'] = 9.9"
+   ]
+  },
+  {
+   "id": "c1338",
+   "label": "586 mutual recursion, one function declares global kl; edit through kl afterwards",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "kl = kwargs_lens",
+    "def a(n):",
+    "    if n > 0:",
+    "        b(n - 1)",
+    "def b(n):",
+    "    global kl",
+    "    if n > 0:",
+    "        a(n - 1)",
+    "a(2)",
+    "kl[0]['theta_E'] = 9.9"
+   ]
+  },
+  {
+   "id": "c1339",
+   "label": "586 recursion declares global ks, an alias of kwargs_source; edit through ks afterwards",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "ks = kwargs_source",
+    "def r(n):",
+    "    global ks",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "ks[0]['R_sersic'] = 0.9"
+   ]
+  },
+  {
+   "id": "c1340",
+   "label": "586 comprehension calls inner(), which only declares nonlocal kl; edit through kl afterwards",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def outer():",
+    "    kl = kwargs_lens",
+    "    def inner():",
+    "        nonlocal kl",
+    "    [inner() for _ in range(1)]",
+    "    kl[0]['theta_E'] = 9.9",
+    "outer()"
+   ]
+  },
+  {
+   "id": "c1341",
+   "label": "586 comprehension over an empty range: inner() would rebind nonlocal kl; edit through kl afterwards",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def outer():",
+    "    kl = kwargs_lens",
+    "    def inner():",
+    "        nonlocal kl",
+    "        kl = [{}]",
+    "    [inner() for _ in range(0)]",
+    "    kl[0]['theta_E'] = 9.9",
+    "outer()"
+   ]
+  },
+  {
+   "id": "c1342",
+   "label": "586 lambda that is never called: inner() would rebind nonlocal kl; edit through kl afterwards",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def outer():",
+    "    kl = kwargs_lens",
+    "    def inner():",
+    "        nonlocal kl",
+    "        kl = [{}]",
+    "    cb = lambda: inner()",
+    "    kl[0]['theta_E'] = 9.9",
+    "outer()"
+   ]
+  },
+  {
+   "id": "c1343",
+   "label": "586 lambda calls inner(), which only declares nonlocal kl; edit through kl afterwards",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def outer():",
+    "    kl = kwargs_lens",
+    "    def inner():",
+    "        nonlocal kl",
+    "    (lambda: inner())()",
+    "    kl[0]['theta_E'] = 9.9",
+    "outer()"
+   ]
+  },
+  {
+   "id": "c1344",
+   "label": "586 class body calls inner() (nonlocal kl) and has its own kl; edit through the outer kl afterwards",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def go():",
+    "    kl = kwargs_lens",
+    "    def inner():",
+    "        nonlocal kl",
+    "    class C:",
+    "        inner()",
+    "        kl = 1",
+    "    kl[0]['theta_E'] = 9.9",
+    "go()"
+   ]
+  },
+  {
+   "id": "c1345",
+   "label": "586 function sets global kl and defines a global helper that declares kl; edit through kl afterwards",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def f():",
+    "    global tweak, kl",
+    "    kl = kwargs_lens",
+    "    def tweak():",
+    "        global kl",
+    "f()",
+    "kl[0]['theta_E'] = 9.9"
+   ]
+  },
+  {
+   "id": "c1346",
+   "label": "586 function defines a global helper that may rebind kl but is never called; edit through kl afterwards",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "kl = kwargs_lens",
+    "def f():",
+    "    global tweak",
+    "    def tweak():",
+    "        global kl",
+    "        kl = [{}]",
+    "f()",
+    "kl[0]['theta_E'] = 9.9"
+   ]
+  },
+  {
+   "id": "c1347",
+   "label": "586 setup() defines a global reset() that rebinds d but is never called; edit through d afterwards",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "d = kwargs_lens[0]",
+    "def setup():",
+    "    global reset",
+    "    def reset():",
+    "        global d",
+    "        d = {}",
+    "setup()",
+    "d['theta_E'] = 9.9"
+   ]
+  },
+  {
+   "id": "c1348",
+   "label": "586 def possibly redefined under global renders another image, then raises inside a try",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "def tweak():",
+    "    global image",
+    "    image = image_model.image(kwargs_lens=[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)",
+    "    raise ValueError",
+    "def f():",
+    "    global tweak",
+    "    if len(sys.argv) > 5:",
+    "        def tweak():",
+    "            pass",
+    "f()",
+    "try:",
+    "    tweak()",
+    "except ValueError:",
+    "    pass"
+   ]
+  },
+  {
+   "id": "c1349",
+   "label": "586 def possibly redefined under global, passed to a callback",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def tweak():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "def apply(fn):",
+    "    fn()",
+    "def f():",
+    "    global tweak",
+    "    if len(sys.argv) > 5:",
+    "        def tweak():",
+    "            pass",
+    "f()",
+    "apply(tweak)"
+   ]
+  },
+  {
+   "id": "c1350",
+   "label": "586 def possibly redefined under global, used as a decorator",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def tweak(fn):",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "    return fn",
+    "def f():",
+    "    global tweak",
+    "    if len(sys.argv) > 5:",
+    "        tweak = lambda fn: fn",
+    "f()",
+    "@tweak",
+    "def h():",
+    "    pass"
+   ]
+  },
+  {
+   "id": "c1351",
+   "label": "586 mid() calls inner() (nonlocal kl) and has its own validated kl; outer renders its own wrong kl",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def outer():",
+    "    kl = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    def inner():",
+    "        nonlocal kl",
+    "    def mid():",
+    "        inner()",
+    "        kl = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    mid()",
+    "    global image",
+    "    image = image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)",
+    "outer()"
+   ]
+  },
+  {
+   "id": "c1352",
+   "label": "586 mid() calls inner() (nonlocal kl) and has its own kl; outer edits kwargs_lens through its kl",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def outer():",
+    "    kl = kwargs_lens",
+    "    def inner():",
+    "        nonlocal kl",
+    "    def mid():",
+    "        inner()",
+    "        kl = [{}]",
+    "    mid()",
+    "    kl[0]['theta_E'] = 9.9",
+    "outer()"
+   ]
+  },
+  {
+   "id": "c1353",
+   "label": "586 mid(kl) calls inner() (nonlocal kl) with its own parameter; outer edits kwargs_lens through its kl",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def outer():",
+    "    kl = kwargs_lens",
+    "    def inner():",
+    "        nonlocal kl",
+    "    def mid(kl):",
+    "        inner()",
+    "    mid(0)",
+    "    kl[0]['theta_E'] = 9.9",
+    "outer()"
+   ]
+  },
+  {
+   "id": "c1354",
+   "label": "586 recursion cut forgets a flag: if/else on it picks which def of tweak() is live",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "mode = 1",
+    "def r(n):",
+    "    global mode",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "if mode == 1:",
+    "    def tweak():",
+    "        kwargs_lens[0]['theta_E'] = 9.9",
+    "else:",
+    "    def tweak():",
+    "        pass",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c1355",
+   "label": "586 recursion cut forgets a flag: an if that is not taken redefines tweak()",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def tweak():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "mode = 1",
+    "def r(n):",
+    "    global mode",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "if mode == 2:",
+    "    def tweak():",
+    "        pass",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c1356",
+   "label": "586 recursion cut forgets a flag: an if that is not taken sets tweak to print",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def tweak():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "mode = 1",
+    "def r(n):",
+    "    global mode",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "if mode == 2:",
+    "    tweak = print",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c1357",
+   "label": "586 recursion cut forgets a flag: a while that never runs redefines tweak(), then breaks",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def tweak():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "mode = 1",
+    "def r(n):",
+    "    global mode",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "while mode == 2:",
+    "    def tweak():",
+    "        pass",
+    "    break",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c1358",
+   "label": "586 recursion cut forgets a flag: if/else on a copy of it picks the def",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "mode = 1",
+    "def r(n):",
+    "    global mode",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "m2 = mode",
+    "if m2 == 1:",
+    "    def tweak():",
+    "        kwargs_lens[0]['theta_E'] = 9.9",
+    "else:",
+    "    def tweak():",
+    "        pass",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c1359",
+   "label": "586 recursion cut forgets a flag: if/else on it picks the def, then kwargs_lens is rebound to a fresh list",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "mode = 1",
+    "def r(n):",
+    "    global mode",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "if mode == 1:",
+    "    def tweak():",
+    "        kwargs_lens[0]['theta_E'] = 9.9",
+    "else:",
+    "    def tweak():",
+    "        pass",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c1360",
+   "label": "586 recursion cut forgets a flag that is only set under a condition that never holds: if/else on it picks the def",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "mode = 1",
+    "def r(n):",
+    "    global mode",
+    "    if n > 5:",
+    "        mode = 2",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "if mode == 1:",
+    "    def tweak():",
+    "        kwargs_lens[0]['theta_E'] = 9.9",
+    "else:",
+    "    def tweak():",
+    "        pass",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c1361",
+   "label": "586 recursion cut forgets a flag: an if that is not taken rebinds tweak with from ... import",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def tweak():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "mode = 1",
+    "def r(n):",
+    "    global mode",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "if mode == 2:",
+    "    from os import getcwd as tweak",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c1362",
+   "label": "586 recursion cut forgets a flag: if/else on it, inside another if, picks the def",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "mode = 1",
+    "def r(n):",
+    "    global mode",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "if len(sys.argv) < 5:",
+    "    if mode == 1:",
+    "        def tweak():",
+    "            kwargs_lens[0]['theta_E'] = 9.9",
+    "    else:",
+    "        def tweak():",
+    "            pass",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c1363",
+   "label": "586 recursion cut forgets a flag: an if that is not taken sets tweak to a lambda",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def tweak():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "mode = 1",
+    "def r(n):",
+    "    global mode",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "if mode == 2:",
+    "    tweak = lambda: None",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c1364",
+   "label": "586 recursion cut forgets a dict: if/else on one of its entries picks the def",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "cfg = {'mode': 1}",
+    "def r(n):",
+    "    global cfg",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "if cfg['mode'] == 1:",
+    "    def tweak():",
+    "        kwargs_lens[0]['theta_E'] = 9.9",
+    "else:",
+    "    def tweak():",
+    "        pass",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c1365",
+   "label": "586 recursion cut forgets a flag: if/else on it picks the def, called from a mapped lambda",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "mode = 1",
+    "def r(n):",
+    "    global mode",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "if mode == 1:",
+    "    def tweak():",
+    "        kwargs_lens[0]['theta_E'] = 9.9",
+    "else:",
+    "    def tweak():",
+    "        pass",
+    "list(map(lambda _: tweak(), [1]))"
+   ]
+  },
+  {
+   "id": "c1366",
+   "label": "586 recursion cut forgets a flag: a call after `and` that is not evaluated redefines tweak()",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def tweak():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "def pick():",
+    "    global tweak",
+    "    def tweak():",
+    "        pass",
+    "mode = 1",
+    "def r(n):",
+    "    global mode",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "mode == 2 and pick()",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c1367",
+   "label": "586 recursion cut forgets a flag: a walrus in a conditional expression, not evaluated, rebinds tweak",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def tweak():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "mode = 1",
+    "def r(n):",
+    "    global mode",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "(tweak := print) if mode == 2 else None",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c1368",
+   "label": "586 recursion cut forgets a flag: a function returns on it before redefining tweak()",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def tweak():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "mode = 1",
+    "def r(n):",
+    "    global mode",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "def pick():",
+    "    global tweak",
+    "    if mode == 1:",
+    "        return",
+    "    def tweak():",
+    "        pass",
+    "pick()",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c1369",
+   "label": "586 recursion cut forgets a flag: a raise on it skips the redefinition of tweak()",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def tweak():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "mode = 1",
+    "def r(n):",
+    "    global mode",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "try:",
+    "    if mode == 1:",
+    "        raise ValueError",
+    "    def tweak():",
+    "        pass",
+    "except ValueError:",
+    "    pass",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c1370",
+   "label": "586 recursion cut forgets a flag: a break on it skips the redefinition of tweak()",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def tweak():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "mode = 1",
+    "def r(n):",
+    "    global mode",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "for _ in range(1):",
+    "    if mode == 1:",
+    "        break",
+    "    def tweak():",
+    "        pass",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c1371",
+   "label": "586 recursion cut forgets a flag: if/else on it, inside a function, picks that function's local def",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "mode = 1",
+    "def r(n):",
+    "    global mode",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "def go():",
+    "    if mode == 1:",
+    "        def tweak():",
+    "            kwargs_lens[0]['theta_E'] = 9.9",
+    "    else:",
+    "        def tweak():",
+    "            pass",
+    "    tweak()",
+    "go()"
+   ]
+  },
+  {
+   "id": "c1372",
+   "label": "586 recursion cut forgets a flag: an if that is not taken rebinds tweak with import ... as",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def tweak():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "mode = 1",
+    "def r(n):",
+    "    global mode",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "if mode == 2:",
+    "    import os as tweak",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c1373",
+   "label": "586 recursion cut forgets a flag: an if that is not taken defines a decorated tweak()",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def tweak():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "mode = 1",
+    "def r(n):",
+    "    global mode",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "def deco(f):",
+    "    return f",
+    "if mode == 2:",
+    "    @deco",
+    "    def tweak():",
+    "        pass",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c1374",
+   "label": "586 recursion cut forgets a flag: an if that is not taken defines an async tweak()",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def tweak():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "mode = 1",
+    "def r(n):",
+    "    global mode",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "if mode == 2:",
+    "    async def tweak():",
+    "        pass",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c1375",
+   "label": "586 two recursion cuts forget a flag each: an if on both that is not taken redefines tweak()",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def tweak():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "mode2 = 1",
+    "mode = 1",
+    "def r(n):",
+    "    global mode",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "def q(n):",
+    "    global mode2",
+    "    if n > 0:",
+    "        q(n - 1)",
+    "q(1)",
+    "if mode == 1 and mode2 == 2:",
+    "    def tweak():",
+    "        pass",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c1376",
+   "label": "586 recursion cut forgets a flag: the recursive function redefines tweak() under an if on it that is not taken",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def tweak():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "mode = 1",
+    "def r(n):",
+    "    global mode, tweak",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "    if mode == 2:",
+    "        def tweak():",
+    "            pass",
+    "r(1)",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c1377",
+   "label": "586 recursion cut forgets a list: a while on its entry never runs but redefines tweak(); fresh kwargs_lens, call in a function",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "mode = [1]",
+    "def r(n):",
+    "    global mode",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "def tweak():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "while mode[0] == 2:",
+    "    def tweak():",
+    "        pass",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def go():",
+    "    tweak()",
+    "go()"
+   ]
+  },
+  {
+   "id": "c1378",
+   "label": "586 recursion cut forgets a flag: a while that never runs redefines tweak()",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "mode = 1",
+    "def r(n):",
+    "    global mode",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "def tweak():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "while mode == 2:",
+    "    def tweak():",
+    "        pass",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c1379",
+   "label": "586 recursion cut forgets a flag: a while that never runs sets tweak to print",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "mode = 1",
+    "def r(n):",
+    "    global mode",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "def tweak():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "while mode == 2:",
+    "    tweak = print",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c1380",
+   "label": "586 recursion cut forgets a flag: a while that never runs defines a class named tweak",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "mode = 1",
+    "def r(n):",
+    "    global mode",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "def tweak():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "while mode == 2:",
+    "    class tweak:",
+    "        pass",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c1381",
+   "label": "586 recursion cut forgets a flag: a while that never runs, inside a for, redefines tweak()",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "mode = 1",
+    "def r(n):",
+    "    global mode",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "def tweak():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "for _ in range(2):",
+    "    while mode == 2:",
+    "        def tweak():",
+    "            pass",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c1382",
+   "label": "586 recursion cut forgets a flag: a while that never runs redefines tweak(), then kwargs_lens is rebound to a fresh list",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "mode = 1",
+    "def r(n):",
+    "    global mode",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "def tweak():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "while mode == 2:",
+    "    def tweak():",
+    "        pass",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c1383",
+   "label": "586 recursion cut forgets a flag: a while that never runs redefines tweak() twice; fresh kwargs_lens, call in a function",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "mode = 1",
+    "def r(n):",
+    "    global mode",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "def tweak():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "while mode == 2:",
+    "    def tweak():",
+    "        pass",
+    "    def tweak():",
+    "        return None",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def go():",
+    "    tweak()",
+    "go()"
+   ]
+  },
+  {
+   "id": "c1384",
+   "label": "586 recursion cut forgets a flag: a while that never runs, inside a function, redefines tweak(); fresh kwargs_lens",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "mode = 1",
+    "def r(n):",
+    "    global mode",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "def tweak():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "def pick():",
+    "    global tweak",
+    "    while mode == 2:",
+    "        def tweak():",
+    "            pass",
+    "pick()",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "tweak()"
+   ]
   }
  ]
 }
