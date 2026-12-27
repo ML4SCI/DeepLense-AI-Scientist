@@ -1,10 +1,10 @@
 # HSC/HST 2× super-resolution rerun
 
-I reran the workflow from [#36](https://github.com/ML4SCI/DeepLense-AI-Scientist/pull/36) on [`bb358f6`](https://github.com/ML4SCI/DeepLense-AI-Scientist/commit/bb358f60928a08b6a5719feacf0a596818438f95). The `hsc_hst_legacy_80_10_10` split has 2,339 training pairs, 292 validation pairs and 293 test pairs. Each pair maps 64 × 64 to 128 × 128 pixels.
+This rerun used the workflow from [#36](https://github.com/ML4SCI/DeepLense-AI-Scientist/pull/36) at [`bb358f6`](https://github.com/ML4SCI/DeepLense-AI-Scientist/commit/bb358f60928a08b6a5719feacf0a596818438f95). The `hsc_hst_legacy_80_10_10` split has 2,339 training pairs, 292 validation pairs and 293 test pairs. Each pair maps 64 × 64 to 128 × 128 pixels.
 
 ## Results
 
-**I selected EDSR using only the 292 validation pairs. I used the 293 held-out test pairs once, for final evaluation after selection.** Both splits used the same [metric settings](heldout_test/test_summary.json).
+**Model selection used only the 292 validation pairs and chose EDSR. The 293 held-out test pairs were used once for final evaluation after model selection.** Both splits used the same [metric settings](heldout_test/test_summary.json).
 
 | Result | Earlier model | Earlier validation PSNR / SSIM | Rerun model | Rerun validation PSNR / SSIM | Rerun test PSNR / SSIM |
 |---|---|---:|---|---:|---:|
@@ -23,7 +23,7 @@ Four fixed validation examples with per-image PSNR and SSIM.
 
 ## Commands and seeds
 
-I trained on a Kaggle Tesla T4 with seed 42 for both the autoencoder and the SR scientist. The autoencoder used seed 43 for checkpoint selection and 42 + the zero-based pair index for eight-step inference. Nemotron had no explicit seed. Kaggle Secrets supplied the OpenRouter key.
+Training ran on a Kaggle Tesla T4 with seed 42 for both the autoencoder and the SR scientist. The autoencoder used seed 43 for checkpoint selection and 42 + the zero-based pair index for eight-step inference. Nemotron had no explicit seed. Kaggle Secrets supplied the OpenRouter key.
 
 <details>
 <summary>Show training, resume, reporting and evaluation commands</summary>
@@ -53,7 +53,7 @@ export DLENS_MODEL_MAX_TOKENS=4096
   --seed 42 --rounds-this-run 2
 ```
 
-After an OpenRouter HTTP 402 interrupted Round 2, I restored the 29 completed stages and resumed.
+After an OpenRouter HTTP 402 interrupted Round 2, the run resumed from the 29 completed stages.
 
 ```bash
 "$PY" scripts/run_sr_scientist.py \
@@ -65,7 +65,7 @@ After an OpenRouter HTTP 402 interrupted Round 2, I restored the 29 completed st
   --out "$RESULTS/SR_EXPERIMENT_REPORT.md"
 ```
 
-I evaluated the frozen EDSR and epoch 49 autoencoder checkpoints on CPU. This was the original local command.
+The original CPU evaluation of the frozen EDSR and epoch 49 autoencoder checkpoints used this local command.
 
 ```bash
 SR_ai_scientist_integration/.venv/bin/python -u /tmp/evaluate_sr_heldout_20261223.py
