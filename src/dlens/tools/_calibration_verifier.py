@@ -33,7 +33,7 @@ _ECE_BINNING = "fixed_uniform_0_to_1_inclusive_upper"
 _INVALID_EVIDENCE = (ValueError, TypeError, OverflowError)
 
 # The run_metadata fields that identify the run behind a set of probabilities.
-_PROVENANCE_KEYS = ("training_run_id", "checkpoint_sha256", "seed")
+_PROVENANCE_KEYS = ("training_run_id", "checkpoint_sha256", "seed", "inference_run_id")
 
 
 def _is_int(value: Any) -> bool:
@@ -53,8 +53,8 @@ def _is_finite_real(value: Any) -> bool:
 class CalibrationClaim:
     """A reported metric and its definition; an ECE claim must state all of it.
 
-    ``num_samples``, ``num_classes`` and ``run_metadata`` describe the evidence the
-    report was built from, where it says so.
+    ``num_samples``, ``num_classes``, ``run_metadata`` and ``split`` describe the
+    evidence the report was built from, where it says so.
     """
 
     metric_type: Optional[str]
@@ -64,6 +64,7 @@ class CalibrationClaim:
     num_samples: Optional[int] = None
     num_classes: Optional[int] = None
     run_metadata: Optional[Mapping[str, Any]] = None
+    split: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -75,6 +76,7 @@ class CalibrationEvidence:
     reason: Optional[str] = None
     backend: Optional[str] = None
     run_metadata: Optional[Mapping[str, Any]] = None
+    split: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -124,6 +126,7 @@ def build_calibration_evidence(state: ExperimentState) -> CalibrationEvidence:
                     "training_run_id": train.run_id if train else None,
                     "checkpoint_sha256": train.weights_sha256 if train else None,
                     "seed": provenance.seed if provenance else None,
+                    "inference_run_id": infer.run_id,
                 }
                 return CalibrationEvidence(
                     probs, labels, backend=backend, run_metadata=metadata
@@ -147,6 +150,7 @@ def load_calibration_evidence(path: str | Path) -> CalibrationEvidence:
         artifact["probabilities"],
         artifact["true_labels"],
         run_metadata=artifact["run_metadata"],
+        split=artifact["split"],
     )
 
 
@@ -159,10 +163,12 @@ def claims_from_calibration_report(
     """
     summary = report.get("summary") or {}
     formula = summary.get("brier_formula")
+    provenance = report.get("provenance") or {}
     source = {
         "num_samples": summary.get("num_samples"),
         "num_classes": summary.get("num_classes"),
-        "run_metadata": (report.get("provenance") or {}).get("run_metadata"),
+        "run_metadata": provenance.get("run_metadata"),
+        "split": (provenance.get("dataset") or {}).get("split"),
     }
     return (
         CalibrationClaim(
@@ -178,6 +184,11 @@ def claims_from_calibration_report(
             **source,
         ),
     )
+
+
+def _normalize_split(split: str) -> str:
+    normalized = split.strip().lower()
+    return "validation" if normalized == "val" else normalized
 
 
 def _incompatibility(
@@ -216,6 +227,16 @@ def _incompatibility(
             return (
                 f"the report and the evidence have different {key} values: "
                 f"{claimed!r} and {actual!r}"
+            )
+    if claim.split is not None and evidence.split is not None:
+        if (
+            not isinstance(claim.split, str)
+            or not isinstance(evidence.split, str)
+            or _normalize_split(claim.split) != _normalize_split(evidence.split)
+        ):
+            return (
+                "the report and the evidence have different split values: "
+                f"{claim.split!r} and {evidence.split!r}"
             )
     return None
 
@@ -294,7 +315,10 @@ def verify_calibration_claims(
 
     A claim matches when the absolute difference is at most ``tolerance`` (the
     default accepts rounding to four decimals). A claim whose sample count, class
-    count or run provenance conflicts with ``evidence`` is unverifiable.
+    count, dataset split or run provenance (including the inference run ID)
+    conflicts with ``evidence`` is unverifiable. Every scoring gets a new inference
+    run ID, so rescoring the same checkpoint cannot verify an older report
+    that records a different inference run ID. Missing fields are not conflicts.
     """
     if not _is_finite_real(tolerance) or tolerance < 0:
         raise ValueError(f"tolerance must be finite and >= 0, got {tolerance}")
