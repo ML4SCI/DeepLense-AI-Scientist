@@ -40,7 +40,14 @@ def _globals_of(rest_fn: Callable) -> dict:
         target = target.func
     target = inspect.unwrap(target)
 
-    return getattr(target, "__globals__", {})
+    globals_dict = getattr(target, "__globals__", None)
+    if globals_dict is not None:
+        return globals_dict
+    if not isinstance(target, type):
+        call = getattr(target, "__call__", None)
+        if call is not None:
+            return getattr(inspect.unwrap(call), "__globals__", {})
+    return {}
 
 
 def _signature_per_parameter(rest_fn: Callable) -> inspect.Signature:
