@@ -360,7 +360,7 @@ def test_hashless_manifest_preserves_relative_dataset_root_by_default(
         plan_id="run",
     )
 
-    assert manifest.to_dataset_ref().root == "relative-data/run"
+    assert Path(manifest.to_dataset_ref().root) == Path("relative-data", "run")
 
 
 def test_to_dataset_ref_explicit_manifest_dir_takes_precedence(tmp_path: Path):
