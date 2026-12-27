@@ -921,25 +921,26 @@ def test_recalculate_validates_complete_seed_list(tmp_path: Path):
     assert (out / "metrics.json").read_bytes() == orig_bytes
 
 
-
-
 def test_recalculate_validates_checkpoint_digests(tmp_path: Path):
     out = tmp_path / "run_ckpt_digest"
     seeds = [0, 1]
     model = ev.DEFAULT_ARCHITECTURE
     digests = {0: "a" * 64, 1: "c" * 64}
+    radial_model = "radial_brightness_baseline"
+    radial_sha = "d" * 64
     _write_minimal_eval_run(out, seeds=seeds, n_boot=100, boot_seed=5)
 
     manifest_path = out / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     manifest["architecture"] = {"name": model}
     manifest["checkpoints"] = [
-        # Unrelated entry without 'seed' (mirrors real radial_brightness_baseline records).
+        # Index 0: radial baseline entry (no 'seed' key).
         {
-            "model": "radial_brightness_baseline",
+            "model": radial_model,
             "file": "checkpoints/radial_baseline.npz",
-            "sha256": "d" * 64,
+            "sha256": radial_sha,
         },
+        # Indices 1–2: CNN seed 0 and seed 1 entries.
         *[
             {
                 "model": model,
@@ -949,6 +950,13 @@ def test_recalculate_validates_checkpoint_digests(tmp_path: Path):
             }
             for s in seeds
         ],
+        # Index 3: different model sharing seed 0 must be ignored.
+        {
+            "model": "other_model",
+            "seed": 0,
+            "file": "checkpoints/other_model_seed0.pt",
+            "sha256": "f" * 64,
+        },
     ]
     manifest_orig = json.dumps(manifest)
     manifest_path.write_text(manifest_orig, encoding="utf-8")
@@ -963,11 +971,22 @@ def test_recalculate_validates_checkpoint_digests(tmp_path: Path):
         pred_path.write_text(text, encoding="utf-8")
         seed_orig[s] = text
 
-    # Matching digests succeed (control), including mixed radial_brightness_baseline entry.
+    radial_path = out / "predictions" / "radial_baseline.json"
+    radial_orig = json.dumps(
+        {
+            "model": radial_model,
+            "checkpoint": "checkpoints/radial_baseline.npz",
+            "checkpoint_sha256": radial_sha,
+            "conditions": json.loads(seed_orig[0])["conditions"],
+        }
+    )
+    radial_path.write_text(radial_orig, encoding="utf-8")
+
+    # Matching CNN + radial digests succeed (control); unrelated other_model seed 0 is ignored.
     assert ev.main(["--recalculate-only", str(out)]) == 0
     orig_bytes = (out / "metrics.json").read_bytes()
 
-    # Mismatch on seed 1 fails loudly and leaves metrics.json byte-for-byte unchanged.
+    # CNN mismatch on seed 1 fails loudly and leaves metrics.json byte-for-byte unchanged.
     seed1_path = out / "predictions" / "cnn_seed1.json"
     seed1_orig = seed_orig[1]
     tampered = json.loads(seed1_orig)
@@ -986,7 +1005,23 @@ def test_recalculate_validates_checkpoint_digests(tmp_path: Path):
     assert (out / "metrics.json").read_bytes() == orig_bytes
     seed1_path.write_text(seed1_orig, encoding="utf-8")
 
-    # Malformed payload checkpoint_sha256 (blank, non-string, explicit null).
+    # Radial mismatch fails loudly and leaves metrics.json byte-for-byte unchanged.
+    radial_tampered = json.loads(radial_orig)
+    radial_tampered["checkpoint_sha256"] = "e" * 64
+    for cond_payload in radial_tampered["conditions"].values():
+        cond_payload["predictions"] = [(p + 1) % 3 for p in cond_payload["predictions"]]
+    radial_path.write_text(json.dumps(radial_tampered), encoding="utf-8")
+
+    with pytest.raises(ValueError) as exc_info:
+        ev.main(["--recalculate-only", str(out)])
+    msg = str(exc_info.value)
+    assert "radial_baseline.json" in msg
+    assert "e" * 64 in msg
+    assert radial_sha in msg
+    assert (out / "metrics.json").read_bytes() == orig_bytes
+    radial_path.write_text(radial_orig, encoding="utf-8")
+
+    # Malformed CNN payload checkpoint_sha256 (blank, non-string, explicit null).
     for bad_sha in ("   ", 123, None):
         bad_payload = json.loads(seed1_orig)
         bad_payload["checkpoint_sha256"] = bad_sha
@@ -996,14 +1031,40 @@ def test_recalculate_validates_checkpoint_digests(tmp_path: Path):
         assert (out / "metrics.json").read_bytes() == orig_bytes
     seed1_path.write_text(seed1_orig, encoding="utf-8")
 
+    # Malformed radial payload checkpoint_sha256 (blank, non-string, explicit null) and non-dict payload.
+    for bad_sha in ("   ", 123, None):
+        bad_radial = json.loads(radial_orig)
+        bad_radial["checkpoint_sha256"] = bad_sha
+        radial_path.write_text(json.dumps(bad_radial), encoding="utf-8")
+        with pytest.raises(
+            ValueError, match="Malformed checkpoint_sha256 in radial_baseline.json"
+        ):
+            ev.recalculate_metrics(out)
+        assert (out / "metrics.json").read_bytes() == orig_bytes
+    radial_path.write_text("[]", encoding="utf-8")
+    with pytest.raises(ValueError, match="Malformed radial_baseline.json payload"):
+        ev.recalculate_metrics(out)
+    assert (out / "metrics.json").read_bytes() == orig_bytes
+    for bad_model in ("cnn_medium_s4", None):
+        bad_radial = json.loads(radial_orig)
+        bad_radial["model"] = bad_model
+        radial_path.write_text(json.dumps(bad_radial), encoding="utf-8")
+        with pytest.raises(ValueError, match="Prediction model mismatch in radial_baseline.json"):
+            ev.recalculate_metrics(out)
+        assert (out / "metrics.json").read_bytes() == orig_bytes
+    radial_path.write_text(radial_orig, encoding="utf-8")
+
     # Malformed manifest checkpoints (non-list, explicit null, non-dict entry)
-    # — rejected even when prediction payloads omit checkpoint_sha256.
+    # — rejected even when all prediction payloads omit checkpoint_sha256.
     for s in seeds:
         stripped = json.loads(seed_orig[s])
         stripped.pop("checkpoint_sha256")
         (out / "predictions" / f"cnn_seed{s}.json").write_text(
             json.dumps(stripped), encoding="utf-8"
         )
+    radial_stripped = json.loads(radial_orig)
+    radial_stripped.pop("checkpoint_sha256")
+    radial_path.write_text(json.dumps(radial_stripped), encoding="utf-8")
     for bad_ckpts, pattern in (
         ("bad", "Malformed manifest 'checkpoints'"),
         (None, "Malformed manifest 'checkpoints'"),
@@ -1017,23 +1078,26 @@ def test_recalculate_validates_checkpoint_digests(tmp_path: Path):
         assert (out / "metrics.json").read_bytes() == orig_bytes
     for s in seeds:
         (out / "predictions" / f"cnn_seed{s}.json").write_text(seed_orig[s], encoding="utf-8")
+    radial_path.write_text(radial_orig, encoding="utf-8")
 
-    # Malformed manifest checkpoint sha256 (blank, non-string, explicit null).
-    for bad_sha in ("", 123, None):
-        bad_manifest = json.loads(manifest_orig)
-        bad_manifest["checkpoints"][2]["sha256"] = bad_sha
-        manifest_path.write_text(json.dumps(bad_manifest), encoding="utf-8")
-        with pytest.raises(ValueError, match="Malformed manifest checkpoint sha256"):
+    # Malformed manifest checkpoint sha256 on CNN (index 2) and radial (index 0).
+    for ckpt_idx in (2, 0):
+        for bad_sha in ("", 123, None):
+            bad_manifest = json.loads(manifest_orig)
+            bad_manifest["checkpoints"][ckpt_idx]["sha256"] = bad_sha
+            manifest_path.write_text(json.dumps(bad_manifest), encoding="utf-8")
+            with pytest.raises(ValueError, match="Malformed manifest checkpoint sha256"):
+                ev.recalculate_metrics(out)
+            assert (out / "metrics.json").read_bytes() == orig_bytes
+
+    # Duplicate matching manifest entries (CNN index 2 and radial index 0) are rejected.
+    for ckpt_idx in (2, 0):
+        dup_manifest = json.loads(manifest_orig)
+        dup_manifest["checkpoints"].append(dict(dup_manifest["checkpoints"][ckpt_idx]))
+        manifest_path.write_text(json.dumps(dup_manifest), encoding="utf-8")
+        with pytest.raises(ValueError, match="Duplicate manifest checkpoint entries"):
             ev.recalculate_metrics(out)
         assert (out / "metrics.json").read_bytes() == orig_bytes
-
-    # Duplicate matching manifest entry is rejected.
-    dup_manifest = json.loads(manifest_orig)
-    dup_manifest["checkpoints"].append(dict(dup_manifest["checkpoints"][2]))
-    manifest_path.write_text(json.dumps(dup_manifest), encoding="utf-8")
-    with pytest.raises(ValueError, match="Duplicate manifest checkpoint entries"):
-        ev.recalculate_metrics(out)
-    assert (out / "metrics.json").read_bytes() == orig_bytes
 
     # Boolean seed in manifest is rejected rather than silently skipped or matching int 1.
     bool_manifest = json.loads(manifest_orig)
@@ -1043,11 +1107,19 @@ def test_recalculate_validates_checkpoint_digests(tmp_path: Path):
         ev.recalculate_metrics(out)
     assert (out / "metrics.json").read_bytes() == orig_bytes
 
-    # Legacy compatibility: missing checkpoints, missing payload digest, missing manifest digest.
+    # Legacy compatibility: missing checkpoints, missing CNN/radial payload digest,
+    # missing CNN/radial manifest digest, and no radial_baseline.json file.
     no_ckpts = json.loads(manifest_orig)
     no_ckpts.pop("checkpoints")
     manifest_path.write_text(json.dumps(no_ckpts), encoding="utf-8")
     assert ev.recalculate_metrics(out)
+
+    # Non-dict radial_baseline.json is rejected even when manifest has no checkpoints key.
+    radial_path.write_text("[]", encoding="utf-8")
+    with pytest.raises(ValueError, match="Malformed radial_baseline.json payload"):
+        ev.recalculate_metrics(out)
+    assert (out / "metrics.json").read_bytes() == orig_bytes
+    radial_path.write_text(radial_orig, encoding="utf-8")
 
     manifest_path.write_text(manifest_orig, encoding="utf-8")
     no_payload_sha = json.loads(seed1_orig)
@@ -1059,6 +1131,20 @@ def test_recalculate_validates_checkpoint_digests(tmp_path: Path):
     no_manifest_sha = json.loads(manifest_orig)
     no_manifest_sha["checkpoints"][2].pop("sha256")
     manifest_path.write_text(json.dumps(no_manifest_sha), encoding="utf-8")
+    assert ev.recalculate_metrics(out)
+
+    manifest_path.write_text(manifest_orig, encoding="utf-8")
+    radial_path.write_text(json.dumps(radial_stripped), encoding="utf-8")
+    assert ev.recalculate_metrics(out)
+
+    radial_path.write_text(radial_orig, encoding="utf-8")
+    no_radial_manifest_sha = json.loads(manifest_orig)
+    no_radial_manifest_sha["checkpoints"][0].pop("sha256")
+    manifest_path.write_text(json.dumps(no_radial_manifest_sha), encoding="utf-8")
+    assert ev.recalculate_metrics(out)
+
+    manifest_path.write_text(manifest_orig, encoding="utf-8")
+    radial_path.unlink()
     assert ev.recalculate_metrics(out)
 
 
