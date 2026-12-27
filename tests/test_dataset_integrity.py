@@ -8,7 +8,11 @@ from pathlib import Path
 import pytest
 
 from dlens.schemas import ChunkStatus, DatasetClassSpec, DatasetPlan, SubstructureType
-from dlens.tools._dataset_integrity import canonical_dataset_sha256
+from dlens.tools._dataset_integrity import (
+    canonical_dataset_sha256,
+    dataset_sha256_from_hashes,
+    loader_file_sha256s,
+)
 from dlens.tools._dataset_plan import execute_dataset_plan
 from dlens.tools._sim_backends import MockBackend
 
@@ -181,3 +185,19 @@ def test_manifest_rejects_unsupported_dataset_digest_rule(tmp_path: Path):
     expected = "Unsupported dataset SHA-256 rule: 'SHA-256 of something else'."
     with pytest.raises(ValueError, match=re.escape(expected)):
         manifest.to_dataset_ref(verify=True)
+
+
+def test_loader_file_sha256s_matches_manifest_hashes_and_digest(tmp_path: Path):
+    manifest = _build_manifest(tmp_path)
+    class_names = list(manifest.class_names)
+    recorded = {
+        name: digest
+        for chunk in manifest.chunks
+        for name, digest in (chunk.file_sha256s or {}).items()
+    }
+
+    hashes = loader_file_sha256s(manifest.output_dir, class_names)
+
+    assert hashes == recorded
+    assert dataset_sha256_from_hashes(hashes) == manifest.dataset_sha256
+    assert canonical_dataset_sha256(manifest.output_dir, class_names) == manifest.dataset_sha256

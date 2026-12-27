@@ -186,7 +186,9 @@ class DatasetPlan(BaseModel):
         ge=0,
         description=(
             "Optional base seed for reproducible dataset generation (#422). "
-            "When set, each chunk receives a deterministic derived seed."
+            "When set, each chunk receives a deterministic derived seed. Plans "
+            "with the same seed use the same random numbers, so give each split "
+            "(training, validation, test) its own seed."
         ),
     )
 
