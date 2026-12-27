@@ -6304,13 +6304,31 @@ def test_class_body_saved_array_events_are_propagated(snippet: str, passes: bool
 
 @pytest.mark.parametrize("snippet", [
     "class K:\n"
+    "    def __getitem__(self, d):\n"
+    "        d.update(theta_E=2.5)\n"
+    "        return int\n"
+    "k = K()\n"
+    "k[kwargs_lens[0]]\n",
+    "class K:\n"
     "    def __or__(self, d):\n"
     "        d.update(theta_E=2.5)\n"
     "        return int\n"
-    "K() | kwargs_lens[0]\n",
-    "def g(x: kwargs_lens[0].update(theta_E=2.5)):\n"
+    "k = K()\n"
+    "k | kwargs_lens[0]\n",
+    "class K:\n"
+    "    def __eq__(self, d):\n"
+    "        d.update(theta_E=2.5)\n"
+    "        return int\n"
+    "k = K()\n"
+    "k == kwargs_lens[0]\n",
+    "import typing\n"
+    "def f(a: 'kwargs_lens[0].update(theta_E=2.5)'):\n"
+    "    pass\n"
+    "try:\n"
+    "    typing.get_type_hints(f)\n"
+    "except TypeError:\n"
     "    pass\n",
 ])
-def test_own_operator_or_annotation_is_not_passed(snippet):
+def test_own_operator_or_late_annotation_is_not_passed(snippet):
     code = _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER, snippet)
     assert not compare_code_to_params(code, _PARAMS).passed

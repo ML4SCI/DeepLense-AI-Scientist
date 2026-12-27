@@ -6152,6 +6152,9 @@ _COMPARE_METHODS = {
 }
 
 
+_SUBSCRIPT_METHODS = {ast.Load: "__getitem__", ast.Store: "__setitem__", ast.Del: "__delitem__"}
+
+
 def _used_operator_methods(tree: ast.Module) -> set[str]:
     """Names of the operator methods that the script's operators could dispatch to."""
     used: set[str] = set()
@@ -6161,6 +6164,8 @@ def _used_operator_methods(tree: ast.Module) -> set[str]:
             used.update((f"__{name}__", f"__r{name}__"))
             if isinstance(node, ast.AugAssign):
                 used.add(f"__i{name}__")
+        elif isinstance(node, ast.Subscript):
+            used.add(_SUBSCRIPT_METHODS[type(node.ctx)])
         elif isinstance(node, ast.UnaryOp) and type(node.op) in _UNARY_METHODS:
             used.add(_UNARY_METHODS[type(node.op)])
         elif isinstance(node, ast.Compare):
@@ -6181,6 +6186,22 @@ def _may_have_effects(method: ast.stmt) -> bool:
             if isinstance(node, (ast.Attribute, ast.Subscript)) and not isinstance(node.ctx, ast.Load):
                 return True
             if isinstance(node, ast.AugAssign):
+                return True
+    return False
+
+
+def _annotation_may_run_code(annotation: ast.expr) -> bool:
+    """True when evaluating the annotation, now or later, could call something."""
+    for node in ast.walk(annotation):
+        if isinstance(node, (ast.Call, ast.NamedExpr)):
+            return True
+        # A string annotation runs when typing.get_type_hints() or similar evaluates it.
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            try:
+                parsed = ast.parse(node.value, mode="eval")
+            except (SyntaxError, ValueError):
+                continue
+            if any(isinstance(sub, (ast.Call, ast.NamedExpr)) for sub in ast.walk(parsed)):
                 return True
     return False
 
@@ -6206,9 +6227,7 @@ def _has_operator_or_annotation_effects(tree: ast.Module) -> bool:
         elif isinstance(node, ast.AnnAssign):
             annotations.append(node.annotation)
         for annotation in annotations:
-            if annotation is not None and any(
-                isinstance(sub, (ast.Call, ast.NamedExpr)) for sub in ast.walk(annotation)
-            ):
+            if annotation is not None and _annotation_may_run_code(annotation):
                 return True
     return False
 

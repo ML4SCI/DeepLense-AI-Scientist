@@ -21599,6 +21599,63 @@
    "new": [
     "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source, **{'kwargs_lens': kwargs_lens})"
    ]
+  },
+  {
+   "id": "c1600",
+   "label": "a lens dict given to a user __getitem__",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "class K:",
+    "    def __getitem__(self, d):",
+    "        d.update(theta_E=2.5)",
+    "        return int",
+    "k = K()",
+    "k[kwargs_lens[0]]"
+   ]
+  },
+  {
+   "id": "c1601",
+   "label": "a lens dict given to a user __or__",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "class K:",
+    "    def __or__(self, d):",
+    "        d.update(theta_E=2.5)",
+    "        return int",
+    "k = K()",
+    "k | kwargs_lens[0]"
+   ]
+  },
+  {
+   "id": "c1602",
+   "label": "a lens dict given to a user __eq__",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "class K:",
+    "    def __eq__(self, d):",
+    "        d.update(theta_E=2.5)",
+    "        return int",
+    "k = K()",
+    "k == kwargs_lens[0]"
+   ]
+  },
+  {
+   "id": "c1603",
+   "label": "string annotation run by get_type_hints",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import typing",
+    "def f(a: 'kwargs_lens[0].update(theta_E=2.5)'):",
+    "    pass",
+    "try:",
+    "    typing.get_type_hints(f)",
+    "except TypeError:",
+    "    pass"
+   ]
   }
  ]
 }
