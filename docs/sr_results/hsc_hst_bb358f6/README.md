@@ -65,24 +65,14 @@ After an OpenRouter HTTP 402 interrupted Round 2, the run resumed from the 29 co
   --out "$RESULTS/SR_EXPERIMENT_REPORT.md"
 ```
 
-The original CPU evaluation of the frozen EDSR and epoch 49 autoencoder checkpoints used this local command.
+The original CPU evaluation of the frozen EDSR and epoch 49 autoencoder checkpoints used a temporary local script. This command records that run.
 
 ```bash
 SR_ai_scientist_integration/.venv/bin/python -u /tmp/evaluate_sr_heldout_20261223.py
 ```
 
-To reproduce the evaluation, run the [portable evaluator](heldout_test/evaluate.py) from the repository root. Supply the original paired ZIP and the extracted Kaggle run directory containing `iterative_autoencoder_baseline/` and `sr_results/`. The script reads the pinned sources from Git, checks the dataset and checkpoint hashes, and writes to a new directory.
-
-```bash
-git fetch https://github.com/ML4SCI/DeepLense-AI-Scientist.git bb358f60928a08b6a5719feacf0a596818438f95
-uv run --locked python docs/sr_results/hsc_hst_bb358f6/heldout_test/evaluate.py \
-  --data-zip /path/to/hsc_hst_legacy_80_10_10.zip \
-  --run-dir /path/to/extracted_kaggle_run \
-  --out-dir /path/to/new_test_results
-```
-
 </details>
 
-The [test summary](heldout_test/test_summary.json) records the evaluated checkpoint hashes and metric settings. The [evaluation script](heldout_test/evaluate.py) adapts the original local script for use with a Git checkout.
+The [test summary](heldout_test/test_summary.json) records the evaluated checkpoint hashes and metric settings.
 
 The [manifest](rerun_manifest.json) records the data fingerprint and sessions. The [workflow summary](workflow_summary.json) and [campaign record](sr_results/sr_scientist_run.json) cover both rounds and all 34 stages. The published record omits the full training and validation ID lists and retains the four IDs in the figure.
