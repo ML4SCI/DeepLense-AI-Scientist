@@ -78,7 +78,12 @@ def main() -> int:
 
     out_resolved = Path(args.out).expanduser().resolve()
     for published in PUBLISHED_ARTIFACTS:
-        if out_resolved == published.resolve():
+        published_resolved = published.resolve()
+        if out_resolved == published_resolved or (
+            out_resolved.exists()
+            and published_resolved.exists()
+            and out_resolved.samefile(published_resolved)
+        ):
             p.error(
                 f"argument --out: refusing to overwrite the published artifact "
                 f"{published}; pass a separate output path"
@@ -87,6 +92,8 @@ def main() -> int:
         p.error(f"argument --epochs: must be between 1 and 1000 (got {args.epochs})")
     if args.seed < 0:
         p.error(f"argument --seed: must be nonnegative (got {args.seed})")
+    if args.seed >= 2**64:
+        p.error("--seed requires an unsigned 64-bit integer")
     classes = [c.strip() for c in args.classes.split(",")]
     if not all(classes) or len(set(classes)) != len(classes):
         p.error("--classes must contain unique, nonempty class names")

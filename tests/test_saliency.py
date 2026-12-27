@@ -7,6 +7,9 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import json
+import os
+import stat
+import sys
 import warnings
 from pathlib import Path
 
@@ -716,6 +719,23 @@ def test_failed_json_write_removes_the_maps(tmp_path, monkeypatch):
     assert module.main(argv) == 0  # the rerun is not blocked
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
+@pytest.mark.parametrize(
+    ("umask", "expected"), [(0o022, 0o644), (0o002, 0o664), (0o077, 0o600)]
+)
+def test_write_atomic_follows_the_umask(tmp_path, umask, expected):
+    module = _load_script()
+    path = tmp_path / "saliency.json"
+    previous = os.umask(umask)
+    try:
+        module._write_atomic(path, lambda fh: fh.write(b"{}"))
+    finally:
+        os.umask(previous)
+    assert path.read_bytes() == b"{}"
+    assert stat.S_IMODE(path.stat().st_mode) == expected
+    assert list(tmp_path.iterdir()) == [path]
+
+
 def test_unserialisable_result_writes_nothing(tmp_path, monkeypatch):
     module = _load_script()
     ckpt = tmp_path / "model.pt"
@@ -765,6 +785,43 @@ def test_script_checks_hashes_and_groups(tmp_path):
     np.save(tmp_path / "bench" / "050_cdm_nominal.npy", np.zeros((HW, HW), np.float32))
     with pytest.raises(ValueError, match="SHA-256"):
         module.images_from_manifest(manifest, [50], None, None)
+
+
+@pytest.mark.parametrize(
+    "conditions",
+    [
+        ["nominal", "ring_matchd"],
+        ["ring_matchd"],
+    ],
+    ids=["mixed-valid-and-unknown", "unknown-only"],
+)
+def test_manifest_rejects_unknown_conditions(tmp_path, conditions):
+    module = _load_script()
+    manifest = _write_manifest(tmp_path / "bench")
+
+    with pytest.raises(ValueError, match="ring_matchd"):
+        module.images_from_manifest(manifest, [0], conditions, None)
+
+
+def test_script_rejects_unknown_conditions_without_output(tmp_path):
+    ckpt = tmp_path / "model.pt"
+    _save_checkpoint(ckpt, ArchFamily.CNN)
+    manifest = _write_manifest(tmp_path / "bench", groups=(0,))
+    out = tmp_path / "out"
+
+    with pytest.raises(ValueError, match="ring_matchd"):
+        _run_script(
+            "--checkpoint", ckpt,
+            "--manifest", manifest,
+            "--groups", "0",
+            "--conditions", "nominal,ring_matchd",
+            "--steps", "2",
+            "--no-sanity",
+            "--output", out,
+        )
+
+    assert not (out / "saliency.json").exists()
+    assert not (out / "maps.npz").exists()
 
 
 def test_script_on_an_image_dir_with_axion_object_arrays(tmp_path, capsys):
@@ -991,3 +1048,74 @@ def test_script_parse_args_valid_modes_and_default_groups(tmp_path):
     assert dir_args.conditions is None
     assert dir_args.files == ["cdm_1.npy"]
     assert dir_args.ring_radius_arcsec == 0.0
+
+
+@pytest.mark.parametrize(
+    "conditions, expected_conditions",
+    [
+        (["nominal"], ["nominal"]),
+        (["ring_matched", "nominal"], ["nominal", "ring_matched"]),
+        (None, ["nominal", "ring_matched"]),
+    ],
+    ids=["single-condition", "both-conditions", "default-conditions"],
+)
+def test_manifest_preserves_valid_condition_selection(
+    tmp_path, conditions, expected_conditions
+):
+    module = _load_script()
+    manifest = _write_manifest(tmp_path / "bench", groups=(0, 1))
+
+    rows = module.images_from_manifest(manifest, [1, 0], conditions, None)
+
+    expected = [
+        f"{group:03}_{label}_{condition}.npy"
+        for group in (0, 1)
+        for label in CLASSES
+        for condition in expected_conditions
+    ]
+
+    assert [row["path"] for row in rows] == expected
+
+
+def test_manifest_preserves_known_condition_without_matching_rows(tmp_path):
+    module = _load_script()
+    manifest = _write_manifest(tmp_path / "bench", groups=(0, 1))
+
+    data = json.loads(manifest.read_text())
+    data["images"] = [
+        row for row in data["images"]
+        if not (row["group"] == 0 and row["condition"] == "nominal")
+    ]
+    manifest.write_text(json.dumps(data))
+
+    with pytest.raises(ValueError, match="no images match"):
+        module.images_from_manifest(manifest, [0], ["nominal"], None)
+
+    rows = module.images_from_manifest(
+        manifest, [0], ["nominal", "ring_matched"], None
+    )
+
+    assert [row["path"] for row in rows] == [
+        f"000_{label}_ring_matched.npy" for label in CLASSES
+    ]
+
+
+def test_manifest_reports_sorted_unknown_conditions_before_hashing(
+    tmp_path, monkeypatch
+):
+    module = _load_script()
+    manifest = _write_manifest(tmp_path / "bench", groups=(0,))
+
+    def unexpected_hash(*args, **kwargs):
+        pytest.fail("Images must not be hashed for unknown conditions")
+
+    monkeypatch.setattr(module, "file_sha256", unexpected_hash)
+
+    with pytest.raises(ValueError) as exc:
+        module.images_from_manifest(
+            manifest, [0], ["ring_matchd", "nominal", "Nominal"], None
+        )
+
+    assert str(exc.value) == (
+        f"conditions ['Nominal', 'ring_matchd'] are not in {manifest}"
+    )

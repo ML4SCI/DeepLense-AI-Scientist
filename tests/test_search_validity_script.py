@@ -19,6 +19,7 @@ import pytest
 
 from dlens.tools._inference import MockInferBackend
 from dlens.tools._training import MockTrainBackend
+from scripts import run_search_validity as script
 
 REPO = Path(__file__).resolve().parents[1]
 GOLDEN = REPO / "tests" / "data" / "search_validity"
@@ -326,3 +327,53 @@ def test_main_rejects_invalid_cli_args_before_loading_source(
     assert expected_err in capsys.readouterr().err
     assert not (tmp_path / "out.json").exists()
 
+
+@pytest.mark.parametrize("artifact_name", [
+    "e3b_paper_run.json",
+    "e4_paper_run.json",
+    "e4_expB_pilot.json",
+])
+def test_main_rejects_hard_link_to_published_artifact(
+    tmp_path, monkeypatch, capsys, artifact_name
+):
+    published = tmp_path / artifact_name
+    published.write_bytes(b"published artifact")
+    alias = tmp_path / f"{published.stem}_hardlink.json"
+
+    try:
+        os.link(published, alias)
+    except OSError as exc:
+        pytest.skip(f"hard links not supported here: {exc}")
+
+    monkeypatch.setattr(script, "PUBLISHED_ARTIFACTS", (published,))
+    code = _run_rejected(monkeypatch, tmp_path, ["--epochs", "10"], out_path=alias)
+
+    assert code == 2
+    assert "refusing to overwrite the published artifact" in capsys.readouterr().err
+    assert published.read_bytes() == b"published artifact"
+
+
+@pytest.mark.parametrize("artifact_name", [
+    "e3b_paper_run.json",
+    "e4_paper_run.json",
+    "e4_expB_pilot.json",
+])
+def test_main_refuses_different_case_path_on_case_insensitive_fs(
+    tmp_path, monkeypatch, capsys, artifact_name
+):
+    published = tmp_path / artifact_name
+    published.write_bytes(b"published artifact")
+
+    probe = tmp_path / "probe.txt"
+    probe.write_text("probe", encoding="utf-8")
+
+    if not (tmp_path / "PROBE.TXT").exists():
+        pytest.skip("filesystem is case-sensitive")
+
+    alias = tmp_path / artifact_name.upper()
+
+    monkeypatch.setattr(script, "PUBLISHED_ARTIFACTS", (published,))
+    code = _run_rejected(monkeypatch, tmp_path, ["--epochs", "10"], out_path=alias)
+    assert code == 2
+    assert "refusing to overwrite the published artifact" in capsys.readouterr().err
+    assert published.read_bytes() == b"published artifact"

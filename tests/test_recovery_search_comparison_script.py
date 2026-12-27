@@ -853,3 +853,166 @@ def test_resummarize_recomputes_exact_counts_and_records_provenance(tmp_path):
     assert resum_committed["comparison"] == committed_payload["comparison"]
     assert resum_committed["comparison"]["equal_budget_val_delta"] == 0.137778
     assert resum_committed["comparison"]["test_accuracy_delta"] == 0.122778
+
+
+def test_specs_from_source_replays_duplicate_dropped_and_failed_candidates():
+    """Replay returns only judged candidates and indexes into that exact list (#917)."""
+    import asyncio
+
+    import scripts.run_recovery_search_comparison as script
+    from dlens.agents._architecture_search import ArchitectureSearch
+    from dlens.schemas._downstream import DatasetRef
+
+    section = {
+        "round_records": [
+            {
+                "round_index": 1,
+                "proposed": [
+                    {
+                        "name": "twin_a",
+                        "family": "cnn",
+                        "input_shape": [150, 150],
+                        "channels": 1,
+                        "num_classes": 3,
+                        "depths": [2, 2],
+                        "widths": [16, 32],
+                    },
+                    {
+                        "name": "twin_b",
+                        "family": "cnn",
+                        "input_shape": [150, 150],
+                        "channels": 1,
+                        "num_classes": 3,
+                        "depths": [2, 2],
+                        "widths": [16, 32],
+                    },
+                    {
+                        "name": "res_b",
+                        "family": "resnet",
+                        "input_shape": [150, 150],
+                        "channels": 1,
+                        "num_classes": 3,
+                        "depths": [2, 2],
+                        "widths": [16, 32],
+                    },
+                ],
+                "dropped_unbuildable": [],
+                "dropped_duplicate": ["twin_b"],
+                "judge_ranking": [1, 0],  # res_b first, twin_a second
+                "failed": [],
+            }
+        ]
+    }
+    specs, ranked = script._specs_from_source(section)
+    assert [s.name for s in specs] == ["twin_a", "res_b"]
+    assert ranked == [1, 0]
+
+    search = ArchitectureSearch(
+        generator=script._ReplayGenerator(specs),
+        judge=script._ReplayJudge(ranked),
+        train_backend=MockTrainBackend(),
+        infer_backend=MockInferBackend(),
+        num_candidates=len(specs),
+        top_k=1,
+        rounds=1,
+        candidate_epochs=1,
+    )
+    ref = DatasetRef(root="mock", class_names=list(CLASSES), image_shape=(150, 150), num_samples=6)
+    result = asyncio.run(search.search(task_description="test", train_ref=ref, val_ref=ref))
+    assert result.round_records[0].shortlist == ["res_b"]
+    assert result.round_records[0].judge_ranking == [1, 0]
+
+    # A candidate that failed at build/probe time is also excluded even if it would pass here.
+    probe_failed = {
+        "round_records": [
+            {
+                "round_index": 1,
+                "proposed": [
+                    {
+                        "name": "flaky_probe",
+                        "family": "cnn",
+                        "input_shape": [150, 150],
+                        "channels": 1,
+                        "num_classes": 3,
+                        "depths": [2, 2],
+                        "widths": [8, 16],
+                    },
+                    *section["round_records"][0]["proposed"][:1],
+                    *section["round_records"][0]["proposed"][2:],
+                ],
+                "dropped_unbuildable": [],
+                "dropped_duplicate": [],
+                "judge_ranking": [0, 1],
+                "failed": [{"name": "flaky_probe", "stage": "probe", "error": "RuntimeError", "message": "OOM"}],
+            }
+        ]
+    }
+    specs_probe, ranked_probe = script._specs_from_source(probe_failed)
+    assert [s.name for s in specs_probe] == ["twin_a", "res_b"]
+    assert ranked_probe == [0, 1]
+
+
+def test_specs_from_source_omits_unranked_candidates_and_handles_presets():
+    """Unranked (None) entries are omitted without TypeError; presets omit depths/widths."""
+    import scripts.run_recovery_search_comparison as script
+
+    synthetic = {
+        "round_records": [
+            {
+                "round_index": 1,
+                "proposed": [
+                    {
+                        "name": "unranked_cnn",
+                        "family": "cnn",
+                        "input_shape": [150, 150],
+                        "channels": 1,
+                        "num_classes": 3,
+                        "depths": [2, 2],
+                        "widths": [16, 32],
+                    },
+                    {
+                        "name": "resnet18",
+                        "family": "resnet",
+                        "input_shape": [150, 150],
+                        "channels": 1,
+                        "num_classes": 3,
+                    },
+                ],
+                "dropped_unbuildable": [],
+                "dropped_duplicate": [],
+                "judge_ranking": [1],
+                "failed": [],
+            }
+        ]
+    }
+    specs, ranked = script._specs_from_source(synthetic)
+    assert [s.name for s in specs] == ["unranked_cnn", "resnet18"]
+    assert specs[1].depths is None
+    assert specs[1].widths is None
+    assert ranked == [1]
+
+    # When the judge ranks nothing, keep the replayed ranking empty instead of inventing one.
+    none_ranked = {
+        "round_records": [{**synthetic["round_records"][0], "judge_ranking": []}]
+    }
+    specs_empty, ranked_empty = script._specs_from_source(none_ranked)
+    assert [s.name for s in specs_empty] == ["unranked_cnn", "resnet18"]
+    assert ranked_empty == []
+
+    # Committed record where the judge left out cnn_small_deep.
+    ai_section = script._load_search_section(str(REPO / "docs" / "ai_scientist_run.json"))
+    ai_specs, ai_ranked = script._specs_from_source(ai_section)
+    assert len(ai_specs) == 10
+    assert len(ai_ranked) == 9
+    ranked_names = [ai_specs[i].name for i in ai_ranked]
+    assert "cnn_small_deep" not in ranked_names
+
+
+def test_specs_from_source_preserves_paper_run_specs_and_ranking():
+    """docs/paper_run.json keeps the exact same specs and judge ranking (#917)."""
+    import scripts.run_recovery_search_comparison as script
+
+    paper_section = script._load_search_section(str(REPO / "docs" / "paper_run.json"))
+    specs, ranked = script._specs_from_source(paper_section)
+    assert [s.name for s in specs] == [c["name"] for c in paper_section["proposed"]]
+    assert ranked == [4, 2, 3, 6, 7, 5, 8, 0, 1, 9]

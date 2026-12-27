@@ -26,12 +26,48 @@ from dlens.agents._models import OpenAIModel, needs_responses_api
 from dlens.agents._simulation_codegen import SimulationCodegenAgent, validate_output
 from dlens.data import SYNTHETIC_PROMPTS
 from dlens.schemas._codegen import SimSpec
+from dlens.tools._param_validator import ValidationRanges
 from dlens.tools._sandbox import get_sandbox
 
 
 PUBLISHED_MODEL_COMPARISON_RESULTS = (
     Path(__file__).resolve().parent.parent / "docs" / "model_comparison_results.json"
 )
+APPROX_SIZE_TOLERANCE = 0.2
+
+
+def _accepted_size_bounds(
+    approx_shape: tuple[int, int] | None,
+) -> tuple[tuple[int, int], tuple[int, int]]:
+    """Return inclusive (min, max) bounds for each image side."""
+    if approx_shape is None:
+        ranges = ValidationRanges()
+        limit = (ranges.numpix_min, ranges.numpix_max)
+        return limit, limit
+    return tuple(
+        (
+            math.ceil(side * (1 - APPROX_SIZE_TOLERANCE)),
+            math.floor(side * (1 + APPROX_SIZE_TOLERANCE)),
+        )
+        for side in approx_shape
+    )
+
+
+def _size_error(
+    image_shape: tuple[int, ...],
+    approx_shape: tuple[int, int] | None,
+) -> str | None:
+    """Return why an output image is the wrong size, or None when accepted."""
+    bounds = _accepted_size_bounds(approx_shape)
+    if all(low <= actual <= high for actual, (low, high) in zip(image_shape, bounds, strict=True)):
+        return None
+    if bounds[0] == bounds[1]:
+        accepted = f"{bounds[0][0]}-{bounds[0][1]}"
+    else:
+        accepted = (
+            f"{bounds[0][0]}-{bounds[0][1]} x {bounds[1][0]}-{bounds[1][1]}"
+        )
+    return f"image shape {tuple(image_shape)} outside accepted range {accepted}"
 
 
 def build_model(model_id: str):
@@ -52,7 +88,13 @@ def build_model(model_id: str):
     return OpenAIModel(model_name=model_id)
 
 
-async def eval_prompt(agent: SimulationCodegenAgent, spec: SimSpec, max_retries: int, timeout: float) -> dict:
+async def eval_prompt(
+    agent: SimulationCodegenAgent,
+    spec: SimSpec,
+    max_retries: int,
+    timeout: float,
+    approx_shape: tuple[int, int] | None = None,
+) -> dict:
     rec: dict = {"attempts": [], "ok": False}
     last_error = None
     for n in range(1, max_retries + 1):
@@ -82,17 +124,29 @@ async def eval_prompt(agent: SimulationCodegenAgent, spec: SimSpec, max_retries:
         att["exec_s"] = round(time.monotonic() - t1, 1)
         att["ran"] = exec_result.ok
         validation = validate_output(exec_result)
-        att["validated"] = validation.passed
-        if not validation.passed:
+        size_error = (
+            _size_error(validation.image_shape, approx_shape)
+            if validation.passed
+            else None
+        )
+        att["validated"] = validation.passed and size_error is None
+        if size_error is not None:
+            att["image_shape"] = validation.image_shape
+            att["error"] = size_error
+        elif not validation.passed:
             lines = (exec_result.stderr or exec_result.error or "").strip().splitlines()
             detail = lines[-1] if lines else ""
             att["error"] = (validation.message + (f" | {detail}" if detail else ""))[:300]
         rec["attempts"].append(att)
-        if validation.passed:
+        if att["validated"]:
             rec["ok"] = True
             rec["image_shape"] = validation.image_shape
             break
-        last_error = f"{validation.message}\n{exec_result.stderr or exec_result.error or ''}"[:2000]
+        last_error = (
+            size_error
+            if size_error is not None
+            else f"{validation.message}\n{exec_result.stderr or exec_result.error or ''}"[:2000]
+        )
     rec["n_attempts"] = len(rec["attempts"])
     return rec
 
@@ -112,9 +166,14 @@ async def main() -> int:
         p.error(
             f"argument --timeout: must be a finite positive number (got {args.timeout})"
         )
-
+        
     published_out = os.path.realpath(PUBLISHED_MODEL_COMPARISON_RESULTS)
-    if os.path.realpath(args.out) == published_out:
+
+    if os.path.realpath(args.out) == published_out or (
+        os.path.exists(args.out)
+        and os.path.exists(published_out)
+        and os.path.samefile(args.out, published_out)
+    ):
         p.error(
             "argument --out: refusing to overwrite the published model comparison "
             f"artifact {published_out}; pass a separate output path"
@@ -131,7 +190,17 @@ async def main() -> int:
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
 
     sandbox = get_sandbox(args.sandbox)
-    results: dict = {"sandbox": args.sandbox, "max_retries": args.max_retries, "models": {}}
+    ranges = ValidationRanges()
+    results: dict = {
+        "sandbox": args.sandbox,
+        "max_retries": args.max_retries,
+        "size_check": {
+            "approx_tolerance": APPROX_SIZE_TOLERANCE,
+            "numpix_min": ranges.numpix_min,
+            "numpix_max": ranges.numpix_max,
+        },
+        "models": {},
+    }
 
     for model_id in model_ids:
         print(f"\n===== MODEL: {model_id} =====", flush=True)
@@ -141,7 +210,13 @@ async def main() -> int:
         per_prompt: dict = {}
         for prompt in SYNTHETIC_PROMPTS:
             t0 = time.monotonic()
-            rec = await eval_prompt(agent, SimSpec(description=prompt["description"]), args.max_retries, args.timeout)
+            rec = await eval_prompt(
+                agent,
+                SimSpec(description=prompt["description"]),
+                args.max_retries,
+                args.timeout,
+                approx_shape=prompt["approx_shape"],
+            )
             rec["wall_s"] = round(time.monotonic() - t0, 1)
             per_prompt[prompt["name"]] = rec
             status = "PASS" if rec["ok"] else "FAIL"

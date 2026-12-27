@@ -1,0 +1,116 @@
+"""Regression tests for architecture and training config schema checks (#904).
+
+Each test targets one validation check in ``_model_design.py`` or
+``_experiment.py`` so that switching that check off makes a test fail.
+Offline, in-memory only.
+"""
+
+from __future__ import annotations
+
+import pytest
+from pydantic import ValidationError
+
+from dlens.schemas._experiment import ExperimentState
+from dlens.schemas._model_design import (
+    ArchitectureSpec,
+    TrainingConfig,
+    characteristics_from_sim_outputs,
+)
+
+# Valid baseline: each test case overrides only the one thing it wants to break.
+BASE_ARCH = {
+    "name": "cnn_custom",
+    "family": "cnn",
+    "input_shape": (64, 64),
+    "depths": [2, 2],
+    "widths": [16, 32],
+}
+
+
+@pytest.mark.parametrize(
+    "changes, message",
+    [
+        # L123: depths and widths must either both be given or both be omitted.
+        ({"widths": None}, "depths and widths must be given together"),
+        ({"depths": None}, "depths and widths must be given together"),
+        # L126 (first half): lengths match here, so only the 2-4 stage check catches it.
+        ({"depths": [2], "widths": [16]}, "need 2-4 stages"),
+        ({"depths": [1] * 5, "widths": [16] * 5}, "need 2-4 stages"),
+        # L126 (second half): 3 depths is valid (2-4), so only length mismatch catches it.
+        ({"depths": [2, 2, 2]}, "need 2-4 stages"),
+        # L130: width must stay inside 8-1024.
+        ({"widths": [7, 32]}, "each stage width must be 8-1024"),
+        ({"widths": [16, 2048]}, "each stage width must be 8-1024"),
+    ],
+    ids=[
+        "depths_without_widths",
+        "widths_without_depths",
+        "one_stage_matching_lengths",
+        "five_stages_matching_lengths",
+        "mismatched_lengths_valid_stage_count",
+        "width_below_min",
+        "width_above_max",
+    ],
+)
+def test_architecture_spec_rejects_invalid_structure(changes, message):
+    with pytest.raises(ValidationError, match=message):
+        ArchitectureSpec(**{**BASE_ARCH, **changes})
+
+
+@pytest.mark.parametrize(
+    "build, loc, error_type",
+    [
+        # _model_design.py L158, L166, L169: TrainingConfig knobs must be >= 0.
+        (lambda: TrainingConfig(loss="cross_entropy", weight_decay=-1e-4), ("weight_decay",), "greater_than_equal"),
+        (lambda: TrainingConfig(loss="cross_entropy", dropout=-0.1), ("dropout",), "greater_than_equal"),
+        (lambda: TrainingConfig(loss="cross_entropy", early_stop_patience=-1), ("early_stop_patience",), "greater_than_equal"),
+        # _experiment.py L99: ExperimentState iteration budget must be >= 1.
+        (lambda: ExperimentState(hypothesis="h", max_iterations=0), ("max_iterations",), "greater_than_equal"),
+    ],
+    ids=[
+        "negative_weight_decay",
+        "negative_dropout",
+        "negative_early_stop_patience",
+        "zero_max_iterations",
+    ],
+)
+def test_field_constraints_reject_out_of_range_values(build, loc, error_type):
+    # Check loc and type instead of message text so this stays stable across pydantic versions.
+    with pytest.raises(ValidationError) as exc:
+        build()
+    error = exc.value.errors()[0]
+    assert error["loc"] == loc
+    assert error["type"] == error_type
+
+
+def test_characteristics_from_sim_outputs_rejects_empty_list():
+    # _model_design.py L185: must raise ValueError rather than IndexError on [].
+    with pytest.raises(ValueError, match="at least one SimOutput"):
+        characteristics_from_sim_outputs([])
+
+
+def test_upper_and_zero_boundaries_are_accepted():
+    # Pin inclusive limits (4 stages, depth 6, width 1024; zero for >=0 knobs)
+    # so changing <= to < or >= to > fails a test.
+    spec = ArchitectureSpec(
+        **{
+            **BASE_ARCH,
+            "depths": [1, 2, 4, 6],
+            "widths": [8, 16, 64, 1024],
+        }
+    )
+    assert spec.depths == [1, 2, 4, 6]
+    assert spec.widths == [8, 16, 64, 1024]
+
+    config = TrainingConfig(
+        loss="cross_entropy",
+        weight_decay=0.0,
+        dropout=0.0,
+        early_stop_patience=0,
+    )
+    assert config.weight_decay == 0.0
+    assert config.dropout == 0.0
+    assert config.early_stop_patience == 0
+
+    state = ExperimentState(hypothesis="h", max_iterations=1)
+    assert state.max_iterations == 1

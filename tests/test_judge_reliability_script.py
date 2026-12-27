@@ -5,7 +5,7 @@ read the published E2 artifact without changing it.
 """
 
 from __future__ import annotations
-
+import os
 import asyncio
 import itertools
 import json
@@ -179,3 +179,55 @@ def test_main_refuses_to_overwrite_the_published_e2_artifact(monkeypatch, capsys
     assert exc.value.code == 2
     assert "refusing to overwrite the published E2 artifact" in capsys.readouterr().err
     assert E2_ARTIFACT.read_bytes() == before
+
+
+def test_main_refuses_hard_link_to_published_e2_artifact(
+    tmp_path, monkeypatch, capsys
+):
+    published = tmp_path / "e2_judge.json"
+    published.write_bytes(b"published artifact")
+    alias = tmp_path / "e2_hardlink.json"
+
+    try:
+        os.link(published, alias)
+    except OSError as exc:
+        pytest.skip(f"hard links not supported here: {exc}")
+
+    monkeypatch.setattr(script, "PUBLISHED_E2_ARTIFACT", published)
+    monkeypatch.setattr(
+        "sys.argv", ["run_judge_reliability.py", "--out", str(alias)]
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        asyncio.run(script.main())
+
+    assert exc.value.code == 2
+    assert "refusing to overwrite the published E2 artifact" in capsys.readouterr().err
+    assert published.read_bytes() == b"published artifact"
+
+
+def test_main_refuses_different_case_path_on_case_insensitive_fs(
+    tmp_path, monkeypatch, capsys
+):
+    published = tmp_path / "e2_judge.json"
+    published.write_bytes(b"published artifact")
+
+    probe = tmp_path / "probe.txt"
+    probe.write_text("probe", encoding="utf-8")
+
+    if not (tmp_path / "PROBE.TXT").exists():
+        pytest.skip("filesystem is case-sensitive")
+
+    alias = tmp_path / "E2_JUDGE.JSON"
+
+    monkeypatch.setattr(script, "PUBLISHED_E2_ARTIFACT", published)
+    monkeypatch.setattr(
+        "sys.argv", ["run_judge_reliability.py", "--out", str(alias)]
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        asyncio.run(script.main())
+
+    assert exc.value.code == 2
+    assert "refusing to overwrite the published E2 artifact" in capsys.readouterr().err
+    assert published.read_bytes() == b"published artifact"

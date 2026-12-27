@@ -112,7 +112,13 @@ class RoundRecord(BaseModel):
     dropped_duplicate: list[str] = Field(
         default_factory=list, description="Structurally identical to something already tried."
     )
-    judge_ranking: list[int] = Field(description="Judge order over this round's kept candidates.")
+    judge_ranking: list[int] = Field(
+        description=(
+            "Judge order over this round's kept candidates, with out-of-range and repeated "
+            "indices removed. Candidates the judge left out are not listed; the shortlist "
+            "still fills from them in index order."
+        )
+    )
     judge_reasoning: str = ""
     shortlist: list[str] = Field(default_factory=list, description="Names the judge promoted.")
     explored: Optional[list[str]] = None
@@ -143,7 +149,9 @@ class ArchSearchResult(BaseModel):
 
     proposed: list[ArchitectureSpec]
     dropped_unbuildable: list[str] = Field(default_factory=list)
-    judge_ranking: list[int]
+    judge_ranking: list[int] = Field(
+        description="Round 1's judge_ranking. Candidates the judge left out are not listed."
+    )
     judge_reasoning: str
     rounds: list[list[CandidateEval]]
     round_records: list[RoundRecord] = Field(
@@ -673,10 +681,10 @@ class ArchitectureSearch:
                     f"Rank all candidate indices."
                 )
             verdict = await self.judge.arun(judge_prompt)
-            ranking = list(dict.fromkeys(i for i in verdict.output.ranking if 0 <= i < len(candidates)))
+            judged = list(dict.fromkeys(i for i in verdict.output.ranking if 0 <= i < len(candidates)))
             # The judge may omit indices; append anything it left out so the
-            # shortlist is always well defined.
-            ranking += [i for i in range(len(candidates)) if i not in ranking]
+            # shortlist is always well defined. The record keeps the judge's own order.
+            ranking = judged + [i for i in range(len(candidates)) if i not in judged]
             judge_s = round(time.monotonic() - t0, 1)
             timings[f"round{rnd}_judge_s"] = judge_s
             top = [candidates[i] for i in ranking[: self.top_k]]
@@ -757,7 +765,7 @@ class ArchitectureSearch:
             records.append(RoundRecord(
                 round_index=rnd, proposed=proposed,
                 dropped_unbuildable=dropped_unbuildable, dropped_duplicate=dropped_duplicate,
-                judge_ranking=ranking, judge_reasoning=verdict.output.reasoning,
+                judge_ranking=judged, judge_reasoning=verdict.output.reasoning,
                 shortlist=[c.name for c in top],
                 explored=[c.name for c in explored] if self.explore_k > 0 else None,
                 probe_times_s=probe_times,

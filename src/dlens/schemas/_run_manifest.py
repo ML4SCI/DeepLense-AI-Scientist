@@ -35,7 +35,16 @@ class DatasetIdentity(RunManifestModel):
     sha256: Optional[str] = Field(
         default=None,
         pattern=r"^[0-9a-f]{64}$",
-        description="Dataset content digest; null until the digest interface is available.",
+        description=(
+            "Digest of the dataset's loader-visible files, computed with the rule "
+            "in sha256_rule; null when no digest was computed."
+        ),
+    )
+    sha256_rule: Optional[str] = Field(
+        default=None,
+        min_length=1,
+        exclude_if=lambda value: value is None,
+        description="Rule used to compute sha256, such as DATASET_SHA256_RULE.",
     )
 
 

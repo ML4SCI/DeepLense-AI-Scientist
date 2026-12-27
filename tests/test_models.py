@@ -30,6 +30,15 @@ def test_vllm_model_accepts_custom_model_and_port():
     assert str(model.provider.base_url) == "http://localhost:9001/v1/"
 
 
+@pytest.mark.parametrize("api_key", (None, "", "   "))
+def test_llamacpp_model_without_a_key_uses_the_local_placeholder(monkeypatch, api_key):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-hosted")
+
+    model = LlamaCppModel(api_key=api_key)
+
+    assert model.client.api_key == "local"
+
+
 def test_llamacpp_model_passes_an_explicit_api_key():
     model = LlamaCppModel(model_name="gpt-oss:20b", port="8090", api_key="gw-key")
 

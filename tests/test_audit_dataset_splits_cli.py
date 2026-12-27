@@ -206,4 +206,44 @@ def test_cli_cross_split_symlink_returns_two(tmp_path):
 
     assert result.returncode == 2
     assert "Error: split 'train' reaches into split 'val' through train/link" in result.stderr
-    
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows strips trailing spaces from directory names",
+)
+def test_cli_preserves_trailing_space_in_directory_path(tmp_path):
+    train = tmp_path / "train"
+    clean_val = tmp_path / "val"
+    trailing_space_val = tmp_path / "val "
+
+    write_file(train / "image.npy", b"same-content")
+    write_file(clean_val / "clean.npy", b"different-content")
+    write_file(trailing_space_val / "image.npy", b"same-content")
+
+    result = run_cli(
+        "--split",
+        f"train={train}",
+        "--split",
+        f"val={trailing_space_val}",
+        "--fail-on-cross-split-duplicates",
+    )
+
+    assert result.returncode == 1
+    assert "Cross-split duplicates" in result.stdout
+    assert "image.npy" in result.stdout
+
+
+def test_cli_rejects_blank_directory_argument(tmp_path):
+    train = tmp_path / "train"
+    train.mkdir()
+
+    result = run_cli(
+        "--split",
+        f"train={train}",
+        "--split",
+        "val= ",
+    )
+
+    assert result.returncode == 2
+    assert "Both split name and directory must be provided." in result.stderr

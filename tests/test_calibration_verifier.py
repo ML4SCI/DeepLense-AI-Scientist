@@ -227,7 +227,18 @@ def test_both_sources_give_equal_results(tmp_path):
     assert [r.status for r in from_state] == ["verified", "mismatch", "unverifiable"]
 
 
-@pytest.mark.parametrize("tolerance", [-1e-6, math.nan, math.inf])
+@pytest.mark.parametrize(
+    "tolerance",
+    [
+        -1e-6,
+        -1,
+        math.nan,
+        math.inf,
+        True,
+        False,
+        pytest.param(10**400, id="10**400"),
+    ],
+)
 def test_unusable_tolerance_is_rejected(tmp_path, tolerance):
     with pytest.raises(ValueError, match="tolerance"):
         _verify(_ece(0.1), _state_evidence(tmp_path), tolerance=tolerance)
@@ -241,6 +252,7 @@ def test_unusable_tolerance_is_rejected(tmp_path, tolerance):
         (math.inf, "not a finite number"),
         ("0.1", "not a finite number"),
         (True, "not a finite number"),
+        pytest.param(10**400, "not a finite number", id="10**400"),
     ],
 )
 def test_unusable_reported_value_is_unverifiable(tmp_path, reported, reason):
@@ -514,3 +526,78 @@ def test_report_generation_does_not_verify_calibration(monkeypatch, method):
     result = asyncio.run(getattr(agent, method)(_state(_run())))
     report = result.output if method == "write" else result[0]
     assert report == document
+
+
+@pytest.mark.parametrize(
+    "claim_kwargs, evidence_seed, expected_field",
+    [
+        ({"run_metadata": {"seed": True}}, 1, "seed"),
+        ({"run_metadata": {"seed": 1.0}}, 1, "seed"),
+        ({"run_metadata": {"seed": 1}}, True, "seed"),
+        ({"run_metadata": {"seed": 1}}, 1.0, "seed"),
+        ({"run_metadata": {"seed": True}}, None, "seed"),
+        ({"num_samples": True}, 1, "num_samples"),
+        ({"num_samples": 3.0}, 1, "num_samples"),
+        ({"num_classes": True}, 1, "num_classes"),
+    ],
+    ids=[
+        "claim_seed_true",
+        "claim_seed_float",
+        "evidence_seed_true",
+        "evidence_seed_float",
+        "claim_seed_true_missing_evidence_seed",
+        "num_samples_true",
+        "num_samples_float",
+        "num_classes_true",
+    ],
+)
+def test_non_integer_metadata_fields_are_unverifiable(
+    claim_kwargs, evidence_seed, expected_field
+):
+    evidence = CalibrationEvidence(
+        probabilities=np.array([[1.0]]),
+        true_labels=np.array([0]),
+        run_metadata={"training_run_id": "r1", "checkpoint_sha256": "abcd", "seed": evidence_seed},
+    )
+    claim = CalibrationClaim(BRIER, 0.0, **claim_kwargs)
+    _assert_unverifiable(_verify(claim, evidence), expected_field)
+
+    matching = CalibrationClaim(
+        BRIER, 0.0, num_samples=1, num_classes=1, run_metadata={"seed": 1}
+    )
+    matching_evidence = CalibrationEvidence(
+        probabilities=np.array([[1.0]]),
+        true_labels=np.array([0]),
+        run_metadata={"training_run_id": "r1", "checkpoint_sha256": "abcd", "seed": 1},
+    )
+    assert _verify(matching, matching_evidence).status == "verified"
+
+
+def test_ece_builds_reliability_diagram_once_and_skips_it_for_bad_binning(
+    evidence_for, monkeypatch
+):
+    import dlens.tools._calibration as cal
+
+    calls = 0
+    orig = cal.compute_reliability_diagram
+
+    def counting(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return orig(*args, **kwargs)
+
+    monkeypatch.setattr(cal, "compute_reliability_diagram", counting)
+    monkeypatch.setattr(verifier, "compute_reliability_diagram", counting)
+
+    evidence = evidence_for()
+    expected_ece = orig(PROBS, LABELS, num_bins=10)["ece"]
+    calls = 0
+
+    verified = _verify(_ece(expected_ece), evidence)
+    assert verified.status == "verified"
+    assert calls == 1
+
+    calls = 0
+    bad = _verify(_ece(expected_ece, binning="quantile"), evidence)
+    _assert_unverifiable(bad, "incompatible ECE binning 'quantile'")
+    assert calls == 0

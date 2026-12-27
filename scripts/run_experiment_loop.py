@@ -21,9 +21,10 @@ import json
 import os
 import sys
 import time
+import traceback
 from pathlib import Path
 
-from dlens.agents._experiment_loop import ExperimentLoop, PlannerCallError
+from dlens.agents._experiment_loop import ExperimentLoop, ExperimentLoopError, RunFailedError
 from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStrategy
 from dlens.agents._models import OpenAIModel
 from dlens.config import needs_responses_api
@@ -35,6 +36,7 @@ from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingCo
 from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
 from dlens.tools._training import build_dataset_ref as _ref
 from dlens.tools._training import require_distinct_dirs
+from dlens.tools._dataset_integrity import canonical_dataset_sha256
 from dlens.tools._dataset_plan import load_manifest
 from dlens.tools._run_manifest import build_run_manifest, write_run_manifest
 
@@ -79,6 +81,14 @@ def _load_matching_manifest(
     return manifest
 
 
+def _dataset_digest(p: argparse.ArgumentParser, flag: str, data_ref: DatasetRef) -> str:
+    """Hash the loader-visible files the run will use, for the run manifest (#867)."""
+    try:
+        return canonical_dataset_sha256(data_ref.root, data_ref.class_names)
+    except (OSError, ValueError) as exc:
+        p.error(f"{flag} {data_ref.root} can't be hashed for the run manifest: {exc}")
+
+
 async def main() -> int:
     p = argparse.ArgumentParser(description="Closed-loop experiment planner (real run)")
     p.add_argument("--data-root", required=True)
@@ -101,7 +111,14 @@ async def main() -> int:
     p.add_argument("--model", default="gpt-5.2", help="Ignored with --strategy random or tree.")
     p.add_argument("--max-iterations", type=int, default=4)
     p.add_argument("--epochs", type=int, default=12, help="Baseline epochs (iteration 0).")
-    p.add_argument("--out-json", default=None)
+    p.add_argument(
+        "--out-json", default=None,
+        help=(
+            "New trajectory JSON path. Neither this file nor its .run_manifest.json "
+            "sibling may already exist. Use a fresh --out-json for subsequent runs "
+            "when the default output is taken."
+        ),
+    )
     p.add_argument(
         "--train-manifest",
         default=None,
@@ -121,7 +138,11 @@ async def main() -> int:
     p.add_argument(
         "--write-run-manifest",
         action="store_true",
-        help="Write a reproducibility run manifest next to the trajectory JSON.",
+        help=(
+            "Write a reproducibility run manifest next to the trajectory JSON. "
+            "It records a SHA-256 digest of the --train-dir and --val-dir "
+            "folders, which reads every file once before training."
+        ),
     )
     p.add_argument(
         "--planner-diagnostics",
@@ -176,6 +197,10 @@ async def main() -> int:
             f"argument --out-json: {out} is a directory; "
             f"pass a file path such as {os.path.join(out, filename)}"
         )
+    manifest_path = os.path.splitext(out)[0] + ".run_manifest.json"
+    for path in (out, manifest_path):
+        if os.path.exists(path):
+            p.error(f"Output file {path} already exists; choose a new output path with --out-json.")
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
 
     train_path = os.path.join(args.data_root, args.train_dir)
@@ -186,6 +211,7 @@ async def main() -> int:
 
     train_manifest = None
     val_manifest = None
+    dataset_digests = None
 
     if args.write_run_manifest:
         if args.train_manifest:
@@ -197,6 +223,13 @@ async def main() -> int:
             val_manifest = _load_matching_manifest(
                 p, "--val-manifest", args.val_manifest, val_ref
             )
+
+        # Hash the folders themselves, never a dataset manifest's value, and do
+        # it before training so a folder problem stops the run early (#867).
+        dataset_digests = {
+            "training": _dataset_digest(p, "--train-dir", train_ref),
+            "validation": _dataset_digest(p, "--val-dir", val_ref),
+        }
 
     # Iteration-0 config: what overfit in the baseline run (no regularization).
     arch = ArchitectureSpec(
@@ -238,7 +271,7 @@ async def main() -> int:
         infer_backend=TorchInferBackend(),
     )
     t0 = time.monotonic()
-    error_class = None
+    error_class = failure = None
     try:
         state = await loop.run(
             hypothesis=(
@@ -250,10 +283,14 @@ async def main() -> int:
             max_iterations=args.max_iterations,
             shadow_planner=args.shadow_planner,
         )
-    except PlannerCallError as exc:
+    except ExperimentLoopError as exc:
         # Keep the completed runs, but still exit 1 below.
         state = exc.state
         error_class = type(exc.__cause__).__name__
+        failure = str(exc)
+        if isinstance(exc, RunFailedError):
+            # A local error, so show all of it. A planner error can carry request details.
+            traceback.print_exception(exc.__cause__)
     wall = time.monotonic() - t0
 
     # ---- trajectory table ----
@@ -312,11 +349,9 @@ async def main() -> int:
     print(f"trajectory -> {out}")
     if error_class is not None:
         # No run manifest: it describes a completed experiment-loop run.
-        print(f"planner call failed ({error_class}); the run is incomplete", file=sys.stderr)
+        print(f"{failure}; the run is incomplete", file=sys.stderr)
         return 1
     if args.write_run_manifest:
-        manifest_path = os.path.splitext(out)[0] + ".run_manifest.json"
-
         manifest = build_run_manifest(
             manifest_path=manifest_path,
             state=state,
@@ -332,6 +367,7 @@ async def main() -> int:
                 }.items()
                 if dataset_manifest is not None
             },
+            dataset_digests=dataset_digests,
             stage_records={
                 "trajectory": out,
                 **{

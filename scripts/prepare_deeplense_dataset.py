@@ -61,7 +61,8 @@ def main() -> None:
             for fp in glob.glob(
                 os.path.join(glob.escape(args.src), f"{glob.escape(cls)}_*.npy")
             )
-            if not os.path.normcase(os.path.basename(fp)).startswith(longer_prefixes)
+            if os.path.basename(fp).startswith(f"{cls}_")
+            and not os.path.normcase(os.path.basename(fp)).startswith(longer_prefixes)
         )
         if not files:
             invalid.append(f"No files for class {cls!r} under {args.src}")
@@ -81,11 +82,16 @@ def main() -> None:
     for cls, files, n_val in planned:
         for split, chunk in (("val", files[:n_val]), ("train", files[n_val:])):
             for i, fp in enumerate(chunk):
-                stat = os.stat(fp)
+                # On Linux os.link can hard-link the symlink itself, even with follow_symlinks=True.
+                try:
+                    source = os.path.realpath(fp, strict=True)
+                    stat = os.stat(source)
+                except OSError as exc:
+                    p.error(f"cannot resolve input {fp}: {exc.strerror or exc}")
                 identity = (stat.st_dev, stat.st_ino)
                 if membership.setdefault(identity, split) != split:
                     p.error(f"{fp} would appear in both train and val")
-                links.append((fp, out / split / f"{cls}_{i:05d}.npy"))
+                links.append((source, out / split / f"{cls}_{i:05d}.npy"))
 
     if not args.dry_run:
         # Reserve the directory before creating either split, including on concurrent runs.

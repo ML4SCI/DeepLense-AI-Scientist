@@ -12,7 +12,6 @@ import importlib.metadata
 import os
 import platform
 import re
-import tempfile
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -229,41 +228,36 @@ def _backend_for_chunk(backend: SimBackend, chunk_index: int) -> SimBackend:
     return backend
 
 
+def _temp_path(path: Path) -> Path:
+    """A hidden sibling of ``path`` to write before ``os.replace``.
+
+    Not ``tempfile``: it creates files as 0600 whatever the umask, and
+    ``os.replace`` keeps that mode, so other users couldn't read the dataset.
+    """
+    return path.with_name(f".{path.stem}.{uuid.uuid4().hex[:8]}.tmp")
+
+
 def _save_npy_atomic(path: Path, array: np.ndarray) -> None:
-    tmp_path: Path | None = None
+    tmp_path = _temp_path(path)
+    tmp = open(tmp_path, "xb")  # outside the try: never remove a file we didn't create
     try:
-        with tempfile.NamedTemporaryFile(
-            dir=path.parent,
-            prefix=f".{path.stem}.",
-            suffix=".tmp",
-            delete=False,
-        ) as tmp:
-            tmp_path = Path(tmp.name)
+        with tmp:
             np.save(tmp, np.asarray(array), allow_pickle=False)
         os.replace(tmp_path, path)
     except BaseException:
-        if tmp_path is not None and tmp_path.exists():
-            tmp_path.unlink(missing_ok=True)
+        tmp_path.unlink(missing_ok=True)
         raise
 
 
 def _write_text_atomic(path: Path, text: str) -> None:
-    tmp_path: Path | None = None
+    tmp_path = _temp_path(path)
+    tmp = open(tmp_path, "x", encoding="utf-8")  # outside the try, as above
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=path.parent,
-            prefix=f".{path.stem}.",
-            suffix=".tmp",
-            delete=False,
-        ) as tmp:
-            tmp_path = Path(tmp.name)
+        with tmp:
             tmp.write(text)
         os.replace(tmp_path, path)
     except BaseException:
-        if tmp_path is not None and tmp_path.exists():
-            tmp_path.unlink(missing_ok=True)
+        tmp_path.unlink(missing_ok=True)
         raise
 
 

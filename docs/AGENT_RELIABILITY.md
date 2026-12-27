@@ -160,6 +160,13 @@ What changed from v1 and why:
   v2 quality counts are not directly comparable.** As in v1, the scoring rule
   is a convenience for tabulation, not ground truth; raw rationale text is
   saved on every trial for manual review.
+- **Knob sets count real changes (changes what is measured):** v2 builds each
+  trial's `knobs`, the knob sets and their entropy from what an update really
+  changes in the probe's last config, where v1 uses the key names as written.
+  **v1 and v2 knob-set entropies are therefore not directly comparable.** By the
+  v2 rule, the recorded v1 trials would give 1.926 instead of 1.675 bits for
+  `collapsed`, and the same values for the other three states. The raw
+  `updated_params` is still saved on every trial.
 - **Separate v2 output and labeling:** v2 records `"harness_version": "e1_v2"`,
   prints `(E1 v2)` headers, defaults to
   `docs/agent_reliability/e1_planner_v2.json`, and refuses to overwrite

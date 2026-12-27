@@ -18,7 +18,6 @@ import numpy as np
 from dlens.agents._experiment_loop import best_run_by_val_accuracy
 from dlens.schemas._experiment import ExperimentState
 from dlens.tools._calibration import (
-    compute_ece,
     compute_multiclass_brier,
     compute_reliability_diagram,
     load_probabilities_artifact,
@@ -28,12 +27,26 @@ from dlens.tools._calibration import (
 ECE = "top_label_ece"
 BRIER = "multiclass_brier"
 _BRIER_FORMULA = "mean_i sum_c (p_ic - y_ic)^2"  # as build_calibration_report writes it
+_ECE_BINNING = "fixed_uniform_0_to_1_inclusive_upper"
 
 # The validators raise ValueError, but malformed values can also escape as the other two.
 _INVALID_EVIDENCE = (ValueError, TypeError, OverflowError)
 
 # The run_metadata fields that identify the run behind a set of probabilities.
 _PROVENANCE_KEYS = ("training_run_id", "checkpoint_sha256", "seed")
+
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, (int, np.integer)) and not isinstance(value, bool)
+
+
+def _is_finite_real(value: Any) -> bool:
+    if not isinstance(value, Real) or isinstance(value, bool):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 @dataclass(frozen=True)
@@ -174,6 +187,12 @@ def _incompatibility(
 
     A field that either side leaves out is no conflict: not every writer records all.
     """
+    for field, claimed in (
+        ("num_samples", claim.num_samples),
+        ("num_classes", claim.num_classes),
+    ):
+        if claimed is not None and not _is_int(claimed):
+            return f"the report records a non-integer {field}: {claimed!r}"
     # zip stops early on a malformed shape, which the metric functions then report.
     for name, claimed, actual in zip(
         ("samples", "classes"),
@@ -185,6 +204,14 @@ def _incompatibility(
     claimed_run, actual_run = claim.run_metadata or {}, evidence.run_metadata or {}
     for key in _PROVENANCE_KEYS:
         claimed, actual = claimed_run.get(key), actual_run.get(key)
+        if key == "seed" and (
+            (claimed is not None and not _is_int(claimed))
+            or (actual is not None and not _is_int(actual))
+        ):
+            return (
+                "the report and the evidence must use integer seed values: "
+                f"got {claimed!r} and {actual!r}"
+            )
         if claimed is not None and actual is not None and claimed != actual:
             return (
                 f"the report and the evidence have different {key} values: "
@@ -205,13 +232,13 @@ def _recompute(
             f"unsupported metric definition {claim.metric_type!r}; "
             f"only {ECE!r} and {BRIER!r} can be recomputed"
         )
-    diagram = compute_reliability_diagram(probs, labels, num_bins=claim.num_bins)
-    if claim.binning != diagram["binning"]:
+    if claim.binning != _ECE_BINNING:
         raise ValueError(
             f"incompatible ECE binning {claim.binning!r}; "
-            f"only {diagram['binning']!r} can be recomputed"
+            f"only {_ECE_BINNING!r} can be recomputed"
         )
-    return compute_ece(probs, labels, num_bins=claim.num_bins), {
+    diagram = compute_reliability_diagram(probs, labels, num_bins=claim.num_bins)
+    return float(diagram["ece"]), {
         key: diagram[key] for key in ("metric_type", "num_bins", "binning")
     }
 
@@ -231,11 +258,7 @@ def _verify_claim(
     if reason is None:
         if reported is None:
             reason = "the report left this field empty"
-        elif (
-            not isinstance(reported, Real)
-            or isinstance(reported, bool)
-            or not math.isfinite(reported)
-        ):
+        elif not _is_finite_real(reported):
             reason = "the reported value is not a finite number"
         else:
             try:
@@ -273,6 +296,6 @@ def verify_calibration_claims(
     default accepts rounding to four decimals). A claim whose sample count, class
     count or run provenance conflicts with ``evidence`` is unverifiable.
     """
-    if not (math.isfinite(tolerance) and tolerance >= 0):
+    if not _is_finite_real(tolerance) or tolerance < 0:
         raise ValueError(f"tolerance must be finite and >= 0, got {tolerance}")
     return tuple(_verify_claim(claim, evidence, tolerance) for claim in claims)

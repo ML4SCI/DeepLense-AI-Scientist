@@ -412,6 +412,12 @@ class TorchTrainBackend:
         augment_mode: str = "batch",
     ) -> None:
         check_device(device)
+        if (
+            isinstance(seed, bool)
+            or not isinstance(seed, (int, np.integer))
+            or seed < 0
+        ):
+            raise ValueError(f"seed must be a non-negative integer, got {seed!r}.")
         if augment_mode not in _AUGMENT_MODES:
             raise ValueError(
                 f"augment_mode must be one of {_AUGMENT_MODES}, got {augment_mode!r}"
@@ -422,7 +428,7 @@ class TorchTrainBackend:
         # the definitive paper run and the broadened architecture search); vary it
         # for multi-seed replication, where the spread across seeds IS the
         # measurement.
-        self._seed = seed
+        self._seed = int(seed)
         self._rng_isolation = bool(rng_isolation)
         self._augment_mode = augment_mode
 
