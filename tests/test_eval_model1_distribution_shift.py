@@ -2087,3 +2087,75 @@ def test_load_images_from_dir_names_a_truncated_file(tmp_path: Path):
 
     with pytest.raises(ValueError, match=bad_file.name):
         ev._load_images_from_dir(ref)
+
+
+@pytest.mark.parametrize("case", ["underflow", "constant", "overflow", "normal"])
+def test_expected_cnn_stats_matches_real_checkpoint(tmp_path: Path, case: str):
+    import torch
+
+    from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
+    from dlens.tools._torch_backends import TorchTrainBackend
+
+    if case == "underflow":
+        images = np.linspace(-1e-23, 1e-23, 6 * 64, dtype=np.float32).reshape(6, 8, 8)
+        assert float(images.std()) == 0.0
+        assert float(images.std(dtype=np.float64)) > 0.0
+    elif case == "constant":
+        images = np.full((6, 8, 8), 3.0, dtype=np.float32)
+    elif case == "overflow":
+        images = np.linspace(-1e38, 1e38, 6 * 64, dtype=np.float32).reshape(6, 8, 8)
+        with np.errstate(over="ignore", invalid="ignore"):
+            assert not np.isfinite(float(images.std()))
+        assert np.isfinite(float(images.std(dtype=np.float64)))
+    else:
+        images = np.linspace(0.1, 1.0, 6 * 64, dtype=np.float32).reshape(6, 8, 8)
+
+    train_dir = tmp_path / "train"
+    train_dir.mkdir()
+    for idx, image in enumerate(images):
+        cls = ev.CLASSES[idx // 2]
+        np.save(train_dir / f"{cls}_{idx % 2:05d}.npy", image)
+
+    ref = ev.build_dataset_ref(str(train_dir), list(ev.CLASSES))
+    loaded_x, _ = ev._load_images_from_dir(ref)
+    expected_mean, expected_std = ev._expected_cnn_stats(loaded_x)
+
+    if case == "underflow":
+        assert expected_std == float(loaded_x.std(dtype=np.float64))
+    elif case == "constant":
+        assert (expected_mean, expected_std) == (3.0, 1.0)
+    elif case == "overflow":
+        assert (expected_mean, expected_std) == (
+            float(loaded_x.mean(dtype=np.float64)),
+            float(loaded_x.std(dtype=np.float64)),
+        )
+    else:
+        assert (expected_mean, expected_std) == (
+            float(loaded_x.mean()),
+            float(loaded_x.std()),
+        )
+
+    arch = ArchitectureSpec(
+        name="tiny_cnn",
+        family=ArchFamily.CNN,
+        input_shape=(8, 8),
+        num_classes=len(ev.CLASSES),
+        depths=[1, 1],
+        widths=[8, 8],
+    )
+    cfg = TrainingConfig(
+        loss="cross_entropy", epochs=1, batch_size=2, early_stop_patience=0
+    )
+    trained = TorchTrainBackend(
+        output_root=str(tmp_path / "models"), device="cpu", seed=0
+    ).train(ref, arch, cfg)
+    checkpoint = torch.load(trained.weights_path, map_location="cpu", weights_only=True)
+
+    assert (expected_mean, expected_std) == (checkpoint["mean"], checkpoint["std"])
+    ev._validate_reused_cnn_checkpoint(
+        Path(trained.weights_path),
+        arch=arch,
+        cfg=cfg,
+        expected_mean=expected_mean,
+        expected_std=expected_std,
+    )

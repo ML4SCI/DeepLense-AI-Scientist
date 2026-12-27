@@ -28,6 +28,7 @@ from dlens.tools._seed_intervals import seed_interval
 from dlens.tools._torch_backends import (
     TorchInferBackend,
     TorchTrainBackend,
+    _normalization_stats,
     check_device,
 )
 from dlens.tools._training import _iter_class_files, build_dataset_ref
@@ -1522,13 +1523,7 @@ def _expected_radial_stats(train_images: np.ndarray) -> tuple[np.ndarray, np.nda
 
 def _expected_cnn_stats(train_images: np.ndarray) -> tuple[float, float]:
     """Compute exact float32/float64 fallback normalization stats matching TorchTrainBackend."""
-    x = np.asarray(train_images, dtype=np.float32)
-    with np.errstate(over="ignore", invalid="ignore"):
-        mean, std = float(x.mean()), float(x.std())
-    if not (np.isfinite(mean) and np.isfinite(std)):
-        mean, std = float(x.mean(dtype=np.float64)), float(x.std(dtype=np.float64))
-    std = std or 1.0
-    return mean, std
+    return _normalization_stats(np.asarray(train_images, dtype=np.float32))
 
 
 def _load_validated_reused_radial_checkpoint(
