@@ -6137,10 +6137,90 @@ def _component(image_model: Any, role: str, kind: str, found: dict[str, Any]) ->
     return _only(found.get(f"built:{kind}"))
 
 
+_OPERATOR_NAMES = {
+    ast.Add: "add", ast.Sub: "sub", ast.Mult: "mul", ast.Div: "truediv",
+    ast.FloorDiv: "floordiv", ast.Mod: "mod", ast.Pow: "pow", ast.MatMult: "matmul",
+    ast.BitOr: "or", ast.BitAnd: "and", ast.BitXor: "xor",
+    ast.LShift: "lshift", ast.RShift: "rshift",
+}
+_UNARY_METHODS = {ast.USub: "__neg__", ast.UAdd: "__pos__", ast.Invert: "__invert__"}
+_COMPARE_METHODS = {
+    ast.Eq: ("__eq__",), ast.NotEq: ("__ne__", "__eq__"),
+    ast.Lt: ("__lt__", "__gt__"), ast.Gt: ("__gt__", "__lt__"),
+    ast.LtE: ("__le__", "__ge__"), ast.GtE: ("__ge__", "__le__"),
+    ast.In: ("__contains__",), ast.NotIn: ("__contains__",),
+}
+
+
+def _used_operator_methods(tree: ast.Module) -> set[str]:
+    """Names of the operator methods that the script's operators could dispatch to."""
+    used: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.BinOp, ast.AugAssign)):
+            name = _OPERATOR_NAMES[type(node.op)]
+            used.update((f"__{name}__", f"__r{name}__"))
+            if isinstance(node, ast.AugAssign):
+                used.add(f"__i{name}__")
+        elif isinstance(node, ast.UnaryOp) and type(node.op) in _UNARY_METHODS:
+            used.add(_UNARY_METHODS[type(node.op)])
+        elif isinstance(node, ast.Compare):
+            for op in node.ops:
+                used.update(_COMPARE_METHODS.get(type(op), ()))
+    return used
+
+
+def _may_have_effects(method: ast.stmt) -> bool:
+    """False only for a plain method that just returns or computes values."""
+    if not isinstance(method, ast.FunctionDef) or method.decorator_list:
+        return True
+    for stmt in method.body:
+        for node in ast.walk(stmt):
+            if isinstance(node, (ast.Call, ast.Global, ast.Nonlocal, ast.Delete,
+                                 ast.Import, ast.ImportFrom, ast.NamedExpr)):
+                return True
+            if isinstance(node, (ast.Attribute, ast.Subscript)) and not isinstance(node.ctx, ast.Load):
+                return True
+            if isinstance(node, ast.AugAssign):
+                return True
+    return False
+
+
+def _has_operator_or_annotation_effects(tree: ast.Module) -> bool:
+    """True when an own operator method or an annotation can run code the walk misses."""
+    used = _used_operator_methods(tree)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef):
+            for item in node.body:
+                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    if item.name in used and _may_have_effects(item):
+                        return True
+                elif isinstance(item, ast.Assign) and any(
+                    isinstance(t, ast.Name) and t.id in used for t in item.targets
+                ):
+                    return True
+        annotations = []
+        if isinstance(node, ast.arg):
+            annotations.append(node.annotation)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            annotations.append(node.returns)
+        elif isinstance(node, ast.AnnAssign):
+            annotations.append(node.annotation)
+        for annotation in annotations:
+            if annotation is not None and any(
+                isinstance(sub, (ast.Call, ast.NamedExpr)) for sub in ast.walk(annotation)
+            ):
+                return True
+    return False
+
+
 def extract_lenstronomy_inputs(code: str) -> _Extracted:
     """Walk the script and recover the lenstronomy input values."""
     tree = ast.parse(code)
-    if _has_dynamic_escape(tree) or _has_lenstronomy_escape(tree):
+    if (
+        _has_dynamic_escape(tree)
+        or _has_lenstronomy_escape(tree)
+        or _has_operator_or_annotation_effects(tree)
+    ):
         found = _Extracted()
         for attr in _ALL_EXTRACTED_FIELDS:
             setattr(found, attr, UNRESOLVED)
