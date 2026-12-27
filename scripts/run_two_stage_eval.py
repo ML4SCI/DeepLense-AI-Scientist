@@ -34,12 +34,15 @@ from collections import Counter
 import json
 import math
 import os
+from pathlib import Path
 import platform
 import subprocess
 import sys
 import time
 
 from dlens.config import _env, needs_responses_api
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def _build_openai_model(model_id: str):
@@ -70,7 +73,7 @@ def _prompt_table() -> dict[str, dict]:
 def _git_rev() -> str:
     try:
         return subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True,
-                              text=True, check=True).stdout.strip()
+                              text=True, check=True, cwd=REPO_ROOT).stdout.strip()
     except Exception:
         return "unknown"
 
