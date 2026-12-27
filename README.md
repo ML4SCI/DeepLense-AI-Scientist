@@ -54,6 +54,18 @@ On a three-class dark matter substructure benchmark (no substructure, cold dark 
 
 Both models were scored once on a separate 1,800-image test set. The complete search and tuning pipeline ran in 21.0 minutes on a single workstation. [Protocol and per-class results](docs/PAPER_RUN_RESULTS.md)
 
+### HSC/HST 2× super-resolution
+
+The rerun at `bb358f6` selected EDSR using 292 validation pairs. The 293 held-out test pairs were used once, for the final evaluation after model selection.
+
+| Model and split | PSNR (dB) | SSIM |
+|---|---:|---:|
+| Earlier IMDN, validation | 34.450 | 0.8524 |
+| Rerun EDSR, validation | 34.926 | 0.8585 |
+| Rerun EDSR, held-out test | 34.694 | 0.8511 |
+
+[Full results and training commands](docs/sr_results/hsc_hst_bb358f6/README.md) · [Held-out evaluation script](docs/sr_results/hsc_hst_bb358f6/heldout_test/evaluate.py)
+
 ## Quick start
 
 After the two install steps, everything in this section runs offline, with no API key, GPU or network.
