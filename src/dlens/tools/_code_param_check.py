@@ -81,6 +81,12 @@ Where each field is looked for:
 * PSF kernel: ``PSFBlock`` has no kernel field, so a ``'PIXEL'`` PSF is rendered
   from a ``kernel_point_source`` the check cannot compare to anything. Whenever the
   rendering PSF is ``'PIXEL'``, ``psf_kernel`` is reported UNRESOLVED.
+* Builder arguments: ``data_configure_simple``, ``ImageData`` and ``PSF`` take more
+  arguments than the parameter set describes (``center_ra``, ``ra_shift``,
+  ``truncation``, ...). Each one the script passes, by keyword, by position or
+  through a ``**`` dict, must equal lenstronomy 1.9.2's default; otherwise it
+  diverges. A name the table does not know, a positional argument past the end of
+  the signature, or a value computed at runtime is UNRESOLVED, never skipped.
 """
 
 from __future__ import annotations
@@ -101,13 +107,45 @@ _REL_TOL = 1e-6
 # data_configure_simple's grid arguments: lenstronomy 1.9.2 spelling, 1.14+ spelling.
 _GRID_ALIASES = (("numPix", "num_pix"), ("deltaPix", "delta_pix"))
 
+_NO_DEFAULT = object()  # a required argument: there is no default to compare against
+
+# lenstronomy 1.9.2 call signatures, as (name, default) in call order, of the builders
+# whose every argument is judged. tests/test_code_param_check.py checks this table
+# against the installed lenstronomy when that is exactly 1.9.2.
+_BUILDER_SIGNATURES = {
+    "data_configure_simple": (
+        ("numPix", _NO_DEFAULT), ("deltaPix", _NO_DEFAULT),
+        ("exposure_time", None), ("background_rms", None),
+        ("center_ra", 0), ("center_dec", 0), ("inverse", False),
+    ),
+    "PSF": (
+        ("psf_type", "NONE"), ("fwhm", None), ("truncation", 5), ("pixel_size", None),
+        ("kernel_point_source", None), ("psf_error_map", None),
+        ("point_source_supersampling_factor", 1), ("kernel_point_source_init", None),
+    ),
+    "ImageData": (
+        ("image_data", _NO_DEFAULT), ("exposure_time", None), ("background_rms", None),
+        ("noise_map", None), ("gradient_boost_factor", None),
+        ("ra_at_xy_0", 0), ("dec_at_xy_0", 0), ("transform_pix2angle", None),
+        ("ra_shift", 0), ("dec_shift", 0),
+    ),
+}
+# The arguments the field comparisons already judge. kernel_point_source is judged by
+# the PIXEL rule below; GAUSSIAN and NONE never read it.
+_DESCRIBED_ARGUMENTS = {
+    "data_configure_simple": frozenset({"numPix", "deltaPix", "exposure_time", "background_rms"}),
+    "PSF": frozenset({"psf_type", "fwhm", "pixel_size", "kernel_point_source"}),
+    "ImageData": frozenset(),
+}
+_EXTRA_POSITIONAL = "<positional>"  # stands for arguments past the end of a signature
+
 # The leading parameters of the calls the check follows (identical in 1.9.2 and 1.14).
 _PARAMETERS = {
     "LensModel": ("lens_model_list",),
     "LightModel": ("light_model_list",),
-    "PSF": ("psf_type", "fwhm", "truncation", "pixel_size"),
+    "PSF": tuple(name for name, _ in _BUILDER_SIGNATURES["PSF"]),
     "ImageModel": ("data_class", "psf_class", "lens_model_class", "source_model_class"),
-    "data_configure_simple": ("numPix", "deltaPix", "exposure_time", "background_rms"),
+    "data_configure_simple": tuple(name for name, _ in _BUILDER_SIGNATURES["data_configure_simple"]),
     "image": (
         "kwargs_lens", "kwargs_source", "kwargs_lens_light", "kwargs_ps",
         "kwargs_extinction", "kwargs_special", "unconvolved", "source_add",
@@ -373,6 +411,7 @@ class _Extracted:
         self.psf_type: Any = _MISSING
         self.psf_fwhm: Any = _MISSING
         self.psf_pixel_size: Any = _MISSING
+        self.builder_extras: dict[str, dict[str, Any]] = {}
         self.unconvolved: Any = _MISSING
         self.source_add: Any = _MISSING
         self.extra_render_kwargs: dict[str, Any] = {}
@@ -2235,12 +2274,14 @@ def _arguments(
     built: dict[int, Any] | None = None,
     mutated: set[int] | None = None,
     bound: frozenset[str] = frozenset(),
+    extra_positional: str | None = None,
 ) -> dict[str, Any]:
     """The call's arguments, resolved and bound to the callee's leading parameter ``names``.
 
     Keyword arguments are kept under their own names. An argument the call does
     not pass is absent, or UNRESOLVED when a ``*`` or ``**`` expansion that cannot
-    be resolved might be passing it.
+    be resolved might be passing it. With ``extra_positional``, positional arguments
+    past the end of ``names`` are kept as UNRESOLVED under that key.
     """
     out: dict[str, Any] = {}
     opaque = False
@@ -2250,6 +2291,8 @@ def _arguments(
             break
         if i < len(names):
             out[names[i]] = _resolve(arg, symbols, alloc, built, mutated, bound)
+        elif extra_positional is not None:
+            out[extra_positional] = UNRESOLVED
     for keyword in call.keywords:
         if keyword.arg is not None:
             out[keyword.arg] = _resolve(keyword.value, symbols, alloc, built, mutated, bound)
@@ -2263,6 +2306,12 @@ def _arguments(
         for name in names:
             out.setdefault(name, UNRESOLVED)
     return out
+
+
+def _undescribed_arguments(builder: str, args: dict[str, Any]) -> dict[str, Any]:
+    """The arguments the call passes that the validated parameter set does not describe."""
+    described = _DESCRIBED_ARGUMENTS[builder]
+    return {k: v for k, v in args.items() if k not in described}
 
 
 def _build(
@@ -2295,24 +2344,36 @@ def _build(
             if is_config
             else UNRESOLVED
         )
-        return _Built("ImageData", {"config": snapshot}, _new_ids(alloc))
-    args = _arguments(call, symbols, _PARAMETERS[name], alloc, built, mutated, bound)
+        # Its other keywords (ra_shift=..., noise_map=...) are judged like the others'.
+        extras = {
+            k.arg: _resolve(k.value, symbols, alloc, built, mutated, bound)
+            for k in call.keywords
+            if k.arg is not None
+        }
+        if call.args:
+            extras[_EXTRA_POSITIONAL] = UNRESOLVED
+        return _Built("ImageData", {"config": snapshot, "extras": extras}, _new_ids(alloc))
+    args = _arguments(
+        call, symbols, _PARAMETERS[name], alloc, built, mutated, bound,
+        extra_positional=_EXTRA_POSITIONAL if name in _BUILDER_SIGNATURES else None,
+    )
     if name == "data_configure_simple":
         for camel, snake in _GRID_ALIASES:
             if snake in args:
                 args[camel] = args.pop(snake)
         # numPix and deltaPix are required; exposure_time and background_rms default to None.
-        return _Built(
-            name,
-            {k: args.get(k, _MISSING if k in ("numPix", "deltaPix") else None) for k in _PARAMETERS[name]},
-            _new_ids(alloc),
-            _new_ids(alloc),
-        )
+        fields = {
+            k: args.get(k, _MISSING if k in ("numPix", "deltaPix") else None)
+            for k in ("numPix", "deltaPix", "exposure_time", "background_rms")
+        }
+        fields["extras"] = _undescribed_arguments(name, args)
+        return _Built(name, fields, _new_ids(alloc), _new_ids(alloc))
     if name == "PSF":
         return _Built(
             "PSF",
             {"psf_type": args.get("psf_type", _PSF_DEFAULT_TYPE),
-             "fwhm": args.get("fwhm"), "pixel_size": args.get("pixel_size")},
+             "fwhm": args.get("fwhm"), "pixel_size": args.get("pixel_size"),
+             "extras": _undescribed_arguments(name, args)},
             _new_ids(alloc),
         )
     if name == "ImageModel":
@@ -6232,6 +6293,7 @@ def extract_lenstronomy_inputs(code: str) -> _Extracted:
     if isinstance(psf, _Built):
         found.psf_type, found.psf_fwhm = psf.fields["psf_type"], psf.fields["fwhm"]
         found.psf_pixel_size = psf.fields["pixel_size"]
+        found.builder_extras["PSF"] = psf.fields["extras"]
     elif psf == UNRESOLVED:
         found.psf_type = found.psf_fwhm = found.psf_pixel_size = UNRESOLVED
 
@@ -6239,6 +6301,10 @@ def extract_lenstronomy_inputs(code: str) -> _Extracted:
     config = data.fields["config"] if isinstance(data, _Built) else data
     if config is None:  # no ImageModel or ImageData: the only data_configure_simple call
         config = _only(f.get("built:data_configure_simple"))
+    if isinstance(config, _Built):
+        found.builder_extras["data_configure_simple"] = config.fields["extras"]
+    if isinstance(data, _Built):
+        found.builder_extras["ImageData"] = data.fields["extras"]
     for attr, alias in (*_GRID_ALIASES, ("exposure_time", None), ("background_rms", None)):
         if isinstance(config, _Built):
             value = config.fields[attr]  # an explicit or default None is what lenstronomy gets
@@ -6274,6 +6340,15 @@ def _numbers_match(expected: float, actual: Any) -> bool:
         return False
 
 
+def _argument_is_default(default: Any, actual: Any) -> bool:
+    """Whether a builder argument equals lenstronomy's default, compared as record() compares."""
+    if default is None:
+        return actual is None
+    if isinstance(default, bool):
+        return isinstance(actual, (bool, int)) and bool(actual) == default
+    return _numbers_match(default, actual)
+
+
 def _optional_zero_keys(profile: str | None) -> frozenset[str]:
     """Optional profile kwargs that default to 0.0 in lenstronomy."""
     if not profile or profile not in PROFILE_PARAMS:
@@ -6307,6 +6382,7 @@ def compare_code_to_params(code: str, params: LensParameterSet) -> CodeParamComp
     unresolved: list[str] = []
     omitted_default_fields: set[str] = set()
     extra_unknown_fields: set[str] = set()
+    unknown_argument_fields: set[str] = set()
 
     def record(field: str, expected: Any, actual: Any) -> None:
         if actual is _MISSING:
@@ -6394,6 +6470,18 @@ def compare_code_to_params(code: str, params: LensParameterSet) -> CodeParamComp
     if found.psf_type == _PIXEL_PSF_TYPE:
         # Whatever the parameter set says, the render uses a kernel it has no field for.
         unresolved.append(_PSF_KERNEL_FIELD)
+    for builder, extras in found.builder_extras.items():
+        defaults = dict(_BUILDER_SIGNATURES[builder])
+        for name, actual in sorted(extras.items()):
+            field = f"{builder}.{name}"
+            if name not in defaults:
+                unknown_argument_fields.add(field)
+                unresolved.append(field)
+            elif actual == UNRESOLVED or defaults[name] is _NO_DEFAULT:
+                unresolved.append(field)
+            elif not _argument_is_default(defaults[name], actual):
+                omitted_default_fields.add(field)
+                diverged.append(FieldComparison(field=field, expected=defaults[name], actual=actual))
 
     messages: list[str] = list(found.output_errors)
     for d in diverged:
@@ -6417,6 +6505,11 @@ def compare_code_to_params(code: str, params: LensParameterSet) -> CodeParamComp
             messages.append(
                 f"{f}: extra key not in the validated set cannot be verified — "
                 "remove it or use only the validated profile parameters."
+            )
+        elif f in unknown_argument_fields:
+            messages.append(
+                f"{f}: not an argument lenstronomy 1.9.2 documents for this call, so its "
+                "effect on the image cannot be verified — remove it."
             )
         elif f == _PSF_KERNEL_FIELD:
             messages.append(
