@@ -80,6 +80,7 @@ def _rows(out):
 @pytest.mark.parametrize("mode", ["e3b", "e4"])
 def test_paper_run_output_is_byte_identical(mode, tmp_path, monkeypatch, capsys):
     """The published E3b/E4 source must give exactly the pre-#188 stdout and JSON."""
+    (tmp_path / f"{mode}.json").write_bytes(b"previous report")
     code, stdout, out = _run(mode, "docs/paper_run.json", tmp_path, monkeypatch, capsys)
     assert code == 0
     assert stdout == (GOLDEN / f"{mode}_paper_run.stdout.txt").read_text(encoding="utf-8")
@@ -238,7 +239,7 @@ def test_e4_validation_accuracy(tmp_path, monkeypatch, capsys, first_accuracy):
     assert report["comparison"]["full_epoch_ranking"][-1] == "cnn_medium_s4"
 
 
-def _run_rejected(monkeypatch, tmp_path, extra_args, *, out_path=None):
+def _run_rejected(monkeypatch, tmp_path, extra_args, *, out_path=None, source="docs/paper_run.json"):
     """Run main() expecting argparse failure (exit 2) before reading --source."""
     from scripts import run_search_validity as script
 
@@ -253,7 +254,7 @@ def _run_rejected(monkeypatch, tmp_path, extra_args, *, out_path=None):
             "--mode",
             "e3b",
             "--source",
-            "docs/paper_run.json",
+            str(source),
             "--data-root",
             str(tmp_path),
             "--out",
@@ -264,6 +265,15 @@ def _run_rejected(monkeypatch, tmp_path, extra_args, *, out_path=None):
     with pytest.raises(SystemExit) as exc:
         script.main()
     return exc.value.code
+
+
+def test_main_refuses_to_overwrite_input(input_and_alias, monkeypatch, tmp_path, capsys):
+    source, out = input_and_alias
+    before = source.read_bytes()
+    code = _run_rejected(monkeypatch, tmp_path, ["--epochs", "1"], out_path=out, source=source)
+    assert code == 2
+    assert "--out and --source must be different files" in capsys.readouterr().err
+    assert source.read_bytes() == before
 
 
 @pytest.mark.parametrize("artifact_name", [
