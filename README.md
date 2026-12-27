@@ -56,13 +56,14 @@ Both models were scored once on a separate 1,800-image test set. The complete se
 
 ### HSC/HST 2× super-resolution
 
-The rerun at `bb358f6` selected EDSR using 292 validation pairs. The 293 held-out test pairs were used once, for the final evaluation after model selection.
+The two-round rerun at `bb358f6` selected EDSR using 292 validation pairs. Both round winners, EDSR and ResNet, used the combined L1 and SSIM loss (`l1_ssim`).
 
-| Model and split | PSNR (dB) | SSIM |
+| Model | Test PSNR (dB) | Test SSIM |
 |---|---:|---:|
-| Earlier IMDN, validation | 34.450 | 0.8524 |
-| Rerun EDSR, validation | 34.926 | 0.8585 |
-| Rerun EDSR, held-out test | 34.694 | 0.8511 |
+| EDSR, 335,300 parameters | **34.694** | **0.8511** |
+| Iterative autoencoder baseline | 31.364 | 0.7503 |
+
+Both models were scored once on the 293 held-out test pairs after model selection. On validation, EDSR scored 34.926 dB PSNR and 0.8585 SSIM, compared with 34.450 dB and 0.8524 for the earlier IMDN.
 
 [Full results and training commands](docs/sr_results/hsc_hst_bb358f6/README.md) · [Held-out evaluation script](docs/sr_results/hsc_hst_bb358f6/heldout_test/evaluate.py)
 
