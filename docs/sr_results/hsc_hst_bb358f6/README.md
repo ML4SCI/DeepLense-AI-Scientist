@@ -25,6 +25,9 @@ Four fixed validation examples with per-image PSNR and SSIM.
 
 I trained on a Kaggle Tesla T4 with seed 42 for both the autoencoder and the SR scientist. The autoencoder used seed 43 for checkpoint selection and 42 + the zero-based pair index for eight-step inference. Nemotron had no explicit seed. Kaggle Secrets supplied the OpenRouter key.
 
+<details>
+<summary>Show training, resume, reporting and evaluation commands</summary>
+
 ```bash
 PY="$PWD/.venv/bin/python"
 SPLITS=/kaggle/input/datasets/shivambamba/hsc-hst
@@ -62,10 +65,14 @@ After an OpenRouter HTTP 402 interrupted Round 2, I restored the 29 completed st
   --out "$RESULTS/SR_EXPERIMENT_REPORT.md"
 ```
 
-I evaluated the frozen EDSR and epoch 49 autoencoder checkpoints on CPU with the pinned model, loader and metric code. The temporary script below is outside this results package.
+I evaluated the frozen EDSR and epoch 49 autoencoder checkpoints on CPU with the pinned model, loader and metric code.
 
 ```bash
 SR_ai_scientist_integration/.venv/bin/python -u /tmp/evaluate_sr_heldout_20261223.py
 ```
 
-The [manifest](rerun_manifest.json) records the data fingerprint and sessions. The [workflow summary](workflow_summary.json) and [campaign record](sr_results/sr_scientist_run.json) cover both rounds and all 34 stages. The published record omits the full training and validation ID lists and retains the four IDs in the figure. The [test summary](heldout_test/test_summary.json) includes both checkpoint hashes.
+</details>
+
+The final test command used a temporary script that is no longer available. The [test summary](heldout_test/test_summary.json) records the evaluated checkpoint hashes and metric settings.
+
+The [manifest](rerun_manifest.json) records the data fingerprint and sessions. The [workflow summary](workflow_summary.json) and [campaign record](sr_results/sr_scientist_run.json) cover both rounds and all 34 stages. The published record omits the full training and validation ID lists and retains the four IDs in the figure.
