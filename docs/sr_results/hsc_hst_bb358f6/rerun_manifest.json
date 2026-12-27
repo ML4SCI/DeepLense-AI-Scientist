@@ -4,10 +4,6 @@
     "repository": "https://github.com/ML4SCI/DeepLense-AI-Scientist.git",
     "commit": "bb358f60928a08b6a5719feacf0a596818438f95",
     "commit_url": "https://github.com/ML4SCI/DeepLense-AI-Scientist/commit/bb358f60928a08b6a5719feacf0a596818438f95",
-    "fixes": [
-      47,
-      51
-    ],
     "dataset": "hsc_hst_legacy_80_10_10",
     "pairs": {
       "train": 2339,

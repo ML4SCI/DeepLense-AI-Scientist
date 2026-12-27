@@ -1,6 +1,6 @@
 # HSC/HST 2× super-resolution rerun
 
-I reran the SR workflow on [`bb358f60928a08b6a5719feacf0a596818438f95`](https://github.com/ML4SCI/DeepLense-AI-Scientist/commit/bb358f60928a08b6a5719feacf0a596818438f95), which includes the window-attention fix in [#47](https://github.com/ML4SCI/DeepLense-AI-Scientist/pull/47) and the MLP-Mixer fix in [#51](https://github.com/ML4SCI/DeepLense-AI-Scientist/pull/51). The [run manifest](rerun_manifest.json) records the two Kaggle sessions, data fingerprint, model settings and baseline checkpoint.
+I reran the SR workflow on [`bb358f60928a08b6a5719feacf0a596818438f95`](https://github.com/ML4SCI/DeepLense-AI-Scientist/commit/bb358f60928a08b6a5719feacf0a596818438f95). The [run manifest](rerun_manifest.json) records the two Kaggle sessions, data fingerprint, model settings and baseline checkpoint.
 
 ## Validation results
 
@@ -13,7 +13,7 @@ The `hsc_hst_legacy_80_10_10` split contains 2,339 training pairs, 292 validatio
 | Round 2 winner | RealESRGAN | 34.625 | 0.8512 | ResNet | 34.933 | 0.8560 | +0.308 | +0.0048 |
 | Selected model | IMDN | 34.450 | 0.8524 | EDSR | 34.926 | 0.8585 | +0.476 | +0.0061 |
 
-The earlier values come from my original two-round Kaggle report for the workflow merged in [#36](https://github.com/ML4SCI/DeepLense-AI-Scientist/pull/36). I used the rounded values reported there. The two campaigns used different workflow revisions and model proposals. The differences describe the full campaigns and cannot isolate the effects of the residual fixes.
+The earlier values come from my original two-round Kaggle report for the workflow merged in [#36](https://github.com/ML4SCI/DeepLense-AI-Scientist/pull/36). I used the rounded values reported there. The workflow and model proposals changed between runs, so the comparison measures the difference between the two campaigns as a whole.
 
 The rerun completed 34 model stages across two rounds. Each round screened five candidates, ran six promotions and ran six tuning stages. Both round winners used `l1_ssim`. ResNet ranked first on PSNR and EDSR ranked first on SSIM. Their rank sums tied at 3, so the smaller EDSR won the parameter-count tie-break.
 
