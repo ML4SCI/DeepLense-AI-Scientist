@@ -1062,6 +1062,35 @@ def test_pre_recheck_best_from_round_winner_table():
         )
         assert comp["recovery_recheck_flipped_winner"] is expected, round_records
 
+    # Cut candidate C is brought back for the recheck (recheck_top_n=3
+    # shape) and wins it: a real flip away from round winner A, even
+    # though C also holds the cross-budget max in rounds.
+    recovery = _summary_dump(
+        "C",
+        0.52,
+        rounds,
+        [
+            {"name": "A", "val_accuracy": 0.46, "epochs_completed": 8},
+            {"name": "B", "val_accuracy": 0.43, "epochs_completed": 8},
+            {"name": "C", "val_accuracy": 0.52, "epochs_completed": 8},
+        ],
+        [{"round_winner": "A"}],
+    )
+    comp = summarize_comparison(baseline, recovery, baseline_wall_s=1.0, recovery_wall_s=1.0)
+    assert comp["recovery_recheck_flipped_winner"] is True
+
+    # Finalist B raised at the 4-epoch rung, so it has no finished eval
+    # in rounds; A was already the round winner and stays winner at
+    # recheck: no flip, despite cut candidate C's higher 2-epoch score.
+    raised_rounds = [[
+        {"name": "A", "val_accuracy": 0.45, "epochs_completed": 4},
+        {"name": "C", "val_accuracy": 0.50, "epochs_completed": 2},
+        {"name": "D", "val_accuracy": 0.49, "epochs_completed": 2},
+    ]]
+    recovery = _summary_dump("A", 0.46, raised_rounds, recheck, [{"round_winner": "A"}])
+    comp = summarize_comparison(baseline, recovery, baseline_wall_s=1.0, recovery_wall_s=1.0)
+    assert comp["recovery_recheck_flipped_winner"] is False
+
 
 def test_timed_out_baseline_recheck_variants():
     """Timed-out recheck evals never supply the baseline copy value."""
@@ -1091,10 +1120,13 @@ def test_timed_out_baseline_recheck_variants():
     assert comp["equal_budget_val_delta"] is None
     assert comp["recovery_timed_out_evals"] == 1
 
-    # A finished baseline copy after a timed-out one is the one used.
+    # A finished baseline copy after a timed-out one is the one used,
+    # and with no retrain value it also fills the equal-budget section.
     recovery["recheck_evals"].append({"name": "base_m", "val_accuracy": 0.61})
     comp = summarize_comparison(baseline, recovery, baseline_wall_s=1.0, recovery_wall_s=1.0)
     assert comp["recheck_copy_baseline_val"] == 0.61
+    assert comp["equal_budget_baseline_val_at_recheck"] == 0.61
+    assert comp["equal_budget_val_delta"] == 0.11
     assert comp["recovery_timed_out_evals"] == 1
 
     # Timed-out history evals and recheck evals both count.
@@ -1248,12 +1280,47 @@ def test_equal_budget_retrain_notes_only_when_flag_set():
     assert "0.9900" not in md_on
 
 
-def test_resummarize_drops_old_equal_budget_value_without_flag(tmp_path):
-    """Re-summarize must not carry over an invented equal-budget value."""
+def test_timed_out_baseline_recheck_next_to_retrain_shows_only_retrain():
+    """A timed-out baseline recheck must not surface next to the retrain.
+
+    Unlike the rec_m case above, no finished base_m recheck follows the
+    timed-out one, so nothing masks a missing timed_out filter in
+    recheck_by_name: the baseline's only 12-epoch scores in the report
+    are the retrain (and pool) values.
+    """
     from scripts import run_recovery_search_comparison as script
 
-    def _saved(flag):
+    payload = _markdown_payload(True)
+    payload["recovery"]["recheck_evals"] = [
+        {"name": "rec_m", "val_accuracy": 0.78},
+        {"name": "base_m", "val_accuracy": 0.99, "timed_out": True},
+    ]
+    payload["comparison"]["recheck_copy_baseline_val"] = None
+    payload["comparison"]["recheck_copy_val_delta"] = None
+
+    md = script.format_markdown_report(payload)
+    assert "0.9900" not in md
+    assert "0.7500 (equal-budget retrain)" in md
+    assert "`base_m` 0.7500 (equal-budget retrain), 0.7200 (pool)" in md
+
+
+def test_resummarize_drops_old_equal_budget_value_without_flag(tmp_path):
+    """Re-summarize must not carry over an invented equal-budget value.
+
+    The saved payload's base_m recheck copy scored 0.71; the saved
+    equal-budget value 0.75 is only real when the retrain flag was set.
+    Without the flag the section falls back to the finished recheck
+    copy (0.71, not the saved 0.75), and a timed-out copy leaves no
+    equal-budget value at all.
+    """
+    from scripts import run_recovery_search_comparison as script
+
+    def _saved(flag, base_recheck_timed_out):
         payload = _markdown_payload(flag)
+        if base_recheck_timed_out:
+            for ev in payload["recovery"]["recheck_evals"]:
+                if ev["name"] == "base_m":
+                    ev["timed_out"] = True
         payload["winner_eval_details"] = {}
         payload["comparison"] = {
             "baseline_wall_s": 10.0,
@@ -1261,18 +1328,26 @@ def test_resummarize_drops_old_equal_budget_value_without_flag(tmp_path):
             "equal_budget_baseline_val_at_recheck": 0.75,
             "equal_budget_baseline_test_accuracy": 0.74,
         }
-        path = tmp_path / f"saved_{flag}.json"
+        path = tmp_path / f"saved_{flag}_{base_recheck_timed_out}.json"
         path.write_text(json.dumps(payload), encoding="utf-8")
         return path
 
-    for flag, expected in [(False, None), (True, 0.75)]:
-        out_json = tmp_path / f"out_{flag}.json"
+    cases = [
+        # (flag, base recheck timed out, expected val, expected delta)
+        (False, True, None, None),  # nothing finished to fall back to
+        (False, False, 0.71, 0.07),  # finished copy, not saved 0.75
+        (True, False, 0.75, 0.03),  # real retrain wins over the copy
+        (True, True, 0.75, 0.03),  # retrain stands without a copy
+    ]
+    for flag, timed_out, expected, expected_delta in cases:
+        out_json = tmp_path / f"out_{flag}_{timed_out}.json"
         rc = script.main(
-            ["--resummarize", str(_saved(flag)), "--out", str(out_json)]
+            ["--resummarize", str(_saved(flag, timed_out)), "--out", str(out_json)]
         )
         assert rc == 0
         comp = json.loads(out_json.read_text(encoding="utf-8"))["comparison"]
-        assert comp["equal_budget_baseline_val_at_recheck"] == expected
+        assert comp["equal_budget_baseline_val_at_recheck"] == expected, (flag, timed_out)
+        assert comp["equal_budget_val_delta"] == expected_delta, (flag, timed_out)
         if not flag:
-            assert comp["equal_budget_val_delta"] is None
+            # The saved retrain test value is never carried over either.
             assert comp["equal_budget_baseline_test_accuracy"] is None

@@ -563,11 +563,13 @@ def summarize_comparison(
         round(raw_recheck_copy_val, 6) if raw_recheck_copy_val is not None else None
     )
 
-    # Equal-budget values compare a baseline retrain against the recovery
-    # winner's recheck eval. Without a finished recheck for the winner
-    # there is nothing at the recheck budget to compare against, and
-    # without an actual retrain value the recheck copy must not be
-    # relabelled as one.
+    # Equal-budget values compare the baseline at the recheck budget
+    # against the recovery winner's recheck eval. Without a finished
+    # recheck for the winner there is nothing at the recheck budget to
+    # compare against. Without an actual retrain value, the baseline
+    # winner's finished recheck copy is that equal-budget value; a
+    # timed-out copy supplies none (raw_recheck_copy_val only comes
+    # from finished rechecks).
     winner_has_finished_recheck = any(
         ev["name"] == rec_winner for ev in finished_recheck_evals
     )
@@ -576,6 +578,8 @@ def summarize_comparison(
         equal_budget_baseline_val_correct = None
         equal_budget_baseline_test = None
         equal_budget_baseline_test_correct = None
+    elif equal_budget_baseline_val is None:
+        equal_budget_baseline_val = raw_recheck_copy_val
 
     raw_eq_base_val = (
         float(equal_budget_baseline_val)
