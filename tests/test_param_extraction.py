@@ -267,11 +267,19 @@ def test_validator_combined_ellipticity_must_stay_below_one():
     bad["kwargs_lens"][0].update(e1=0.8, e2=0.8)
     res = validate_parameters(LensParameterSet.model_validate(bad), wide)
     assert res.checks["ellipticity"] is False
-    assert any("sqrt(e1^2 + e2^2) = 1.13" in m for m in res.messages)
+    assert any("sqrt(e1^2 + e2^2) = 1.13" in m and "q>=1/3" in m for m in res.messages)
 
     strong = copy.deepcopy(GOOD_PARAMS)
     strong["kwargs_lens"][0].update(e1=0.55, e2=0.55)  # |e| = 0.78: extreme but within 0.8
     assert validate_parameters(LensParameterSet.model_validate(strong), wide).checks["ellipticity"] is True
+
+
+@pytest.mark.parametrize("component", ["kwargs_lens", "kwargs_source"])
+def test_validator_ellipticity_bound_is_inclusive_at_half(component):
+    # |e| = 0.5 corresponds to axis ratio q = 1/3, matching docs/PARAMETER_EXTRACTION.md.
+    at_bound = copy.deepcopy(GOOD_PARAMS)
+    at_bound[component][0].update(e1=0.5, e2=0.0)
+    assert validate_parameters(LensParameterSet.model_validate(at_bound)).checks["ellipticity"] is True
 
 
 @pytest.mark.parametrize("component", ["kwargs_lens", "kwargs_source"])
@@ -284,7 +292,7 @@ def test_validator_ellipticity_bound_ignores_rotation(component):
         bad[component][0].update(e1=e1, e2=e2)
         res = validate_parameters(LensParameterSet.model_validate(bad))
         assert res.checks["ellipticity"] is False, (e1, e2)
-        assert any("sqrt(e1^2 + e2^2) = 0.6 > 0.5" in m for m in res.messages)
+        assert any("sqrt(e1^2 + e2^2) = 0.6 > 0.5" in m and "q>=1/3" in m for m in res.messages)
 
 
 def _with_shear(gamma1: float, gamma2: float) -> dict:
