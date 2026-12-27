@@ -28,10 +28,12 @@ Training ran on a Kaggle Tesla T4 with seed 42 for both the autoencoder and the 
 <details>
 <summary>Show training, resume, reporting and evaluation commands</summary>
 
+From the repository root at `bb358f6`, set `SPLITS` to the extracted HSC/HST split directory and `RUN` to a new output directory. Use the same `RUN` directory when resuming. Set `DLENS_MODEL_API_KEY` through your environment or notebook secrets. The commands use CUDA and default to the repository's virtual environment. Set `PY` to use a different Python executable.
+
 ```bash
-PY="$PWD/.venv/bin/python"
-SPLITS=/kaggle/input/datasets/shivambamba/hsc-hst
-RUN=/kaggle/working/hsc_hst_residual_fix_bb358f6_20261222T080248Z_6ad03789
+PY="${PY:-$PWD/.venv/bin/python}"
+: "${SPLITS:?Set SPLITS to the extracted HSC/HST split directory}"
+: "${RUN:?Set RUN to the output directory}"
 BASELINE="$RUN/iterative_autoencoder_baseline"
 RESULTS="$RUN/sr_results"
 export DLENS_MODEL_PROVIDER=openai_compatible
@@ -53,23 +55,23 @@ export DLENS_MODEL_MAX_TOKENS=4096
   --seed 42 --rounds-this-run 2
 ```
 
-After an OpenRouter HTTP 402 interrupted Round 2, the run resumed from the 29 completed stages.
+If a run stops with one round left, resume with the same output directory and settings. The original run resumed from 29 completed stages after an OpenRouter HTTP 402 during Round 2.
 
 ```bash
 "$PY" scripts/run_sr_scientist.py \
   --splits-root "$SPLITS" --baseline-dir "$BASELINE" --out-dir "$RESULTS" \
   --train-split train --lr-size 64 --device cuda --use-llm --proposal-rounds 2 \
   --seed 42 --rounds-this-run 1 --resume
+```
 
+Generate the report after both rounds finish.
+
+```bash
 "$PY" scripts/report_sr_scientist.py "$RESULTS/sr_scientist_run.json" \
   --out "$RESULTS/SR_EXPERIMENT_REPORT.md"
 ```
 
-The original CPU evaluation of the frozen EDSR and epoch 49 autoencoder checkpoints used a temporary local script. This command records that run.
-
-```bash
-SR_ai_scientist_integration/.venv/bin/python -u /tmp/evaluate_sr_heldout_20261223.py
-```
+The original CPU evaluation used a temporary local script to score the frozen EDSR and epoch 49 autoencoder checkpoints on the held-out split. The historical invocation was `SR_ai_scientist_integration/.venv/bin/python -u /tmp/evaluate_sr_heldout_20261223.py`.
 
 </details>
 
