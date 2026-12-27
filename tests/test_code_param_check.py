@@ -579,6 +579,65 @@ def test_psf_type_and_pixel_size_are_compared():
         assert _diverged(comp) == {field: actual}, changed
 
 
+_GAUSSIAN_PSF_LINE = "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)"
+
+
+_CROSS_KERNEL = "np.array([[0, 0.1, 0], [0.1, 0.6, 0.1], [0, 0.1, 0]])"
+_FLAT_KERNEL = "np.array([[0.1, 0.1, 0.1], [0.1, 0.2, 0.1], [0.1, 0.1, 0.1]])"
+
+
+def _pixel_psf_program(psf_call: str) -> str:
+    return "import numpy as np\n" + _IMAGE_MODEL_PROGRAM.replace(
+        _GAUSSIAN_PSF_LINE, f"psf_class = {psf_call}"
+    )
+
+
+def _pixel_params() -> LensParameterSet:
+    params = copy.deepcopy(GOOD_PARAMS)
+    params["kwargs_psf"] = {"psf_type": "PIXEL", "pixel_size": 0.08}
+    return LensParameterSet.model_validate(params)
+
+
+@pytest.mark.parametrize(
+    "psf_call",
+    [
+        f"PSF(psf_type='PIXEL', kernel_point_source={_CROSS_KERNEL}, pixel_size=deltaPix)",
+        f"PSF(psf_type='PIXEL', kernel_point_source={_FLAT_KERNEL}, pixel_size=deltaPix)",
+        "PSF(psf_type='PIXEL', kernel_point_source=np.load(sys.argv[1]), pixel_size=deltaPix)",
+        f"PSF('PIXEL', 0.0, 5, deltaPix, {_CROSS_KERNEL})",
+        "PSF(**{'psf_type': 'PIXEL', 'kernel_point_source': "
+        f"{_CROSS_KERNEL}, 'pixel_size': deltaPix}})",
+    ],
+    ids=["cross-kernel", "flat-kernel", "kernel-from-disk", "positional-args", "dict-kwargs"],
+)
+def test_pixel_psf_kernel_is_unresolved_because_the_parameter_set_has_no_kernel(psf_call):
+    comp = compare_code_to_params(_pixel_psf_program(psf_call), _pixel_params())
+    assert not comp.passed
+    assert comp.unresolved == ["psf_kernel"]
+    assert "psf_type" in comp.matched  # the type itself still matches
+    assert _diverged(comp) == {}
+    assert any("psf_kernel" in m and "PIXEL" in m for m in comp.messages)
+
+
+def test_pixel_psf_is_unresolved_even_when_the_parameter_set_names_another_type():
+    program = _pixel_psf_program(
+        f"PSF(psf_type='PIXEL', kernel_point_source={_CROSS_KERNEL}, pixel_size=deltaPix)"
+    )
+    comp = compare_code_to_params(program, _PARAMS)  # the parameter set says GAUSSIAN
+    assert not comp.passed
+    assert _diverged(comp)["psf_type"] == "PIXEL"
+    assert comp.unresolved == ["psf_kernel"]
+
+
+def test_psf_kernel_is_not_reported_for_other_psf_types():
+    comp = compare_code_to_params(_IMAGE_MODEL_PROGRAM, _PARAMS)
+    assert comp.passed
+    assert "psf_kernel" not in comp.unresolved
+    for other in ("NONE", "GAUSSIAN"):
+        changed = _IMAGE_MODEL_PROGRAM.replace(_GAUSSIAN_PSF_LINE, _GAUSSIAN_PSF_LINE.replace("GAUSSIAN", other))
+        assert "psf_kernel" not in compare_code_to_params(changed, _PARAMS).unresolved
+
+
 def _insert_before(program: str, anchor: str, snippet: str) -> str:
     assert anchor in program
     return program.replace(anchor, f"{snippet}\n{anchor}", 1)
@@ -4144,6 +4203,132 @@ def test_chain_or_identity(lines: list[str], passes: bool) -> None:
     assert compare_code_to_params(code, _PARAMS).passed is passes
 
 
+@pytest.mark.parametrize("snippet", [
+    "ImageModel.image = lambda self, **k: [[0.0]]",
+    "setattr(ImageModel, 'image', lambda self, **k: [[0.0]])",
+    "del ImageModel.image",
+    "delattr(ImageModel, 'image')",
+    "LensModel.ray_shooting = lambda self, *a, **k: (0, 0)",
+    "import lenstronomy.ImSim.image_model as m\nm.np = None",
+    "IM = ImageModel\nIM.image = lambda self, **k: [[0.0]]",
+    "from lenstronomy.ImSim.image_model import ImageModel as IM\nIM.image = lambda self, **k: [[0.0]]",
+])
+def test_lenstronomy_direct_monkey_patch_fails(snippet: str) -> None:
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    code = _IMAGE_MODEL_PROGRAM.replace(render, f"{snippet}\n{render}", 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    result = compare_code_to_params(code, _PARAMS)
+    assert result.passed is False
+
+
+def test_lenstronomy_post_render_monkey_patch_is_unresolved() -> None:
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    code = _IMAGE_MODEL_PROGRAM.replace(
+        render,
+        f"{render}\nImageModel.image = lambda self, **k: [[0.0]]",
+        1,
+    )
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert compare_code_to_params(code, _PARAMS).passed is False
+
+
+@pytest.mark.parametrize("snippet", [
+    # Group 1: Function boundaries & exception merges
+    "def patch():\n    ImageModel.image = lambda self, **k: [[0.0]]\npatch()",
+    "def patch(cls):\n    cls.image = lambda self, **k: [[0.0]]\npatch(ImageModel)",
+    "try:\n    ImageModel.image = lambda self, **k: [[0.0]]\n    raise ValueError\nexcept ValueError:\n    pass",
+    "def dec(fn):\n    ImageModel.image = lambda self, **k: [[0.0]]\n    return fn\n@dec\ndef f():\n    pass",
+    "import threading\ndef patch():\n    ImageModel.image = lambda self, **k: [[0.0]]\nt = threading.Thread(target=patch)\nt.start()\nt.join()",
+    "def patch(cls):\n    cls.image = lambda self, **k: [[0.0]]\nlist(map(patch, [ImageModel]))",
+])
+def test_lenstronomy_group1_function_and_exc_patch_fails(snippet: str) -> None:
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    code = _IMAGE_MODEL_PROGRAM.replace(render, f"{snippet}\n{render}", 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert compare_code_to_params(code, _PARAMS).passed is False
+
+
+def test_lenstronomy_group1_patch_before_main_render_fails() -> None:
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    replacement = (
+        "ImageModel.image = lambda self, **k: [[0.0]]\n"
+        "def main():\n"
+        "    return image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+        "image = main()"
+    )
+    code = _IMAGE_MODEL_PROGRAM.replace(render, replacement, 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert compare_code_to_params(code, _PARAMS).passed is False
+
+
+@pytest.mark.parametrize("snippet", [
+    # Group 2: Fail-closed aliases & indirect references
+    "IM, X = ImageModel, 1\nIM.image = lambda self, **k: [[0.0]]",
+    "[IM] = [ImageModel]\nIM.image = lambda self, **k: [[0.0]]",
+    "if (IM := ImageModel):\n    IM.image = lambda self, **k: [[0.0]]",
+    "for IM in (ImageModel,):\n    IM.image = lambda self, **k: [[0.0]]",
+    "IM = ImageModel if numPix else None\nIM.image = lambda self, **k: [[0.0]]",
+    "IM = ImageModel or None\nIM.image = lambda self, **k: [[0.0]]",
+    "IM = [ImageModel][0]\nIM.image = lambda self, **k: [[0.0]]",
+    "classes = {'im': ImageModel}\nclasses['im'].image = lambda self, **k: [[0.0]]",
+    "def get():\n    return ImageModel\nget().image = lambda self, **k: [[0.0]]",
+    "import lenstronomy.ImSim.image_model as m\ngetattr(m, 'ImageModel').image = lambda self, **k: [[0.0]]",
+    # Group 3: Alternate mutation APIs
+    "type.__setattr__(ImageModel, 'image', lambda self, **k: [[0.0]])",
+    "import lenstronomy.ImSim.image_model as m\nm.__setattr__('np', None)",
+    "from unittest import mock\nmock.patch.object(ImageModel, 'image', lambda self, **k: [[0.0]]).start()",
+    "from unittest import mock\nmock.patch('lenstronomy.ImSim.image_model.ImageModel.image', lambda self, **k: [[0.0]]).start()",
+    # Group 4: Non-linear execution
+    "[setattr(ImageModel, 'image', lambda self, **k: [[0.0]]) for _ in range(1)]",
+    "list(map(lambda c: setattr(c, 'image', lambda self, **k: [[0.0]]), [ImageModel]))",
+    "class K:\n    ImageModel.image = lambda self, **k: [[0.0]]",
+    "for ImageModel.image in [lambda self, **k: [[0.0]]]:\n    pass",
+])
+def test_lenstronomy_groups_2_3_4_patch_fails(snippet: str) -> None:
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    code = _IMAGE_MODEL_PROGRAM.replace(render, f"{snippet}\n{render}", 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert compare_code_to_params(code, _PARAMS).passed is False
+
+
+def test_lenstronomy_group3_with_mock_patch_object_fails() -> None:
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    replacement = (
+        "from unittest import mock\n"
+        "with mock.patch.object(ImageModel, 'image', lambda self, **k: [[0.0]]):\n"
+        f"    {render}"
+    )
+    code = _IMAGE_MODEL_PROGRAM.replace(render, replacement, 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert compare_code_to_params(code, _PARAMS).passed is False
+
+
+@pytest.mark.parametrize("snippet", [
+    # Class-body lenstronomy bindings
+    "class K:\n    IM = ImageModel\nK.IM.image = lambda self, **k: [[0.0]]",
+    "class K:\n    IM: type = ImageModel\nK.IM.image = lambda self, **k: [[0.0]]",
+    "class K:\n    from lenstronomy.ImSim.image_model import ImageModel as IM\nK.IM.image = lambda self, **k: [[0.0]]",
+    "class K:\n    import lenstronomy.ImSim.image_model as m\nK.m.ImageModel.image = lambda self, **k: [[0.0]]",
+    "class K:\n    IM = ImageModel\nK().IM.image = lambda self, **k: [[0.0]]",
+    "class K:\n    IM = ImageModel\nsetattr(K.IM, 'image', lambda self, **k: [[0.0]])",
+    "class K:\n    IM = ImageModel\ndel K.IM.image",
+    "def f():\n    class K:\n        IM = ImageModel\n    K.IM.image = lambda self, **k: [[0.0]]\nf()",
+    # setattr storing a lenstronomy value
+    "class Box: pass\no = Box()\nsetattr(o, 'x', ImageModel)\no.x.image = lambda self, **k: [[0.0]]",
+    "import lenstronomy.ImSim.image_model as m\nclass Box: pass\no = Box()\nsetattr(o, 'mod', m)\no.mod.ImageModel.image = lambda self, **k: [[0.0]]",
+    # Loop fixpoint with lenstronomy_targets / mutated_lenstronomy
+    "IM = sys.argv\ni = sys.argv\nfor i in range(2):\n    if i > 0:\n        IM.image = lambda self, **k: [[0.0]]\n    IM = ImageModel",
+    "IM = sys.argv\ni = sys.argv\nfor i in range(2):\n    if i > 0:\n        setattr(IM, 'image', lambda self, **k: [[0.0]])\n    IM = ImageModel",
+    "IM = sys.argv\nwhile True:\n    if len(sys.argv) > 1:\n        IM.image = lambda self, **k: [[0.0]]\n        break\n    IM = ImageModel",
+    "m = sys.argv\nfor i in range(2):\n    if i > 0:\n        m.ImageModel.image = lambda self, **k: [[0.0]]\n    import lenstronomy.ImSim.image_model as m",
+    # global IM set inside a called function (_copy_shared_bindings)
+    "IM = None\ndef bind_im():\n    global IM\n    IM = ImageModel\nbind_im()\nIM.image = lambda self, **k: [[0.0]]",
+])
+def test_lenstronomy_review_followup_patches_fail(snippet: str) -> None:
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    code = _IMAGE_MODEL_PROGRAM.replace(render, f"{snippet}\n{render}", 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert compare_code_to_params(code, _PARAMS).passed is False
 def test_unrelated_numpy_save_is_rejected():
     code = (
         _IMAGE_MODEL_PROGRAM

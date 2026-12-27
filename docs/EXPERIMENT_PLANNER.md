@@ -44,6 +44,11 @@ Planner-decided (`report`/`stop`) **plus** code-side guards recorded as
 `[loop guard]` decisions: gap ≤ threshold (default 0.06), no val improvement for 2
 iterations, or the iteration budget (default 4).
 
+If training, the checksum check, inference or the planner's API call fails after the
+first run, the loop raises an `ExperimentLoopError` with the completed runs in `.state`.
+`scripts/run_experiment_loop.py` saves those runs with `"completed": false` and exits 1.
+A diverged training run is still a normal loop-guard stop.
+
 ## How `train_accuracy` is measured
 
 The gap is `train_accuracy` minus validation accuracy. `train_accuracy` is now

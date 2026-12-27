@@ -5,6 +5,8 @@ from __future__ import annotations
 import itertools
 import json
 import os
+import stat
+import sys
 from hashlib import sha256
 from pathlib import Path
 
@@ -741,6 +743,25 @@ def _write_minimal_eval_run(
         ),
         encoding="utf-8",
     )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
+@pytest.mark.parametrize(
+    ("umask", "expected"), [(0o022, 0o644), (0o002, 0o664), (0o077, 0o600)]
+)
+def test_recalculated_metrics_follow_the_umask(tmp_path: Path, umask: int, expected: int):
+    out = tmp_path / "run"
+    previous = os.umask(umask)
+    try:
+        _write_minimal_eval_run(out, seeds=[0, 1], n_boot=100)
+        ev.recalculate_metrics(out)
+    finally:
+        os.umask(previous)
+    modes = {
+        name: stat.S_IMODE((out / name).stat().st_mode)
+        for name in ("manifest.json", "metrics.json")
+    }
+    assert modes == {"manifest.json": expected, "metrics.json": expected}
 
 
 def test_recalculate_bootstrap_config_and_legacy_manifests(tmp_path: Path):

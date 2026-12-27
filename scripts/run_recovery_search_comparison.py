@@ -1285,6 +1285,8 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     if args.seed < 0:
         p.error("--seed must be nonnegative")
+    if args.seed >= 2**64:
+        p.error("--seed requires an unsigned 64-bit integer")
     if args.candidate_epochs < 1:
         p.error("--candidate-epochs must be >= 1")
     if args.max_rounds != 1:

@@ -15,7 +15,9 @@ from pydantic_ai.models.function import FunctionModel
 
 from dlens.agents._experiment_loop import (
     ExperimentLoop,
+    ExperimentLoopError,
     PlannerCallError,
+    RunFailedError,
     _apply,
     best_run_by_val_accuracy,
     compact_state,
@@ -35,6 +37,7 @@ from dlens.schemas._experiment import (
 )
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.schemas._simulation import SimConfig, SimOutput, SubstructureType
+from dlens.tools._hashing import ChecksumMismatchError
 from dlens.tools._inference import MockInferBackend
 from dlens.tools._training import MockTrainBackend, TrainingDivergedError
 
@@ -2178,4 +2181,121 @@ def test_unexpected_model_behavior_still_propagates_unchanged():
     error = pydantic_ai_exceptions.UnexpectedModelBehavior("invalid planner output")
     with pytest.raises(pydantic_ai_exceptions.UnexpectedModelBehavior) as exc_info:
         _run_with_planner_error(error)
+    assert exc_info.value is error
+
+
+class _FailingStage:
+    """Mock train and infer backend in one; ``stage`` fails on run ``fail_on`` (1-based)."""
+
+    name = "fake"
+
+    def __init__(self, stage: str, error: BaseException | None, fail_on: int) -> None:
+        self.stage = stage
+        self.error = error
+        self.fail_on = fail_on
+        self.run = 0
+
+    def _fails(self, stage: str) -> bool:
+        return self.stage == stage and self.run == self.fail_on
+
+    def train(self, dataset, architecture, config):
+        self.run += 1
+        if self._fails("training"):
+            raise self.error
+        result = MockTrainBackend().train(dataset, architecture, config)
+        if self._fails("checksum check"):
+            # A real file that does not hash to the recorded digest.
+            return result.model_copy(
+                update={"weights_path": __file__, "weights_sha256": "0" * 64}
+            )
+        return result
+
+    def infer(self, weights_path, dataset):
+        if self._fails("inference"):
+            raise self.error
+        return MockInferBackend().infer(weights_path, dataset)
+
+
+def _run_with_failing_stage(
+    stage: str, error: BaseException | None, *, fail_on: int
+) -> ExperimentState:
+    decisions = [
+        {"action": "train", "rationale": "add dropout", "updated_params": {"dropout": 0.3}},
+        {"action": "train", "rationale": "larger batch", "updated_params": {"batch_size": 64}},
+    ]
+    backend = _FailingStage(stage, error, fail_on)
+    loop = ExperimentLoop(
+        strategy=_scripted_strategy(decisions), train_backend=backend, infer_backend=backend
+    )
+    return asyncio.run(loop.run(
+        hypothesis="h", train_ref=_ref(), val_ref=_ref(),
+        architecture=_arch(), training_config=_cfg(),
+        max_iterations=4, patience=4,
+    ))
+
+
+@pytest.mark.parametrize(
+    ("stage", "error", "error_type"),
+    [
+        ("training", RuntimeError("MPS backend out of memory"), RuntimeError),
+        ("checksum check", None, ChecksumMismatchError),
+        ("inference", RuntimeError("MPS backend out of memory"), RuntimeError),
+        ("inference", OSError("cannot read the checkpoint"), OSError),
+    ],
+    ids=["train-oom", "checksum", "infer-oom", "infer-os-error"],
+)
+def test_failed_stage_on_a_later_run_keeps_completed_runs(capsys, stage, error, error_type):
+    with pytest.raises(RunFailedError) as exc_info:
+        _run_with_failing_stage(stage, error, fail_on=3)
+
+    failure = exc_info.value
+    assert isinstance(failure, ExperimentLoopError)
+    assert type(failure.__cause__) is error_type
+    if error is not None:
+        assert failure.__cause__ is error
+    assert str(failure) == f"{stage} failed ({error_type.__name__})"
+
+    first, last = failure.state.runs
+    assert (first.iteration, last.iteration) == (0, 1)
+    assert first.planner_decision.source == "planner"
+    guard = last.planner_decision
+    assert guard.action == PlannerAction.REPORT
+    assert guard.source == "loop_guard"
+    assert guard.rationale == f"[loop guard] {stage} failed ({error_type.__name__})"
+    # The decision that led to the failed run is still there.
+    assert guard.planner_decision.source == "planner"
+    assert guard.planner_decision.updated_params == {"batch_size": 64}
+    # The class name is recorded; the error's own text is not.
+    message = str(failure.__cause__)
+    assert message not in failure.state.model_dump_json()
+    assert message not in capsys.readouterr().out
+
+
+def test_failed_stage_on_the_second_run_keeps_the_first():
+    with pytest.raises(RunFailedError) as exc_info:
+        _run_with_failing_stage("training", RuntimeError("MPS backend out of memory"), fail_on=2)
+
+    (run,) = exc_info.value.state.runs
+    assert run.planner_decision.source == "loop_guard"
+    assert run.planner_decision.planner_decision.updated_params == {"dropout": 0.3}
+
+
+@pytest.mark.parametrize("stage", ["training", "inference"])
+def test_failed_stage_on_the_first_run_propagates_unchanged(stage):
+    error = RuntimeError("MPS backend out of memory")
+    with pytest.raises(RuntimeError) as exc_info:
+        _run_with_failing_stage(stage, error, fail_on=1)
+    assert exc_info.value is error
+
+
+def test_checksum_mismatch_on_the_first_run_propagates_unchanged():
+    with pytest.raises(ChecksumMismatchError):
+        _run_with_failing_stage("checksum check", None, fail_on=1)
+
+
+@pytest.mark.parametrize("stage", ["training", "inference"])
+def test_keyboard_interrupt_on_a_later_run_passes_straight_through(stage):
+    error = KeyboardInterrupt()
+    with pytest.raises(KeyboardInterrupt) as exc_info:
+        _run_with_failing_stage(stage, error, fail_on=3)
     assert exc_info.value is error

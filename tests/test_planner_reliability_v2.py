@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import sys
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -17,12 +18,14 @@ import dlens.agents._models as models
 from dlens.schemas._downstream import InferResult
 from dlens.schemas._experiment import ExperimentState
 from dlens.tools._analysis import compute_analysis
+from scripts import run_planner_reliability_v2 as script
 from scripts.run_planner_reliability_v2 import (
     AI_SCIENTIST_STATE,
     BASE_STATE,
     DEFAULT_DIAGNOSTICS_OUT,
     DEFAULT_OUT,
     PUBLISHED_E1_ARTIFACT,
+    _changed_knobs,
     _goes_up,
     _per_class_from_confusion,
     _prepare_verbatim_state,
@@ -31,6 +34,7 @@ from scripts.run_planner_reliability_v2 import (
     _summary_from_metrics,
     _validate_out_path,
     build_states,
+    entropy,
     judge_quality,
     knobs_of,
     leaf_names,
@@ -172,6 +176,46 @@ def test_output_path_guard_follows_symlink_to_published_e1_artifact(tmp_path: Pa
     with pytest.raises(ValueError, match="published E1 artifact"):
         _validate_out_path(alias)
 
+def test_output_path_guard_rejects_hard_link_to_published_e1_artifact(
+    tmp_path: Path, monkeypatch
+):
+    published = tmp_path / "e1_planner.json"
+    published.write_bytes(b"published artifact")
+    alias = tmp_path / "e1_hardlink.json"
+
+    try:
+        os.link(published, alias)
+    except OSError as exc:
+        pytest.skip(f"hard links not supported here: {exc}")
+
+    monkeypatch.setattr(script, "PUBLISHED_E1_ARTIFACT", published)
+
+    with pytest.raises(ValueError, match="published E1 artifact"):
+        _validate_out_path(alias)
+
+    assert published.read_bytes() == b"published artifact"
+
+
+def test_output_path_guard_rejects_different_case_on_case_insensitive_fs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    published = tmp_path / "e1_planner.json"
+    published.write_bytes(b"published artifact")
+
+    probe = tmp_path / "probe.txt"
+    probe.write_text("probe", encoding="utf-8")
+
+    if not (tmp_path / "PROBE.TXT").exists():
+        pytest.skip("filesystem is case-sensitive")
+
+    alias = tmp_path / "E1_PLANNER.JSON"
+
+    monkeypatch.setattr(script, "PUBLISHED_E1_ARTIFACT", published)
+
+    with pytest.raises(ValueError, match="published E1 artifact"):
+        _validate_out_path(alias)
+
+    assert published.read_bytes() == b"published artifact"
 
 def test_resolve_out_path_combinations_and_diagnostics_protection(tmp_path: Path):
     assert DEFAULT_DIAGNOSTICS_OUT.name == "e1_planner_v2_diagnostics.json"
@@ -337,6 +381,42 @@ def test_early_stop_patience_gets_stronger_when_it_stops_sooner(old: int, new: i
     assert _goes_up("early_stop_patience", old, new) is stronger
 
 
+def test_updates_with_the_same_effect_are_one_knob_set():
+    updates = [
+        {"training": {"dropout": 0.3}},
+        {"dropout": 0.3},
+        {"training": {"dropout": 0.3, "label_smoothing": 0.1}},
+        {"training": {"dropout": 0.3, "early_stop_patience": 0}},
+    ]
+
+    knobsets = Counter(",".join(_changed_knobs("overfit", u)) for u in updates)
+
+    assert knobsets == {"training.dropout": 4}
+    assert entropy(knobsets) == 0
+
+
+def test_changed_knobs_are_sorted_and_grouped():
+    update = {"training": {"learning_rate": 0.001, "augment": True}, "name": "resnet18"}
+    assert _changed_knobs("overfit", update) == [
+        "architecture.name", "training.augment", "training.learning_rate",
+    ]
+
+
+def test_recorded_v1_trials_give_the_documented_entropies_by_real_change():
+    states = json.loads(PUBLISHED_E1_ARTIFACT.read_text(encoding="utf-8"))["states"]
+
+    entropies = {
+        name: round(entropy(Counter(
+            ",".join(_changed_knobs(name, t["updated_params"])) for t in state["trials"]
+        )), 3)
+        for name, state in states.items()
+    }
+
+    assert entropies == {
+        "overfit": 0.469, "healthy": 0.811, "underfit": 0.992, "collapsed": 1.926,
+    }
+
+
 def _no_planner(*args, **kwargs):
     raise AssertionError("the planner model must not be built for invalid arguments")
 
@@ -424,6 +504,44 @@ def test_main_runs_valid_arguments_with_offline_planner(
     overfit = result["states"]["overfit"]
     assert len(overfit["trials"]) == 1
     assert overfit["summary"]["actions"] == {"train": 1}
+
+
+@pytest.mark.parametrize(
+    ("updates", "knob_set"),
+    [
+        ([{"dropout": 0.3}, {"training": {"dropout": 0.3}}], "training.dropout"),
+        ([{"training": {"early_stop_patience": 0, "augment": False}}], "(none)"),
+        ([{"training": {"label_smoothing": 0.1}, "lr": 0.1}], "(none)"),
+    ],
+    ids=["flat-then-grouped", "already-set", "unknown-keys"],
+)
+def test_main_saves_knob_sets_by_real_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, updates: list[dict], knob_set: str
+):
+    replies = iter(updates)
+
+    def planner(messages, info):
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {
+            "action": "train", "rationale": "x", "updated_params": next(replies)})])
+
+    out = tmp_path / "e1_v2.json"
+    monkeypatch.setattr(models, "OpenAIModel", lambda model_name: FunctionModel(planner))
+    monkeypatch.setattr(
+        sys, "argv",
+        ["run_planner_reliability_v2.py", "--out", str(out), "--trials", str(len(updates)),
+         "--states", "overfit"],
+    )
+
+    assert asyncio.run(main()) == 0
+
+    overfit = json.loads(out.read_text(encoding="utf-8"))["states"]["overfit"]
+    summary = overfit["summary"]
+    assert summary["knob_sets"] == {knob_set: len(updates)}
+    assert summary["modal_knob_set"] == [knob_set, len(updates)]
+    assert summary["knobset_entropy_bits"] == 0
+    knobs = [] if knob_set == "(none)" else [knob_set]
+    assert [t["knobs"] for t in overfit["trials"]] == [knobs] * len(updates)
+    assert [t["updated_params"] for t in overfit["trials"]] == updates
 
 
 def _planner_failing_on(failing_calls: set[int]):

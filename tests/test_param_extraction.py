@@ -655,6 +655,70 @@ def test_two_stage_gives_up_after_bounded_retries():
     assert res.codegen is None  # codegen never ran on unvalidated parameters
 
 
+@pytest.mark.parametrize("max_extraction_retries", [-1, True, False, 1.5, 2.0, "2", None])
+def test_two_stage_rejects_invalid_max_extraction_retries(max_extraction_retries):
+    with pytest.raises(ValueError, match="max_extraction_retries") as exc_info:
+        TwoStageSimulationAgent(
+            extractor=ParamExtractionAgent(model=make_scripted_extraction_model()),
+            codegen=SimulationCodegenAgent(
+                model=make_scripted_codegen_model(code=render_offline_program(GOOD_PARAMS)),
+                sandbox=LocalSandbox(),
+            ),
+            max_extraction_retries=max_extraction_retries,
+        )
+    assert repr(max_extraction_retries) in str(exc_info.value)
+
+
+@pytest.mark.parametrize("max_codegen_passes", [1.5, 2.0, "2", None])
+def test_two_stage_rejects_non_int_max_codegen_passes(max_codegen_passes):
+    with pytest.raises(ValueError, match="max_codegen_passes") as exc_info:
+        TwoStageSimulationAgent(
+            extractor=ParamExtractionAgent(model=make_scripted_extraction_model()),
+            codegen=SimulationCodegenAgent(
+                model=make_scripted_codegen_model(code=render_offline_program(GOOD_PARAMS)),
+                sandbox=LocalSandbox(),
+            ),
+            max_codegen_passes=max_codegen_passes,
+        )
+    assert repr(max_codegen_passes) in str(exc_info.value)
+
+
+def test_two_stage_zero_extraction_retries_makes_no_attempt():
+    from pydantic_ai.models.function import FunctionModel
+
+    def fail_if_called(messages, info):
+        raise AssertionError("model should not be called when max_extraction_retries=0")
+
+    agent = TwoStageSimulationAgent(
+        extractor=ParamExtractionAgent(model=FunctionModel(fail_if_called)),
+        codegen=SimulationCodegenAgent(
+            model=FunctionModel(fail_if_called), sandbox=LocalSandbox()
+        ),
+        max_extraction_retries=0,
+    )
+    res = asyncio.run(agent.run(SimSpec(description="x")))
+    assert not res.ok
+    assert not res.param_validation.passed
+    assert res.extraction_attempts == 0
+    assert res.params is None
+    assert res.codegen is None
+    assert res.param_validation.messages == ["no attempt made"]
+
+
+def test_two_stage_accepts_one_extraction_retry():
+    agent = TwoStageSimulationAgent(
+        extractor=ParamExtractionAgent(model=make_scripted_extraction_model()),
+        codegen=SimulationCodegenAgent(
+            model=make_scripted_codegen_model(code=render_offline_program(GOOD_PARAMS)),
+            sandbox=LocalSandbox(),
+        ),
+        max_extraction_retries=1,
+    )
+    res = asyncio.run(agent.run(SimSpec(description="x")))
+    assert res.ok
+    assert res.extraction_attempts == 1
+
+
 def test_validator_checks_every_lens_profile_einstein_radius():
     # Only the first profile with a theta_E used to be checked, so a bad
     # second profile passed.

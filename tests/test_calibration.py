@@ -183,6 +183,49 @@ def test_reliability_diagram_and_ece_exact_boundaries_and_empty_bins():
     assert math.isclose(compute_ece(probs, labels), expected_ece, abs_tol=1e-12)
 
 
+def test_reliability_diagram_assigns_confidences_around_two_thirds():
+    boundary = 2 / 3
+    confidences = [math.nextafter(boundary, 0.0), boundary, math.nextafter(boundary, 1.0)]
+
+    reports = [
+        compute_reliability_diagram([[confidence, 1 - confidence]], [0], num_bins=3)
+        for confidence in confidences
+    ]
+
+    assert [[b["count"] for b in rel["bins"]] for rel in reports] == [[0, 1, 0], [0, 0, 1], [0, 0, 1]]
+    for rel in reports:
+        assert rel["bin_edges"] == [0.0, 1 / 3, boundary, 1.0]
+        assert rel["bins"][1]["upper"] == rel["bins"][2]["lower"] == boundary
+
+
+def test_reliability_diagram_ece_for_samples_on_opposite_sides_of_boundary():
+    confidence = math.nextafter(2 / 3, 1.0)
+    rel = compute_reliability_diagram([[0.6, 0.4], [confidence, 1 - confidence]], [1, 0], num_bins=3)
+
+    assert [b["count"] for b in rel["bins"]] == [0, 1, 1]
+    # The two singleton bins have accuracies of 0 and 1 and equal weights.
+    expected_ece = (abs(0 - 0.6) + abs(1 - confidence)) / 2
+    assert rel["ece"] == pytest.approx(expected_ece, rel=0.0, abs=1e-12)
+
+
+@pytest.mark.parametrize("num_bins", [3, 6, 7, 15])
+def test_reliability_diagram_assigns_internal_edges_to_their_own_bins(num_bins: int):
+    for k in range(1, num_bins):
+        confidence = k / num_bins
+        # Spread the remainder so the requested confidence is the top probability.
+        remainder = (num_bins - k) / (num_bins * (num_bins - 1))
+        probabilities = [[confidence] + [remainder] * (num_bins - 1)]
+        rel = compute_reliability_diagram(probabilities, [0], num_bins=num_bins)
+        assert rel["bins"][k]["count"] == 1, (num_bins, k)
+
+
+def test_reliability_diagram_preserves_default_bin_edges():
+    rel = compute_reliability_diagram([[0.6, 0.4], [0.7, 0.3]], [0, 0])
+
+    assert rel["bin_edges"] == [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
+    assert [b["count"] for b in rel["bins"]] == [0, 0, 0, 0, 0, 0, 1, 1, 0, 0]
+
+
 @pytest.mark.parametrize("num_classes", [2, 3, 4])
 def test_multiclass_brier_matches_sum_over_classes_mean_over_samples(num_classes: int):
     probs, labels = _make_synthetic_dataset(25, num_classes=num_classes, seed=num_classes)
@@ -694,3 +737,51 @@ def test_temperature_tolerates_nonzero_nll_roundoff():
 
     result = bootstrap_calibration_intervals(probs, labels, n_replicates=12, refit_temperature=True)
     assert result["post_scaling"]["temperature"] == {"estimate": 1.0, "ci95": None}
+
+
+def test_ece_note_is_reported_for_raw_and_post_scaling_intervals():
+    probs, labels = _make_synthetic_dataset(60, seed=19)
+    for refit in (False, True):
+        boot = bootstrap_calibration_intervals(
+            probs, labels, n_replicates=20, seed=0, refit_temperature=refit
+        )
+        note = boot["ece_note"]
+        assert "raw and post-scaling" in note
+        assert "percentile bootstraps" in note
+        assert "upward-biased" in note
+        assert "above the true ECE" in note
+
+    # It sits next to the small-sample warning, not in place of it
+    mid_n = SMALL_SAMPLE_WARNING_THRESHOLD - 5
+    small = bootstrap_calibration_intervals(probs[:mid_n], labels[:mid_n], n_replicates=20, seed=0)
+    assert "warning" in small and "ece_note" in small
+
+    # No interval, nothing to qualify
+    disabled = bootstrap_calibration_intervals(probs, labels, n_replicates=0, seed=0)
+    assert "ece_note" not in disabled
+
+
+def test_ece_note_leaves_every_interval_unchanged():
+    # Bounds recorded before the note was added, so the measured run stays reproducible.
+    raw = {
+        "ece": [0.0458128702311, 0.128269300993],
+        "brier": [0.168507622408, 0.339842881315],
+        "nll": [0.311610453503, 0.594525808418],
+        "accuracy": [0.774375, 0.892083333333],
+    }
+    post = {
+        "temperature": [1.07461887434, 1.69262911095],
+        "ece": [0.029519278223, 0.117996549452],
+        "brier": [0.169084058224, 0.310883505729],
+        "nll": [0.305369827222, 0.520642757803],
+        "accuracy": [0.774375, 0.892083333333],
+    }
+    probs, labels = _make_synthetic_dataset(120, seed=11, temperature_mismatch=3.0)
+    boot = bootstrap_calibration_intervals(
+        probs, labels, n_replicates=40, seed=0, refit_temperature=True
+    )
+    for metric, bounds in raw.items():
+        assert boot[metric]["ci95"] == pytest.approx(bounds, abs=1e-9)
+    # The refitted temperature comes from a numerical search, so allow for its tolerance
+    for metric, bounds in post.items():
+        assert boot["post_scaling"][metric]["ci95"] == pytest.approx(bounds, abs=1e-6)

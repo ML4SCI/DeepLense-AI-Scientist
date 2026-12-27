@@ -78,7 +78,15 @@ async def main() -> int:
     p.add_argument("--top-k", type=int, default=4)
     p.add_argument("--source", default=PILOT)
     args = p.parse_args()
-    if Path(args.out).expanduser().resolve() == PUBLISHED_E2_ARTIFACT.resolve():
+
+    out_path = Path(args.out).expanduser().resolve()
+    published_path = PUBLISHED_E2_ARTIFACT.resolve()
+    
+    if  out_path == published_path or (
+        out_path.exists()
+        and published_path.exists() 
+        and out_path.samefile(published_path)
+    ):
         p.error(
             f"argument --out: refusing to overwrite the published E2 artifact "
             f"{PUBLISHED_E2_ARTIFACT}; pass a separate output path"

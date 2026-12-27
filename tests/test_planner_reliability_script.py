@@ -26,7 +26,6 @@ def test_main_refuses_to_overwrite_the_published_e1_artifact(monkeypatch, capsys
     assert "refusing to overwrite the published E1 artifact" in capsys.readouterr().err
     assert E1_ARTIFACT.read_bytes() == before
 
-
 def test_build_states_works_outside_repo_root(monkeypatch, tmp_path):
     repo_root = Path(script.__file__).resolve().parents[1]
 
@@ -38,3 +37,55 @@ def test_build_states_works_outside_repo_root(monkeypatch, tmp_path):
 
     assert set(actual) == {"overfit", "healthy", "underfit", "collapsed"}
     assert actual == expected
+
+
+def test_main_refuses_hard_link_to_published_e1_artifact(
+    tmp_path, monkeypatch, capsys
+):
+    published = tmp_path / "e1_planner.json"
+    published.write_bytes(b"published artifact")
+    alias = tmp_path / "e1_hardlink.json"
+
+    try:
+        os.link(published, alias)
+    except OSError as exc:
+        pytest.skip(f"hard links not supported here: {exc}")
+
+    monkeypatch.setattr(script, "PUBLISHED_E1_ARTIFACT", published)
+    monkeypatch.setattr(
+        "sys.argv", ["run_planner_reliability.py", "--out", str(alias)]
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        asyncio.run(script.main())
+
+    assert exc.value.code == 2
+    assert "refusing to overwrite the published E1 artifact" in capsys.readouterr().err
+    assert published.read_bytes() == b"published artifact"
+
+
+def test_main_refuses_different_case_path_on_case_insensitive_fs(
+    tmp_path, monkeypatch, capsys
+):
+    published = tmp_path / "e1_planner.json"
+    published.write_bytes(b"published artifact")
+
+    probe = tmp_path / "probe.txt"
+    probe.write_text("probe", encoding="utf-8")
+
+    if not (tmp_path / "PROBE.TXT").exists():
+        pytest.skip("filesystem is case-sensitive")
+
+    alias = tmp_path / "E1_PLANNER.JSON"
+
+    monkeypatch.setattr(script, "PUBLISHED_E1_ARTIFACT", published)
+    monkeypatch.setattr(
+        "sys.argv", ["run_planner_reliability.py", "--out", str(alias)]
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        asyncio.run(script.main())
+
+    assert exc.value.code == 2
+    assert "refusing to overwrite the published E1 artifact" in capsys.readouterr().err
+    assert published.read_bytes() == b"published artifact"
