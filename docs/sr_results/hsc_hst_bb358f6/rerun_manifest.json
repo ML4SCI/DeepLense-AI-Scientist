@@ -1,0 +1,84 @@
+{
+  "run_id": "hsc_hst_residual_fix_bb358f6_20261222T080248Z_6ad03789",
+  "settings": {
+    "repository": "https://github.com/ML4SCI/DeepLense-AI-Scientist.git",
+    "commit": "bb358f60928a08b6a5719feacf0a596818438f95",
+    "commit_url": "https://github.com/ML4SCI/DeepLense-AI-Scientist/commit/bb358f60928a08b6a5719feacf0a596818438f95",
+    "fixes": [
+      47,
+      51
+    ],
+    "dataset": "hsc_hst_legacy_80_10_10",
+    "pairs": {
+      "train": 2339,
+      "val": 292,
+      "test": 293
+    },
+    "train_val_sha256": "7eecac7d5c100b339e77bc8562c5d38509e7f31dc957887a68ed65b51cc51def",
+    "baseline_args": [
+      "--epochs",
+      "50",
+      "--batch-size",
+      "4",
+      "--base-width",
+      "32",
+      "--max-train-batches",
+      "200",
+      "--checkpoint-val-pairs",
+      "128",
+      "--seed",
+      "42",
+      "--device",
+      "cuda"
+    ],
+    "evaluation_args": [
+      "--inference-steps",
+      "8",
+      "--device",
+      "cuda"
+    ],
+    "scientist_args": [
+      "--train-split",
+      "train",
+      "--lr-size",
+      "64",
+      "--device",
+      "cuda",
+      "--use-llm",
+      "--proposal-rounds",
+      "2",
+      "--seed",
+      "42"
+    ],
+    "llm": {
+      "model": "nvidia/nemotron-3-ultra-550b-a55b",
+      "base_url": "https://openrouter.ai/api/v1",
+      "max_tokens": 4096
+    }
+  },
+  "sessions": [
+    {
+      "started_utc": "2026-12-22T08:03:52.625740+00:00",
+      "rounds_requested": 2,
+      "python": "3.12.3",
+      "torch": "2.13.0+cu130",
+      "cuda": "13.0",
+      "gpu": "Tesla T4",
+      "residual_regression_tests": "passed"
+    },
+    {
+      "started_utc": "2026-12-22T14:29:23.936790+00:00",
+      "rounds_requested": 1,
+      "python": "3.12.3",
+      "torch": "2.13.0+cu130",
+      "cuda": "13.0",
+      "gpu": "Tesla T4",
+      "residual_regression_tests": "passed"
+    }
+  ],
+  "baseline_checkpoint": {
+    "path": "iterative_autoencoder_baseline/best_model.pt",
+    "epoch": 49,
+    "sha256": "8ea7345f17e3334e1e209abcfea13c000c06e6e9fe97397a3c427993ad0ddfb7"
+  }
+}
