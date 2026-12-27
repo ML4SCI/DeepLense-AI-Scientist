@@ -44,7 +44,7 @@ RULE = "=" * 78
 
 async def main() -> int:
     p = argparse.ArgumentParser(description="AI Scientist: architecture search + tuning loop")
-    p.add_argument("--data-root", required=True)
+    p.add_argument("--data-root", type=os.path.expanduser,  required=True)
     p.add_argument("--train-dir", default="train_small")
     p.add_argument("--val-dir", default="val")
     p.add_argument("--classes", default="no_sub,cdm,axion")
@@ -74,7 +74,7 @@ async def main() -> int:
     p.add_argument("--candidate-epochs", type=int, default=4)
     p.add_argument("--tune-epochs", type=int, default=25, help="Epochs for tuning-loop iterations.")
     p.add_argument("--tune-iterations", type=int, default=4)
-    p.add_argument("--out-json", default=None)
+    p.add_argument("--out-json", type=os.path.expanduser,  default=None)
     args = p.parse_args()
     classes = [c.strip() for c in args.classes.split(",")]
     if not all(classes) or len(set(classes)) != len(classes):
