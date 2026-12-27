@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import copy
 
@@ -11,6 +12,7 @@ from dlens.agents._param_extraction import ParamExtractionAgent
 from dlens.agents._scripted_codegen import make_scripted_codegen_model
 from dlens.agents._scripted_param_extraction import (
     GOOD_PARAMS,
+    OfflineSandbox,
     make_scripted_extraction_model,
     render_offline_program,
 )
@@ -33,6 +35,18 @@ def test_exact_match_passes():
     assert "numPix" in comp.matched and "psf_fwhm" in comp.matched
 
 
+def test_offline_program_defines_no_functions_or_classes_and_matches_all_fields():
+    tree = ast.parse(_MATCHING_PROGRAM)
+    defs = [
+        node for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+    ]
+    assert not defs
+    comp = compare_code_to_params(_MATCHING_PROGRAM, _PARAMS)
+    assert comp.passed, comp.messages
+    assert len(comp.matched) == 21
+
+
 def test_diverged_field_reports_both_values():
     tampered = copy.deepcopy(GOOD_PARAMS)
     tampered["kwargs_lens"] = [dict(tampered["kwargs_lens"][0], theta_E=2.5)]
@@ -49,7 +63,7 @@ def test_missing_block_reported():
     # No kwargs_lens assignment and no PSF call anywhere in the script.
     program = "\n".join(
         line for line in _MATCHING_PROGRAM.splitlines()
-        if not line.startswith(("kwargs_lens", "def PSF", "    return kwargs", "psf_class"))
+        if not line.startswith(("kwargs_lens", "psf_class"))
     ) + "\n"
     comp = compare_code_to_params(program, _PARAMS)
     assert not comp.passed
@@ -134,7 +148,7 @@ def test_two_stage_regenerates_on_divergence():
 
     agent = TwoStageSimulationAgent(
         extractor=ParamExtractionAgent(model=make_scripted_extraction_model()),
-        codegen=SimulationCodegenAgent(model=FunctionModel(respond), sandbox=LocalSandbox()),
+        codegen=SimulationCodegenAgent(model=FunctionModel(respond), sandbox=OfflineSandbox()),
     )
     res = asyncio.run(agent.run(SimSpec(description="x")))
     assert res.ok
@@ -192,7 +206,7 @@ def test_two_stage_notes_cap_long_literal_from_comparison_message():
 
     agent = TwoStageSimulationAgent(
         extractor=ParamExtractionAgent(model=make_scripted_extraction_model()),
-        codegen=SimulationCodegenAgent(model=FunctionModel(respond), sandbox=LocalSandbox()),
+        codegen=SimulationCodegenAgent(model=FunctionModel(respond), sandbox=OfflineSandbox()),
     )
     res = asyncio.run(agent.run(SimSpec(description="x")))
     assert res.ok
@@ -231,7 +245,7 @@ def test_two_stage_final_sandbox_failure_has_no_stale_comparison():
     agent = TwoStageSimulationAgent(
         extractor=ParamExtractionAgent(model=make_scripted_extraction_model()),
         codegen=SimulationCodegenAgent(
-            model=FunctionModel(respond), sandbox=LocalSandbox(), max_retries=1,
+            model=FunctionModel(respond), sandbox=OfflineSandbox(), max_retries=1,
         ),
         max_codegen_passes=2,
     )
@@ -263,7 +277,7 @@ def test_two_stage_fails_when_divergence_persists():
         extractor=ParamExtractionAgent(model=make_scripted_extraction_model()),
         codegen=SimulationCodegenAgent(
             model=make_scripted_codegen_model(code=render_offline_program(tampered)),
-            sandbox=LocalSandbox(),
+            sandbox=OfflineSandbox(),
         ),
         max_codegen_passes=2,
     )
@@ -965,7 +979,7 @@ def test_two_stage_regenerates_on_inplace_mutation():
 
     agent = TwoStageSimulationAgent(
         extractor=ParamExtractionAgent(model=make_scripted_extraction_model()),
-        codegen=SimulationCodegenAgent(model=FunctionModel(respond), sandbox=LocalSandbox()),
+        codegen=SimulationCodegenAgent(model=FunctionModel(respond), sandbox=OfflineSandbox()),
     )
     res = asyncio.run(agent.run(SimSpec(description="x")))
     assert res.ok

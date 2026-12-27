@@ -14,6 +14,7 @@ from dlens.agents._param_extraction import ExtractedParameters, ParamExtractionA
 from dlens.agents._scripted_codegen import make_scripted_codegen_model
 from dlens.agents._scripted_param_extraction import (
     GOOD_PARAMS,
+    OfflineSandbox,
     make_scripted_extraction_model,
     render_offline_program,
 )
@@ -477,7 +478,7 @@ def test_two_stage_happy_path():
         extractor=ParamExtractionAgent(model=make_scripted_extraction_model()),
         codegen=SimulationCodegenAgent(
             model=make_scripted_codegen_model(code=render_offline_program(GOOD_PARAMS)),
-            sandbox=LocalSandbox(),
+            sandbox=OfflineSandbox(),
         ),
     )
     res = asyncio.run(agent.run(SimSpec(description="canonical lens")))
@@ -513,7 +514,7 @@ def _recording_codegen(codes):
             {"reasoning": "scripted", "code": next(responses)},
         )])
 
-    return _RecordingCodegen(model=FunctionModel(respond), sandbox=LocalSandbox())
+    return _RecordingCodegen(model=FunctionModel(respond), sandbox=OfflineSandbox())
 
 
 def test_two_stage_preserves_caller_notes_on_both_codegen_passes():
@@ -584,7 +585,7 @@ def test_two_stage_rejects_image_of_the_wrong_size():
         extractor=ParamExtractionAgent(model=make_scripted_extraction_model()),
         codegen=SimulationCodegenAgent(
             model=make_scripted_codegen_model(code=_wrong_size_program()),
-            sandbox=LocalSandbox(),
+            sandbox=OfflineSandbox(),
             max_retries=2,
         ),
     )
@@ -618,7 +619,7 @@ def test_two_stage_retries_codegen_when_image_size_is_wrong():
 
     agent = TwoStageSimulationAgent(
         extractor=ParamExtractionAgent(model=make_scripted_extraction_model()),
-        codegen=SimulationCodegenAgent(model=FunctionModel(respond), sandbox=LocalSandbox()),
+        codegen=SimulationCodegenAgent(model=FunctionModel(respond), sandbox=OfflineSandbox()),
     )
     res = asyncio.run(agent.run(SimSpec(description="x")))
     assert res.ok
@@ -633,7 +634,7 @@ def test_two_stage_retries_extraction_on_validation_failure():
         extractor=ParamExtractionAgent(model=make_scripted_extraction_model(fail_first=True)),
         codegen=SimulationCodegenAgent(
             model=make_scripted_codegen_model(code=render_offline_program(GOOD_PARAMS)),
-            sandbox=LocalSandbox(),
+            sandbox=OfflineSandbox(),
         ),
     )
     res = asyncio.run(agent.run(SimSpec(description="x")))
@@ -710,7 +711,7 @@ def test_two_stage_accepts_one_extraction_retry():
         extractor=ParamExtractionAgent(model=make_scripted_extraction_model()),
         codegen=SimulationCodegenAgent(
             model=make_scripted_codegen_model(code=render_offline_program(GOOD_PARAMS)),
-            sandbox=LocalSandbox(),
+            sandbox=OfflineSandbox(),
         ),
         max_extraction_retries=1,
     )

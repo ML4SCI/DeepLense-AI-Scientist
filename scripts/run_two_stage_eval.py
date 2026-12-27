@@ -154,16 +154,18 @@ async def main() -> int:
     if args.offline:
         from dlens.agents._scripted_codegen import make_scripted_codegen_model
         from dlens.agents._scripted_param_extraction import (
-            GOOD_PARAMS, make_scripted_extraction_model, render_offline_program,
+            GOOD_PARAMS,
+            OfflineSandbox,
+            make_scripted_extraction_model,
+            render_offline_program,
         )
-        from dlens.tools._sandbox import LocalSandbox
         sandbox_name = "local(offline)"
         def make_agent() -> TwoStageSimulationAgent:
             return TwoStageSimulationAgent(
                 extractor=ParamExtractionAgent(model=make_scripted_extraction_model()),
                 codegen=SimulationCodegenAgent(
                     model=make_scripted_codegen_model(code=render_offline_program(GOOD_PARAMS)),
-                    sandbox=LocalSandbox(), max_retries=args.max_codegen_retries,
+                    sandbox=OfflineSandbox(), max_retries=args.max_codegen_retries,
                     timeout=args.timeout),
                 max_extraction_retries=args.max_extraction_retries,
                 max_codegen_passes=args.max_codegen_passes,
