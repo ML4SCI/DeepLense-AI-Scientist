@@ -403,10 +403,10 @@ def _is_valid_output_dir(path: Path) -> bool:
 
 def parse_args(argv: Optional[list[str]] = None):
     p = argparse.ArgumentParser(description="Saliency maps for a trained checkpoint")
-    p.add_argument("--checkpoint", type=Path, required=True)
+    p.add_argument("--checkpoint", type=lambda v: Path(v).expanduser(), required=True)
     src = p.add_mutually_exclusive_group(required=True)
-    src.add_argument("--manifest", type=Path, help="#360 manifest.json (v2)")
-    src.add_argument("--image-dir", type=Path, help="directory of <class>_*.npy files")
+    src.add_argument("--manifest", type=lambda v: Path(v).expanduser(), help="#360 manifest.json (v2)")
+    src.add_argument("--image-dir", type=lambda v: Path(v).expanduser(), help="directory of <class>_*.npy files")
     p.add_argument("--groups", type=_ints, default=None,
                    help="manifest groups (default 0,50,99)")
     p.add_argument("--conditions", type=_names, default=None,
@@ -425,7 +425,7 @@ def parse_args(argv: Optional[list[str]] = None):
                    help="seed of the randomised model (default: from the checkpoint's "
                         "SHA-256, so it never equals a training seed)")
     p.add_argument("--device", default="cpu")
-    p.add_argument("--output", type=Path, required=True)
+    p.add_argument("--output", type=lambda v: Path(v).expanduser(), required=True)
     args = p.parse_args(argv)
     try:
         check_device(args.device)
