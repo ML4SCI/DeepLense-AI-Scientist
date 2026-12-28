@@ -158,7 +158,12 @@ class _RecordingTrainBackend:
             tr = self._inner.train(dataset, architecture, config, deadline=deadline)
         # Probe calls run with _output_root redirected to a temp dir that is
         # deleted afterwards, so their checkpoints must not be recorded.
-        if getattr(self._inner, "_output_root", None) == self._initial_output_root:
+        # A timed-out training can never win either, and recording it could
+        # replace the finished checkpoint saved under the same key.
+        if (
+            getattr(self._inner, "_output_root", None) == self._initial_output_root
+            and not tr.metrics.get("timed_out")
+        ):
             self.weights_by_key[(architecture.name, config.epochs)] = tr.weights_path
             self.last_weights_by_name[architecture.name] = tr.weights_path
         return tr
@@ -301,11 +306,13 @@ def _total_candidate_epochs(dump: dict[str, Any], default_epochs: int) -> int:
 
 
 def _filter_live_candidates(proposed, train_ref):
-    """Filter unbuildable and duplicate live proposals identically to ArchitectureSearch."""
+    """Filter unbuildable and duplicate live proposals identically to
+    ArchitectureSearch, and additionally make candidate names unique."""
     from dlens.agents._architecture_search import _has_default_size, _structure_key
 
     candidates = []
     round_seen: set[tuple] = set()
+    taken_names: set[str] = set()
     for c in proposed:
         if not c.is_buildable() or _has_default_size(c):
             continue
@@ -322,6 +329,21 @@ def _filter_live_candidates(proposed, train_ref):
         if key in round_seen:
             continue
         round_seen.add(key)
+        if c.name in taken_names:
+            # Checkpoints and the summary are keyed by name, so a repeated
+            # label would let one candidate be scored as another. Suffix
+            # it instead of dropping the candidate.
+            suffix = 2
+            while f"{c.name}_{suffix}" in taken_names:
+                suffix += 1
+            rename: dict[str, Any] = {"name": f"{c.name}_{suffix}"}
+            if c.depths is None:
+                # A preset name (resnet18/resnet34) carries the size; write
+                # it out so the renamed spec still builds the same model.
+                rename["depths"] = list(key[3])
+                rename["widths"] = list(key[4])
+            c = c.model_copy(update=rename)
+        taken_names.add(c.name)
         candidates.append(c)
     return candidates
 
@@ -1420,6 +1442,9 @@ def main(argv: Optional[list[str]] = None) -> int:
             )
         )
         specs = _filter_live_candidates(gen_out.output.candidates, train_ref)
+        if not specs:
+            raise RuntimeError("architecture search produced no evaluable candidate")
+        args.n_candidates = len(specs)
         listing = "\n".join(
             f"[{i}] name={c.name} family={c.family.value} depths={c.depths} "
             f"widths={c.widths} params={_params_m(c)}M"
