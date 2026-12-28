@@ -3456,27 +3456,6 @@ class _Walker:
         if isinstance(target, ast.Name):
             state.render_values[target.id] = UNRESOLVED
 
-    def _element_provenance_binder(
-        self, target: ast.AST, provenance: Any, state: _State
-    ) -> Any:
-        """Return a per-element provenance stamper for an unpacking target, or None.
-
-        ``bind`` calls it after each element of ``target`` binds, in target order, so the
-        stamp lands on the name before the next element's calls can invalidate it.
-        """
-        if not isinstance(target, (ast.Tuple, ast.List)):
-            return None
-        rows = provenance if isinstance(provenance, (tuple, list)) else None
-
-        def stamp(element: ast.AST, index: int | None) -> None:
-            if index is not None and rows is not None and len(rows) == len(target.elts):
-                origin = rows[index]
-            else:
-                origin = UNRESOLVED if provenance is not None else None
-            self._bind_render_provenance(element, origin, state)
-
-        return stamp
-
     def _bind_render_provenance(
         self, target: ast.AST, provenance: Any, state: _State
     ) -> None:
@@ -4177,26 +4156,32 @@ class _Walker:
             value_alias_ids = self._expr_value_aliases(node.value, state) - _all_tracked_ids(value)
             render_provenance = self._render_provenance(node.value, state, built_now)
             for target in node.targets:
-                # Provenance is stamped one element at a time, right after that element
-                # binds, so a call in a later element (or its index) that invalidates an
-                # earlier name is not undone by a stamp for the whole target.
-                on_element = self._element_provenance_binder(target, render_provenance, state)
+                # The origin is set together with each name as it binds, so a call in a
+                # later element (or its index) that invalidates an earlier name is not
+                # undone by a stamp for the whole target.
                 if self.bind(
                     target,
                     value,
                     state,
                     alias_ids=alias_ids,
                     value_alias_ids=value_alias_ids,
-                    on_element=on_element,
+                    provenance=render_provenance,
                 ):
                     return True
-                if on_element is None:
-                    self._bind_render_provenance(target, render_provenance, state)
         elif isinstance(node, ast.AnnAssign):
             if node.value is None:
                 # A bare annotation stores nothing, but its target is evaluated, so a call
-                # there runs and can end the block before the next statement.
-                return self.calls(node.target, state)
+                # in its base or index runs and can end the block before the next statement.
+                target = node.target
+                if isinstance(target, (ast.Subscript, ast.Attribute)):
+                    # A bare annotation stores nothing, so nothing is mutated here: only
+                    # the calls in the base and the index run, and they may end the block.
+                    if self.calls(target.value, state):
+                        return True
+                    if isinstance(target, ast.Subscript):
+                        return self._walk_slice_exprs(target.slice, state)
+                    return False
+                return self.calls(target, state)
             if node.value is not None:  # a bare annotation binds nothing
                 value = _resolve(node.value, state.symbols, self._alloc, built_now, state.mutated, self.bound_names)
                 alias_ids = self._expr_aliases(node.value, state) if value == UNRESOLVED else set()
@@ -4204,19 +4189,16 @@ class _Walker:
                 render_provenance = self._render_provenance(
                     node.value, state, built_now
                 )
-                on_element = self._element_provenance_binder(node.target, render_provenance, state)
                 if self.bind(
                     node.target,
                     value,
                     state,
                     alias_ids=alias_ids,
                     value_alias_ids=value_alias_ids,
-                    on_element=on_element,
+                    provenance=render_provenance,
                 ):
                     # A call in the target that never returns ends the block here.
                     return True
-                if on_element is None:
-                    self._bind_render_provenance(node.target, render_provenance, state)
         elif isinstance(node, ast.AugAssign):
             if isinstance(node.op, _CONTAINER_AUG_OPS):
                 self._invalidate_render_container_provenance(
@@ -5275,7 +5257,7 @@ class _Walker:
         *,
         alias_ids: set[int] | None = None,
         value_alias_ids: set[int] | None = None,
-        on_element: Any = None,
+        provenance: Any = None,
     ) -> bool:
         self._record_built(value)
         # A call in an earlier target may have changed an object that this value holds.
@@ -5297,33 +5279,34 @@ class _Walker:
                 state.value_aliases.pop(target.id, None)
             if target.id in _CONVENTIONAL:
                 state.found[f"assigned:{_CONVENTIONAL[target.id]}"] = value
+            # Set here, with the name, not after the whole target: a later index in the
+            # same target can rebind this name, and the stamp must not undo that.
+            self._bind_render_provenance(target, provenance, state)
             self._record_exc_point(state)
             return False
         elif isinstance(target, (ast.Tuple, ast.List)):
+            if not isinstance(provenance, (tuple, list)) or len(provenance) != len(target.elts):
+                provenance = [None if provenance is None else UNRESOLVED] * len(target.elts)
             parts = list(value) if isinstance(value, (list, tuple)) else None
             starred = any(isinstance(el, ast.Starred) for el in target.elts)
             if parts is None or starred or len(parts) != len(target.elts):
                 elem_ids = _all_tracked_ids(value) | set(alias_ids or ()) | set(value_alias_ids or ())
-                for index, el in enumerate(target.elts):
+                for el, origin in zip(target.elts, provenance):
                     inner = el.value if isinstance(el, ast.Starred) else el
-                    if self.bind(inner, UNRESOLVED, state, alias_ids=elem_ids):
+                    if self.bind(inner, UNRESOLVED, state, alias_ids=elem_ids, provenance=origin):
                         return True
-                    if on_element is not None:
-                        on_element(el, None)
             else:
                 extra_ids = set(alias_ids or ()) | set(value_alias_ids or ())
-                for index, (el, part) in enumerate(zip(target.elts, parts)):
+                for el, part, origin in zip(target.elts, parts, provenance):
                     if part == UNRESOLVED:
-                        if self.bind(el, part, state, alias_ids=extra_ids or None):
+                        if self.bind(el, part, state, alias_ids=extra_ids or None, provenance=origin):
                             return True
                     elif extra_ids and isinstance(part, (list, tuple, dict, _Built)):
                         part_vids = extra_ids - _all_tracked_ids(part)
-                        if self.bind(el, part, state, value_alias_ids=part_vids or None):
+                        if self.bind(el, part, state, value_alias_ids=part_vids or None, provenance=origin):
                             return True
-                    elif self.bind(el, part, state):
+                    elif self.bind(el, part, state, provenance=origin):
                         return True
-                    if on_element is not None:
-                        on_element(el, index)
         elif isinstance(target, (ast.Subscript, ast.Attribute)):
             # Python evaluates the base and then the index before it stores, so a call
             # there runs even though the target itself only holds a value. Walk them
