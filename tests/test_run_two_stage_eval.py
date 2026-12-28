@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -216,3 +217,25 @@ def test_valid_codegen_settings_pass_validation(
         asyncio.run(script.main())
 
     assert not (tmp_path / "output").exists()
+
+
+@pytest.mark.parametrize("in_other_repo", [True, False], ids=["other-repo", "no-repo"])
+def test_git_rev_is_the_dlens_commit_from_any_folder(monkeypatch, tmp_path, in_other_repo):
+    """The saved commit is DLens's, not that of the folder the script starts in (#964)."""
+    def git(folder, *args):
+        return subprocess.run(["git", "-C", str(folder), *args], capture_output=True,
+                              text=True, check=True).stdout.strip()
+
+    if in_other_repo:
+        git(tmp_path, "init", "-q")
+        git(tmp_path, "-c", "user.name=t", "-c", "user.email=t@t", "-c",
+            "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "x")
+    monkeypatch.chdir(tmp_path)
+
+    assert script._git_rev() == git(Path(__file__).parent, "rev-parse", "HEAD")
+
+
+def test_git_rev_is_unknown_when_git_fails(monkeypatch, tmp_path):
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "missing"))
+
+    assert script._git_rev() == "unknown"

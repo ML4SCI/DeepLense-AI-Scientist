@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from dlens.schemas._model_design import MAX_EPOCHS
 from scripts import eval_model1_distribution_shift as ev
 
 
@@ -921,6 +922,233 @@ def test_recalculate_validates_complete_seed_list(tmp_path: Path):
     assert (out / "metrics.json").read_bytes() == orig_bytes
 
 
+def test_recalculate_validates_checkpoint_digests(tmp_path: Path):
+    out = tmp_path / "run_ckpt_digest"
+    seeds = [0, 1]
+    model = ev.DEFAULT_ARCHITECTURE
+    digests = {0: "a" * 64, 1: "c" * 64}
+    radial_model = "radial_brightness_baseline"
+    radial_sha = "d" * 64
+    _write_minimal_eval_run(out, seeds=seeds, n_boot=100, boot_seed=5)
+
+    manifest_path = out / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["architecture"] = {"name": model}
+    manifest["checkpoints"] = [
+        # Index 0: radial baseline entry (no 'seed' key).
+        {
+            "model": radial_model,
+            "file": "checkpoints/radial_baseline.npz",
+            "sha256": radial_sha,
+        },
+        # Indices 1–2: CNN seed 0 and seed 1 entries.
+        *[
+            {
+                "model": model,
+                "seed": s,
+                "file": f"checkpoints/{model}_seed{s}.pt",
+                "sha256": digests[s],
+            }
+            for s in seeds
+        ],
+        # Index 3: different model sharing seed 0 must be ignored.
+        {
+            "model": "other_model",
+            "seed": 0,
+            "file": "checkpoints/other_model_seed0.pt",
+            "sha256": "f" * 64,
+        },
+    ]
+    manifest_orig = json.dumps(manifest)
+    manifest_path.write_text(manifest_orig, encoding="utf-8")
+
+    seed_orig: dict[int, str] = {}
+    for s in seeds:
+        pred_path = out / "predictions" / f"cnn_seed{s}.json"
+        payload = json.loads(pred_path.read_text(encoding="utf-8"))
+        payload["model"] = model
+        payload["checkpoint_sha256"] = digests[s]
+        text = json.dumps(payload)
+        pred_path.write_text(text, encoding="utf-8")
+        seed_orig[s] = text
+
+    radial_path = out / "predictions" / "radial_baseline.json"
+    radial_orig = json.dumps(
+        {
+            "model": radial_model,
+            "checkpoint": "checkpoints/radial_baseline.npz",
+            "checkpoint_sha256": radial_sha,
+            "conditions": json.loads(seed_orig[0])["conditions"],
+        }
+    )
+    radial_path.write_text(radial_orig, encoding="utf-8")
+
+    # Matching CNN + radial digests succeed (control); unrelated other_model seed 0 is ignored.
+    assert ev.main(["--recalculate-only", str(out)]) == 0
+    orig_bytes = (out / "metrics.json").read_bytes()
+
+    # CNN mismatch on seed 1 fails loudly and leaves metrics.json byte-for-byte unchanged.
+    seed1_path = out / "predictions" / "cnn_seed1.json"
+    seed1_orig = seed_orig[1]
+    tampered = json.loads(seed1_orig)
+    tampered["checkpoint_sha256"] = "b" * 64
+    for cond_payload in tampered["conditions"].values():
+        cond_payload["predictions"] = [(p + 1) % 3 for p in cond_payload["predictions"]]
+    seed1_path.write_text(json.dumps(tampered), encoding="utf-8")
+
+    with pytest.raises(ValueError) as exc_info:
+        ev.main(["--recalculate-only", str(out)])
+    msg = str(exc_info.value)
+    assert "cnn_seed1.json" in msg
+    assert "seed=1" in msg
+    assert "b" * 64 in msg
+    assert digests[1] in msg
+    assert (out / "metrics.json").read_bytes() == orig_bytes
+    seed1_path.write_text(seed1_orig, encoding="utf-8")
+
+    # Radial mismatch fails loudly and leaves metrics.json byte-for-byte unchanged.
+    radial_tampered = json.loads(radial_orig)
+    radial_tampered["checkpoint_sha256"] = "e" * 64
+    for cond_payload in radial_tampered["conditions"].values():
+        cond_payload["predictions"] = [(p + 1) % 3 for p in cond_payload["predictions"]]
+    radial_path.write_text(json.dumps(radial_tampered), encoding="utf-8")
+
+    with pytest.raises(ValueError) as exc_info:
+        ev.main(["--recalculate-only", str(out)])
+    msg = str(exc_info.value)
+    assert "radial_baseline.json" in msg
+    assert "e" * 64 in msg
+    assert radial_sha in msg
+    assert (out / "metrics.json").read_bytes() == orig_bytes
+    radial_path.write_text(radial_orig, encoding="utf-8")
+
+    # Malformed CNN payload checkpoint_sha256 (blank, non-string, explicit null).
+    for bad_sha in ("   ", 123, None):
+        bad_payload = json.loads(seed1_orig)
+        bad_payload["checkpoint_sha256"] = bad_sha
+        seed1_path.write_text(json.dumps(bad_payload), encoding="utf-8")
+        with pytest.raises(ValueError, match="Malformed checkpoint_sha256"):
+            ev.recalculate_metrics(out)
+        assert (out / "metrics.json").read_bytes() == orig_bytes
+    seed1_path.write_text(seed1_orig, encoding="utf-8")
+
+    # Malformed radial payload checkpoint_sha256 (blank, non-string, explicit null) and non-dict payload.
+    for bad_sha in ("   ", 123, None):
+        bad_radial = json.loads(radial_orig)
+        bad_radial["checkpoint_sha256"] = bad_sha
+        radial_path.write_text(json.dumps(bad_radial), encoding="utf-8")
+        with pytest.raises(
+            ValueError, match="Malformed checkpoint_sha256 in radial_baseline.json"
+        ):
+            ev.recalculate_metrics(out)
+        assert (out / "metrics.json").read_bytes() == orig_bytes
+    radial_path.write_text("[]", encoding="utf-8")
+    with pytest.raises(ValueError, match="Malformed radial_baseline.json payload"):
+        ev.recalculate_metrics(out)
+    assert (out / "metrics.json").read_bytes() == orig_bytes
+    for bad_model in ("cnn_medium_s4", None):
+        bad_radial = json.loads(radial_orig)
+        bad_radial["model"] = bad_model
+        radial_path.write_text(json.dumps(bad_radial), encoding="utf-8")
+        with pytest.raises(ValueError, match="Prediction model mismatch in radial_baseline.json"):
+            ev.recalculate_metrics(out)
+        assert (out / "metrics.json").read_bytes() == orig_bytes
+    radial_path.write_text(radial_orig, encoding="utf-8")
+
+    # Malformed manifest checkpoints (non-list, explicit null, non-dict entry)
+    # — rejected even when all prediction payloads omit checkpoint_sha256.
+    for s in seeds:
+        stripped = json.loads(seed_orig[s])
+        stripped.pop("checkpoint_sha256")
+        (out / "predictions" / f"cnn_seed{s}.json").write_text(
+            json.dumps(stripped), encoding="utf-8"
+        )
+    radial_stripped = json.loads(radial_orig)
+    radial_stripped.pop("checkpoint_sha256")
+    radial_path.write_text(json.dumps(radial_stripped), encoding="utf-8")
+    for bad_ckpts, pattern in (
+        ("bad", "Malformed manifest 'checkpoints'"),
+        (None, "Malformed manifest 'checkpoints'"),
+        (["bad"], "Malformed checkpoint entry in manifest"),
+    ):
+        bad_manifest = json.loads(manifest_orig)
+        bad_manifest["checkpoints"] = bad_ckpts
+        manifest_path.write_text(json.dumps(bad_manifest), encoding="utf-8")
+        with pytest.raises(ValueError, match=pattern):
+            ev.recalculate_metrics(out)
+        assert (out / "metrics.json").read_bytes() == orig_bytes
+    for s in seeds:
+        (out / "predictions" / f"cnn_seed{s}.json").write_text(seed_orig[s], encoding="utf-8")
+    radial_path.write_text(radial_orig, encoding="utf-8")
+
+    # Malformed manifest checkpoint sha256 on CNN (index 2) and radial (index 0).
+    for ckpt_idx in (2, 0):
+        for bad_sha in ("", 123, None):
+            bad_manifest = json.loads(manifest_orig)
+            bad_manifest["checkpoints"][ckpt_idx]["sha256"] = bad_sha
+            manifest_path.write_text(json.dumps(bad_manifest), encoding="utf-8")
+            with pytest.raises(ValueError, match="Malformed manifest checkpoint sha256"):
+                ev.recalculate_metrics(out)
+            assert (out / "metrics.json").read_bytes() == orig_bytes
+
+    # Duplicate matching manifest entries (CNN index 2 and radial index 0) are rejected.
+    for ckpt_idx in (2, 0):
+        dup_manifest = json.loads(manifest_orig)
+        dup_manifest["checkpoints"].append(dict(dup_manifest["checkpoints"][ckpt_idx]))
+        manifest_path.write_text(json.dumps(dup_manifest), encoding="utf-8")
+        with pytest.raises(ValueError, match="Duplicate manifest checkpoint entries"):
+            ev.recalculate_metrics(out)
+        assert (out / "metrics.json").read_bytes() == orig_bytes
+
+    # Boolean seed in manifest is rejected rather than silently skipped or matching int 1.
+    bool_manifest = json.loads(manifest_orig)
+    bool_manifest["checkpoints"][2]["seed"] = True
+    manifest_path.write_text(json.dumps(bool_manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="Malformed manifest checkpoint seed"):
+        ev.recalculate_metrics(out)
+    assert (out / "metrics.json").read_bytes() == orig_bytes
+
+    # Legacy compatibility: missing checkpoints, missing CNN/radial payload digest,
+    # missing CNN/radial manifest digest, and no radial_baseline.json file.
+    no_ckpts = json.loads(manifest_orig)
+    no_ckpts.pop("checkpoints")
+    manifest_path.write_text(json.dumps(no_ckpts), encoding="utf-8")
+    assert ev.recalculate_metrics(out)
+
+    # Non-dict radial_baseline.json is rejected even when manifest has no checkpoints key.
+    radial_path.write_text("[]", encoding="utf-8")
+    with pytest.raises(ValueError, match="Malformed radial_baseline.json payload"):
+        ev.recalculate_metrics(out)
+    assert (out / "metrics.json").read_bytes() == orig_bytes
+    radial_path.write_text(radial_orig, encoding="utf-8")
+
+    manifest_path.write_text(manifest_orig, encoding="utf-8")
+    no_payload_sha = json.loads(seed1_orig)
+    no_payload_sha.pop("checkpoint_sha256")
+    seed1_path.write_text(json.dumps(no_payload_sha), encoding="utf-8")
+    assert ev.recalculate_metrics(out)
+
+    seed1_path.write_text(seed1_orig, encoding="utf-8")
+    no_manifest_sha = json.loads(manifest_orig)
+    no_manifest_sha["checkpoints"][2].pop("sha256")
+    manifest_path.write_text(json.dumps(no_manifest_sha), encoding="utf-8")
+    assert ev.recalculate_metrics(out)
+
+    manifest_path.write_text(manifest_orig, encoding="utf-8")
+    radial_path.write_text(json.dumps(radial_stripped), encoding="utf-8")
+    assert ev.recalculate_metrics(out)
+
+    radial_path.write_text(radial_orig, encoding="utf-8")
+    no_radial_manifest_sha = json.loads(manifest_orig)
+    no_radial_manifest_sha["checkpoints"][0].pop("sha256")
+    manifest_path.write_text(json.dumps(no_radial_manifest_sha), encoding="utf-8")
+    assert ev.recalculate_metrics(out)
+
+    manifest_path.write_text(manifest_orig, encoding="utf-8")
+    radial_path.unlink()
+    assert ev.recalculate_metrics(out)
+
+
 def _verified_dev_benchmark(bench: Path, n_groups: int) -> dict:
     _make_synthetic_benchmark(bench, n_groups=n_groups)
     with pytest.warns(RuntimeWarning, match="development"):
@@ -1748,6 +1976,40 @@ def test_main_rejects_an_invalid_device_before_creating_the_output(tmp_path):
             "--device", "gpu",
         ])
     assert not out.exists()
+class _DataStepReached(Exception):
+    """Raised by the first data step, so a test can tell startup checks were passed."""
+
+
+def _reach_data_step(*args, **kwargs):
+    raise _DataStepReached
+
+
+def test_main_rejects_epochs_above_the_limit_before_any_data_step(tmp_path, monkeypatch):
+    monkeypatch.setattr(ev, "load_and_verify_benchmark", _reach_data_step)
+    out = tmp_path / "out"
+    with pytest.raises(ValueError, match=rf"--epochs must be <= {MAX_EPOCHS}.*got 1001"):
+        ev.main([
+            str(out),
+            "--train-dir", str(tmp_path / "train"),
+            "--benchmark-dir", str(tmp_path / "bench"),
+            "--epochs", "1001",
+            "--device", "cpu",
+        ])
+    assert not out.exists()
+
+
+def test_main_accepts_epochs_at_the_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr(ev, "load_and_verify_benchmark", _reach_data_step)
+    with pytest.raises(_DataStepReached):
+        ev.main([
+            str(tmp_path / "out"),
+            "--train-dir", str(tmp_path / "train"),
+            "--benchmark-dir", str(tmp_path / "bench"),
+            "--epochs", str(MAX_EPOCHS),
+            "--device", "cpu",
+        ])
+
+
 def test_architecture_registry_param_counts_and_roles():
     """Verify exact approved Model I architecture specs, roles, and param counts (#731)."""
     pytest.importorskip("torch")
@@ -2087,3 +2349,75 @@ def test_load_images_from_dir_names_a_truncated_file(tmp_path: Path):
 
     with pytest.raises(ValueError, match=bad_file.name):
         ev._load_images_from_dir(ref)
+
+
+@pytest.mark.parametrize("case", ["underflow", "constant", "overflow", "normal"])
+def test_expected_cnn_stats_matches_real_checkpoint(tmp_path: Path, case: str):
+    import torch
+
+    from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
+    from dlens.tools._torch_backends import TorchTrainBackend
+
+    if case == "underflow":
+        images = np.linspace(-1e-23, 1e-23, 6 * 64, dtype=np.float32).reshape(6, 8, 8)
+        assert float(images.std()) == 0.0
+        assert float(images.std(dtype=np.float64)) > 0.0
+    elif case == "constant":
+        images = np.full((6, 8, 8), 3.0, dtype=np.float32)
+    elif case == "overflow":
+        images = np.linspace(-1e38, 1e38, 6 * 64, dtype=np.float32).reshape(6, 8, 8)
+        with np.errstate(over="ignore", invalid="ignore"):
+            assert not np.isfinite(float(images.std()))
+        assert np.isfinite(float(images.std(dtype=np.float64)))
+    else:
+        images = np.linspace(0.1, 1.0, 6 * 64, dtype=np.float32).reshape(6, 8, 8)
+
+    train_dir = tmp_path / "train"
+    train_dir.mkdir()
+    for idx, image in enumerate(images):
+        cls = ev.CLASSES[idx // 2]
+        np.save(train_dir / f"{cls}_{idx % 2:05d}.npy", image)
+
+    ref = ev.build_dataset_ref(str(train_dir), list(ev.CLASSES))
+    loaded_x, _ = ev._load_images_from_dir(ref)
+    expected_mean, expected_std = ev._expected_cnn_stats(loaded_x)
+
+    if case == "underflow":
+        assert expected_std == float(loaded_x.std(dtype=np.float64))
+    elif case == "constant":
+        assert (expected_mean, expected_std) == (3.0, 1.0)
+    elif case == "overflow":
+        assert (expected_mean, expected_std) == (
+            float(loaded_x.mean(dtype=np.float64)),
+            float(loaded_x.std(dtype=np.float64)),
+        )
+    else:
+        assert (expected_mean, expected_std) == (
+            float(loaded_x.mean()),
+            float(loaded_x.std()),
+        )
+
+    arch = ArchitectureSpec(
+        name="tiny_cnn",
+        family=ArchFamily.CNN,
+        input_shape=(8, 8),
+        num_classes=len(ev.CLASSES),
+        depths=[1, 1],
+        widths=[8, 8],
+    )
+    cfg = TrainingConfig(
+        loss="cross_entropy", epochs=1, batch_size=2, early_stop_patience=0
+    )
+    trained = TorchTrainBackend(
+        output_root=str(tmp_path / "models"), device="cpu", seed=0
+    ).train(ref, arch, cfg)
+    checkpoint = torch.load(trained.weights_path, map_location="cpu", weights_only=True)
+
+    assert (expected_mean, expected_std) == (checkpoint["mean"], checkpoint["std"])
+    ev._validate_reused_cnn_checkpoint(
+        Path(trained.weights_path),
+        arch=arch,
+        cfg=cfg,
+        expected_mean=expected_mean,
+        expected_std=expected_std,
+    )

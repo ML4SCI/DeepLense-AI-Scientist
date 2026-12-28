@@ -40,6 +40,14 @@ class DatasetRef(BaseModel):
     @field_validator("class_names")
     @classmethod
     def validate_unique_class_names(cls, class_names: list[str]) -> list[str]:
+        
+        blank_names = [name for name in class_names if name.strip() == ""]
+        if blank_names:
+            raise ValueError(
+                f"class_names must not contain blank names; "
+                f"blank: {blank_names}"
+         )
+        
         invalid_names = [name for name in class_names if Path(name).name != name]
         if invalid_names:
             raise ValueError(

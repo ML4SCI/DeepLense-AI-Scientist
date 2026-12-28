@@ -88,6 +88,13 @@ def main() -> int:
                 f"argument --out: refusing to overwrite the published artifact "
                 f"{published}; pass a separate output path"
             )
+    source_resolved = Path(args.source).expanduser().resolve()
+    if out_resolved == source_resolved or (
+        out_resolved.exists()
+        and source_resolved.exists()
+        and out_resolved.samefile(source_resolved)
+    ):
+        p.error("--out and --source must be different files")
     if not 1 <= args.epochs <= 1000:
         p.error(f"argument --epochs: must be between 1 and 1000 (got {args.epochs})")
     if args.seed < 0:

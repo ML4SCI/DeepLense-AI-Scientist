@@ -90,7 +90,9 @@ It now predicts the brightest pixel from the source profile itself:
   (flattened inside 0.001", as lenstronomy 1.9.2 does). In the source plane
   the lens shrinks that blur along the arc by its tangential stretch, treated as
   an SIS (mu_t = 1 + theta_E / beta), so a stretched source keeps more of its
-  central light. A Gaussian source (amp = total flux) has a closed form.
+  central light. With several lenses, the stretch comes from the one with the
+  largest theta_E (on a tie, the one closest to the source), whatever their
+  order. A Gaussian source (amp = total flux) has a closed form.
 - **noise:** the recipe's, which clips the Gaussian background at zero before
   its Poisson draw, so the corners the SNR is measured from are quieter than
   the arc. One calibrated constant (`snr_noise_excess` = 1.35, how far the

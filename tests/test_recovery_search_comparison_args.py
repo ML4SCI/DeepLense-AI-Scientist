@@ -186,3 +186,51 @@ def test_main_defaults_recheck_epochs_to_twice_candidate_epochs(
     assert rc == 0
     report = json.loads(out_json.read_text(encoding="utf-8"))
     assert report["config"]["recheck_epochs"] == 8
+
+
+@pytest.mark.parametrize("mode", ["source", "resummarize"])
+@pytest.mark.parametrize("alias", ["same", "dot", "parent", "existing", "hardlink"])
+def test_main_rejects_colliding_output_paths(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    mode: str,
+    alias: str,
+) -> None:
+    out = tmp_path / "report.json"
+    md_out = str(out)
+    original = b"existing report\x00\n"
+    overwrite = alias in {"existing", "hardlink"}
+    if overwrite:
+        out.write_bytes(original)
+    if alias == "dot":
+        # Keep the literal ./ in the CLI string rather than normalizing it with Path.
+        md_out = f"{tmp_path}/./report.json"
+    elif alias == "parent":
+        (tmp_path / "sub").mkdir()
+        md_out = f"{tmp_path}/sub/../report.json"
+    elif alias == "hardlink":
+        link = tmp_path / "report.md"
+        try:
+            link.hardlink_to(out)
+        except (OSError, NotImplementedError) as exc:
+            pytest.skip(f"hard links are not supported: {exc}")
+        md_out = str(link)
+
+    args = ["--out", str(out), "--md-out", md_out]
+    if mode == "source":
+        args += ["--source", SOURCE, "--data-root", str(tmp_path)]
+    else:
+        args += ["--resummarize", str(REPO / "docs" / "recovery_search_comparison.json")]
+    if overwrite:
+        args.append("--overwrite")
+
+    with pytest.raises(SystemExit) as exc_info:
+        script.main(args)
+    assert exc_info.value.code == 2
+    assert "--out and --md-out must point to different files" in capsys.readouterr().err
+    if overwrite:
+        assert out.read_bytes() == original
+        assert Path(md_out).read_bytes() == original
+    else:
+        assert not out.exists()
+        assert not Path(md_out).exists()
