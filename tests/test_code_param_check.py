@@ -6726,18 +6726,30 @@ def test_signed_literals_and_unpacked_type_parameters_are_static() -> None:
     comp = compare_code_to_params(_insert_before_render(starred), _PARAMS)
     assert comp.passed, comp.messages
 
-    # A sign on something that is not a literal is not static.
-    dynamic = (
-        "def pick():\n"
+    # A sign or a star in front of something that is not a literal runs code, so it fails.
+    signed_call = (
+        "from typing import Literal\n"
+        "\n"
+        "def one():\n"
+        "    kwargs_lens[0].update(theta_E=1.7)\n"
         "    return 1\n"
-        "type Sign = int\n"
-        "def f[T: int](s):\n"
-        "    return s\n"
-        "pick()\n"
-        "f(1)"
+        "\n"
+        "type Sign = Literal[-one()]\n"
+        "Sign.__value__"
     )
-    comp = compare_code_to_params(_insert_before_render(dynamic), _PARAMS)
-    assert comp.passed, comp.messages
+    comp = compare_code_to_params(_insert_before_render(signed_call), _PARAMS)
+    assert not comp.passed, comp.messages
+
+    starred_call = (
+        "def one():\n"
+        "    kwargs_lens[0].update(theta_E=1.7)\n"
+        "    return 1\n"
+        "\n"
+        "type Arr = tuple[*(one(), int)]\n"
+        "Arr.__value__"
+    )
+    comp = compare_code_to_params(_insert_before_render(starred_call), _PARAMS)
+    assert not comp.passed, comp.messages
 
 
 def test_a_target_index_that_rebinds_the_base_name_is_unresolved() -> None:
