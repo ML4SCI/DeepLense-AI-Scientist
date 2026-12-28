@@ -1934,6 +1934,97 @@ def test_format_dataset_plan_without_vortex_has_no_axion_note():
     assert "Note:" not in format_dataset_plan(plan, backend_name="mock")
 
 
+# DeepLenseSim's vortex length is only valid for z_halo=0.5, so the approval box
+# notes a vortex at any other z_halo (#1045). Nothing is rejected.
+
+
+def _z_halo_note(z_halo):
+    return (
+        f"z_halo={z_halo}: DeepLenseSim's vortex length is only valid for "
+        "z_halo=0.5 and is not rescaled, so the vortex has the wrong angular size."
+    )
+
+
+def _note_lines(box):
+    return [line for line in box.splitlines() if "Note:" in line]
+
+
+@pytest.mark.parametrize(
+    ("z_halo", "notes"),
+    [(0.2, [f"  Note:          {_z_halo_note(0.2)}"]), (0.5, [])],
+)
+def test_format_plan_notes_vortex_z_halo(z_halo, notes):
+    cfg = SimConfig(
+        substructure_type=SubstructureType.VORTEX, axion_mass=1e-23, z_halo=z_halo
+    )
+    assert _note_lines(format_plan(cfg)) == notes
+
+
+def test_format_plan_shows_both_vortex_notes():
+    cfg = SimConfig(
+        substructure_type=SubstructureType.VORTEX, axion_mass=1e-26, z_halo=0.2
+    )
+    axion_note, z_halo_note = _note_lines(format_plan(cfg))
+    assert axion_note.startswith("  Note:          axion_mass=1e-26 eV is below")
+    assert z_halo_note == f"  Note:          {_z_halo_note(0.2)}"
+
+
+@pytest.mark.parametrize("kind", ["no_sub", "cdm"])
+def test_plan_without_vortex_has_no_z_halo_note(kind):
+    cfg = SimConfig(substructure_type=kind, z_halo=0.2)
+    plan = DatasetPlan.model_validate(
+        {"z_halo": 0.2, "classes": [{"substructure_type": kind, "num_images": 2}]}
+    )
+    assert "Note:" not in format_plan(cfg)
+    assert "Note:" not in format_dataset_plan(plan, backend_name="mock")
+
+
+@pytest.mark.parametrize(
+    ("plan_z_halo", "class_z_halo", "noted_class", "noted_z_halo"),
+    [
+        pytest.param(0.5, 0.2, "axion_near", 0.2, id="class-override"),
+        pytest.param(0.2, 0.5, "axion", 0.2, id="plan-default"),
+    ],
+)
+def test_format_dataset_plan_notes_effective_vortex_z_halo(
+    plan_z_halo, class_z_halo, noted_class, noted_z_halo
+):
+    plan = DatasetPlan.model_validate(
+        {
+            "axion_mass": 1e-23,
+            "z_halo": plan_z_halo,
+            "classes": [
+                {"substructure_type": "no_sub", "num_images": 2},
+                {"substructure_type": "vortex", "num_images": 2},
+                {
+                    "substructure_type": "vortex",
+                    "num_images": 2,
+                    "z_halo": class_z_halo,
+                    "class_name": "axion_near",
+                },
+            ],
+        }
+    )
+    box = format_dataset_plan(plan, backend_name="mock")
+    note = f"      Note: {_z_halo_note(noted_z_halo)}"
+    assert _note_lines(box) == [note]
+    lines = box.splitlines()
+    assert lines[lines.index(note) - 1].startswith(f"    - vortex -> {noted_class}:")
+
+
+def test_format_dataset_plan_shows_both_vortex_notes():
+    plan = DatasetPlan.model_validate(
+        {
+            "axion_mass": 1e-26,
+            "z_halo": 0.2,
+            "classes": [{"substructure_type": "vortex", "num_images": 2}],
+        }
+    )
+    axion_note, z_halo_note = _note_lines(format_dataset_plan(plan, backend_name="mock"))
+    assert axion_note.startswith("      Note: axion_mass=1e-26 eV is below")
+    assert z_halo_note == f"      Note: {_z_halo_note(0.2)}"
+
+
 # The single-run plan box names the backend that will run it (#655).
 
 
