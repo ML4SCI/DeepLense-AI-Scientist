@@ -22,7 +22,7 @@ from typing import Any
 import numpy as np
 
 from dlens.schemas._downstream import DatasetRef, InferResult
-from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
+from dlens.schemas._model_design import MAX_EPOCHS, ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.tools._analysis import compute_analysis
 from dlens.tools._seed_intervals import seed_interval
 from dlens.tools._torch_backends import (
@@ -2262,6 +2262,10 @@ def main(argv: list[str] | None = None) -> int:
     saliency_groups = tuple(parse_seeds(args.saliency_groups))
     if args.epochs < 1:
         raise ValueError(f"--epochs must be >= 1, got {args.epochs}")
+    if args.epochs > MAX_EPOCHS:
+        raise ValueError(
+            f"--epochs must be <= {MAX_EPOCHS} (the TrainingConfig limit), got {args.epochs}"
+        )
     if args.expected_groups < 1:
         raise ValueError(f"--expected-groups must be >= 1, got {args.expected_groups}")
     if args.expected_train_per_class < 1:

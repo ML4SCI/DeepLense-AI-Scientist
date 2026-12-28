@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from dlens.schemas._model_design import MAX_EPOCHS
 from scripts import eval_model1_distribution_shift as ev
 
 
@@ -1748,6 +1749,40 @@ def test_main_rejects_an_invalid_device_before_creating_the_output(tmp_path):
             "--device", "gpu",
         ])
     assert not out.exists()
+class _DataStepReached(Exception):
+    """Raised by the first data step, so a test can tell startup checks were passed."""
+
+
+def _reach_data_step(*args, **kwargs):
+    raise _DataStepReached
+
+
+def test_main_rejects_epochs_above_the_limit_before_any_data_step(tmp_path, monkeypatch):
+    monkeypatch.setattr(ev, "load_and_verify_benchmark", _reach_data_step)
+    out = tmp_path / "out"
+    with pytest.raises(ValueError, match=rf"--epochs must be <= {MAX_EPOCHS}.*got 1001"):
+        ev.main([
+            str(out),
+            "--train-dir", str(tmp_path / "train"),
+            "--benchmark-dir", str(tmp_path / "bench"),
+            "--epochs", "1001",
+            "--device", "cpu",
+        ])
+    assert not out.exists()
+
+
+def test_main_accepts_epochs_at_the_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr(ev, "load_and_verify_benchmark", _reach_data_step)
+    with pytest.raises(_DataStepReached):
+        ev.main([
+            str(tmp_path / "out"),
+            "--train-dir", str(tmp_path / "train"),
+            "--benchmark-dir", str(tmp_path / "bench"),
+            "--epochs", str(MAX_EPOCHS),
+            "--device", "cpu",
+        ])
+
+
 def test_architecture_registry_param_counts_and_roles():
     """Verify exact approved Model I architecture specs, roles, and param counts (#731)."""
     pytest.importorskip("torch")
