@@ -9,12 +9,14 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
+from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError, UnexpectedModelBehavior
 
 from dlens.agents._architecture_search import (
     ArchitectureGenerator,
     ArchitectureJudge,
     ArchitectureSearch,
     CandidateEval,
+    SearchCallError,
 )
 from dlens.agents._scripted_search import make_scripted_generator, make_scripted_judge
 from dlens.schemas._downstream import DatasetRef, InferResult, TrainResult
@@ -3035,3 +3037,95 @@ def test_evaluate_still_raises_when_called_without_a_failure_sink(monkeypatch):
 
     with pytest.raises(RuntimeError, match="no sink here"):
         asyncio.run(search._evaluate([spec], _DATASET, _DATASET, {}, tag="test"))
+
+
+class _FailsOnCall:
+    """Wraps a scripted agent and raises ``error`` on its ``failing_call``-th call."""
+
+    def __init__(self, agent, failing_call: int, error: Exception) -> None:
+        self.agent = agent
+        self.failing_call = failing_call
+        self.error = error
+        self.calls = 0
+
+    async def arun(self, prompt):
+        self.calls += 1
+        if self.calls == self.failing_call:
+            raise self.error
+        return await self.agent.arun(prompt)
+
+
+def _outage_search(monkeypatch, **kwargs):
+    # A fixed clock keeps the seconds stored in each round record equal between runs.
+    monkeypatch.setattr("dlens.agents._architecture_search.time", Mock(monotonic=lambda: 0.0))
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+    search, _ = _failing_search(
+        [
+            [_cand("r1_a"), _cand("r1_b", "cnn"), _unsized("r1_unsized")],
+            [_cand("r2_a", "vit", [1, 1], [16, 32]), _unsized("r2_unsized")],
+            [_cand("r3_a", "cnn", [1, 1], [16, 32]), _unsized("r3_unsized")],
+        ],
+        {},
+        # Round 1 stays the best, so the winner is not just the last finished round's.
+        {"r1_a": 1.0, "r1_b": 0.5, "r2_a": 0.5, "r3_a": 0.5},
+        **kwargs,
+    )
+    return search
+
+
+@pytest.mark.parametrize("failing_round", [2, 3])
+@pytest.mark.parametrize("call", ["generator", "judge"])
+@pytest.mark.parametrize(
+    ("error", "class_name"),
+    [
+        (
+            ModelHTTPError(status_code=429, model_name="fake", body="secret-request-detail"),
+            "ModelHTTPError",
+        ),
+        (
+            ModelAPIError(model_name="fake", message="Connection error. secret-request-detail"),
+            "ModelAPIError",
+        ),
+    ],
+    ids=["http-429", "connection"],
+)
+def test_api_error_in_a_later_round_keeps_the_finished_rounds(
+    monkeypatch, capsys, call, error, class_name, failing_round
+):
+    finished = _run(_outage_search(monkeypatch, rounds=failing_round - 1))
+    search = _outage_search(monkeypatch, rounds=failing_round, recheck_top_n=1, recheck_epochs=2)
+    setattr(search, call, _FailsOnCall(getattr(search, call), failing_round, error))
+
+    with pytest.raises(SearchCallError) as exc_info:
+        _run(search)
+
+    assert exc_info.value.__cause__ is error
+    assert str(exc_info.value) == f"{call} call failed in round {failing_round} ({class_name})"
+    result = exc_info.value.result
+    assert result.model_dump(exclude={"timings"}) == finished.model_dump(exclude={"timings"})
+    assert "search_total_s" in result.timings
+    # The class name is reported; the error's own text is not.
+    assert "secret-request-detail" not in result.model_dump_json()
+    assert "secret-request-detail" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("call", ["generator", "judge"])
+def test_unexpected_model_behavior_in_round_two_propagates_unchanged(monkeypatch, call):
+    error = UnexpectedModelBehavior("invalid output")
+    search = _outage_search(monkeypatch, rounds=2)
+    setattr(search, call, _FailsOnCall(getattr(search, call), 2, error))
+
+    with pytest.raises(UnexpectedModelBehavior) as exc_info:
+        _run(search)
+    assert exc_info.value is error
+
+
+@pytest.mark.parametrize("call", ["generator", "judge"])
+def test_api_error_in_round_one_propagates_unchanged(monkeypatch, call):
+    error = ModelHTTPError(status_code=429, model_name="fake")
+    search = _outage_search(monkeypatch, rounds=2)
+    setattr(search, call, _FailsOnCall(getattr(search, call), 1, error))
+
+    with pytest.raises(ModelHTTPError) as exc_info:
+        _run(search)
+    assert exc_info.value is error
