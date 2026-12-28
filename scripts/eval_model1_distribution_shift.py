@@ -22,12 +22,13 @@ from typing import Any
 import numpy as np
 
 from dlens.schemas._downstream import DatasetRef, InferResult
-from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
+from dlens.schemas._model_design import MAX_EPOCHS, ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.tools._analysis import compute_analysis
 from dlens.tools._seed_intervals import seed_interval
 from dlens.tools._torch_backends import (
     TorchInferBackend,
     TorchTrainBackend,
+    _normalization_stats,
     check_device,
 )
 from dlens.tools._training import _iter_class_files, build_dataset_ref
@@ -1408,6 +1409,119 @@ def _load_validated_cnn_predictions(
     return {s: cnn_predictions[s] for s in expected_seeds}
 
 
+def _validate_prediction_checkpoint_digests(
+    manifest: dict[str, Any],
+    cnn_predictions: dict[int, dict[str, Any]],
+    *,
+    model_key: str,
+    radial_predictions: dict[str, Any] | None = None,
+) -> None:
+    """Reject prediction payloads whose model or checkpoint_sha256 contradicts manifest.json."""
+    radial_model = "radial_brightness_baseline"
+    if radial_predictions is not None:
+        if not isinstance(radial_predictions, dict):
+            raise ValueError(
+                "Malformed radial_baseline.json payload: expected dict, "
+                f"got {type(radial_predictions).__name__}"
+            )
+        if "model" in radial_predictions and radial_predictions["model"] != radial_model:
+            raise ValueError(
+                "Prediction model mismatch in radial_baseline.json: "
+                f"payload has {radial_predictions['model']!r}, expected {radial_model!r}"
+            )
+
+    if "checkpoints" not in manifest:
+        return
+    raw_ckpts = manifest["checkpoints"]
+    if not isinstance(raw_ckpts, list):
+        raise ValueError(
+            f"Malformed manifest 'checkpoints': expected list, got {type(raw_ckpts).__name__}"
+        )
+
+    radial_matches: list[dict[str, Any]] = []
+    # Validate manifest checkpoint entries once up front and index by seed for model_key.
+    by_seed: dict[int, dict[str, Any]] = {}
+    for rec in raw_ckpts:
+        if not isinstance(rec, dict):
+            raise ValueError(f"Malformed checkpoint entry in manifest: {rec!r}")
+        rec_model = rec.get("model")
+        if rec_model == radial_model:
+            radial_matches.append(rec)
+            continue
+        if rec_model != model_key:
+            continue
+        rec_seed = rec.get("seed")
+        if isinstance(rec_seed, bool):
+            raise ValueError(
+                f"Malformed manifest checkpoint seed for model={model_key!r}: {rec_seed!r}"
+            )
+        if not isinstance(rec_seed, int):
+            continue
+        if rec_seed in by_seed:
+            raise ValueError(
+                f"Duplicate manifest checkpoint entries for model={model_key!r}, "
+                f"seed={rec_seed} (cnn_seed{rec_seed}.json)"
+            )
+        by_seed[rec_seed] = rec
+
+    if len(radial_matches) > 1:
+        raise ValueError(
+            f"Duplicate manifest checkpoint entries for model={radial_model!r} "
+            "(radial_baseline.json)"
+        )
+
+    for seed, payload in sorted(cnn_predictions.items()):
+        filename = f"cnn_seed{seed}.json"
+        if "checkpoint_sha256" not in payload:
+            continue
+        payload_sha = payload["checkpoint_sha256"]
+        if not isinstance(payload_sha, str) or not payload_sha.strip():
+            raise ValueError(
+                f"Malformed checkpoint_sha256 in {filename} (seed={seed}): {payload_sha!r}"
+            )
+
+        rec = by_seed.get(seed)
+        if rec is None or "sha256" not in rec:
+            continue
+        manifest_sha = rec["sha256"]
+        if not isinstance(manifest_sha, str) or not manifest_sha.strip():
+            raise ValueError(
+                f"Malformed manifest checkpoint sha256 for model={model_key!r}, "
+                f"seed={seed}: {manifest_sha!r}"
+            )
+
+        if payload_sha != manifest_sha:
+            raise ValueError(
+                f"Checkpoint digest mismatch for {filename} "
+                f"(model={model_key!r}, seed={seed}): "
+                f"payload has {payload_sha!r}, manifest expects {manifest_sha!r}"
+            )
+
+    if radial_predictions is None:
+        return
+    if "checkpoint_sha256" not in radial_predictions:
+        return
+    radial_payload_sha = radial_predictions["checkpoint_sha256"]
+    if not isinstance(radial_payload_sha, str) or not radial_payload_sha.strip():
+        raise ValueError(
+            f"Malformed checkpoint_sha256 in radial_baseline.json: {radial_payload_sha!r}"
+        )
+    if not radial_matches or "sha256" not in radial_matches[0]:
+        return
+    radial_manifest_sha = radial_matches[0]["sha256"]
+    if not isinstance(radial_manifest_sha, str) or not radial_manifest_sha.strip():
+        raise ValueError(
+            f"Malformed manifest checkpoint sha256 for model={radial_model!r}: "
+            f"{radial_manifest_sha!r}"
+        )
+    if radial_payload_sha != radial_manifest_sha:
+        raise ValueError(
+            f"Checkpoint digest mismatch for radial_baseline.json "
+            f"(model={radial_model!r}): "
+            f"payload has {radial_payload_sha!r}, manifest expects {radial_manifest_sha!r}"
+        )
+
+
 def recalculate_metrics(
     out_dir: str | Path,
     *,
@@ -1457,7 +1571,12 @@ def recalculate_metrics(
             raise ValueError(
                 f"Prediction model mismatch for seed {seed}: payload has {rec_model!r}, manifest expects {model_key!r}"
             )
-
+    _validate_prediction_checkpoint_digests(
+        manifest,
+        cnn_predictions,
+        model_key=model_key,
+        radial_predictions=radial_predictions,
+    )
     metrics = compute_metrics_from_predictions(
         cnn_predictions=cnn_predictions,
         radial_predictions=radial_predictions,
@@ -1522,13 +1641,7 @@ def _expected_radial_stats(train_images: np.ndarray) -> tuple[np.ndarray, np.nda
 
 def _expected_cnn_stats(train_images: np.ndarray) -> tuple[float, float]:
     """Compute exact float32/float64 fallback normalization stats matching TorchTrainBackend."""
-    x = np.asarray(train_images, dtype=np.float32)
-    with np.errstate(over="ignore", invalid="ignore"):
-        mean, std = float(x.mean()), float(x.std())
-    if not (np.isfinite(mean) and np.isfinite(std)):
-        mean, std = float(x.mean(dtype=np.float64)), float(x.std(dtype=np.float64))
-    std = std or 1.0
-    return mean, std
+    return _normalization_stats(np.asarray(train_images, dtype=np.float32))
 
 
 def _load_validated_reused_radial_checkpoint(
@@ -2267,6 +2380,10 @@ def main(argv: list[str] | None = None) -> int:
     saliency_groups = tuple(parse_seeds(args.saliency_groups))
     if args.epochs < 1:
         raise ValueError(f"--epochs must be >= 1, got {args.epochs}")
+    if args.epochs > MAX_EPOCHS:
+        raise ValueError(
+            f"--epochs must be <= {MAX_EPOCHS} (the TrainingConfig limit), got {args.epochs}"
+        )
     if args.expected_groups < 1:
         raise ValueError(f"--expected-groups must be >= 1, got {args.expected_groups}")
     if args.expected_train_per_class < 1:

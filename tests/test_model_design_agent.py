@@ -220,3 +220,58 @@ def test_custom_name_with_explicit_depths_is_accepted():
     assert result.output.architecture.name == "my_custom_net"
     assert result.output.architecture.depths == [1, 1]
     assert calls == ["my_custom_net"]
+
+
+def test_reply_with_misspelled_depths_and_widths_is_asked_again():
+    # ``depth``/``width`` would otherwise be dropped and the preset sizes used (#1009).
+    ch = DatasetCharacteristics(image_shape=(64, 64), num_classes=3, num_samples=30)
+    calls = []
+
+    def respond(messages, info):
+        calls.append(1)
+        base = recommend_baseline(ch)
+        arch = dict(base["architecture"])
+        if len(calls) == 1:
+            arch.update(depth=[2, 2], width=[16, 32])
+        else:
+            arch.update(depths=[2, 2], widths=[16, 32])
+        out = {"message": "m", "reasoning": "r", "architecture": arch,
+               "training_config": base["training_config"]}
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, out)])
+
+    result = asyncio.run(ModelDesignAgent(model=FunctionModel(respond)).design(ch))
+    assert len(calls) == 2
+    assert result.output.architecture.depths == [2, 2]
+    assert result.output.architecture.widths == [16, 32]
+
+
+def test_recommend_architecture_call_with_misspelled_channels_is_asked_again():
+    # ``chanels`` would otherwise be dropped and the default ``channels=1`` used (#1009).
+    ch = DatasetCharacteristics(image_shape=(64, 64), num_classes=3, num_samples=30)
+    tool_calls = []
+
+    def respond(messages, info):
+        returned = [
+            p for m in messages for p in m.parts
+            if getattr(p, "part_kind", "") == "tool-return"
+            and getattr(p, "tool_name", "") == "recommend_architecture"
+        ]
+        if not returned:
+            tool_calls.append(1)
+            characteristics = {"image_shape": [64, 64], "num_classes": 3}
+            characteristics["chanels" if len(tool_calls) == 1 else "channels"] = 3
+            return ModelResponse(parts=[ToolCallPart(
+                "recommend_architecture", {"characteristics": characteristics}
+            )])
+        rec = returned[-1].content
+        if isinstance(rec, str):
+            import json
+
+            rec = json.loads(rec)
+        return ModelResponse(parts=[ToolCallPart(
+            info.output_tools[0].name, {"message": "m", "reasoning": "r", **rec}
+        )])
+
+    result = asyncio.run(ModelDesignAgent(model=FunctionModel(respond)).design(ch))
+    assert len(tool_calls) == 2
+    assert result.output.architecture.channels == 3

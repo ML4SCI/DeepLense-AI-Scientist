@@ -272,12 +272,13 @@ def test_run_experiment_loop_cli_flag_strategy_and_trajectory_metadata(
 
     hashed: list[tuple[str, list[str]]] = []
 
-    def fake_digest(root: str, class_names: list[str]) -> str:
+    def fake_hashes(root: str, class_names: list[str]) -> dict[str, str]:
         hashed.append((root, list(class_names)))
-        return "0" * 64
+        # Both splits share one stand-in folder here, so differ by call.
+        return {"no_sub_0.npy": hashlib.sha256(str(len(hashed)).encode()).hexdigest()}
 
     monkeypatch.setattr(run_experiment_loop, "_ref", lambda path, classes: ds_ref)
-    monkeypatch.setattr(run_experiment_loop, "canonical_dataset_sha256", fake_digest)
+    monkeypatch.setattr(run_experiment_loop, "loader_file_sha256s", fake_hashes)
     monkeypatch.setattr(
         run_experiment_loop,
         "OpenAIModel",
@@ -517,11 +518,19 @@ def test_run_experiment_loop_requires_run_manifest_flag(
 _MANIFEST_CLASSES = ["no_sub", "cdm", "axion"]
 
 
-def _write_npy_dataset(root: Path, shape: tuple[int, int] = (8, 8), per_class: int = 2) -> None:
+def _write_npy_dataset(
+    root: Path,
+    shape: tuple[int, int] = (8, 8),
+    per_class: int = 2,
+    first_value: float = 0.0,
+) -> None:
+    """Write distinct images; give each split its own ``first_value`` range (#1013)."""
     root.mkdir(parents=True, exist_ok=True)
+    value = first_value
     for name in _MANIFEST_CLASSES:
         for i in range(per_class):
-            np.save(root / f"{name}_{i}.npy", np.zeros(shape, dtype=np.float32))
+            np.save(root / f"{name}_{i}.npy", np.full(shape, value, dtype=np.float32))
+            value += 1.0
 
 
 def _write_dataset_manifest(
@@ -597,7 +606,7 @@ def _run_loop_with_manifests(
 def manifest_data(tmp_path: Path) -> Path:
     data_root = tmp_path / "data"
     _write_npy_dataset(data_root / "train_small")
-    _write_npy_dataset(data_root / "val")
+    _write_npy_dataset(data_root / "val", first_value=100.0)
     return data_root
 
 
@@ -701,9 +710,8 @@ def test_run_experiment_loop_records_folder_digests(
     monkeypatch: pytest.MonkeyPatch,
     manifest_data: Path,
 ):
-    # Different contents, so a swapped training/validation digest would show.
-    np.save(manifest_data / "val" / "cdm_0.npy", np.ones((8, 8), dtype=np.float32))
-
+    # The fixture gives the two folders different images, so a swapped
+    # training/validation digest would show.
     backends: list[_FakeTorchTrainBackend] = []
     rc = _run_loop_with_manifests(tmp_path, monkeypatch, [], backends)
 
@@ -770,10 +778,10 @@ def test_run_experiment_loop_stops_before_training_when_folder_cannot_be_hashed(
     capsys: pytest.CaptureFixture[str],
     manifest_data: Path,
 ):
-    def unreadable(root: str, class_names: list[str]) -> str:
+    def unreadable(root: str, class_names: list[str]) -> dict[str, str]:
         raise OSError(f"permission denied: {root}")
 
-    monkeypatch.setattr(run_experiment_loop, "canonical_dataset_sha256", unreadable)
+    monkeypatch.setattr(run_experiment_loop, "loader_file_sha256s", unreadable)
     backends: list[_FakeTorchTrainBackend] = []
 
     with pytest.raises(SystemExit) as exc_info:
@@ -785,4 +793,131 @@ def test_run_experiment_loop_stops_before_training_when_folder_cannot_be_hashed(
     assert "--train-dir" in err
     assert "can't be hashed" in err
     assert not (tmp_path / "traj.json").exists()
+    assert not (tmp_path / "traj.run_manifest.json").exists()
+
+
+def _plan_split(data_root: Path, plan_id: str, per_class: int, seed: int) -> Path:
+    plan = DatasetPlan(
+        classes=[
+            DatasetClassSpec(substructure_type=t, num_images=per_class)
+            for t in (
+                SubstructureType.NO_SUBSTRUCTURE,
+                SubstructureType.CDM,
+                SubstructureType.VORTEX,
+            )
+        ],
+        axion_mass=1e-23,
+        z_source=1.5,
+        model_config_name=SimModelConfig.MODEL_II,
+        seed=seed,
+    )
+    execute_dataset_plan(plan, backend=MockBackend(), output_root=data_root, plan_id=plan_id)
+    return data_root / plan_id
+
+
+def _plan_split_args(data_root: Path) -> list[str]:
+    return [
+        "--train-dir",
+        "train_plan",
+        "--val-dir",
+        "val_plan",
+        "--train-manifest",
+        str(data_root / "train_plan"),
+        "--val-manifest",
+        str(data_root / "val_plan"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("val_per_class", "copies"),
+    [(2, "6 of 6"), (1, "3 of 3")],
+    ids=["same-counts", "fewer-validation-images"],
+)
+def test_run_experiment_loop_refuses_validation_images_copied_from_training(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    val_per_class: int,
+    copies: str,
+):
+    # Two dataset plans with the same seed render the same images (#1013).
+    data_root = tmp_path / "data"
+    _plan_split(data_root, "train_plan", per_class=2, seed=7)
+    _plan_split(data_root, "val_plan", per_class=val_per_class, seed=7)
+    backends: list[_FakeTorchTrainBackend] = []
+
+    with pytest.raises(SystemExit) as exc_info:
+        _run_loop_with_manifests(tmp_path, monkeypatch, _plan_split_args(data_root), backends)
+
+    assert exc_info.value.code == 2
+    assert backends == []
+    err = capsys.readouterr().err
+    assert "--val-dir" in err and "--train-dir" in err
+    assert f"has {copies} images that are byte-for-byte copies" in err
+    assert "for example axion_00000.npy and axion_00000.npy" in err
+    assert not (tmp_path / "traj.json").exists()
+    assert not (tmp_path / "traj.run_manifest.json").exists()
+
+
+def test_run_experiment_loop_trains_on_plans_with_different_seeds(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    data_root = tmp_path / "data"
+    train_dir = _plan_split(data_root, "train_plan", per_class=2, seed=7)
+    val_dir = _plan_split(data_root, "val_plan", per_class=2, seed=8)
+    backends: list[_FakeTorchTrainBackend] = []
+
+    rc = _run_loop_with_manifests(tmp_path, monkeypatch, _plan_split_args(data_root), backends)
+
+    assert rc == 0
+    assert len(backends) == 1 and backends[0].calls >= 1
+    manifest = json.loads((tmp_path / "traj.run_manifest.json").read_text(encoding="utf-8"))
+    for name, folder in (("training", train_dir), ("validation", val_dir)):
+        assert manifest["datasets"][name]["sha256"] == canonical_dataset_sha256(
+            folder, _MANIFEST_CLASSES
+        )
+
+
+def test_run_experiment_loop_without_run_manifest_does_not_compare_splits(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    data_root = tmp_path / "data"
+    _plan_split(data_root, "train_plan", per_class=2, seed=7)
+    _plan_split(data_root, "val_plan", per_class=2, seed=7)
+    backends: list[_FakeTorchTrainBackend] = []
+
+    class _TrackedTrainBackend(_FakeTorchTrainBackend):
+        def __init__(self, output_root: str) -> None:
+            super().__init__(output_root)
+            backends.append(self)
+
+    monkeypatch.setattr(run_experiment_loop, "TorchTrainBackend", _TrackedTrainBackend)
+    monkeypatch.setattr(run_experiment_loop, "TorchInferBackend", _FakeTorchInferBackend)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run_experiment_loop.py",
+            "--data-root",
+            str(data_root),
+            "--out-json",
+            str(tmp_path / "traj.json"),
+            "--strategy",
+            "random",
+            "--max-iterations",
+            "2",
+            "--epochs",
+            "1",
+            "--train-dir",
+            "train_plan",
+            "--val-dir",
+            "val_plan",
+        ],
+    )
+
+    assert asyncio.run(run_experiment_loop.main()) == 0
+    assert len(backends) == 1 and backends[0].calls >= 1
+    assert (tmp_path / "traj.json").exists()
     assert not (tmp_path / "traj.run_manifest.json").exists()

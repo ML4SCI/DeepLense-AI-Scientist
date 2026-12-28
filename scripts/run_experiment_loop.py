@@ -36,7 +36,7 @@ from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingCo
 from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
 from dlens.tools._training import build_dataset_ref as _ref
 from dlens.tools._training import require_distinct_dirs
-from dlens.tools._dataset_integrity import canonical_dataset_sha256
+from dlens.tools._dataset_integrity import dataset_sha256_from_hashes, loader_file_sha256s
 from dlens.tools._dataset_plan import load_manifest
 from dlens.tools._run_manifest import build_run_manifest, write_run_manifest
 
@@ -81,12 +81,40 @@ def _load_matching_manifest(
     return manifest
 
 
-def _dataset_digest(p: argparse.ArgumentParser, flag: str, data_ref: DatasetRef) -> str:
-    """Hash the loader-visible files the run will use, for the run manifest (#867)."""
+def _dataset_file_hashes(
+    p: argparse.ArgumentParser, flag: str, data_ref: DatasetRef
+) -> dict[str, str]:
+    """Hash each loader-visible file the run will use, for the run manifest (#867)."""
     try:
-        return canonical_dataset_sha256(data_ref.root, data_ref.class_names)
+        return loader_file_sha256s(data_ref.root, data_ref.class_names)
     except (OSError, ValueError) as exc:
         p.error(f"{flag} {data_ref.root} can't be hashed for the run manifest: {exc}")
+
+
+def _reject_copied_validation_images(
+    p: argparse.ArgumentParser,
+    train_ref: DatasetRef,
+    train_hashes: dict[str, str],
+    val_ref: DatasetRef,
+    val_hashes: dict[str, str],
+) -> None:
+    """Stop when a validation image is a byte-for-byte copy of a training image (#1013)."""
+    train_by_hash: dict[str, str] = {}
+    for name, digest in sorted(train_hashes.items()):
+        train_by_hash.setdefault(digest, name)
+    copies = sorted(
+        (name, train_by_hash[digest])
+        for name, digest in val_hashes.items()
+        if digest in train_by_hash
+    )
+    if copies:
+        val_name, train_name = copies[0]
+        p.error(
+            f"--val-dir {val_ref.root} has {len(copies)} of {len(val_hashes)} images "
+            f"that are byte-for-byte copies of --train-dir {train_ref.root} images, "
+            f"for example {val_name} and {train_name}. Give each split its own images; "
+            "dataset plans with the same seed can render the same images."
+        )
 
 
 async def main() -> int:
@@ -141,7 +169,8 @@ async def main() -> int:
         help=(
             "Write a reproducibility run manifest next to the trajectory JSON. "
             "It records a SHA-256 digest of the --train-dir and --val-dir "
-            "folders, which reads every file once before training."
+            "folders, which reads every file once before training, and stops "
+            "if a --val-dir image is a byte-for-byte copy of a --train-dir image."
         ),
     )
     p.add_argument(
@@ -226,9 +255,14 @@ async def main() -> int:
 
         # Hash the folders themselves, never a dataset manifest's value, and do
         # it before training so a folder problem stops the run early (#867).
+        # The same per-file hashes show validation images copied from training
+        # (#1013), so each file is read only once.
+        train_hashes = _dataset_file_hashes(p, "--train-dir", train_ref)
+        val_hashes = _dataset_file_hashes(p, "--val-dir", val_ref)
+        _reject_copied_validation_images(p, train_ref, train_hashes, val_ref, val_hashes)
         dataset_digests = {
-            "training": _dataset_digest(p, "--train-dir", train_ref),
-            "validation": _dataset_digest(p, "--val-dir", val_ref),
+            "training": dataset_sha256_from_hashes(train_hashes),
+            "validation": dataset_sha256_from_hashes(val_hashes),
         }
 
     # Iteration-0 config: what overfit in the baseline run (no regularization).

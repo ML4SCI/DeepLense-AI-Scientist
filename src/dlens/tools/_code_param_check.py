@@ -87,6 +87,7 @@ from __future__ import annotations
 
 import ast
 import re
+import warnings
 from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator
@@ -2235,30 +2236,48 @@ def _arguments(
     built: dict[int, Any] | None = None,
     mutated: set[int] | None = None,
     bound: frozenset[str] = frozenset(),
+    given_twice: set[str] | None = None,
 ) -> dict[str, Any]:
     """The call's arguments, resolved and bound to the callee's leading parameter ``names``.
 
     Keyword arguments are kept under their own names. An argument the call does
     not pass is absent, or UNRESOLVED when a ``*`` or ``**`` expansion that cannot
-    be resolved might be passing it.
+    be resolved might be passing it. A name passed more than once (by position and
+    by keyword, or by a keyword and a ``**`` mapping) is UNRESOLVED, and is added
+    to ``given_twice`` when that set is passed. For a lenstronomy call Python
+    raises TypeError; a function of the script's own can still run, when the name
+    is a positional-only parameter and also a key of its ``**`` parameter.
     """
     out: dict[str, Any] = {}
+    twice: set[str] = set()
+
+    def bind(name: str, value: Any) -> None:
+        if name in out:
+            twice.add(name)
+        out[name] = value
+
     opaque = False
     for i, arg in enumerate(call.args):
         if isinstance(arg, ast.Starred):
             opaque = True
             break
         if i < len(names):
-            out[names[i]] = _resolve(arg, symbols, alloc, built, mutated, bound)
+            bind(names[i], _resolve(arg, symbols, alloc, built, mutated, bound))
     for keyword in call.keywords:
         if keyword.arg is not None:
-            out[keyword.arg] = _resolve(keyword.value, symbols, alloc, built, mutated, bound)
+            bind(keyword.arg, _resolve(keyword.value, symbols, alloc, built, mutated, bound))
             continue
         mapping = _resolve(keyword.value, symbols, alloc, built, mutated, bound)
         if isinstance(mapping, dict):
-            out.update({k: v for k, v in mapping.items() if isinstance(k, str)})
+            for k, v in mapping.items():
+                if isinstance(k, str):
+                    bind(k, v)
         else:
             opaque = True
+    for name in twice:
+        out[name] = UNRESOLVED
+    if given_twice is not None:
+        given_twice.update(twice)
     if opaque:
         for name in names:
             out.setdefault(name, UNRESOLVED)
@@ -2296,11 +2315,17 @@ def _build(
             else UNRESOLVED
         )
         return _Built("ImageData", {"config": snapshot}, _new_ids(alloc))
-    args = _arguments(call, symbols, _PARAMETERS[name], alloc, built, mutated, bound)
+    given_twice: set[str] = set()
+    args = _arguments(call, symbols, _PARAMETERS[name], alloc, built, mutated, bound, given_twice)
+    if given_twice:
+        # Python raises TypeError on this call, so it builds nothing.
+        return UNRESOLVED
     if name == "data_configure_simple":
         for camel, snake in _GRID_ALIASES:
             if snake in args:
-                args[camel] = args.pop(snake)
+                value = args.pop(snake)
+                # Both spellings bound is the same argument given twice (TypeError).
+                args[camel] = UNRESOLVED if camel in args else value
         # numPix and deltaPix are required; exposure_time and background_rms default to None.
         return _Built(
             name,
@@ -5969,7 +5994,13 @@ class _Walker:
             return False
         a = fn.args
         positional = [p.arg for p in (*a.posonlyargs, *a.args)]
-        given = _arguments(call, state.symbols, tuple(positional), self._alloc, built, state.mutated, self.bound_names)
+        given_twice: set[str] = set()
+        given = _arguments(
+            call, state.symbols, tuple(positional), self._alloc, built, state.mutated, self.bound_names, given_twice
+        )
+        if given_twice:
+            # The parameter is UNRESOLVED, so edits the body makes through it can't be followed.
+            self._escape_call_args(call, state, built)
         for v in given.values():
             self._record_built(v)
 
@@ -6511,11 +6542,32 @@ def compare_code_to_params(code: str, params: LensParameterSet) -> CodeParamComp
     values at runtime cannot silently pass.
     """
     try:
-        found = extract_lenstronomy_inputs(code)
-    except SyntaxError as exc:
+        # compile() runs nothing, but rejects what ast.parse accepts and Python
+        # does not: a module-level return, break, continue, yield or await, a
+        # module-level nonlocal, a name assigned before its global statement,
+        # and return or yield in a class body. A script nested too deeply for
+        # Python to parse or compile raises RecursionError, or MemoryError when it
+        # overflows the parser's own stack, and a lone surrogate in the text raises
+        # ValueError, so Python could not run it either.
+        with warnings.catch_warnings():
+            # Compiling can warn (e.g. `x is 1`); the check reports, it does not print.
+            warnings.simplefilter("ignore")
+            compile(code, "<script>", "exec", dont_inherit=True)
+    except (SyntaxError, ValueError, MemoryError, RecursionError) as exc:
         return CodeParamComparison(
             passed=False, matched=[], diverged=[], missing=["<script>"],
             unresolved=[], messages=[f"script is not parseable: {exc}"],
+        )
+    try:
+        with warnings.catch_warnings():
+            # ast.parse warns as compile() does, and under `python -W error` the warning would raise.
+            warnings.simplefilter("ignore")
+            found = extract_lenstronomy_inputs(code)
+    except RecursionError:
+        # Python compiles and runs the script, but the walk can't finish.
+        return CodeParamComparison(
+            passed=False, matched=[], diverged=[], missing=[],
+            unresolved=["<script>"], messages=["script too deeply nested to check"],
         )
 
     matched: list[str] = []

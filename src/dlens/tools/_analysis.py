@@ -139,6 +139,23 @@ def compute_analysis(infer: InferResult, class_names: Optional[list[str]] = None
             )
             probs = None
 
+    if probs is not None:
+        # Accuracy comes from predictions and macro AUC from probabilities, so
+        # a prediction below its row's maximum means the two fields disagree
+        # (rows out of order, or predictions from another run) and the summary
+        # can claim total failure and perfect ranking at once. Ties are a
+        # valid prediction. Mirrors the calibration validator.
+        for idx in range(pred.size):
+            pred_prob = float(probs[idx, int(pred[idx])])
+            max_prob = float(probs[idx].max())
+            if pred_prob < max_prob:
+                raise ValueError(
+                    f"InferResult.predictions[{idx}]={int(pred[idx])} "
+                    f"({names[int(pred[idx])]!r}) has probability {pred_prob!r}, "
+                    f"below the row maximum {max_prob!r}; "
+                    "predictions must match the probability rows."
+                )
+
     cm = np.zeros((k, k), dtype=int)
     for t, p in zip(y, pred):
         cm[t, p] += 1

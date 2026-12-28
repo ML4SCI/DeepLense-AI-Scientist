@@ -91,6 +91,11 @@ async def main() -> int:
             f"argument --out: refusing to overwrite the published E2 artifact "
             f"{PUBLISHED_E2_ARTIFACT}; pass a separate output path"
         )
+    source_path = Path(args.source).expanduser().resolve()
+    if out_path == source_path or (
+        out_path.exists() and source_path.exists() and out_path.samefile(source_path)
+    ):
+        p.error("--out and --source must be different files")
 
     from dlens.agents._architecture_search import ArchitectureJudge, _params_m
     from dlens.agents._models import OpenAIModel

@@ -33,6 +33,11 @@ def _load_script():
     return module
 
 
+def _distinct_file_hashes(root, class_names):
+    """Stand-in per-file hashes that differ per folder, so no copy is reported (#1013)."""
+    return {"no_sub_0.npy": sha256(str(root).encode()).hexdigest()}
+
+
 def _patch_ref(monkeypatch, module, ref_calls):
     def stop_at_ref(*args, **kwargs):
         ref_calls.append((args, kwargs))
@@ -319,7 +324,7 @@ def test_planner_api_error_writes_partial_json_and_exits_1(monkeypatch, tmp_path
     monkeypatch.setattr(module, "OpenAIModel", lambda model_name: FunctionModel(rate_limited_llm))
     monkeypatch.setattr(module, "TorchTrainBackend", lambda output_root: MockTrainBackend())
     monkeypatch.setattr(module, "TorchInferBackend", MockInferBackend)
-    monkeypatch.setattr(module, "canonical_dataset_sha256", lambda root, class_names: "0" * 64)
+    monkeypatch.setattr(module, "loader_file_sha256s", _distinct_file_hashes)
 
     assert asyncio.run(module.main()) == 1
 
@@ -379,7 +384,7 @@ def test_training_error_writes_partial_json_and_exits_1(monkeypatch, tmp_path, c
     )
     monkeypatch.setattr(module, "TorchTrainBackend", lambda output_root: OutOfMemoryOnThirdRun())
     monkeypatch.setattr(module, "TorchInferBackend", MockInferBackend)
-    monkeypatch.setattr(module, "canonical_dataset_sha256", lambda root, class_names: "0" * 64)
+    monkeypatch.setattr(module, "loader_file_sha256s", _distinct_file_hashes)
 
     assert asyncio.run(module.main()) == 1
 

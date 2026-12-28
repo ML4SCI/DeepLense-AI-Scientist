@@ -356,6 +356,8 @@ OTHER_PROBS = [[0.6, 0.4], [0.2, 0.8], [0.9, 0.1], [0.3, 0.7], [0.55, 0.45]]
 
 
 def _run_state_evidence(tmp_path, run_metadata, **infer):
+    if "inference_run_id" in run_metadata:
+        infer.setdefault("run_id", run_metadata["inference_run_id"])
     run = _run(**infer)
     provenance = ProvenanceRecord(
         python_version="3",
@@ -408,6 +410,78 @@ def test_evidence_from_another_run_is_unverifiable(
     for result in results:
         _assert_unverifiable(result, f"different {key} values")
         assert result.num_samples == 5
+
+
+@pytest.mark.parametrize("probabilities", [PROBS, OTHER_PROBS], ids=["same", "other"])
+def test_evidence_from_another_split_is_unverifiable(tmp_path, probabilities):
+    claims = _report_claims(
+        tmp_path,
+        run_metadata=RUN,
+        dataset={"class_names": ["a", "b"], "split": " Validation "},
+    )
+    evidence = _run_artifact_evidence(
+        tmp_path,
+        RUN,
+        probabilities=probabilities,
+        dataset={"class_names": ["a", "b"], "split": "test"},
+    )
+    for result in verify_calibration_claims(claims, evidence):
+        _assert_unverifiable(result, "different split values: ' Validation ' and 'test'")
+
+
+@pytest.mark.parametrize("probabilities", [PROBS, OTHER_PROBS], ids=["same", "other"])
+def test_evidence_from_another_inference_run_is_unverifiable(
+    tmp_path, run_evidence, probabilities
+):
+    claims = _report_claims(tmp_path, run_metadata={**RUN, "inference_run_id": "old"})
+    evidence = run_evidence({**RUN, "inference_run_id": "new"}, probabilities=probabilities)
+    for result in verify_calibration_claims(claims, evidence):
+        _assert_unverifiable(result, "different inference_run_id values: 'old' and 'new'")
+
+
+@pytest.mark.parametrize("report_split", ["val", "validation", " Validation "])
+@pytest.mark.parametrize("evidence_split", ["val", "validation", " Validation "])
+def test_validation_split_aliases_match(tmp_path, report_split, evidence_split):
+    claims = _report_claims(
+        tmp_path,
+        run_metadata=RUN,
+        dataset={"class_names": ["a", "b"], "split": report_split},
+    )
+    evidence = _run_artifact_evidence(
+        tmp_path, RUN, dataset={"class_names": ["a", "b"], "split": evidence_split}
+    )
+    assert [r.status for r in verify_calibration_claims(claims, evidence)] == ["verified"] * 2
+
+
+@pytest.mark.parametrize("report_split, evidence_split", [(None, "val"), ("val", None)])
+def test_missing_split_is_not_a_conflict(tmp_path, report_split, evidence_split):
+    claims = _report_claims(
+        tmp_path,
+        run_metadata=RUN,
+        dataset={"class_names": ["a", "b"], "split": report_split},
+    )
+    evidence = _run_artifact_evidence(
+        tmp_path, RUN, dataset={"class_names": ["a", "b"], "split": evidence_split}
+    )
+    assert [r.status for r in verify_calibration_claims(claims, evidence)] == ["verified"] * 2
+
+
+@pytest.mark.parametrize("report_id, evidence_id", [(None, "new"), ("old", None)])
+def test_missing_inference_run_id_is_not_a_conflict(tmp_path, report_id, evidence_id):
+    claims = _report_claims(tmp_path, run_metadata={**RUN, "inference_run_id": report_id})
+    evidence = _run_artifact_evidence(tmp_path, {**RUN, "inference_run_id": evidence_id})
+    assert [r.status for r in verify_calibration_claims(claims, evidence)] == ["verified"] * 2
+
+
+def test_matching_inference_run_keeps_the_metric_comparison(tmp_path, run_evidence):
+    metadata = {**RUN, "inference_run_id": "same"}
+    ece, brier = _report_claims(
+        tmp_path, run_metadata=metadata,
+        dataset={"class_names": ["a", "b"], "split": "validation"},
+    )
+    wrong = replace(brier, reported=brier.reported + 0.01)
+    results = verify_calibration_claims([ece, brier, wrong], run_evidence(metadata))
+    assert [r.status for r in results] == ["verified", "verified", "mismatch"]
 
 
 def test_different_sample_count_is_unverifiable(tmp_path, run_evidence):

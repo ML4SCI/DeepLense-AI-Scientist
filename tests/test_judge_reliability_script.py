@@ -165,9 +165,24 @@ def test_main_exits_1_when_every_trial_fails(monkeypatch, tmp_path, capsys):
 
 
 def test_main_exits_0_and_counts_attempts_when_some_trials_fail(monkeypatch, tmp_path):
+    (tmp_path / "e2.json").write_bytes(b"previous report")
     code, result = _run_e2_with(monkeypatch, tmp_path, [RuntimeError("down"), list(range(10))])
     assert code == 0
     assert (result["summary"]["n_rankings"], result["summary"]["attempted"]) == (1, 2)
+
+
+def test_main_refuses_to_overwrite_input(input_and_alias, monkeypatch, capsys):
+    source, out = input_and_alias
+    before = source.read_bytes()
+    monkeypatch.setattr(models_module, "OpenAIModel", lambda **kw: pytest.fail("model built"))
+    monkeypatch.setattr("sys.argv", [
+        "run_judge_reliability.py", "--source", str(source), "--out", str(out),
+    ])
+    with pytest.raises(SystemExit) as exc:
+        asyncio.run(script.main())
+    assert exc.value.code == 2
+    assert "--out and --source must be different files" in capsys.readouterr().err
+    assert source.read_bytes() == before
 
 
 def test_main_refuses_to_overwrite_the_published_e2_artifact(monkeypatch, capsys):
