@@ -114,3 +114,38 @@ def test_upper_and_zero_boundaries_are_accepted():
 
     state = ExperimentState(hypothesis="h", max_iterations=1)
     assert state.max_iterations == 1
+
+
+@pytest.mark.parametrize(
+    "build, loc",
+    [
+        # learning_rate and weight_decay are capped at 1.0 (#1089).
+        (lambda: TrainingConfig(loss="cross_entropy", learning_rate=1.0001), ("learning_rate",)),
+        (lambda: TrainingConfig(loss="cross_entropy", weight_decay=1.0001), ("weight_decay",)),
+    ],
+    ids=[
+        "learning_rate_above_one",
+        "weight_decay_above_one",
+    ],
+)
+def test_training_config_rejects_values_above_one(build, loc):
+    with pytest.raises(ValidationError) as exc:
+        build()
+    error = exc.value.errors()[0]
+    assert error["loc"] == loc
+    assert error["type"] == "less_than_equal"
+
+
+def test_training_config_accepts_one_and_patience_above_epochs():
+    # 1.0 is the inclusive cap for both fields (#1089), and a patience
+    # above epochs stays valid: it means train to the end, keep best epoch.
+    config = TrainingConfig(
+        loss="cross_entropy",
+        learning_rate=1.0,
+        weight_decay=1.0,
+        epochs=30,
+        early_stop_patience=5000,
+    )
+    assert config.learning_rate == 1.0
+    assert config.weight_decay == 1.0
+    assert config.early_stop_patience == 5000   

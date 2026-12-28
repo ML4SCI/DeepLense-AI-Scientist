@@ -1495,7 +1495,7 @@ class _DivergingAfterTrain:
 def test_loop_keeps_earlier_runs_when_training_diverges():
     decisions = [
         {"action": "train", "rationale": "Gap is wide -> push the learning rate up.",
-         "updated_params": {"learning_rate": 1e9}},
+         "updated_params": {"learning_rate": 1.0}},
     ]
     loop = ExperimentLoop(
         strategy=_scripted_strategy(decisions),
@@ -1516,7 +1516,7 @@ def test_loop_keeps_earlier_runs_when_training_diverges():
     assert guard.source == "loop_guard"
     assert "training diverged" in guard.rationale
     assert guard.planner_decision is not None
-    assert guard.planner_decision.updated_params == {"learning_rate": 1e9}
+    assert guard.planner_decision.updated_params == {"learning_rate": 1.0}
 
 
 def test_loop_propagates_divergence_on_the_first_iteration():
