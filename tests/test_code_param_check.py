@@ -6332,3 +6332,13 @@ def test_class_body_saved_array_events_are_propagated(snippet: str, passes: bool
 def test_own_operator_or_late_annotation_is_not_passed(snippet):
     code = _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER, snippet)
     assert not compare_code_to_params(code, _PARAMS).passed
+
+
+@pytest.mark.parametrize("snippet", [
+    "from dataclasses import dataclass\n@dataclass\nclass Vec:\n    x: float\n    y: float\n    def __add__(self, other):\n        return Vec(self.x + other.x, self.y + other.y)\nshift = Vec(1.0, 2.0) + Vec(0.5, 0.5)\nprint(shift)\n",
+    "import numpy as np\nclass ImageDataset:\n    def __init__(self, images):\n        self.images = images\n    def __len__(self):\n        return len(self.images)\n    def __getitem__(self, idx):\n        return np.asarray(self.images[idx], dtype=np.float32)\nds = ImageDataset([1.0, 2.0])\nprint(len(ds), ds[0])\n",
+    "class Band:\n    def __init__(self, name):\n        self.name = name\n    def __eq__(self, other):\n        return isinstance(other, Band) and self.name == other.name\nif numPix == 64:\n    print('ok')\n",
+])
+def test_ordinary_operator_or_annotation_still_passes(snippet):
+    code = _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER, snippet)
+    assert compare_code_to_params(code, _PARAMS).passed
