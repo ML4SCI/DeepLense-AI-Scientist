@@ -574,6 +574,8 @@ def resume_dataset_plan(
     each file's contents are also checked against its recorded SHA-256. Any
     incomplete or corrupted chunk (including partial files left behind when a
     write failed mid-chunk) and stray temp files are cleaned and re-executed.
+    If all chunks are intact, resume saves corrected generation counts without
+    regenerating images. A healthy completed manifest is left untouched.
 
     When ``backend`` is ``None``, the backend is reconstructed from
     ``manifest.backend`` with default settings (``get_backend(manifest.backend)``),
@@ -641,8 +643,13 @@ def resume_dataset_plan(
     for tmp_file in output_dir.glob(".*.tmp"):
         tmp_file.unlink(missing_ok=True)
 
+    total_done = sum(per_class_done.values())
+    counts_changed = (
+        manifest.total_generated != total_done
+        or manifest.per_class_generated != per_class_done
+    )
     manifest.output_dir = str(output_dir)
-    manifest.total_generated = sum(per_class_done.values())
+    manifest.total_generated = total_done
     manifest.per_class_generated = per_class_done
 
     expected_dataset_sha256 = None
@@ -666,6 +673,9 @@ def resume_dataset_plan(
             )
         )
     ):
+        if counts_changed:
+            manifest.updated_at = _utc_now()
+            _write_manifest(output_dir, manifest)
         return manifest
 
     dataset_shape = manifest.image_shape if verified_completed > 0 else None

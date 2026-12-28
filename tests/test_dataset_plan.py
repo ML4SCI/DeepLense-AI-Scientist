@@ -10,6 +10,7 @@ import shutil
 import stat
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -693,6 +694,60 @@ def test_resume_repairs_inconsistent_dataset_digest(
     persisted = load_manifest(output_dir)
     assert persisted.dataset_sha256 == expected_digest
     assert persisted.dataset_sha256_rule == DATASET_SHA256_RULE
+
+
+@pytest.mark.parametrize("hash_files", [False, True])
+@pytest.mark.parametrize(
+    "stale_counts",
+    [
+        pytest.param({"total_generated": 5}, id="total"),
+        pytest.param({"per_class_generated": {"no_sub": 1, "cdm": 3, "axion": 2}}, id="classes"),
+        pytest.param(
+            {"total_generated": 5, "per_class_generated": {"no_sub": 1, "cdm": 2, "axion": 2}},
+            id="both",
+        ),
+        pytest.param({}, id="healthy"),
+    ],
+)
+def test_resume_completed_dataset_counts(tmp_path: Path, hash_files: bool, stale_counts: dict):
+    from dlens.tools import _dataset_plan as dp_mod
+
+    backend = MockBackend()
+    manifest = execute_dataset_plan(
+        _three_class_plan(count=2, model_config_name=SimModelConfig.MODEL_II),
+        backend=backend,
+        output_root=tmp_path,
+        hash_files=hash_files,
+    )
+    path = Path(manifest.output_dir) / "manifest.json"
+    if stale_counts:
+        raw = json.loads(path.read_text())
+        raw.update(stale_counts, updated_at="2000-01-01T00:00:00+00:00")
+        path.write_text(json.dumps(raw))
+    before = path.read_bytes()
+
+    with (
+        patch.object(backend, "generate", side_effect=AssertionError("unexpected regeneration")),
+        patch.object(dp_mod, "_write_manifest", wraps=dp_mod._write_manifest) as write,
+    ):
+        resumed = resume_dataset_plan(path, backend=backend)
+        reloaded = load_manifest(path)
+        assert reloaded.to_dataset_ref(verify=True).num_samples == 6
+        assert reloaded.total_generated == resumed.total_generated == 6
+        assert reloaded.per_class_generated == resumed.per_class_generated
+        assert reloaded.per_class_generated == manifest.per_class_generated
+        if stale_counts:
+            write.assert_called_once()
+            assert reloaded.updated_at == resumed.updated_at != raw["updated_at"]
+        else:
+            write.assert_not_called()
+            assert path.read_bytes() == before
+
+        # Moving a healthy dataset changes output_dir alone and must not cause a write.
+        moved = path.parent.rename(tmp_path / "moved")
+        write.reset_mock()
+        resume_dataset_plan(moved, backend=backend)
+        write.assert_not_called()
 
 
 @pytest.mark.parametrize("chunk_status", [ChunkStatus.PENDING, ChunkStatus.FAILED])
