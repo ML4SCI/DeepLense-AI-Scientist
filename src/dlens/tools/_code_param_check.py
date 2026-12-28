@@ -4294,9 +4294,13 @@ class _Walker:
                         state.found[f"assigned:{_CONVENTIONAL[name]}"] = UNRESOLVED
         if ended:
             return True
-        for stmt in node.body:
+        pending: list[ast.AST] = list(node.body)
+        while pending:
+            stmt = pending.pop(0)
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 self.escape_function(stmt, state)
+            elif not isinstance(stmt, (ast.ClassDef, ast.expr)):
+                pending.extend(ast.iter_child_nodes(stmt))  # a def under if, try, with, ...
         self.functions.pop(node.name, None)
         state.symbols[node.name] = UNRESOLVED
         state.aliases.pop(node.name, None)
@@ -6245,17 +6249,28 @@ def _operator_use(node: ast.AST) -> tuple[set[str], list[ast.expr]]:
     return set(), []
 
 
+_DISPATCHED_METHODS = frozenset(
+    {f"__{prefix}{name}__" for name in _OPERATOR_NAMES.values() for prefix in ("", "r", "i")}
+    | set(_UNARY_METHODS.values())
+    | {m for methods in _COMPARE_METHODS.values() for m in methods}
+    | {m for methods in _SUBSCRIPT_METHODS.values() for m in methods}
+)
+
+
 def _own_operator_methods(tree: ast.Module) -> frozenset[str]:
-    """Names of the methods that the script's own classes define."""
+    """Operator methods that the script could give a class, however it does so."""
     names: set[str] = set()
     for node in ast.walk(tree):
-        if isinstance(node, ast.ClassDef):
-            for item in node.body:
-                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    names.add(item.name)
-                elif isinstance(item, ast.Assign):
-                    names.update(t.id for t in item.targets if isinstance(t, ast.Name))
-    return frozenset(names)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            names.add(node.name)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            names.add(node.id)
+        elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store):
+            names.add(node.attr)
+        elif isinstance(node, ast.Constant) and node.value in _DISPATCHED_METHODS:
+            names.add(node.value)  # setattr(K, "__or__", f), type("K", (), {"__or__": f})
+    # "keys" is an ordinary word, so only a definition or assignment of it counts.
+    return frozenset(names & (_DISPATCHED_METHODS | {"keys"}))
 
 
 def _annotation_expressions(node: ast.stmt) -> Iterator[ast.expr]:
