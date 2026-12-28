@@ -139,6 +139,11 @@ _DESCRIBED_ARGUMENTS = {
     "ImageData": frozenset(),
 }
 _EXTRA_POSITIONAL = "<positional>"  # stands for arguments past the end of a signature
+# The keys of data_configure_simple's dict: ImageData(**kwargs_data, background_rms=None) gives
+# background_rms twice, and Python raises TypeError.
+_KWARGS_DATA_KEYS = frozenset({
+    "image_data", "exposure_time", "background_rms", "ra_at_xy_0", "dec_at_xy_0", "transform_pix2angle",
+})
 
 # The leading parameters of the calls the check follows (identical in 1.9.2 and 1.14).
 _PARAMETERS = {
@@ -2366,7 +2371,9 @@ def _build(
         )
         # Its other keywords (ra_shift=..., noise_map=...) are judged like the others'.
         extras = {
-            k.arg: _resolve(k.value, symbols, alloc, built, mutated, bound)
+            k.arg: UNRESOLVED
+            if k.arg in _KWARGS_DATA_KEYS
+            else _resolve(k.value, symbols, alloc, built, mutated, bound)
             for k in call.keywords
             if k.arg is not None
         }

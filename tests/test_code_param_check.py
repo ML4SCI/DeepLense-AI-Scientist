@@ -841,6 +841,26 @@ def test_builder_argument_computed_at_runtime_is_unresolved(old, new, field):
     assert field in comp.unresolved
 
 
+@pytest.mark.parametrize(
+    ("keyword", "value"),
+    [
+        ("image_data", "None"),
+        ("exposure_time", "5400.0"),
+        ("background_rms", "None"),
+        ("ra_at_xy_0", "0"),
+        ("dec_at_xy_0", "0"),
+        ("transform_pix2angle", "None"),
+    ],
+    ids=["image_data", "exposure_time", "background_rms", "ra_at_xy_0", "dec_at_xy_0", "transform_pix2angle"],
+)
+def test_image_data_keyword_the_kwargs_dict_already_holds_is_unresolved(keyword, value):
+    # ImageData(**kwargs_data, background_rms=None) gives background_rms twice: TypeError.
+    program = _program_with(_IMAGE_DATA_LINE, f"data_class = ImageData(**kwargs_data, {keyword}={value})")
+    comp = compare_code_to_params(program, _PARAMS)
+    assert not comp.passed
+    assert comp.unresolved == [f"ImageData.{keyword}"]
+
+
 def test_builder_signature_table_matches_lenstronomy_1_9_2():
     lenstronomy = pytest.importorskip("lenstronomy")
     if lenstronomy.__version__ != "1.9.2":

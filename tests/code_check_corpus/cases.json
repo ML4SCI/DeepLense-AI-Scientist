@@ -23470,6 +23470,30 @@
    "new": [
     "data_class = ImageData(**kwargs_data, ra_shift=0, dec_shift=0)"
    ]
+  },
+  {
+   "id": "c1571",
+   "label": "746 ImageData(**kwargs_data, background_rms=None): the key is given twice (TypeError)",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "data_class = ImageData(**kwargs_data)"
+   ],
+   "new": [
+    "data_class = ImageData(**kwargs_data, background_rms=None)"
+   ]
+  },
+  {
+   "id": "c1572",
+   "label": "746 ImageData(**kwargs_data, ra_at_xy_0=0): the key is given twice (TypeError)",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "data_class = ImageData(**kwargs_data)"
+   ],
+   "new": [
+    "data_class = ImageData(**kwargs_data, ra_at_xy_0=0)"
+   ]
   }
  ]
 }
