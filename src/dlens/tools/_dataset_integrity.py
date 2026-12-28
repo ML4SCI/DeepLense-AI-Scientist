@@ -28,15 +28,13 @@ def dataset_sha256_from_hashes(file_hashes: Mapping[str, str]) -> str:
     return hashlib.sha256(lines.encode("utf-8")).hexdigest()
 
 
-def canonical_dataset_sha256(
+def loader_file_sha256s(
     dataset_directory: str | os.PathLike[str], class_names: Sequence[str]
-) -> str:
-    """Hash loader-visible class ``.npy`` files in canonical filename order.
+) -> dict[str, str]:
+    """Return ``{filename: sha256}`` for every loader-visible class ``.npy`` file.
 
-    A published dataset recipe may instead hash every ``*.npy`` in the
-    directory. Both use filename-sorted ``<sha256>  <filename>\\n`` records, so
-    the digests match when no unrelated ``.npy`` files are present; otherwise
-    the recipe may include files this loader-focused digest excludes.
+    These are the files the training loaders read, so callers can compare two
+    splits file by file and build the dataset digest from one read of each file.
     """
     if not class_names:
         raise ValueError("class_names must not be empty.")
@@ -47,12 +45,26 @@ def canonical_dataset_sha256(
         raise ValueError(
             f"No .npy samples found under {str(root)!r} for class(es) {missing}."
         )
-    hashes = {
+    return {
         Path(path).name: sha256_file(path)
         for _, paths in class_files
         for path in paths
     }
-    return dataset_sha256_from_hashes(hashes)
+
+
+def canonical_dataset_sha256(
+    dataset_directory: str | os.PathLike[str], class_names: Sequence[str]
+) -> str:
+    """Hash loader-visible class ``.npy`` files in canonical filename order.
+
+    A published dataset recipe may instead hash every ``*.npy`` in the
+    directory. Both use filename-sorted ``<sha256>  <filename>\\n`` records, so
+    the digests match when no unrelated ``.npy`` files are present; otherwise
+    the recipe may include files this loader-focused digest excludes.
+    """
+    return dataset_sha256_from_hashes(
+        loader_file_sha256s(dataset_directory, class_names)
+    )
 
 
 def verify_dataset_manifest(

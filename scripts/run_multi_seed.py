@@ -38,6 +38,7 @@ import sys
 import time
 from contextlib import contextmanager
 from numbers import Integral
+from pathlib import Path
 from typing import Optional
 
 from dlens.agents._architecture_search import (
@@ -63,6 +64,7 @@ from dlens.tools._torch_backends import _device, TorchInferBackend, TorchTrainBa
 from dlens.tools._training import build_dataset_ref as dataset_ref
 from dlens.tools._training import require_distinct_dirs
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
 RULE = "=" * 78
 
 # The two architectures Experiment A takes as given: the agent's pick from the
@@ -206,7 +208,7 @@ def environment_info(llm_id: str) -> dict:
     import torch
     try:
         commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True,
-                                text=True).stdout.strip()
+                                text=True, check=True, cwd=REPO_ROOT).stdout.strip()
     except Exception:
         commit = "unknown"
     return {

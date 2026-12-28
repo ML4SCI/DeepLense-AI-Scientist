@@ -21,7 +21,7 @@ from dlens.schemas._run_manifest import (
     TrainingRunProvenance,
 )
 from dlens.tools._dataset_integrity import DATASET_SHA256_RULE
-from dlens.tools._dataset_plan import _collect_software_versions
+from dlens.tools._dataset_plan import _collect_software_versions, _write_text_atomic
 from dlens.tools._provenance import _git_commit, _git_dirty
 from dlens.tools._hashing import sha256_file
 
@@ -173,14 +173,14 @@ def write_run_manifest(
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
 
-    target.write_text(
+    text = (
         json.dumps(
             manifest.model_dump(mode="json"),
             indent=2,
             ensure_ascii=False,
         )
-        + "\n",
-        encoding="utf-8",
+        + "\n"
     )
+    _write_text_atomic(target, text)
 
     return target

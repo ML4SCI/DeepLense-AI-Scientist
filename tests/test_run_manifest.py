@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -339,3 +341,59 @@ def test_build_manifest_rejects_digest_for_unknown_dataset(tmp_path):
             datasets=_two_datasets(tmp_path),
             dataset_digests={"test": "a" * 64},
         )
+
+
+def test_write_run_manifest_preserves_existing_file_on_encoding_error(tmp_path):
+    output = tmp_path / "run_manifest.json"
+    original = build_run_manifest(
+        manifest_path=output,
+        state=ExperimentState(hypothesis="original manifest"),
+        planner_model="original-model",
+    )
+    write_run_manifest(original, output)
+    before = output.read_bytes()
+
+    broken = build_run_manifest(
+        manifest_path=output,
+        state=ExperimentState(hypothesis="broken manifest"),
+        planner_model="model\udcff",
+    )
+
+    with pytest.raises(UnicodeEncodeError):
+        write_run_manifest(broken, output)
+
+    assert output.read_bytes() == before
+    assert list(tmp_path.glob(".*run_manifest*.tmp")) == []
+
+
+def test_write_run_manifest_leaves_no_file_on_encoding_error_for_new_path(tmp_path):
+    output = tmp_path / "run_manifest.json"
+    broken = build_run_manifest(
+        manifest_path=output,
+        state=ExperimentState(hypothesis="broken manifest"),
+        planner_model="model\udcff",
+    )
+
+    with pytest.raises(UnicodeEncodeError):
+        write_run_manifest(broken, output)
+
+    assert not output.exists()
+    assert list(tmp_path.glob(".*run_manifest*.tmp")) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
+def test_write_run_manifest_follows_umask(tmp_path):
+    output = tmp_path / "run_manifest.json"
+    manifest = build_run_manifest(
+        manifest_path=output,
+        state=ExperimentState(hypothesis="permission test"),
+        planner_model="test-model",
+    )
+
+    previous = os.umask(0o022)
+    try:
+        write_run_manifest(manifest, output)
+    finally:
+        os.umask(previous)
+
+    assert (output.stat().st_mode & 0o777) == 0o644

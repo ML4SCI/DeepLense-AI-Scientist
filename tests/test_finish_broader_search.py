@@ -42,6 +42,8 @@ def test_round3_validation_accuracy(tmp_path, monkeypatch, first_accuracy):
             )
 
     out = tmp_path / "round3.json"
+    if first_accuracy is not None:
+        out.write_bytes(b"previous report")
     monkeypatch.setattr(script, "_ref", lambda root, classes: dataset)
     monkeypatch.setattr(script, "ROUND3", script.ROUND3[:2])
     monkeypatch.setattr(_torch_backends, "TorchTrainBackend", lambda **kwargs: StubTrain())
@@ -64,6 +66,28 @@ def test_round3_validation_accuracy(tmp_path, monkeypatch, first_accuracy):
     assert "NaN" not in raw
     assert [row["val_accuracy"] for row in report["results"]] == [0.0, 0.5]
     assert report["round3_winner"] == second
+    # No time was ever recorded for this candidate, so its entry can't give one (#940).
+    (deferred,) = report["deferred"]
+    assert deferred["name"] == "equivariant_c4_wider"
+    assert deferred["reason"] == (
+        "never evaluated: the original run stopped after 7 of 10 epochs, with no recorded time"
+    )
+
+
+@pytest.mark.parametrize("stage", ["tune", "round3"])
+def test_main_refuses_to_overwrite_input(stage, input_and_alias, tmp_path, monkeypatch, capsys):
+    source, out = input_and_alias
+    before = source.read_bytes()
+    monkeypatch.setattr(script, "_ref", lambda *args: pytest.fail("dataset loaded"))
+    monkeypatch.setattr("sys.argv", [
+        "finish_broader_search.py", "--stage", stage, "--data-root", str(tmp_path),
+        "--test-root", str(tmp_path), "--round3-json", str(source), "--out", str(out),
+    ])
+    with pytest.raises(SystemExit) as exc:
+        asyncio.run(script.main())
+    assert exc.value.code == 2
+    assert "--out and --round3-json must be different files" in capsys.readouterr().err
+    assert source.read_bytes() == before
 
 
 @pytest.mark.parametrize(

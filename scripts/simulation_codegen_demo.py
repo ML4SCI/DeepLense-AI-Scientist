@@ -38,6 +38,7 @@ async def run_two_stage(args) -> int:
     from dlens.agents._param_extraction import ParamExtractionAgent
     from dlens.agents._scripted_param_extraction import (
         GOOD_PARAMS,
+        OfflineSandbox,
         make_scripted_extraction_model,
         render_offline_program,
     )
@@ -63,7 +64,7 @@ async def run_two_stage(args) -> int:
             extractor=ParamExtractionAgent(model=make_scripted_extraction_model()),
             codegen=SimulationCodegenAgent(
                 model=make_scripted_codegen_model(code=render_offline_program(GOOD_PARAMS)),
-                sandbox=LocalSandbox(),
+                sandbox=OfflineSandbox(),
             ),
         )
 
