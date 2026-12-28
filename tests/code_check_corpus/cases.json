@@ -21601,7 +21601,7 @@
    ]
   },
   {
-   "id": "c1556",
+   "id": "c1900",
    "kind": "insert",
    "expect": "fail",
    "label": "except-type-inline: a call inside an except type runs before the handler body",
@@ -21613,7 +21613,7 @@
    ]
   },
   {
-   "id": "c1557",
+   "id": "c1901",
    "kind": "insert",
    "expect": "fail",
    "label": "except-type-helper: an except type that calls a helper which mutates the lens",
@@ -21628,7 +21628,7 @@
    ]
   },
   {
-   "id": "c1558",
+   "id": "c1902",
    "kind": "insert",
    "expect": "fail",
    "label": "except-star-type: a call inside an except* type runs before the handler body",
@@ -21640,7 +21640,7 @@
    ]
   },
   {
-   "id": "c1559",
+   "id": "c1903",
    "kind": "insert",
    "expect": "fail",
    "label": "for-target-subscript: a call in the index of a for-loop target runs before the name is bound",
@@ -21651,7 +21651,7 @@
    ]
   },
   {
-   "id": "c1560",
+   "id": "c1904",
    "kind": "insert",
    "expect": "fail",
    "label": "with-as-subscript: a call in the index of a with-as target runs before the name is bound",
@@ -21663,7 +21663,7 @@
    ]
   },
   {
-   "id": "c1561",
+   "id": "c1905",
    "kind": "insert",
    "expect": "fail",
    "label": "comprehension-target: a call in the index of a comprehension target runs before the name is bound",
@@ -21673,7 +21673,7 @@
    ]
   },
   {
-   "id": "c1562",
+   "id": "c1906",
    "kind": "insert",
    "expect": "fail",
    "label": "function-type-param-bound: a call in a PEP 695 function type-parameter bound counts as running",
@@ -21684,7 +21684,7 @@
    ]
   },
   {
-   "id": "c1563",
+   "id": "c1907",
    "kind": "insert",
    "expect": "fail",
    "label": "class-type-param-bound: a call in a PEP 695 class type-parameter bound counts as running",
@@ -21695,7 +21695,7 @@
    ]
   },
   {
-   "id": "c1564",
+   "id": "c1908",
    "kind": "insert",
    "expect": "fail",
    "label": "a call in an except type runs on the shared clause state, in clause order",
@@ -21709,7 +21709,7 @@
    ]
   },
   {
-   "id": "c1565",
+   "id": "c1909",
    "kind": "insert",
    "expect": "fail",
    "label": "a comprehension target index can use a name bound just before it",
@@ -21719,7 +21719,7 @@
    ]
   },
   {
-   "id": "c1566",
+   "id": "c1910",
    "kind": "insert",
    "expect": "fail",
    "label": "a plain assignment target index can use a name bound just before it",
@@ -21729,7 +21729,7 @@
    ]
   },
   {
-   "id": "c1567",
+   "id": "c1911",
    "kind": "insert",
    "expect": "fail",
    "label": "a lens dict stored through a loop target is still tracked",
@@ -21741,7 +21741,7 @@
    ]
   },
   {
-   "id": "c1568",
+   "id": "c1912",
    "kind": "insert",
    "expect": "fail",
    "label": "a type-parameter bound whose names were rebound before it is read fails closed",
@@ -21754,7 +21754,7 @@
    ]
   },
   {
-   "id": "c1569",
+   "id": "c1913",
    "kind": "replace",
    "expect": "fail",
    "label": "save in a type that does not match, with a later clause that does",
@@ -21776,7 +21776,7 @@
    ]
   },
   {
-   "id": "c1570",
+   "id": "c1914",
    "kind": "replace",
    "expect": "fail",
    "label": "save in a bound whose array name is rebound before the bound is read",
@@ -21797,7 +21797,7 @@
    ]
   },
   {
-   "id": "c1571",
+   "id": "c1915",
    "label": "a bound on a def at the top of the script edits the lens, read before the render",
    "kind": "program",
    "expect": "fail",
@@ -21832,7 +21832,7 @@
    ]
   },
   {
-   "id": "c1572",
+   "id": "c1916",
    "label": "a type statement at the top of the script edits the lens, read before the render",
    "kind": "program",
    "expect": "fail",
@@ -21866,7 +21866,7 @@
    ]
   },
   {
-   "id": "c1573",
+   "id": "c1917",
    "label": "a bound on a method edits the lens, read after the class",
    "kind": "insert",
    "expect": "fail",
@@ -21878,7 +21878,7 @@
    ]
   },
   {
-   "id": "c1574",
+   "id": "c1918",
    "label": "a bound on a function made in a helper edits the lens, read outside the helper",
    "kind": "insert",
    "expect": "fail",
@@ -21891,7 +21891,7 @@
    ]
   },
   {
-   "id": "c1575",
+   "id": "c1919",
    "label": "tuple target: an index edits the lens dict, a later name gets the list that holds it",
    "kind": "insert",
    "expect": "fail",
@@ -21902,7 +21902,7 @@
    ]
   },
   {
-   "id": "c1576",
+   "id": "c1920",
    "label": "chained targets: an index edits the lens dict, the next target gets the pair that holds it",
    "kind": "insert",
    "expect": "fail",
@@ -21913,7 +21913,7 @@
    ]
   },
   {
-   "id": "c1577",
+   "id": "c1921",
    "label": "bound list[int], but the script rebinds list",
    "kind": "replace",
    "expect": "fail",
@@ -21933,7 +21933,7 @@
    ]
   },
   {
-   "id": "c1578",
+   "id": "c1922",
    "label": "bound int | None, but the script rebinds int",
    "kind": "replace",
    "expect": "fail",
@@ -21953,7 +21953,7 @@
    ]
   },
   {
-   "id": "c1579",
+   "id": "c1923",
    "label": "bound list[int], but the script defines a class named list",
    "kind": "replace",
    "expect": "fail",
@@ -21972,7 +21972,7 @@
    ]
   },
   {
-   "id": "c1580",
+   "id": "c1924",
    "label": "bound np.ndarray, but an except clause rebinds np",
    "kind": "replace",
    "expect": "fail",
@@ -21997,7 +21997,7 @@
    ]
   },
   {
-   "id": "c1581",
+   "id": "c1925",
    "label": "bound np.ndarray, but a match capture rebinds np",
    "kind": "replace",
    "expect": "fail",
@@ -22022,7 +22022,7 @@
    ]
   },
   {
-   "id": "c1582",
+   "id": "c1926",
    "label": "except*: a later clause type edits what an earlier body bound",
    "kind": "insert",
    "expect": "fail",
@@ -22037,7 +22037,7 @@
    ]
   },
   {
-   "id": "c1583",
+   "id": "c1927",
    "label": "except* with finally: a later clause type edits what an earlier body bound",
    "kind": "insert",
    "expect": "fail",
@@ -22054,7 +22054,7 @@
    ]
   },
   {
-   "id": "c1584",
+   "id": "c1928",
    "label": "a call in the base of a for target edits the lens",
    "kind": "insert",
    "expect": "fail",
@@ -22068,7 +22068,7 @@
    ]
   },
   {
-   "id": "c1585",
+   "id": "c1929",
    "label": "a call in a slice of a for target edits the lens",
    "kind": "insert",
    "expect": "fail",
@@ -22079,7 +22079,7 @@
    ]
   },
   {
-   "id": "c1586",
+   "id": "c1930",
    "label": "the bound is the lens list itself, and the script edits it through the bound",
    "kind": "insert",
    "expect": "fail",
@@ -22090,7 +22090,7 @@
    ]
   },
   {
-   "id": "c1587",
+   "id": "c1931",
    "label": "a call in a tuple of constraints edits the lens",
    "kind": "insert",
    "expect": "fail",
@@ -22101,7 +22101,7 @@
    ]
   },
   {
-   "id": "c1588",
+   "id": "c1932",
    "label": "bound Union[Odd, int], where Odd is the script's own class and its metaclass has a __hash__",
    "kind": "replace",
    "expect": "fail",
@@ -22123,7 +22123,7 @@
    ]
   },
   {
-   "id": "c1589",
+   "id": "c1933",
    "label": "type statement that gets back to the script's own class through the value of another one",
    "kind": "replace",
    "expect": "fail",
@@ -22142,7 +22142,7 @@
    ]
   },
   {
-   "id": "c1590",
+   "id": "c1934",
    "label": "bound list[Odd[int]], where Odd is the script's own class",
    "kind": "replace",
    "expect": "fail",
@@ -22161,7 +22161,7 @@
    ]
   },
   {
-   "id": "c1591",
+   "id": "c1935",
    "label": "bound int | odd, where odd is the script's own object",
    "kind": "replace",
    "expect": "fail",
@@ -22181,7 +22181,7 @@
    ]
   },
   {
-   "id": "c1592",
+   "id": "c1936",
    "label": "a type statement takes over the name of the variable that sets theta_E",
    "kind": "insert",
    "expect": "fail",
@@ -22192,7 +22192,7 @@
    ]
   },
   {
-   "id": "c1593",
+   "id": "c1937",
    "label": "a := in the index of a plain and of an annotated target runs once each, and the lens is right",
    "kind": "insert",
    "expect": "pass",
@@ -22205,7 +22205,7 @@
    ]
   },
   {
-   "id": "c1594",
+   "id": "c1938",
    "label": "a call in a plain target's index raises, and the handler sets the right lens",
    "kind": "insert",
    "expect": "pass",
@@ -22221,7 +22221,7 @@
    ]
   },
   {
-   "id": "c1595",
+   "id": "c1939",
    "label": "ordinary type aliases and a generic helper bounded by the script's own class",
    "kind": "insert",
    "expect": "pass",
@@ -22240,7 +22240,7 @@
    ]
   },
   {
-   "id": "c1596",
+   "id": "c1940",
    "label": "a context manager can swallow an exception raised while its target is bound",
    "kind": "insert",
    "expect": "fail",
@@ -22258,7 +22258,7 @@
    ]
   },
   {
-   "id": "c1597",
+   "id": "c1941",
    "label": "an except type that rebinds the lens and then raises, with a finally that returns",
    "kind": "insert",
    "expect": "fail",
@@ -22280,7 +22280,7 @@
    ]
   },
   {
-   "id": "c1598",
+   "id": "c1942",
    "label": "a call in the step of a slice target edits the lens",
    "kind": "insert",
    "expect": "fail",
@@ -22290,7 +22290,7 @@
    ]
   },
   {
-   "id": "c1599",
+   "id": "c1943",
    "label": "a signed numeric literal in a type expression is still a constant",
    "kind": "insert",
    "expect": "pass",
@@ -22306,7 +22306,7 @@
    ]
   },
   {
-   "id": "c1600",
+   "id": "c1944",
    "label": "unpacking a type parameter in a type expression runs nothing",
    "kind": "insert",
    "expect": "pass",
@@ -22316,7 +22316,7 @@
    ]
   },
   {
-   "id": "c1601",
+   "id": "c1945",
    "label": "a generic class built from unpacked type parameters runs nothing",
    "kind": "insert",
    "expect": "pass",
@@ -22330,7 +22330,7 @@
    ]
   },
   {
-   "id": "c1602",
+   "id": "c1946",
    "label": "921 tuple target: direct edit in the index, a later name gets the list",
    "kind": "insert",
    "expect": "fail",
@@ -22341,7 +22341,7 @@
    ]
   },
   {
-   "id": "c1603",
+   "id": "c1947",
    "label": "921 bare annotation on a subscript target with a call in the index",
    "kind": "insert",
    "expect": "fail",
@@ -22351,7 +22351,7 @@
    ]
   },
   {
-   "id": "c1604",
+   "id": "c1948",
    "label": "921 bare annotation: attribute base edits the lens",
    "kind": "insert",
    "expect": "fail",
@@ -22365,7 +22365,7 @@
    ]
   },
   {
-   "id": "c1605",
+   "id": "c1949",
    "label": "921 bare annotation: in a function",
    "kind": "insert",
    "expect": "fail",
@@ -22377,7 +22377,7 @@
    ]
   },
   {
-   "id": "c1606",
+   "id": "c1950",
    "label": "921 bare annotation: in a class body",
    "kind": "insert",
    "expect": "fail",
@@ -22388,7 +22388,7 @@
    ]
   },
   {
-   "id": "c1607",
+   "id": "c1951",
    "label": "921 stale value: index edits the lens, next name gets the dict",
    "kind": "insert",
    "expect": "fail",
@@ -22399,7 +22399,7 @@
    ]
   },
   {
-   "id": "c1608",
+   "id": "c1952",
    "label": "921 stale value: chained, index edits, next target gets the list",
    "kind": "insert",
    "expect": "fail",
@@ -22410,7 +22410,7 @@
    ]
   },
   {
-   "id": "c1609",
+   "id": "c1953",
    "label": "921 stale value: helper in the index edits",
    "kind": "insert",
    "expect": "fail",
@@ -22424,7 +22424,7 @@
    ]
   },
   {
-   "id": "c1610",
+   "id": "c1954",
    "label": "921 stale value: attribute base edits",
    "kind": "insert",
    "expect": "fail",
@@ -22439,7 +22439,7 @@
    ]
   },
   {
-   "id": "c1611",
+   "id": "c1955",
    "label": "921 stale value: nested tuple",
    "kind": "insert",
    "expect": "fail",
@@ -22450,7 +22450,7 @@
    ]
   },
   {
-   "id": "c1612",
+   "id": "c1956",
    "label": "921 stale value: source dict",
    "kind": "insert",
    "expect": "fail",
@@ -22461,7 +22461,7 @@
    ]
   },
   {
-   "id": "c1613",
+   "id": "c1957",
    "label": "921 an except type calls a parameter that has the name of a def that raises, and the handler edits the lens",
    "kind": "insert",
    "expect": "fail",
@@ -22477,7 +22477,7 @@
    ]
   },
   {
-   "id": "c1614",
+   "id": "c1958",
    "label": "921 an except type calls a helper with two defs, only the one that isn't used raises, and the handler edits the lens",
    "kind": "insert",
    "expect": "fail",
@@ -22496,7 +22496,7 @@
    ]
   },
   {
-   "id": "c1615",
+   "id": "c1959",
    "label": "921 an except type calls an import whose fallback def raises, and the handler edits the lens",
    "kind": "insert",
    "expect": "fail",
@@ -22513,7 +22513,7 @@
    ]
   },
   {
-   "id": "c1616",
+   "id": "c1960",
    "label": "921 an except type calls a name that a helper rebound from a def that raises, and the handler edits the lens",
    "kind": "insert",
    "expect": "fail",
@@ -22531,7 +22531,7 @@
    ]
   },
   {
-   "id": "c1617",
+   "id": "c1961",
    "label": "921 an except type calls a helper with a second def that never runs, and a later handler edits the lens",
    "kind": "insert",
    "expect": "fail",
@@ -22550,7 +22550,7 @@
    ]
   },
   {
-   "id": "c1618",
+   "id": "c1962",
    "label": "921 an except* type calls a helper with a second def that never runs, and the handler edits the lens",
    "kind": "insert",
    "expect": "fail",
@@ -22567,7 +22567,7 @@
    ]
   },
   {
-   "id": "c1619",
+   "id": "c1963",
    "label": "921 an except type calls a helper with a second def that never runs, and the handler of a try with finally edits the lens",
    "kind": "insert",
    "expect": "fail",
@@ -22586,7 +22586,7 @@
    ]
   },
   {
-   "id": "c1620",
+   "id": "c1964",
    "label": "921 a with target's index calls a parameter that has the name of a def that raises, and the body edits the lens",
    "kind": "insert",
    "expect": "fail",
@@ -22602,7 +22602,7 @@
    ]
   },
   {
-   "id": "c1621",
+   "id": "c1965",
    "label": "921 a with target's index calls a helper with two defs, only the one that isn't used raises, and the body edits the lens",
    "kind": "insert",
    "expect": "fail",
@@ -22621,7 +22621,7 @@
    ]
   },
   {
-   "id": "c1622",
+   "id": "c1966",
    "label": "921 a with target's base calls a helper with a second def that never runs, and the next with item edits the lens",
    "kind": "insert",
    "expect": "fail",
@@ -22639,7 +22639,7 @@
    ]
   },
   {
-   "id": "c1623",
+   "id": "c1967",
    "label": "921 tuple target: a helper in the next index rebinds the name that just got the image, then the name is saved",
    "kind": "replace",
    "expect": "fail",
@@ -22661,7 +22661,7 @@
    ]
   },
   {
-   "id": "c1624",
+   "id": "c1968",
    "label": "921 list target: a := in the next index rebinds the name that just got the image, then the name is saved",
    "kind": "replace",
    "expect": "fail",
@@ -22679,7 +22679,7 @@
    ]
   },
   {
-   "id": "c1625",
+   "id": "c1969",
    "label": "921 tuple target: a helper in the base of the next target rebinds the name that just got the image, then the name is saved",
    "kind": "replace",
    "expect": "fail",
@@ -22701,7 +22701,7 @@
    ]
   },
   {
-   "id": "c1626",
+   "id": "c1970",
    "label": "921 the index of an annotated target raises under suppress(), and the saved name would only get the image after it",
    "kind": "replace",
    "expect": "fail",
@@ -22725,7 +22725,7 @@
    ]
   },
   {
-   "id": "c1627",
+   "id": "c1971",
    "label": "921 the base of an annotated target raises under suppress(), and the saved name would only get the image after it",
    "kind": "replace",
    "expect": "fail",
@@ -22749,7 +22749,7 @@
    ]
   },
   {
-   "id": "c1628",
+   "id": "c1972",
    "label": "586 star import after a known flag: a dead if replaces the helper",
    "kind": "program",
    "expect": "fail",
@@ -22787,7 +22787,7 @@
    ]
   },
   {
-   "id": "c1629",
+   "id": "c1973",
    "label": "586 star import after a known flag: a dead import replaces the helper",
    "kind": "program",
    "expect": "fail",
@@ -22824,7 +22824,7 @@
    ]
   },
   {
-   "id": "c1630",
+   "id": "c1974",
    "label": "586 star import after a known flag: a dead class statement replaces the helper",
    "kind": "program",
    "expect": "fail",
@@ -22862,7 +22862,7 @@
    ]
   },
   {
-   "id": "c1631",
+   "id": "c1975",
    "label": "586 star import after a known flag: a dead while body replaces the helper",
    "kind": "program",
    "expect": "fail",
@@ -22900,7 +22900,7 @@
    ]
   },
   {
-   "id": "c1632",
+   "id": "c1976",
    "label": "586 os.path star import after DEBUG = False: a dead if replaces the helper",
    "kind": "program",
    "expect": "fail",
@@ -22938,7 +22938,7 @@
    ]
   },
   {
-   "id": "c1633",
+   "id": "c1977",
    "label": "586 star import after a known flag: a dead if replaces a helper that edits its argument",
    "kind": "program",
    "expect": "fail",
@@ -22976,7 +22976,7 @@
    ]
   },
   {
-   "id": "c1634",
+   "id": "c1978",
    "label": "586 star import in try/except after a known flag: a dead if replaces the helper",
    "kind": "program",
    "expect": "fail",
@@ -23014,7 +23014,7 @@
    ]
   },
   {
-   "id": "c1635",
+   "id": "c1979",
    "label": "586 star import after a known flag: a dead if replaces the helper that sets a PIXEL PSF",
    "kind": "program",
    "expect": "fail",
@@ -23055,7 +23055,7 @@
    ]
   },
   {
-   "id": "c1636",
+   "id": "c1980",
    "label": "586 star import after a known flag: PIXEL render, then a raise before the second render",
    "kind": "program",
    "expect": "fail",
@@ -23095,7 +23095,7 @@
    ]
   },
   {
-   "id": "c1637",
+   "id": "c1981",
    "label": "586 recursion reads a config dict, then a dead if on it replaces the helper",
    "kind": "insert",
    "expect": "fail",
@@ -23116,7 +23116,7 @@
    ]
   },
   {
-   "id": "c1638",
+   "id": "c1982",
    "label": "586 recursion prints a config dict, then a dead if on it replaces the helper",
    "kind": "insert",
    "expect": "fail",
@@ -23137,7 +23137,7 @@
    ]
   },
   {
-   "id": "c1639",
+   "id": "c1983",
    "label": "586 23-call chain reads a config dict, then a dead if on it replaces the helper",
    "kind": "insert",
    "expect": "fail",
@@ -23199,7 +23199,7 @@
    ]
   },
   {
-   "id": "c1640",
+   "id": "c1984",
    "label": "586 recursion holds a config dict as a default, then a dead if on it replaces the helper",
    "kind": "insert",
    "expect": "fail",
@@ -23218,7 +23218,7 @@
    ]
   },
   {
-   "id": "c1641",
+   "id": "c1985",
    "label": "586 recursion reads a list of flags, then a dead if on it replaces the helper",
    "kind": "insert",
    "expect": "fail",
@@ -23238,7 +23238,7 @@
    ]
   },
   {
-   "id": "c1642",
+   "id": "c1986",
    "label": "586 lru_cache recursion reads a config dict, then a dead if on it replaces the helper",
    "kind": "insert",
    "expect": "fail",
@@ -23258,7 +23258,7 @@
    ]
   },
   {
-   "id": "c1643",
+   "id": "c1987",
    "label": "586 recursion reads a config dict that guards a raise between two renders; finally saves the wrong one",
    "kind": "replace",
    "expect": "fail",
@@ -23283,7 +23283,7 @@
    ]
   },
   {
-   "id": "c1644",
+   "id": "c1988",
    "label": "586 a helper that may be replaced gets the config dict, then a dead if on it replaces the helper",
    "kind": "insert",
    "expect": "fail",
@@ -23306,7 +23306,7 @@
    ]
   },
   {
-   "id": "c1645",
+   "id": "c1989",
    "label": "586 an uncalled global def writes to a config dict, then a dead if on it replaces the helper",
    "kind": "insert",
    "expect": "fail",
@@ -23326,7 +23326,7 @@
    ]
   },
   {
-   "id": "c1646",
+   "id": "c1990",
    "label": "586 class body with nonlocal in a try forgets a flag, then a dead if replaces the helper",
    "kind": "insert",
    "expect": "fail",
@@ -23349,7 +23349,7 @@
    ]
   },
   {
-   "id": "c1647",
+   "id": "c1991",
    "label": "586 class body sets a nonlocal flag to an unknown value, then a dead if replaces the helper",
    "kind": "insert",
    "expect": "fail",
@@ -23369,7 +23369,7 @@
    ]
   },
   {
-   "id": "c1648",
+   "id": "c1992",
    "label": "586 inner() called by mid() sets a nonlocal flag to an unknown value, then a dead if replaces the helper",
    "kind": "insert",
    "expect": "fail",
@@ -23392,7 +23392,7 @@
    ]
   },
   {
-   "id": "c1649",
+   "id": "c1993",
    "label": "586 inner() called by mid() may set a nonlocal flag, then a dead if replaces the helper",
    "kind": "insert",
    "expect": "fail",
@@ -23416,7 +23416,7 @@
    ]
   },
   {
-   "id": "c1650",
+   "id": "c1994",
    "label": "586 inner() called in a class body may set a nonlocal flag, then a dead if replaces the helper",
    "kind": "insert",
    "expect": "fail",
@@ -23439,7 +23439,7 @@
    ]
   },
   {
-   "id": "c1651",
+   "id": "c1995",
    "label": "586 nonlocal flag set through mid() guards a raise between two renders; finally saves the wrong one",
    "kind": "replace",
    "expect": "fail",
@@ -23468,7 +23468,7 @@
    ]
   },
   {
-   "id": "c1652",
+   "id": "c1996",
    "label": "586 a raising helper that a recursion may rebind, between two renders; finally saves the wrong one",
    "kind": "replace",
    "expect": "fail",
@@ -23493,7 +23493,7 @@
    ]
   },
   {
-   "id": "c1653",
+   "id": "c1997",
    "label": "586 a raising helper that may be redefined under global, between two renders; finally saves the wrong one",
    "kind": "replace",
    "expect": "fail",
@@ -23519,7 +23519,7 @@
    ]
   },
   {
-   "id": "c1654",
+   "id": "c1998",
    "label": "586 a raising helper that a 23-call chain may rebind, between two renders; finally saves the wrong one",
    "kind": "replace",
    "expect": "fail",
@@ -23588,7 +23588,7 @@
    ]
   },
   {
-   "id": "c1655",
+   "id": "c1999",
    "label": "586 a raising helper that a class body may rebind, between two renders; finally saves the wrong one",
    "kind": "replace",
    "expect": "fail",
@@ -23615,7 +23615,7 @@
    ]
   },
   {
-   "id": "c1656",
+   "id": "c2000",
    "label": "586 a raising helper that a dead branch replaces, between two renders; finally saves the wrong one",
    "kind": "replace",
    "expect": "fail",
@@ -23644,7 +23644,7 @@
    ]
   },
   {
-   "id": "c1657",
+   "id": "c2001",
    "label": "586 a recursion forgets the flag that guards a raise between two renders; finally saves the wrong one",
    "kind": "replace",
    "expect": "fail",
@@ -23669,7 +23669,7 @@
    ]
   },
   {
-   "id": "c1658",
+   "id": "c2002",
    "label": "586 a helper a recursion may rebind renders wrong values and raises; finally saves that render",
    "kind": "replace",
    "expect": "fail",
@@ -23695,7 +23695,7 @@
    ]
   },
   {
-   "id": "c1659",
+   "id": "c2003",
    "label": "586 a raising helper is called, then redefined, between two renders; finally saves the wrong one",
    "kind": "replace",
    "expect": "fail",
@@ -23729,7 +23729,7 @@
     "kw = kwargs_lens[0]",
     "kw[(kw := {}) and 'e1' or 'theta_E'] = 1.7"
    ],
-   "id": "c1660"
+   "id": "c2004"
   },
   {
    "label": "tuple target: a helper in the next index rebinds the new name that just got the image, then the name is saved",
@@ -23751,7 +23751,7 @@
     "final, slots[swap()] = image, 1",
     "np.save(OUT, final)"
    ],
-   "id": "c1661"
+   "id": "c2005"
   },
   {
    "label": "for target: a helper in the next index rebinds the name that just got the image, then the name is saved",
@@ -23773,7 +23773,7 @@
     "for final, slots[swap()] in [(image, 1)]:",
     "    np.save(OUT, final)"
    ],
-   "id": "c1662"
+   "id": "c2006"
   },
   {
    "label": "a call in the lower bound of a slice, in a two-part index of a for target, edits the lens",
@@ -23785,7 +23785,7 @@
     "for grid[kwargs_lens[0].update(theta_E=1.7) or 0:, 0] in [1]:",
     "    pass"
    ],
-   "id": "c1663"
+   "id": "c2007"
   }
  ]
 }
