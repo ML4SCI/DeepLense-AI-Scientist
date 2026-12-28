@@ -448,8 +448,8 @@ class TorchTrainBackend:
 
         ``"batch"`` (default, used by every published run) draws one transform and
         applies it to the whole batch. ``"sample"`` draws one per image, as the SR
-        dataset does. For non-square images, ``"sample"`` rotates only by 0 or 180
-        degrees so every image in the batch keeps the same shape.
+        dataset does. For non-square images both modes rotate only by 0 or 180
+        degrees, so every image in the batch keeps the same shape.
 
         Without ``rng_isolation``, ``"sample"`` also changes the data order and
         dropout draws, because it consumes the shared RNG differently. Compare the
@@ -614,7 +614,13 @@ class TorchTrainBackend:
                 xb = torch.flip(xb, dims=[3])
             if int(torch.randint(0, 2, (1,), **aug_kwargs)) == 1:
                 xb = torch.flip(xb, dims=[2])
-            return torch.rot90(xb, k=int(torch.randint(0, 4, (1,), **aug_kwargs)), dims=[2, 3])
+            if xb.shape[-2] == xb.shape[-1]:
+                turns = int(torch.randint(0, 4, (1,), **aug_kwargs))
+            else:
+                # A 90-degree turn would swap a non-square image's height and width,
+                # so the batch would change shape from one iteration to the next.
+                turns = int(torch.randint(0, 2, (1,), **aug_kwargs)) * 2
+            return torch.rot90(xb, k=turns, dims=[2, 3])
 
         def _augment_per_image(xb):
             # Same flips and rotations as _augment, drawn independently for each image.
