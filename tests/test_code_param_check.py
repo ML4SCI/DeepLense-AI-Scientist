@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import copy
+import warnings
 
 import pytest
 
@@ -4215,6 +4216,119 @@ def test_chain_or_identity(lines: list[str], passes: bool) -> None:
     code = _IMAGE_MODEL_PROGRAM.replace(render, "\n".join(lines), 1)
     assert code != _IMAGE_MODEL_PROGRAM
     assert compare_code_to_params(code, _PARAMS).passed is passes
+
+
+# Issue 745: the check must not raise on a script that parses, and must not pass a
+# script Python refuses to compile or run.
+
+def _long_num_pix(terms: int) -> str:
+    # The chain adds up to 65, not 64, so the script must not pass even once the check can follow it.
+    return _IMAGE_MODEL_PROGRAM.replace("numPix = 64", "numPix = 64 + 1" + " + 0" * (terms - 1), 1)
+
+
+@pytest.mark.parametrize("terms", [600, 2000])
+def test_long_expression_fails_closed_instead_of_raising(terms: int) -> None:
+    code = _long_num_pix(terms)
+    compile(code, "<script>", "exec")  # Python compiles (and runs) it
+    comp = compare_code_to_params(code, _PARAMS)
+    assert not comp.passed
+    assert comp.unresolved == ["<script>"]
+    assert comp.messages == ["script too deeply nested to check"]
+
+
+def test_expression_too_deep_for_python_to_compile_is_not_parseable() -> None:
+    code = _long_num_pix(12000)
+    with pytest.raises(RecursionError):
+        compile(code, "<script>", "exec")
+    comp = compare_code_to_params(code, _PARAMS)
+    assert not comp.passed
+    assert comp.missing == ["<script>"]
+    assert comp.messages[0].startswith("script is not parseable")
+
+
+@pytest.mark.parametrize("lines", [
+    ["return 1"],
+    ["break"],
+    ["continue"],
+    ["yield 1"],
+    ["await sim_util.data_configure_simple(numPix, deltaPix)"],
+    ["nonlocal kwargs_lens"],
+    ["y = 1", "global y"],
+    ["class C:", "    return 1"],
+    ["class C:", "    yield 1"],
+])
+def test_script_that_parses_but_does_not_compile_is_not_parseable(lines: list[str]) -> None:
+    code = _IMAGE_MODEL_PROGRAM + "\n".join(lines) + "\n"
+    ast.parse(code)
+    comp = compare_code_to_params(code, _PARAMS)
+    assert not comp.passed
+    assert comp.missing == ["<script>"]
+    assert comp.messages[0].startswith("script is not parseable")
+
+
+@pytest.mark.parametrize("old", [
+    "numPix = " + "-" * 8000 + "65",  # overflows the parser's own stack: MemoryError
+    "numPix = 64  # \ud83d",  # half of an emoji, a lone surrogate: ValueError
+])
+def test_script_python_cannot_parse_does_not_make_the_check_raise(old: str) -> None:
+    code = _IMAGE_MODEL_PROGRAM.replace("numPix = 64", old, 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    comp = compare_code_to_params(code, _PARAMS)
+    assert not comp.passed
+    assert comp.missing == ["<script>"]
+
+
+def test_warnings_as_errors_do_not_change_the_verdict() -> None:
+    # Under `python -W error`, compile() and ast.parse turn the SyntaxWarning for '\d' into a SyntaxError.
+    code = _IMAGE_MODEL_PROGRAM + "pattern = '\\d'\n"
+    expected = compare_code_to_params(code, _PARAMS)
+    assert expected.passed, expected.messages
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert compare_code_to_params(code, _PARAMS) == expected
+
+
+@pytest.mark.parametrize("render", [
+    "image = image_model.image([{'theta_E': 2.5}], kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = image_model.image(**{'kwargs_lens': kwargs_lens}, kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source, **{'kwargs_lens': kwargs_lens})",
+])
+def test_argument_given_twice_is_unresolved(render: str) -> None:
+    call = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    code = _IMAGE_MODEL_PROGRAM.replace(call, render, 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    comp = compare_code_to_params(code, _PARAMS)
+    assert not comp.passed
+    assert "kwargs_lens" in comp.unresolved
+
+
+@pytest.mark.parametrize(("old", "new"), [
+    (
+        "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, exposure_time=5400.0, background_rms=0.01)",
+        "kwargs_data = sim_util.data_configure_simple(32, deltaPix, num_pix=numPix, exposure_time=5400.0,"
+        " background_rms=0.01)",
+    ),
+    (
+        "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)",
+        "psf_class = PSF('GAUSSIAN', 0.15, 5, truncation=5, pixel_size=deltaPix)",
+    ),
+])
+def test_builder_argument_given_twice_does_not_pass(old: str, new: str) -> None:
+    # Both raise TypeError in lenstronomy: num_pix is numPix spelled the 1.14.1+ way.
+    code = _IMAGE_MODEL_PROGRAM.replace(old, new, 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+def test_edit_through_an_argument_given_twice_is_followed() -> None:
+    # A positional-only parameter can share its name with a key of **extra, so this call runs,
+    # and the body's edit reaches the render.
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    tune = ["def tune(lens, /, **extra):", "    lens[0]['theta_E'] = 2.0", "", "tune(kwargs_lens, lens=kwargs_lens)"]
+    code = _IMAGE_MODEL_PROGRAM.replace(render, "\n".join([*tune, render]), 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    compile(code, "<script>", "exec")
+    assert not compare_code_to_params(code, _PARAMS).passed
 
 
 @pytest.mark.parametrize("snippet", [
