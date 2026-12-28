@@ -1292,6 +1292,10 @@ def test_rng_isolation_defaults_to_false(tmp_path: Path):
 def test_disabled_rng_isolation_matches_legacy_baseline(
     tmp_path: Path, monkeypatch, device_str: str, explicit_flag
 ):
+    if device_str == "cuda":
+        # Deterministic cuDNN makes the convolution training step match bit-for-bit.
+        monkeypatch.setattr(torch.backends.cudnn, "deterministic", True)
+
     ds = _tiny_dataset(tmp_path, n_per=6)
     arch, cfg = _cnn(), _cfg(dropout=0.3, augment=True, early_stop_patience=1)
     ref = _legacy_reference_train(ds, arch, cfg, seed=0, device_str=device_str)
@@ -1368,7 +1372,9 @@ arch = ArchitectureSpec(
     name="cnn_cpu", family=ArchFamily.CNN, input_shape=(16, 16),
     channels=1, num_classes=2, depths=[1, 1], widths=[8, 16],
 )
-cfg = TrainingConfig(loss="cross_entropy", epochs=1, batch_size=4)
+# SGD keeps this CPU-only test focused on lazy seeding: AdamW.step() queries the
+# accelerator stream, which initializes CUDA before the explicit allocation below.
+cfg = TrainingConfig(loss="cross_entropy", optimizer="sgd", epochs=1, batch_size=4)
 torch.manual_seed(777)
 TorchTrainBackend(output_root={str(tmp_path / "m")!r}, device="cpu", seed=5, rng_isolation=True).train(ds, arch, cfg)
 assert not torch.cuda.is_initialized()
@@ -1416,7 +1422,13 @@ def test_isolated_mps_rng_guards_save_restore_and_seed(monkeypatch):
 
 
 @pytest.mark.parametrize("device_str", _DEVICE_PARAMS)
-def test_isolated_rng_reproducible_and_seed_sensitive(tmp_path: Path, device_str: str):
+def test_isolated_rng_reproducible_and_seed_sensitive(
+    tmp_path: Path, monkeypatch, device_str: str
+):
+    if device_str == "cuda":
+        # Deterministic cuDNN makes the convolution training step match bit-for-bit.
+        monkeypatch.setattr(torch.backends.cudnn, "deterministic", True)
+
     ds = _tiny_dataset(tmp_path, n_per=8)
     arch, cfg = _cnn(), _cfg(dropout=0.4, augment=True)
 

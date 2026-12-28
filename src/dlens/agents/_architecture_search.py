@@ -440,6 +440,11 @@ class ArchitectureSearch:
                     raise ValueError(
                         f"halving_rungs entries must be integers >= 1, got {r!r}"
                     )
+                if r > MAX_EPOCHS:
+                    raise ValueError(
+                        f"halving_rungs entries must be <= {MAX_EPOCHS} (the TrainingConfig limit), "
+                        f"got {r!r}"
+                    )
             for a, b in zip(rungs_list, rungs_list[1:]):
                 if a >= b:
                     raise ValueError(
@@ -456,6 +461,11 @@ class ArchitectureSearch:
             or recheck_epochs < 1
         ):
             raise ValueError(f"recheck_epochs must be >= 1 or None, got {recheck_epochs!r}")
+        if recheck_epochs is not None and recheck_epochs > MAX_EPOCHS:
+            raise ValueError(
+                f"recheck_epochs must be <= {MAX_EPOCHS} (the TrainingConfig limit), "
+                f"got {recheck_epochs!r}"
+            )
         if recheck_top_n == 0 and recheck_epochs is not None:
             raise ValueError("recheck_epochs requires recheck_top_n > 0")
         if recheck_top_n > 0 and recheck_epochs is None:
@@ -532,6 +542,7 @@ class ArchitectureSearch:
     ) -> list[float]:
         probe_cfg = TrainingConfig(loss="cross_entropy", epochs=1, batch_size=32)
         probe_times: list[float] = []
+        round_probe_times: list[float] = []
         has_output_root = hasattr(self.train_backend, "_output_root")
         orig_root = getattr(self.train_backend, "_output_root", None)
         with tempfile.TemporaryDirectory(prefix="dlens_probe_") as tmp_dir:
@@ -546,14 +557,17 @@ class ArchitectureSearch:
                     except Exception as err:
                         if failures is None:
                             raise
+                        round_probe_times.append(round(time.monotonic() - p0, 3))
                         failures.append(_failure(i, spec.name, "probe", err))
                         _print_failure(f"round{rnd} probe", spec.name, err)
                         continue
-                    probe_times.append(round(time.monotonic() - p0, 3))
+                    elapsed = round(time.monotonic() - p0, 3)
+                    probe_times.append(elapsed)
+                    round_probe_times.append(elapsed)
             finally:
                 if has_output_root:
                     self.train_backend._output_root = orig_root
-        timings[f"round{rnd}_probe_s"] = round(sum(probe_times), 1)
+        timings[f"round{rnd}_probe_s"] = round(sum(round_probe_times), 1)
         return probe_times
 
     async def search(
@@ -1048,6 +1062,7 @@ class ArchitectureSearch:
             except Exception as err:
                 if failures is None:
                     raise
+                timings[f"{tag}_c{idx}_{spec.name}_s"] = round(time.monotonic() - t0, 1)
                 failures.append(_failure(idx, spec.name, "evaluate", err))
                 _print_failure(tag, spec.name, err)
                 continue

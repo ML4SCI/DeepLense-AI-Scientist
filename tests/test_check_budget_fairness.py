@@ -38,7 +38,7 @@ def test_published_figures_match_with_reordered_rows(docs_copy, capsys):
     assert checker.main(["--docs", str(docs_copy)]) == 0
     output = capsys.readouterr().out
     assert [line.rsplit(": ", 1)[-1] for line in output.splitlines() if line.startswith("OK")] == [
-        "+0.667", "702", "44.3", "16.3", "5.0",
+        "+0.667", "+0.04", "+27.03", "+15.32", "44.3", "16.3", "5.0",
         # Seconds per epoch in the 10-, 25- and 50-epoch runs, in the order of the cost table.
         "4.8", "4.4", "8.0",
         "9.5", "9.0", "18.3",
@@ -58,7 +58,9 @@ def test_published_figures_match_with_reordered_rows(docs_copy, capsys):
     ("original", "changed", "expected"),
     [
         ("+0.667", "+0.666", "published +0.666, recalculated +0.667"),
-        ("702x", "701x", "published 701, recalculated 702"),
+        ("| **+0.04** |", "| **+0.05** |", "published +0.05, recalculated +0.04"),
+        ("| **+27.03** |", "| **+27.02** |", "published +27.02, recalculated +27.03"),
+        ("| +15.32 |", "| +15.33 |", "published +15.33, recalculated +15.32"),
         ("44.3\n", "44.2\n", "published 44.2, recalculated 44.3"),
         ("16.3 at 25", "16.2 at 25", "published 16.2, recalculated 16.3"),
         ("5.0 at 50", "5.1 at 50", "published 5.1, recalculated 5.0"),
@@ -202,15 +204,6 @@ def _no_hybrid(docs):
     _edit(docs, REJECTED, lambda report: _row(report, family="hybrid").update(family="vit"))
 
 
-def _zero_conv_gain(docs):
-    def change(report):
-        for row in report["results"]:
-            if row["family"] in ("cnn", "resnet"):
-                row["full_val_accuracy"] = row["short_val_accuracy"]
-
-    _edit(docs, ["e4_budget_validity.json"], change)
-
-
 def _replace(path, original, changed):
     text = path.read_text(encoding="utf-8")
     assert original in text
@@ -282,7 +275,6 @@ def _infinite_seconds(docs):
         (_different_short_score, "The shortlist reports disagree on the recorded 10-epoch scores"),
         (_constant_short_scores, "The shortlist scores do not define a Kendall correlation"),
         (_no_hybrid, "need convolutional and attention-based candidates and one hybrid"),
-        (_zero_conv_gain, "The convolutional mean gain is zero, so the gain ratio is undefined"),
         (_no_published_tau, "cannot find the published 10-to-50-epoch Kendall tau"),
         (_no_published_share, "cannot find the published equivariant share of the training time"),
         (_no_published_seconds, "cannot find the published Seconds per epoch of vit_small_8b_d192 (25"),

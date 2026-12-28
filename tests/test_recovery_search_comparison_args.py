@@ -234,28 +234,163 @@ def test_main_rejects_colliding_output_paths(
     else:
         assert not out.exists()
         assert not Path(md_out).exists()
-@pytest.mark.parametrize("out_flag", ["--out", "--md-out"])
-def test_main_refuses_to_overwrite_resummarize_input(
-    out_flag, input_and_alias, tmp_path, capsys
-):
-    from scripts import run_recovery_search_comparison as script
 
+
+@pytest.mark.parametrize(
+    ("extra_args", "expected_msg"),
+    [
+        (["--n-candidates", "0"], "num_candidates must be >= 1"),
+        (["--top-k", "0"], "top_k must be >= 1"),
+        (["--recheck-epochs", "1001"], "recheck_epochs must be <= 1000"),
+        (["--halving-rungs", "2,1001"], "halving_rungs entries must be <= 1000"),
+        (["--halving-rungs", "4,2"], "halving_rungs must be strictly increasing"),
+        (["--halving-eta", "1"], "halving_eta must be an integer >= 2"),
+        (["--explore-k", "-1"], "explore_k must be >= 0"),
+        (["--time-cap-s", "0"], "time_cap_s must be a positive finite number"),
+        (["--recheck-top-n", "-1"], "recheck_top_n must be >= 0"),
+        (
+            ["--halving-rungs", "2,4", "--recheck-epochs", "2"],
+            "recheck_epochs (2) must be >= search final budget (4)",
+        ),
+    ],
+)
+def test_main_rejects_invalid_search_args_before_data_or_models(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    extra_args: list[str],
+    expected_msg: str,
+) -> None:
+    import dlens.agents._architecture_search as arch_search
+    import dlens.tools._torch_backends as torch_backends
+    import dlens.tools._training as training
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Invalid search args must fail before data, hashing, model, or training calls")
+
+    monkeypatch.setattr(training, "require_distinct_dirs", unexpected)
+    monkeypatch.setattr(training, "build_dataset_ref", unexpected)
+    monkeypatch.setattr(script, "_dir_filelist_sha256", unexpected)
+    monkeypatch.setattr(arch_search, "ArchitectureGenerator", unexpected)
+    monkeypatch.setattr(arch_search, "ArchitectureJudge", unexpected)
+    monkeypatch.setattr(torch_backends, "TorchTrainBackend", unexpected)
+
+    with pytest.raises(SystemExit) as exc_info:
+        script.main(_base_args(tmp_path, *extra_args))
+
+    assert exc_info.value.code == 2
+    assert expected_msg in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("extra_args", "expected_msg"),
+    [
+        (["--n-candidates", "0"], "num_candidates must be >= 1"),
+        (["--top-k", "0"], "top_k must be >= 1"),
+    ],
+)
+def test_live_llm_rejects_invalid_search_args_without_constructing_models(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    extra_args: list[str],
+    expected_msg: str,
+) -> None:
+    import dlens.agents._architecture_search as arch_search
+    import dlens.tools._torch_backends as torch_backends
+    import dlens.tools._training as training
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("--live-llm must not touch data or build model clients for invalid search args")
+
+    monkeypatch.setattr(training, "require_distinct_dirs", unexpected)
+    monkeypatch.setattr(training, "build_dataset_ref", unexpected)
+    monkeypatch.setattr(script, "_dir_filelist_sha256", unexpected)
+    monkeypatch.setattr(arch_search, "ArchitectureGenerator", unexpected)
+    monkeypatch.setattr(arch_search, "ArchitectureJudge", unexpected)
+    monkeypatch.setattr(torch_backends, "TorchTrainBackend", unexpected)
+
+    args = [
+        "--live-llm",
+        "--data-root",
+        str(tmp_path),
+        "--out",
+        str(tmp_path / "out.json"),
+        *extra_args,
+    ]
+    with pytest.raises(SystemExit) as exc_info:
+        script.main(args)
+
+    assert exc_info.value.code == 2
+    assert expected_msg in capsys.readouterr().err
+
+
+def test_main_accepts_max_epochs_1000_boundary(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="No .npy samples found"):
+        script.main(
+            _base_args(
+                tmp_path,
+                "--candidate-epochs",
+                "1000",
+                "--halving-rungs",
+                "500,1000",
+                "--recheck-epochs",
+                "1000",
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    ("out_flag", "in_flag"),
+    [
+        ("--out", "--source"),
+        ("--out", "--e4-json"),
+        ("--out", "--e3b-json"),
+        ("--md-out", "--source"),
+        ("--md-out", "--resummarize"),
+        ("--md-out", "--e4-json"),
+        ("--md-out", "--e3b-json"),
+    ],
+)
+def test_main_refuses_to_overwrite_input(
+    out_flag: str,
+    in_flag: str,
+    input_and_alias,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     source, out = input_and_alias
     before = source.read_bytes()
-    other_out = tmp_path / ("report.md" if out_flag == "--out" else "report.json")
+    other_out = tmp_path / ("other_report.md" if out_flag == "--out" else "other_report.json")
     argv = [
-        "--resummarize",
-        str(source),
         "--out",
         str(out if out_flag == "--out" else other_out),
         "--overwrite",
+        in_flag,
+        str(source),
     ]
     if out_flag == "--md-out":
         argv.extend(["--md-out", str(out)])
+    if in_flag in ("--e4-json", "--e3b-json"):
+        argv.extend(["--resummarize", str(REPO / "docs" / "recovery_search_comparison.json")])
 
     with pytest.raises(SystemExit) as exc:
         script.main(argv)
 
     assert exc.value.code == 2
-    assert "must be different files" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert f"{out_flag} and {in_flag} must be different files" in err
     assert source.read_bytes() == before
+
+
+def test_main_allows_resummarize_in_place_with_overwrite(tmp_path: Path) -> None:
+    saved = tmp_path / "report.json"
+    saved.write_bytes((REPO / "docs" / "recovery_search_comparison.json").read_bytes())
+    before = json.loads(saved.read_text(encoding="utf-8"))
+
+    rc = script.main(["--resummarize", str(saved), "--out", str(saved), "--overwrite"])
+
+    assert rc == 0
+    after = json.loads(saved.read_text(encoding="utf-8"))
+    for key in ("baseline", "recovery", "winner_eval_details"):
+        assert after[key] == before[key]

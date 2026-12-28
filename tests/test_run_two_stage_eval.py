@@ -101,6 +101,45 @@ def test_invalid_prompt_lists_fail_before_output(monkeypatch, tmp_path, capsys, 
     assert message in capsys.readouterr().err
 
 
+def _folder_contents(folder: Path) -> dict[str, bytes]:
+    return {p.name: p.read_bytes() for p in folder.iterdir()}
+
+
+@pytest.mark.parametrize("previous", [
+    "two_stage_eval.json",
+    "var_redshifts_1.generated.py",
+    "var_redshifts_1.pass1.REJECTED.py",
+])
+def test_out_dir_with_a_previous_run_is_refused(monkeypatch, tmp_path, capsys, previous):
+    """A folder holding an earlier run's files is refused and left as it was (#1031)."""
+    (tmp_path / previous).write_text("from an earlier run\n", encoding="utf-8")
+    before = _folder_contents(tmp_path)
+    monkeypatch.setattr(sys, "argv", [
+        "run_two_stage_eval.py", "--offline", "--out-dir", str(tmp_path),
+        "--prompts", "Model_I_no_sub",
+    ])
+
+    with pytest.raises(SystemExit) as exc_info:
+        asyncio.run(script.main())
+
+    assert exc_info.value.code == 2
+    err = capsys.readouterr().err
+    assert "--out-dir" in err
+    assert previous in err
+    assert _folder_contents(tmp_path) == before
+
+
+def test_out_dir_with_only_other_files_still_works(monkeypatch, tmp_path):
+    """Files the script doesn't write don't block a run, and are kept."""
+    (tmp_path / "notes.txt").write_text("my notes\n", encoding="utf-8")
+
+    _run(monkeypatch, tmp_path)
+
+    assert (tmp_path / "notes.txt").read_text(encoding="utf-8") == "my notes\n"
+    assert (tmp_path / "two_stage_eval.json").exists()
+    assert (tmp_path / "Model_I_no_sub.generated.py").exists()
+
+
 @pytest.mark.parametrize(
     "flag, value, message",
     [

@@ -36,6 +36,12 @@
 > - **Two slips in the text:** round 1's shortlist isn't the first four rows of the
 >   accuracy table, and the discarded seed-1 run would have overstated the paired mean
 >   by about a quarter (+0.0244 instead of +0.0197), not by half.
+> - **Gain ratios: 702x and 398x are gone (2026-12-28).** They divided by the
+>   convolutional models' mean gain from 10 to 25 epochs, a net 2 of 5,400 validation
+>   images. One image fewer or more would give about 1,460x or 490x instead of 702x,
+>   and from 10 to 50 epochs the same ratio is -16x. The table now gives the three mean
+>   gains in percentage points. The conclusion isn't affected
+>   ([#987](https://github.com/ML4SCI/DeepLense-AI-Scientist/issues/987)).
 
 This document did not exist when the papers first cited it; it is written from the
 artifacts so the figures have an in-repo home rather than living only in JSON.
@@ -82,11 +88,11 @@ seven models `hybrid` climbs from 6th to 3rd and `equivariant` overtakes
 
 ## Mean gain from 10 to 25 epochs, by family group
 
-| Group | n | Mean gain | Ratio vs convolutional |
-|---|---|---|---|
-| convolutional (cnn + resnet) | 3 | **+0.000385** | 1x |
-| attention-based (hybrid + vit) | 2 | **+0.2703** | **702x** |
-| all non-convolutional | 4 | +0.1532 | 398x |
+| Group | n | Mean gain (percentage points) |
+|---|---|---|
+| convolutional (cnn + resnet) | 3 | **+0.04** |
+| attention-based (hybrid + vit) | 2 | **+27.03** |
+| all non-convolutional | 4 | +15.32 |
 
 At 10 epochs `vit_small_8b_d192` scored **0.3967** against a **0.333** chance
 floor for three balanced classes: the budget had not measured that architecture,

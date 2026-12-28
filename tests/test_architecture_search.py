@@ -1782,6 +1782,7 @@ def test_search_probe_handles_duplicate_candidate_names(monkeypatch):
         ({"strategy": "halving", "halving_rungs": []}, "halving_rungs must not be empty"),
         ({"strategy": "halving", "halving_rungs": "1,2"}, "halving_rungs must be a sequence"),
         ({"strategy": "halving", "halving_rungs": [0, 2]}, "entries must be integers >= 1"),
+        ({"strategy": "halving", "halving_rungs": [1, 1001]}, "entries must be <= 1000"),
         ({"strategy": "halving", "halving_rungs": [True, 2]}, "entries must be integers >= 1"),
         ({"halving_rungs": [4, 2]}, "strictly increasing"),
         ({"halving_rungs": [2, 2]}, "strictly increasing"),
@@ -2214,6 +2215,7 @@ def test_search_halving_breaks_ties_in_pool_order(monkeypatch):
         ({"recheck_top_n": -1, "recheck_epochs": 4}, "recheck_top_n"),
         ({"recheck_top_n": True, "recheck_epochs": 4}, "recheck_top_n"),
         ({"recheck_epochs": 0, "recheck_top_n": 1}, "recheck_epochs"),
+        ({"recheck_epochs": 1001, "recheck_top_n": 1}, "recheck_epochs must be <= 1000"),
         ({"recheck_epochs": True, "recheck_top_n": 1}, "recheck_epochs"),
         ({"recheck_epochs": 8}, "recheck_top_n > 0"),
         ({"recheck_top_n": 1}, "recheck_epochs is required"),
@@ -2241,6 +2243,25 @@ def test_search_rejects_invalid_recheck_options(kwargs, match):
             infer_backend=infer,
             **kwargs,
         )
+
+
+def test_search_accepts_max_epochs_boundary_for_halving_and_recheck():
+    backend = _TimedMockTrainBackend({}, [0.0])
+    infer = _NamedValInferBackend({})
+    search = ArchitectureSearch(
+        generator=ArchitectureGenerator(model=make_scripted_generator([])),
+        judge=ArchitectureJudge(model=make_scripted_judge([])),
+        train_backend=backend,
+        infer_backend=infer,
+        strategy="halving",
+        candidate_epochs=1000,
+        halving_rungs=[1, 1000],
+        recheck_top_n=1,
+        recheck_epochs=1000,
+    )
+    assert search.candidate_epochs == 1000
+    assert search.halving_rungs == (1, 1000)
+    assert search.recheck_epochs == 1000
 
 
 def test_search_recheck_flips_winner_at_full_budget(monkeypatch):
@@ -2746,11 +2767,21 @@ class _FailingTrainBackend:
 
     name = "failing-test"
 
-    def __init__(self, errors: dict[str, Exception]) -> None:
+    def __init__(
+        self,
+        errors: dict[str, Exception],
+        *,
+        clock: list[float] | None = None,
+        durations: dict[str, float] | None = None,
+    ) -> None:
         self._errors = errors
+        self._clock = clock
+        self._durations = durations or {}
         self.trained: list[str] = []
 
     def train(self, dataset, architecture, config):
+        if self._clock is not None:
+            self._clock[0] += self._durations.get(architecture.name, 0.0)
         err = self._errors.get(architecture.name)
         if err is not None:
             raise err
@@ -2765,8 +2796,10 @@ class _FailingTrainBackend:
         )
 
 
-def _failing_search(batches, errors, accuracies, *, ranking=None, rounds=1, **kwargs):
-    backend = _FailingTrainBackend(errors)
+def _failing_search(
+    batches, errors, accuracies, *, ranking=None, rounds=1, clock=None, durations=None, **kwargs
+):
+    backend = _FailingTrainBackend(errors, clock=clock, durations=durations)
     search = ArchitectureSearch(
         generator=ArchitectureGenerator(model=make_scripted_generator(batches)),
         judge=ArchitectureJudge(model=make_scripted_judge(ranking or [0, 1])),
@@ -3034,6 +3067,96 @@ def test_probe_drops_a_candidate_that_raises_and_keeps_the_listing_aligned(monke
     assert "name=probe_boom" not in seen[0]
     assert "[0] name=probe_ok" in seen[0]
     assert result.winner.name == "probe_ok"
+
+
+def test_failed_probe_time_is_included_in_round_probe_total(monkeypatch):
+    from types import SimpleNamespace
+
+    clock = [0.0]
+    monkeypatch.setattr(
+        "dlens.agents._architecture_search.time", SimpleNamespace(monotonic=lambda: clock[0])
+    )
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+    search, _ = _failing_search(
+        [[_cand("probe_bad"), _cand("probe_ok", "cnn")]],
+        {"probe_bad": RuntimeError("probe training failed")},
+        {"probe_ok": 1.0},
+        clock=clock,
+        durations={"probe_bad": 7.0, "probe_ok": 10.0},
+        probe_cost=True,
+    )
+
+    result = _run(search)
+
+    record = result.round_records[0]
+    assert result.timings["round1_probe_s"] == 17.0
+    assert record.probe_times_s == [10.0]
+    assert [(f.name, f.stage) for f in record.failed] == [("probe_bad", "probe")]
+    assert result.timings["search_total_s"] == 27.0
+
+
+def test_all_failed_probes_still_count_toward_round_probe_total(monkeypatch):
+    from types import SimpleNamespace
+
+    clock = [0.0]
+    monkeypatch.setattr(
+        "dlens.agents._architecture_search.time", SimpleNamespace(monotonic=lambda: clock[0])
+    )
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+    search, _ = _failing_search(
+        [
+            [_cand("r1_a"), _cand("r1_b", "cnn")],
+            [
+                _cand("r2_a", "resnet", [1, 2], [16, 32]),
+                _cand("r2_b", "cnn", [2, 2], [8, 16]),
+            ],
+        ],
+        {
+            "r1_a": RuntimeError("first probe training failed"),
+            "r1_b": ValueError("second probe training failed"),
+        },
+        {"r2_a": 1.0, "r2_b": 0.5},
+        clock=clock,
+        durations={"r1_a": 7.0, "r1_b": 3.0, "r2_a": 1.0, "r2_b": 1.0},
+        rounds=2,
+        probe_cost=True,
+    )
+
+    result = _run(search)
+
+    first = result.round_records[0]
+    assert result.timings["round1_probe_s"] == 10.0
+    assert first.probe_times_s == []
+    assert [(f.name, f.stage) for f in first.failed] == [
+        ("r1_a", "probe"),
+        ("r1_b", "probe"),
+    ]
+    assert result.winner.name == "r2_a"
+
+
+def test_failed_evaluation_time_is_included_in_search_total(monkeypatch):
+    from types import SimpleNamespace
+
+    clock = [0.0]
+    monkeypatch.setattr(
+        "dlens.agents._architecture_search.time", SimpleNamespace(monotonic=lambda: clock[0])
+    )
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+    search, _ = _failing_search(
+        [[_cand("eval_bad"), _cand("eval_ok", "cnn")]],
+        {"eval_bad": RuntimeError("evaluation failed")},
+        {"eval_ok": 1.0},
+        clock=clock,
+        durations={"eval_bad": 7.0, "eval_ok": 10.0},
+    )
+
+    result = _run(search)
+
+    assert result.timings["round1_c0_eval_bad_s"] == 7.0
+    assert result.timings["round1_c1_eval_ok_s"] == 10.0
+    assert result.timings["search_total_s"] == 17.0
+    record = result.round_records[0]
+    assert [(f.name, f.stage) for f in record.failed] == [("eval_bad", "evaluate")]
 
 
 def test_halving_drops_a_candidate_that_raises_at_a_rung(monkeypatch):
