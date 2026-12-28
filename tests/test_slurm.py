@@ -648,5 +648,15 @@ def test_successful_setup_reaches_the_program(tmp_path, env_setup):
     assert python_ran
 
 
+@needs_bash
+def test_failing_command_inside_activation_script_is_harmless(tmp_path):
+    # Real activation scripts can contain commands that fail harmlessly, so no `set -e`.
+    (tmp_path / "activate").write_text('false\necho "false returned $?"\n', newline="\n")
+    done, python_ran = _run_rendered(tmp_path, SlurmJobConfig(env_setup="source ./activate"))
+    assert done.returncode == 0, done.stderr
+    assert "false returned 1" in done.stdout
+    assert python_ran
+
+
 def test_script_without_setup_has_no_checks():
     assert "$?" not in render_sbatch(SlurmJobConfig())

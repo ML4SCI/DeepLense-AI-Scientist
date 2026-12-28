@@ -221,7 +221,8 @@ class SlurmJobConfig(BaseModel):
     env_setup: str = Field(
         default="",
         description="Environment activation line(s), e.g. 'source ~/venvs/lens/bin/activate'. "
-        "The job stops if the last command fails.",
+        "A failure in the last command stops the job. Only the last command is checked; "
+        "add `|| exit 1` to an earlier command that must not fail.",
     )
     output_dir: str = Field(
         default="dlens_out",
