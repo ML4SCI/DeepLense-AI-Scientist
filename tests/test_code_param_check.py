@@ -6775,3 +6775,69 @@ def test_a_for_target_index_that_rebinds_the_new_name_is_unresolved() -> None:
     code = _IMAGE_MODEL_PROGRAM.replace(render, "\n".join([render, *loop]), 1)
     assert code != _IMAGE_MODEL_PROGRAM
     assert not compare_code_to_params(code, _PARAMS).passed
+
+
+def test_an_except_type_that_names_a_parameter_still_runs_the_handler() -> None:
+    # The name in the except type is a parameter here, so the type may not raise at all:
+    # the handler that edits the lens still has to count.
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    block = [
+        "def kind():",
+        "    raise KeyError",
+        "",
+        "def go(kind):",
+        "    try:",
+        "        1 / 0",
+        "    except kind():",
+        "        kwargs_lens[0].update(theta_E=1.7)",
+        "",
+        "go(lambda: ZeroDivisionError)",
+    ]
+    code = _IMAGE_MODEL_PROGRAM.replace(render, "\n".join([*block, render]), 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+def test_an_annotated_target_that_never_returns_ends_the_block() -> None:
+    # The index raises, so the name after it is never reached and the saved array is not the render.
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    block = [
+        "import contextlib",
+        "import os, numpy as np",
+        'OUT = os.environ["DLENS_OUTPUT"]',
+        "slots = [0]",
+        "final = U",
+        "",
+        "def fail():",
+        "    raise KeyError",
+        "",
+        "with contextlib.suppress(KeyError):",
+        "    slots[fail()]: int = 1",
+        "    final = image",
+        "np.save(OUT, final)",
+    ]
+    code = _IMAGE_MODEL_PROGRAM.replace(render, "\n".join([render, *block]), 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+def test_a_tuple_target_index_that_rebinds_the_new_name_is_unresolved() -> None:
+    # The index runs after the name is stored and replaces it with another array.
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    block = [
+        "import os, numpy as np",
+        'OUT = os.environ["DLENS_OUTPUT"]',
+        "U = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
+        "slots = [0]",
+        "",
+        "def swap():",
+        "    global image",
+        "    image = U",
+        "    return 0",
+        "",
+        "image, slots[swap()] = image, 1",
+        "np.save(OUT, image)",
+    ]
+    code = _IMAGE_MODEL_PROGRAM.replace(render, "\n".join([render, *block]), 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert not compare_code_to_params(code, _PARAMS).passed
