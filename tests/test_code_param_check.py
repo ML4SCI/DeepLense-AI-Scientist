@@ -6853,3 +6853,83 @@ def test_a_tuple_target_index_that_rebinds_the_new_name_is_unresolved() -> None:
     code = _IMAGE_MODEL_PROGRAM.replace(render, "\n".join([render, *block]), 1)
     assert code != _IMAGE_MODEL_PROGRAM
     assert not compare_code_to_params(code, _PARAMS).passed
+
+
+def test_a_with_target_that_reads_a_missing_dict_key_never_sets_the_saved_name() -> None:
+    # The first index raises KeyError, so the index that sets ``final`` to the render never
+    # runs and the array saved is not the image.
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    block = [
+        "import contextlib",
+        "import os, numpy as np",
+        'OUT = os.environ["DLENS_OUTPUT"]',
+        "U = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
+        "slots = {}",
+        "final = U",
+        "",
+        "def fix():",
+        "    global final",
+        "    final = image",
+        "    return 0",
+        "",
+        "with contextlib.suppress(KeyError):",
+        "    with contextlib.nullcontext((1, 2)) as (slots[{}['a']], slots[fix()]):",
+        "        pass",
+        "np.save(OUT, final)",
+    ]
+    code = _IMAGE_MODEL_PROGRAM.replace(render, "\n".join([render, *block]), 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+def test_a_with_target_that_unpacks_a_scalar_never_sets_the_saved_name() -> None:
+    # Unpacking a number raises TypeError before any element binds, so the helper that would
+    # set ``final`` to the render never runs.
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    block = [
+        "import contextlib",
+        "import os, numpy as np",
+        'OUT = os.environ["DLENS_OUTPUT"]',
+        "U = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
+        "slots = {}",
+        "final = U",
+        "",
+        "def fix():",
+        "    global final",
+        "    final = image",
+        "    return 0",
+        "",
+        "with contextlib.suppress(TypeError):",
+        "    with contextlib.nullcontext(5) as (slots[0], slots[fix()]):",
+        "        pass",
+        "np.save(OUT, final)",
+    ]
+    code = _IMAGE_MODEL_PROGRAM.replace(render, "\n".join([render, *block]), 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+def test_a_for_target_nested_base_that_rebinds_the_lens_list_is_unresolved() -> None:
+    # The base of the store is read before the index rebinds the name, so the edit lands in
+    # the lens list the base held, not in the fresh list the index leaves behind.
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    loop = [
+        "kl = kwargs_lens",
+        "for kl[(kl := [{}]) and 0]['theta_E'] in [1.7]:",
+        "    pass",
+    ]
+    code = _IMAGE_MODEL_PROGRAM.replace(render, "\n".join([*loop, render]), 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+def test_a_nested_target_base_that_rebinds_its_own_name_is_unresolved() -> None:
+    # Same order in a plain assignment: the lens the base read is the one the store edits.
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    block = [
+        "kws = kwargs_lens",
+        "kws[(kws := [{}]) and 0]['theta_E'] = 1.7",
+    ]
+    code = _IMAGE_MODEL_PROGRAM.replace(render, "\n".join([*block, render]), 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert not compare_code_to_params(code, _PARAMS).passed

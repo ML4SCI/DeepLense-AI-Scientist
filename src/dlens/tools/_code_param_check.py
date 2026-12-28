@@ -4329,7 +4329,42 @@ class _Walker:
                 if self._walk_slice_exprs(el, state):
                     return True
             return False
+        if self._dict_read_raises(node):
+            # Reading a key a dict literal does not have raises KeyError here, so the
+            # store never lands and nothing after it in the statement runs.
+            return True
         return self.calls(node, state)
+
+    @staticmethod
+    def _dict_read_raises(node: ast.AST) -> bool:
+        """True when an index expression reads a key its dict literal cannot have."""
+        for sub in ast.walk(node):
+            if not isinstance(sub, ast.Subscript) or not isinstance(sub.value, ast.Dict):
+                continue
+            if not isinstance(sub.slice, ast.Constant):
+                continue
+            keys = list(sub.value.keys)
+            if any(k is None for k in keys):
+                continue  # ``**mapping`` could supply the key
+            if sub.slice.value not in [k.value for k in keys]:
+                return True
+        return False
+
+    def _context_value(self, node: ast.AST, state: _State) -> Any:
+        """The value a with-target receives: ``nullcontext(x)`` hands over ``x`` itself."""
+        if isinstance(node, ast.Call) and len(node.args) == 1 and not node.keywords:
+            func = node.func
+            name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
+            if name == "nullcontext":
+                return _resolve(
+                    node.args[0],
+                    state.symbols,
+                    self._alloc,
+                    None,
+                    state.mutated,
+                    self.bound_names,
+                )
+        return UNRESOLVED
 
     def with_stmt(self, node: ast.With | ast.AsyncWith, state: _State) -> bool:
         """Run a ``with`` block; a context manager (e.g. suppress) may swallow exceptions."""
@@ -4358,7 +4393,7 @@ class _Walker:
             # walked even when a call in the target never returns: the call may be a parameter
             # or an unresolved name, and the manager may still run the body.
             if item.optional_vars is not None:
-                self.bind(item.optional_vars, UNRESOLVED, state)
+                self.bind(item.optional_vars, self._context_value(item.context_expr, state), state)
             ended = self.block(node.body, state)
         finally:
             self._exc_scopes.pop()
@@ -5318,6 +5353,12 @@ class _Walker:
             if not isinstance(provenance, (tuple, list)) or len(provenance) != len(target.elts):
                 provenance = [None if provenance is None else UNRESOLVED] * len(target.elts)
             parts = list(value) if isinstance(value, (list, tuple)) else None
+            if parts is None and (
+                value is None or isinstance(value, (int, float, complex, str, bytes, bool))
+            ):
+                # Unpacking a plain value raises TypeError before any element binds, so no
+                # element in this target runs and the block ends here.
+                return True
             starred = any(isinstance(el, ast.Starred) for el in target.elts)
             if parts is None or starred or len(parts) != len(target.elts):
                 elem_ids = _all_tracked_ids(value) | set(alias_ids or ()) | set(value_alias_ids or ())
@@ -5341,18 +5382,11 @@ class _Walker:
             # Python evaluates the base and then the index before it stores, so a call
             # there runs even though the target itself only holds a value. Walk them
             # here, right before the store, left to right, exactly once.
-            self.target_depth += 1
-            try:
-                ended = self.calls(target.value, state)
-            finally:
-                self.target_depth -= 1
-            if ended:
-                return True
             # Python reads the base before the index runs, so remember what the base was
-            # then: an index can rebind the very name the base was read from.
+            # then: an index can rebind the very name the base was read from, and that holds
+            # for the index of a nested base (``kl[(kl := ...) and 0][k]``) too.
             base_ids = self._mutable_target_ids(target.value, state)
-            # The index can rebind the name the base was read from, so keep the object the
-            # base held: the store lands in that object, and its aliases see it change.
+            # The store lands in the object the base held, and its aliases see it change.
             base_value = _resolve(
                 target.value,
                 state.symbols,
@@ -5360,6 +5394,13 @@ class _Walker:
                 mutated=state.mutated,
                 bound=self.bound_names,
             )
+            self.target_depth += 1
+            try:
+                ended = self.calls(target.value, state)
+            finally:
+                self.target_depth -= 1
+            if ended:
+                return True
             if isinstance(target, ast.Subscript):
                 self.target_depth += 1
                 try:
