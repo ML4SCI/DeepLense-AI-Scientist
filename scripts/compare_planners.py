@@ -27,6 +27,8 @@ same configurations initially; differences arise when their searches diverge.
 Use a new output directory for each invocation. The baseline counts as run one.
 Each completed arm is saved to <arm>/seed_<seed>.json immediately. These files
 survive an interrupted run. Only a complete comparison produces comparison.json.
+If a planner exhausts its output retries, that arm stops and retains its completed
+runs. The row records planner_failed so these outcomes count in the comparison.
 Epochs can change during tuning. Wall time covers the loop, including planning
 and validation, but excludes the single held-out evaluation per arm and seed.
 training_seconds covers every training call, including one that diverged and
@@ -48,6 +50,7 @@ import time
 from itertools import combinations
 from pathlib import Path
 
+from pydantic_ai.exceptions import UnexpectedModelBehavior
 from pydantic_ai.models import Model
 
 from dlens import config as dlens_config
@@ -92,11 +95,20 @@ class TrainingOnly:
         self.decision_source = getattr(strategy, "decision_source", "planner")
         self.planner_seconds = 0.0
         self.stopped_out_of_scope = False
+        self.planner_failed = False
 
     async def decide(self, state: ExperimentState) -> PlannerDecision:
         start = time.perf_counter()
-        decision = await self.strategy.decide(state)
-        self.planner_seconds += time.perf_counter() - start
+        try:
+            decision = await self.strategy.decide(state)
+        except UnexpectedModelBehavior:
+            self.planner_failed = True
+            return PlannerDecision(
+                action=PlannerAction.STOP,
+                rationale="Planner failed to produce a valid decision after retries.",
+            )
+        finally:
+            self.planner_seconds += time.perf_counter() - start
         if decision.action in (PlannerAction.REPORT, PlannerAction.STOP):
             return decision
         arch, cfg, _ = _split_params(decision.updated_params)
@@ -240,6 +252,7 @@ async def _run_arm(
         "planner_seconds": planner.planner_seconds,
         "wall_seconds": wall,
         "stopped_out_of_scope": planner.stopped_out_of_scope,
+        "planner_failed": planner.planner_failed,
         "stop_reason": state.runs[-1].planner_decision.rationale,
         "best_iteration": best.iteration,
         "weights_path": best.train_result.weights_path,

@@ -2,11 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 import sys
 import types
 
+import httpx
 import pytest
+from pydantic_ai.messages import ModelResponse, TextPart, ThinkingPart, ToolCallPart
+from pydantic_ai.models.openai import OpenAIChatModel
+from pydantic_ai.providers.ollama import OllamaProvider
 
+from dlens.agents import _models
+from dlens.agents._experiment_planner import ExperimentPlanner
 from dlens.agents._models import (
     LiteLLMModel,
     LlamaCppModel,
@@ -14,6 +22,111 @@ from dlens.agents._models import (
     OutlinesLlamaCppModel,
     VLLMModel,
 )
+from dlens.schemas._experiment import ExperimentState, PlannerAction
+
+
+def test_ollama_retries_reasoning_only_response(monkeypatch):
+    requests = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            message = {
+                "role": "assistant",
+                "reasoning": "Considering the decision.",
+                "content": "",
+            }
+            finish = "stop"
+        else:
+            # Match Ollama's validation of assistant messages with no tool calls.
+            if any(
+                m["role"] == "assistant"
+                and m.get("content") is None
+                and not m.get("tool_calls")
+                for m in body["messages"]
+            ):
+                return httpx.Response(
+                    400,
+                    json={
+                        "error": {
+                            "message": "invalid message content type: <nil>",
+                            "type": "invalid_request_error",
+                        }
+                    },
+                )
+            message = {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call_decision",
+                        "type": "function",
+                        "function": {
+                            "name": body["tools"][0]["function"]["name"],
+                            "arguments": json.dumps(
+                                {"action": "stop", "rationale": "Finished."}
+                            ),
+                        },
+                    }
+                ],
+            }
+            finish = "tool_calls"
+        return httpx.Response(
+            200,
+            json={
+                "id": "completion",
+                "object": "chat.completion",
+                "created": 1,
+                "model": "qwen3:8b-q4_K_M",
+                "choices": [{"index": 0, "message": message, "finish_reason": finish}],
+                "usage": {
+                    "prompt_tokens": 10,
+                    "completion_tokens": 10,
+                    "total_tokens": 20,
+                },
+            },
+        )
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            monkeypatch.setattr(
+                _models,
+                "OllamaProvider",
+                lambda **kwargs: OllamaProvider(http_client=client, **kwargs),
+            )
+            planner = ExperimentPlanner(model=OllamaModel("qwen3:8b-q4_K_M"))
+            return await planner.decide(ExperimentState(hypothesis="Offline check"))
+
+    result = asyncio.run(run())
+    assert result.output.action == PlannerAction.STOP
+    assert len(requests) == 2
+    assert [m for m in requests[1]["messages"] if m["role"] == "assistant"] == [
+        {"role": "assistant", "reasoning": "Considering the decision.", "content": ""}
+    ]
+
+
+@pytest.mark.parametrize(
+    "parts",
+    [
+        [],
+        [TextPart("A decision.")],
+        [ThinkingPart("Considering the decision."), TextPart("A decision.")],
+        [ToolCallPart("final_result", {"action": "stop"}, tool_call_id="call_1")],
+        [
+            ThinkingPart("Considering the decision."),
+            ToolCallPart("final_result", {"action": "stop"}, tool_call_id="call_2"),
+        ],
+    ],
+)
+def test_ollama_preserves_other_assistant_messages(parts):
+    model = OllamaModel("qwen3:8b-q4_K_M")
+    response = ModelResponse(parts=parts)
+    original = OpenAIChatModel._MapModelResponseContext(model).map_assistant_message(
+        response
+    )
+    actual = model._MapModelResponseContext(model).map_assistant_message(response)
+    assert actual == original
 
 
 def test_vllm_model_uses_local_default_configuration():

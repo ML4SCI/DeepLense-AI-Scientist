@@ -1,4 +1,5 @@
 from __future__ import annotations
+from openai.types.chat import ChatCompletionAssistantMessageParam
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.ollama import OllamaProvider
 from pydantic_ai.providers.openai import OpenAIProvider
@@ -33,6 +34,19 @@ class OpenAIModel(OpenAIChatModel):
 
 # Wrapper for Ollama model
 class OllamaModel(OpenAIChatModel):
+    class _MapModelResponseContext(OpenAIChatModel._MapModelResponseContext):
+        def _into_message_param(self) -> ChatCompletionAssistantMessageParam | None:
+            message = super()._into_message_param()
+            # Ollama rejects null content when there are no tool calls, including
+            # when a reasoning-only response is replayed during an output retry.
+            if (
+                message is not None
+                and message.get("content") is None
+                and not message.get("tool_calls")
+            ):
+                message["content"] = ""
+            return message
+
     def __init__(self, model_name: str = "gpt-oss:20b", port: int | str = "11434"):
         port = _validate_local_port(port)
         super().__init__(

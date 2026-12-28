@@ -3,11 +3,12 @@
 import asyncio
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from pydantic_ai.exceptions import UnexpectedModelBehavior
-from pydantic_ai.messages import ModelResponse, TextPart
+from pydantic_ai.exceptions import ModelHTTPError, UnexpectedModelBehavior
+from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import FunctionModel
 
 from dlens.agents._scripted_planner import make_scripted_planner_model
@@ -93,6 +94,7 @@ def test_mock_three_arm_comparison_without_hosted(tmp_path, monkeypatch):
         for arm, row in group.items():
             assert row["seed"] == seed
             assert row["training_runs"] == 3
+            assert row["planner_failed"] is False
             assert (
                 row["trajectory"][0]["training_config"]
                 == group["random"]["trajectory"][0]["training_config"]
@@ -379,17 +381,100 @@ def test_invalid_open_weight_output_preserves_completed_arms(tmp_path, monkeypat
 
     def invalid(messages, info):
         attempts.append(1)
+        if len(attempts) % 4 == 1:
+            return ModelResponse(
+                parts=[
+                    ToolCallPart(
+                        info.output_tools[0].name,
+                        {
+                            "action": "train",
+                            "updated_params": {"dropout": 0.25},
+                            "rationale": "Try dropout.",
+                        },
+                    )
+                ]
+            )
         return ModelResponse(parts=[TextPart("Unstructured answer.")])
 
     monkeypatch.setattr(cli, "_open_weight_model", lambda args: FunctionModel(invalid))
     out = tmp_path / "out"
-    with pytest.raises(UnexpectedModelBehavior, match="retries"):
-        run_comparison(
-            out, "--mock", "--seeds", "7", "--max-runs", "2", "--planner-provider", "ollama"
+    report = run_comparison(
+        out,
+        "--mock",
+        "--seeds",
+        "7,1",
+        "--max-runs",
+        "4",
+        "--skip-hosted",
+        "--include-tree",
+        "--planner-provider",
+        "ollama",
+    )
+    assert (
+        len(attempts) == 8
+    )  # one valid decision and three failed attempts for each seed
+    for seed, group in zip((7, 1), report["runs"], strict=True):
+        assert set(group) == {"random", "tree", "open_weight"}
+        row = group["open_weight"]
+        assert row["planner_failed"] is True
+        assert row["stopped_out_of_scope"] is False
+        assert row["training_runs"] == len(row["trajectory"]) == 2
+        assert row["trajectory"][-1]["decision"]["action"] == "stop"
+        assert "valid decision" in row["stop_reason"]
+        assert row["test_accuracy"] is not None
+        assert row["planner_seconds"] > 0
+        for arm in group:
+            saved = out / arm / f"seed_{seed}.json"
+            assert json.loads(saved.read_text(encoding="utf-8")) == group[arm]
+        assert not group["random"]["planner_failed"]
+        assert not group["tree"]["planner_failed"]
+    assert report["summary"]["paired_minus_random"]["open_weight"]["matched_runs"] == [
+        2,
+        2,
+    ]
+    assert not list(out.rglob("*.tmp"))
+
+
+def test_open_weight_http_error_still_preserves_completed_arms(tmp_path, monkeypatch):
+    def unavailable(messages, info):
+        raise ModelHTTPError(
+            status_code=503, model_name="local", body="Service unavailable"
         )
-    assert attempts
-    for arm in ("react", "random"):
+
+    monkeypatch.setattr(
+        cli, "_open_weight_model", lambda args: FunctionModel(unavailable)
+    )
+    out = tmp_path / "out"
+    with pytest.raises(ModelHTTPError):
+        run_comparison(
+            out,
+            "--mock",
+            "--seeds",
+            "7",
+            "--max-runs",
+            "2",
+            "--skip-hosted",
+            "--include-tree",
+            "--planner-provider",
+            "ollama",
+        )
+    for arm in ("random", "tree"):
         assert (out / arm / "seed_7.json").is_file()
     assert not (out / "open_weight" / "seed_7.json").exists()
     assert not (out / "comparison.json").exists()
     assert not list(out.rglob("*.tmp"))
+
+
+def test_planner_failure_counts_time_spent_on_retries(monkeypatch):
+    async def invalid(state):
+        raise UnexpectedModelBehavior("Exceeded maximum output retries (2)")
+
+    clock = iter((10.0, 12.5))
+    monkeypatch.setattr(cli, "time", SimpleNamespace(perf_counter=lambda: next(clock)))
+    planner = cli.TrainingOnly(SimpleNamespace(name="react", decide=invalid))
+
+    decision = asyncio.run(planner.decide(cli.ExperimentState(hypothesis="Test")))
+
+    assert decision.action == cli.PlannerAction.STOP
+    assert planner.planner_failed is True
+    assert planner.planner_seconds == 2.5
