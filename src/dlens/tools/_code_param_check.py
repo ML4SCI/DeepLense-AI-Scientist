@@ -4170,7 +4170,16 @@ class _Walker:
             alias_ids = self._expr_aliases(node.value, state) if value == UNRESOLVED else set()
             value_alias_ids = self._expr_value_aliases(node.value, state) - _all_tracked_ids(value)
             render_provenance = self._render_provenance(node.value, state, built_now)
-            for target in node.targets:
+            for index, target in enumerate(node.targets):
+                # An earlier target's sub-expressions run before the value is bound to the
+                # next one, so the value is resolved again for each target after the first.
+                if index and len(node.targets) > 1:
+                    value = _resolve(
+                        node.value, state.symbols, self._alloc, built_now, state.mutated, self.bound_names
+                    )
+                    alias_ids = self._expr_aliases(node.value, state) if value == UNRESOLVED else set()
+                    value_alias_ids = self._expr_value_aliases(node.value, state) - _all_tracked_ids(value)
+                    render_provenance = self._render_provenance(node.value, state, built_now)
                 # The origin is set together with each name as it binds, so a call in a
                 # later element (or its index) that invalidates an earlier name is not
                 # undone by a stamp for the whole target.
