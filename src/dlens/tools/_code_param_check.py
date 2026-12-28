@@ -4173,20 +4173,10 @@ class _Walker:
                 # A bare annotation stores nothing, but its target is evaluated, so a call
                 # in its base or index runs and can end the block before the next statement.
                 target = node.target
-                if isinstance(target, (ast.Subscript, ast.Attribute)):
-                    # A bare annotation stores nothing, but its base and index are
-                    # evaluated. A call there runs, can end the block, and may leave the
-                    # container or the object it holds changed, so it counts as a store.
-                    has_call = any(
-                        isinstance(child, ast.Call)
-                        for part in (
-                            [target.value] + (target.slice.elts if isinstance(target.slice, ast.Tuple) else [target.slice])
-                            if isinstance(target, ast.Subscript)
-                            else [target.value]
-                        )
-                        for child in ast.walk(part)
-                    )
-                    return self.bind(target, UNRESOLVED, state, store=has_call)
+                # The target is evaluated once, and the expression walk already walks it
+                # (see the bare-annotation branch there). Walking it again here would run
+                # its side effects twice: a helper that swaps two names would cancel out.
+                return False
                 return self.calls(target, state)
             if node.value is not None:  # a bare annotation binds nothing
                 value = _resolve(node.value, state.symbols, self._alloc, built_now, state.mutated, self.bound_names)
@@ -6217,6 +6207,15 @@ class _Walker:
         fn_locals = frozenset(_direct_local_bindings(fn))
         shared = set(fn_globals | fn_nonlocals)
         saved_functions = dict(self.functions)
+        # A parameter shadows any def of the same name: the call in the body runs the
+        # value that was passed, not the function defined outside.
+        for name in (
+            *positional,
+            *(k.arg for k in a.kwonlyargs),
+            *([a.vararg.arg] if a.vararg is not None else []),
+            *([a.kwarg.arg] if a.kwarg is not None else []),
+        ):
+            self.functions.pop(name, None)
         self.active.append(fn.name)
         self._call_frames.append((fn_globals, fn_nonlocals, fn_locals, self._isolated_scope_depth))
         self._global_writes.append(set(fn_globals))
