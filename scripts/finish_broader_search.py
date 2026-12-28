@@ -105,13 +105,13 @@ async def main() -> int:
     p.add_argument("--candidate-epochs", type=int, default=10)
     p.add_argument("--tune-epochs", type=int, default=25)
     p.add_argument("--tune-iterations", type=int, default=4)
-    p.add_argument("--round3-json", default=None,
+    p.add_argument("--round3-json", type=os.path.expanduser, default=None,
                    help="Round-3 results, so the tune stage picks the true global "
                         "winner. Deriving this from --out by string substitution was "
                         "brittle and silently tuned the wrong architecture.")
     p.add_argument("--seed", type=int, default=0,
                    help="Training seed; the pilot protocol uses 0 and 1.")
-    p.add_argument("--out", required=True)
+    p.add_argument("--out", type=os.path.expanduser, required=True)
     args = p.parse_args()
     if args.round3_json is not None:
         out_path = Path(args.out).expanduser().resolve()
