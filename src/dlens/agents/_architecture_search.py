@@ -532,6 +532,7 @@ class ArchitectureSearch:
     ) -> list[float]:
         probe_cfg = TrainingConfig(loss="cross_entropy", epochs=1, batch_size=32)
         probe_times: list[float] = []
+        round_probe_times: list[float] = []
         has_output_root = hasattr(self.train_backend, "_output_root")
         orig_root = getattr(self.train_backend, "_output_root", None)
         with tempfile.TemporaryDirectory(prefix="dlens_probe_") as tmp_dir:
@@ -546,14 +547,17 @@ class ArchitectureSearch:
                     except Exception as err:
                         if failures is None:
                             raise
+                        round_probe_times.append(round(time.monotonic() - p0, 3))
                         failures.append(_failure(i, spec.name, "probe", err))
                         _print_failure(f"round{rnd} probe", spec.name, err)
                         continue
-                    probe_times.append(round(time.monotonic() - p0, 3))
+                    elapsed = round(time.monotonic() - p0, 3)
+                    probe_times.append(elapsed)
+                    round_probe_times.append(elapsed)
             finally:
                 if has_output_root:
                     self.train_backend._output_root = orig_root
-        timings[f"round{rnd}_probe_s"] = round(sum(probe_times), 1)
+        timings[f"round{rnd}_probe_s"] = round(sum(round_probe_times), 1)
         return probe_times
 
     async def search(
@@ -1048,6 +1052,7 @@ class ArchitectureSearch:
             except Exception as err:
                 if failures is None:
                     raise
+                timings[f"{tag}_c{idx}_{spec.name}_s"] = round(time.monotonic() - t0, 1)
                 failures.append(_failure(idx, spec.name, "evaluate", err))
                 _print_failure(tag, spec.name, err)
                 continue
