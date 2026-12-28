@@ -4180,12 +4180,14 @@ class _Walker:
         elif isinstance(node, ast.ImportFrom):
             for alias in node.names:
                 if alias.name == "*":
+                    forgot = any(value != UNRESOLVED for value in state.symbols.values())
                     kept = dict(self.functions)
-                    self._maybe_rebound.update(kept)
                     self._shadowed_builders.update(state.symbols)
                     for name in list(state.symbols):
                         self.bind(ast.Name(id=name, ctx=ast.Store()), UNRESOLVED, state)
-                    self.functions = kept  # bind() drops them
+                    self.functions = kept  # bind() drops them, and their marks
+                    self._maybe_rebound.update(kept)
+                    self._forgot_value |= forgot
                     continue
                 name = alias.asname or alias.name
                 self._shadowed_builders.discard(name)
@@ -4313,22 +4315,16 @@ class _Walker:
                 for stmt in node.body
             )
             if self._exc_scopes and not safe_literal_globals:
-                for name in class_shared:
-                    state.symbols[name] = UNRESOLVED
-                    state.aliases.pop(name, None)
-                    state.value_aliases.pop(name, None)
-                    state.render_values[name] = UNRESOLVED
+                self._may_rebind(class_shared, state)
             else:
-                _copy_shared_bindings(class_shared - overwritten_shared, body, state)
+                self._copy_shared(class_shared - overwritten_shared, body, state)
                 self._may_rebind(overwritten_shared, state)
                 for name in overwritten_shared:
                     if name in _CONVENTIONAL:
                         state.found[f"assigned:{_CONVENTIONAL[name]}"] = UNRESOLVED
         if ended:
             return True
-        for d in frame_defs:
-            if d.name in changed_shared:
-                self.escape_function(d, state)
+        self._escape_changed(frame_defs, changed_shared, state)
         for stmt in node.body:
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 self.escape_function(stmt, state)
@@ -5615,6 +5611,7 @@ class _Walker:
         built: dict[int, Any] | None,
     ) -> bool:
         """The name may still hold ``fn``, or a function the check can't see: join both."""
+        self._forgot_value = True  # either may change what is known, or never return
         known = state.copy()
         if _runs_later(fn):
             self._escape_call_args(call, known, built)
@@ -5656,6 +5653,7 @@ class _Walker:
         ]
         state.last_render_ids = frozenset({render_id})
         state.render_expr_values[id(call)] = frozenset({render_id})
+        previous = found.get("rendered")
         found["rendered"] = {
             "kwargs_lens": args.get("kwargs_lens", _MISSING),
             "kwargs_source": args.get("kwargs_source", _MISSING),
@@ -5664,6 +5662,8 @@ class _Walker:
             "image_model": recv_val,
             **{k: args.get(k) for k in _EXTRA_RENDER_KWARGS},
         }
+        if self._forgot_value and self._raises and previous is not None and previous != found["rendered"]:
+            found["rendered"] = UNRESOLVED  # a raise may come first: the earlier render may be the last one
         self._record_exc_point(state)
         if isinstance(recv_val, _Built) and recv_val.kind in _LENSTRONOMY_OBJECTS and recv_val.kind != "ImageModel":
             self.invalidate(set(recv_val.obj_ids), state)
@@ -5894,6 +5894,25 @@ class _Walker:
         else:
             self.functions[name] = new
 
+    def _copy_shared(self, names: set[str], src: _State, dst: _State) -> None:
+        """Copy the names a frame shares with its caller, and note a known value that is unknown now."""
+        if any(
+            dst.symbols.get(name, UNRESOLVED) != UNRESOLVED and _has_unresolved(src.symbols.get(name, UNRESOLVED))
+            for name in names
+        ):
+            self._forgot_value = True
+        _copy_shared_bindings(names, src, dst)
+
+    def _escape_changed(
+        self, defs: list[ast.FunctionDef | ast.AsyncFunctionDef], names: set[str], state: _State
+    ) -> None:
+        """Escape the defs a frame bound to ``names``, and note a known object that is unknown now."""
+        mutated = set(state.mutated)
+        for d in defs:
+            if d.name in names:
+                self.escape_function(d, state)
+        self._forgot_value |= state.mutated != mutated
+
     def _may_rebind(self, names: set[str], state: _State) -> None:
         """The value of each name is unknown now, but it may still hold the objects it held."""
         for name in names:
@@ -5938,6 +5957,7 @@ class _Walker:
                 for ids in self._default_ids.get(fn_id, {}).values():
                     escaped_ids.update(ids)
             if escaped_ids:
+                self._forgot_value = True
                 self.invalidate(escaped_ids, state)
             if self._global_writes:
                 self._global_writes[-1].update(cut_globals)
@@ -6200,14 +6220,12 @@ class _Walker:
         overwritten_globals = (propagated_globals - fn_globals) & fn_locals
         overwritten_nonlocals = {name for name, _ in propagated_nonlocals} & fn_locals
         overwritten_shared = overwritten_globals | overwritten_nonlocals
-        _copy_shared_bindings(shared - overwritten_shared, final, state)
+        self._copy_shared(shared - overwritten_shared, final, state)
         self._may_rebind(overwritten_shared, state)
         for name in overwritten_shared:
             if name in _CONVENTIONAL:
                 state.found[f"assigned:{_CONVENTIONAL[name]}"] = UNRESOLVED
-        for d in frame_defs:
-            if d.name in changed_shared:
-                self.escape_function(d, state)
+        self._escape_changed(frame_defs, changed_shared, state)
         self._record_exc_point(state)
         return False
 

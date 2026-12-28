@@ -6568,3 +6568,128 @@ def test_ordinary_nested_nonlocal_still_passes():
     )
     comp = compare_code_to_params(_with_render(snippet), _PARAMS)
     assert comp.passed, comp.messages
+
+
+_TWEAK_IF = (
+    "def tweak():\n"
+    "    kwargs_lens[0]['theta_E'] = 9.9\n"
+    "if {flag}:\n"
+    "    def tweak():\n"
+    "        pass\n"
+    "tweak()"
+)
+_RECURSION_READS_CFG = (
+    "cfg = {'debug': False}\n"
+    "def r(n):\n"
+    "    print(cfg['debug'])\n"
+    "    if n > 0:\n"
+    "        r(n - 1)\n"
+    "r(1)\n"
+)
+
+
+def test_586_flag_forgotten_by_star_import():
+    prog = _insert_before(_IMAGE_MODEL_PROGRAM, "import sys", "DEBUG = False\nfrom math import *")
+    prog = _insert_before(prog, _RENDER_LINE, _TWEAK_IF.format(flag="DEBUG"))
+    assert not compare_code_to_params(prog, _PARAMS).passed
+
+
+def test_586_star_import_may_replace_a_helper():
+    prog = _insert_before(_IMAGE_MODEL_PROGRAM, "import sys", "def show(lens):\n    pass\nfrom mylib import *")
+    prog = _insert_before(prog, _RENDER_LINE, "show(kwargs_lens)")
+    assert not compare_code_to_params(prog, _PARAMS).passed
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        # a recursion only reads the dict that holds the flag
+        _RECURSION_READS_CFG + _TWEAK_IF.format(flag="cfg['debug']"),
+        # a global def that is never called writes to the dict
+        (
+            "cfg = {'debug': False}\n"
+            "def setup():\n"
+            "    global show\n"
+            "    def show():\n"
+            "        cfg['debug'] = False\n"
+            "setup()\n"
+        )
+        + _TWEAK_IF.format(flag="cfg['debug']"),
+        # inner() sets the flag through nonlocal, called by mid()
+        (
+            "def outer():\n"
+            "    mode = 1\n"
+            "    def inner():\n"
+            "        nonlocal mode\n"
+            "        mode = len([1])\n"
+            "    def mid():\n"
+            "        inner()\n"
+            "    mid()\n"
+            "    def tweak():\n"
+            "        kwargs_lens[0]['theta_E'] = 9.9\n"
+            "    if mode == 2:\n"
+            "        def tweak():\n"
+            "            pass\n"
+            "    tweak()\n"
+            "outer()"
+        ),
+        # a class body with nonlocal, in a try
+        (
+            "def outer():\n"
+            "    mode = 1\n"
+            "    try:\n"
+            "        class C:\n"
+            "            nonlocal mode\n"
+            "            x = len([1])\n"
+            "    except ValueError:\n"
+            "        pass\n"
+            "    def tweak():\n"
+            "        kwargs_lens[0]['theta_E'] = 9.9\n"
+            "    if mode == 2:\n"
+            "        def tweak():\n"
+            "            pass\n"
+            "    tweak()\n"
+            "outer()"
+        ),
+    ],
+)
+def test_586_forgotten_flag_keeps_the_old_helper(snippet):
+    assert not compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS).passed
+
+
+def test_586_render_after_a_possible_raise_is_unresolved():
+    snippet = (
+        "def stop():\n"
+        "    raise ValueError\n"
+        "def r(n):\n"
+        "    global stop\n"
+        "    if n > 0:\n"
+        "        r(n - 1)\n"
+        "r(1)\n"
+        "try:\n"
+        f"    image = image_model.image(kwargs_lens={_BAD_KL}, kwargs_source=kwargs_source)\n"
+        "    stop()\n"
+        "    image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+        "finally:\n"
+        "    print(image)"
+    )
+    assert not compare_code_to_params(_with_render(snippet), _PARAMS).passed
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        # a forgotten value, but no raise
+        _RECURSION_READS_CFG,
+        # a raise, but no forgotten value
+        "if numPix < 1:\n    raise ValueError\n",
+    ],
+)
+def test_586_ordinary_second_render_still_passes(before):
+    snippet = (
+        before
+        + f"first = image_model.image(kwargs_lens={_BAD_KL}, kwargs_source=kwargs_source)\n"
+        + "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    )
+    comp = compare_code_to_params(_with_render(snippet), _PARAMS)
+    assert comp.passed, comp.messages
