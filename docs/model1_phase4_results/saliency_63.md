@@ -1,15 +1,16 @@
 # Model I Phase 4 Integrated Gradients Saliency — 63 Benchmark Images (`#731`)
 
-Descriptive follow-up to [`README.md`](README.md) completing the 63-image Integrated Gradients saliency step from the frozen `#731` protocol ([comment `8025198486`](https://github.com/ML4SCI/DeepLense-AI-Scientist/issues/731#issuecomment-8025198486), [comment `8047768067`](https://github.com/ML4SCI/DeepLense-AI-Scientist/issues/731#issuecomment-8047768067)). All previously merged files in `docs/model1_phase4_results/` (`README.md`, `phase4_analysis.json`, `confusion_counts.csv`, `figures/`) are unchanged.
+Descriptive follow-up to [`README.md`](README.md) completing the 63-image Integrated Gradients saliency step from the frozen `#731` protocol ([comment `8025198486`](https://github.com/ML4SCI/DeepLense-AI-Scientist/issues/731#issuecomment-8025198486), [comment `8047768067`](https://github.com/ML4SCI/DeepLense-AI-Scientist/issues/731#issuecomment-8047768067)). Per-image values for all 35 checkpoints × 63 images (`2,205` rows) are in [`saliency_63_per_image.csv`](saliency_63_per_image.csv). All previously merged files in `docs/model1_phase4_results/` (`README.md`, `phase4_analysis.json`, `confusion_counts.csv`, `figures/`) are unchanged.
 
 ## Executive Summary
 
-Across the 63 original benchmark images at the narrow Einstein-ring annulus (`±0.25″`), the convolutional and C4-equivariant arms concentrate more Integrated Gradients attribution on the ring than their randomized-weights controls (`ig_over_input` vs. `random_ig_over_input`), whereas **`resnet_small_s4` does not**:
+Across the 63 original benchmark images at the narrow Einstein-ring annulus (`±0.25″`), every arm except `resnet_small_s4` concentrates more Integrated Gradients attribution on the ring than its randomized-weights control (`ig_over_input` vs. `random_ig_over_input`):
 
 - **`c4_equiv_matched` (60 ep, P2):** `1.512` vs. `0.976` (`Δ = +0.537`), uniform across all three classes (`+0.575` `no_sub`, `+0.521` `cdm`, `+0.514` `axion`). `c4_equiv_small` (60 ep, extra) is similarly uniform across classes (`1.433` vs. `1.118`, `Δ = +0.316`).
 - **`cnn_medium_s4` (25 ep MPS / 25 ep T4 / 60 ep T4):** `1.342` / `1.348` / `1.465` (all `Δ > 0`, `95% t-CIs` above zero), but strongly **class-asymmetric**: `no_sub` and `axion` sit well above random (`+0.287` to `+0.443`), while `cdm` is much closer to random (`+0.003` to `+0.151`).
-- **`resnet_small_s4` (60 ep, P1):** **`1.114` vs. `1.100` (`Δ = +0.014`, 95% *t*-CI `[-0.112, +0.140]`)** — indistinguishable from its own randomized-weights control at `±0.25″` (and `1.136` vs. `1.050`, `Δ = +0.086 [-0.020, +0.193]` at `±0.50″`). It still shows the *lowest* signal-pixel Spearman vs. random (`0.528`), meaning its attribution differs from random weights without concentrating in the Einstein-ring annulus.
-- **`hybrid_matched_256` (60 ep, P3, undertrained):** `1.304` vs. `1.040` (`Δ = +0.264`), reflecting stalled/incomplete training (`56.4–67.4%` training accuracy in [`README.md`](README.md)).
+- **`resnet_small_s4` (60 ep, P1):** **`1.114` vs. `1.100` (`Δ = +0.014`, 95% *t*-CI `[-0.112, +0.140]`)** — indistinguishable from its own randomized-weights control at `±0.25″`. It still shows among the lowest signal-pixel Spearman values vs. random (`0.528 ± 0.014`, alongside `c4_equiv_matched` at `0.532 ± 0.038`), meaning its attribution differs from random weights without concentrating in the narrow Einstein-ring annulus.
+- **Wide annulus (`±0.50″`):** `resnet_small_s4` stands out at the narrow width only — at `±0.50″`, both 25-ep CNN arms' 95% *t*-CIs cover zero as well (`[-0.009, +0.351]` MPS ref, `[-0.017, +0.210]` T4 ctrl), and the 25-ep T4 arm's `+0.097` is close to `resnet_small_s4`'s `+0.086` (`[-0.020, +0.193]`).
+- **`hybrid_matched_256` (60 ep, P3, undertrained):** `1.304` vs. `1.040` (`Δ = +0.264`), read next to its unfinished training (`56.4–67.4%` training accuracy in [`README.md`](README.md)).
 
 Three caveats when reading `ig_over_input` and `Δ` across arms:
 - **Compare against each checkpoint's own `random_ig_over_input`, not `1.0`** — raw IG is zero wherever pixels equal the blank baseline, so randomized networks do not always score `1.000` (especially at `±0.50″`, where randomized models reach ~`1.05–1.25`).
@@ -20,14 +21,14 @@ Three caveats when reading `ig_over_input` and `Δ` across arms:
 
 | Field | Value |
 |---|---|
-| Script & repo commit (`main`) | `scripts/run_saliency.py` at `14c80257b55dc8ce362a2b3d7dd88d8f2286b130` |
+| Script & repo commit (`main`) | Unmodified `scripts/run_saliency.py` at `14c80257b55dc8ce362a2b3d7dd88d8f2286b130` (run via a lightweight namespace import shim for unused `pydantic_ai`, which is not preinstalled on Kaggle) |
 | Image set (`benchmark_11cond` 7 orig. conditions) | Groups `000`, `050`, `099` × 3 classes × 7 conditions (`nominal`, `noise_redraw`, `mass_095`, `mass_0975`, `mass_1025`, `mass_105`, `ring_matched`) = **63 images** (9 nominal) |
 | Parent `manifest.json` SHA-256 | `a36f093244522606768c140f8afbae059ca3afda2a7d6573f5d2233a9b82befe` (same 63 images as `docs/model1_measured_run/`) |
 | Integrated Gradients | `steps=256`, `batch_size=16`, blank baseline (zero counts, normalized), true-class logit |
 | Annulus definitions | `±0.25″` and `±0.50″` around each group's `ring_matched` target radius (`pixel_scale=0.05″/px`, center `(74.5, 74.5)`) |
 | Randomized-weights sanity check | ON (`sanity_seed` derived from each checkpoint's SHA-256) |
 | Grad-CAM cross-check | `cnn` and `resnet` families only (built-in) |
-| Hardware & software | `Tesla T4, 580.178.04, 15360 MiB; Tesla T4, 580.178.04, 15360 MiB` (2 GPU(s)), Python `3.13.16`, PyTorch `2.11.0+cu130`, NumPy `2.1.3`, Pydantic `2.14.1` |
+| Hardware & software | `Tesla T4, 580.178.04, 15360 MiB; Tesla T4, 580.178.04, 15360 MiB` (2 GPU(s)), Python `3.13.16`, PyTorch **`2.11.0+cu130`** *(note: differs from `uv.lock` PyTorch `2.13.0`)*, NumPy `2.1.3`, Pydantic `2.14.1` |
 | Total wall-clock time (all 35 checkpoints) | `2161.1s` (`36.02 min`) |
 | Checkpoints | All 35 Phase 4 checkpoints verified against `README.md` SHA-256s (`v1.0.0-checkpoints` + `v2.0.0-phase4-checkpoints`) |
 
@@ -70,6 +71,34 @@ Three caveats when reading `ig_over_input` and `Δ` across arms:
 | c4_equiv_matched (60 ep, P2) | `1.519` (`+0.550`) | `1.530` (`+0.552`) | `1.505` (`+0.528`) | `1.514` (`+0.543`) | `38.4` / `7.6` / `3.4` |
 | hybrid_matched_256 (60 ep, P3) | `1.296` (`+0.258`) | `1.339` (`+0.290`) | `1.297` (`+0.257`) | `1.305` (`+0.271`) | `32.4` / `5.0` / `4.4` |
 | c4_equiv_small (60 ep, extra) | `1.438` (`+0.324`) | `1.440` (`+0.327`) | `1.432` (`+0.312`) | `1.429` (`+0.310`) | `43.8` / `6.2` / `6.0` |
+
+## Blank-Baseline Class & Attribution Sign (`score < baseline_score`)
+
+Integrated Gradients sums to `score − baseline_score` (up to Riemann error), so `#1090` highlighted that the blank (zero-count) image itself receives a confident predicted class that varies by arm and seed. The table below records the blank image's predicted class (argmax of the three `baseline_score` values) for seeds `0–4`, and how many of the `105` image-seed evaluations per class (`5 × 21`) have `score < baseline_score`:
+
+| Arm | Blank image class (seeds `0–4`) | `no_sub` `< base` (`/105`) | `cdm` `< base` (`/105`) | `axion` `< base` (`/105`) |
+|---|---|---:|---:|---:|
+| cnn_medium_s4 (25 ep, MPS ref) | `no_sub`, `cdm`, `no_sub`, `no_sub`, `no_sub` | `79` | `35` | `8` |
+| cnn_medium_s4 (25 ep, T4 ctrl) | `no_sub`, `no_sub`, `no_sub`, `no_sub`, `no_sub` | `93` | `24` | `0` |
+| cnn_medium_s4 (60 ep, epoch ctrl) | `no_sub`, `no_sub`, `no_sub`, `no_sub`, `cdm` | `72` | `34` | `0` |
+| resnet_small_s4 (60 ep, P1) | `no_sub`, `cdm`, `cdm`, `cdm`, `no_sub` | `42` | `63` | `9` |
+| c4_equiv_matched (60 ep, P2) | `cdm`, `cdm`, `cdm`, `cdm`, `cdm` | `12` | `80` | `21` |
+| hybrid_matched_256 (60 ep, P3) | `axion`, `no_sub`, `axion`, `no_sub`, `cdm` | `24` | `38` | `40` |
+| c4_equiv_small (60 ep, extra) | `no_sub`, `no_sub`, `cdm`, `no_sub`, `no_sub` | `84` | `62` | `0` |
+
+## Per-Lens-Group Breakdown (`±0.25″`, `ig_over_input` vs. Randomized Control)
+
+Mean over 21 images × 5 seeds (`105` evaluations per group):
+
+| Arm | Group `000` (IG vs. rnd) | Group `050` (IG vs. rnd) | Group `099` (IG vs. rnd) |
+|---|---|---|---|
+| cnn_medium_s4 (25 ep, MPS ref) | `1.308` vs. `1.017` | `1.692` vs. `0.999` | `1.025` vs. `1.109` |
+| cnn_medium_s4 (25 ep, T4 ctrl) | `1.311` vs. `1.136` | `1.677` vs. `1.093` | `1.055` vs. `1.199` |
+| cnn_medium_s4 (60 ep, epoch ctrl) | `1.425` vs. `1.139` | `1.776` vs. `1.092` | `1.194` vs. `1.210` |
+| resnet_small_s4 (60 ep, P1) | `1.075` vs. `1.051` | `1.268` vs. `1.155` | `0.999` vs. `1.094` |
+| c4_equiv_matched (60 ep, P2) | `1.539` vs. `0.950` | `1.734` vs. `0.897` | `1.263` vs. `1.079` |
+| hybrid_matched_256 (60 ep, P3) | `1.297` vs. `1.029` | `1.480` vs. `0.992` | `1.136` vs. `1.100` |
+| c4_equiv_small (60 ep, extra) | `1.494` vs. `1.123` | `1.574` vs. `1.012` | `1.232` vs. `1.219` |
 
 ## Randomized-Weights Sanity Check, Grad-CAM & IG Completeness
 
@@ -156,4 +185,4 @@ uv run python scripts/run_saliency.py \
 - **All-pixel Spearman inflation:** Shared zero-count background pixels keep all-pixel Spearman high even for random maps; use signal-pixel Spearman (`x != baseline`) and `ig_over_input − random_ig_over_input` instead.
 - **Unfinished `hybrid_matched_256` training:** As documented in [`README.md`](README.md), `hybrid_matched_256` stayed stalled through epoch 15 on 5/5 seeds and ended at `56.4–67.4%` training accuracy, so its saliency maps reflect an undertrained checkpoint.
 - **Annulus share is not causal localization:** A higher Einstein-ring attribution share indicates where the true-class logit reacts to pixel changes relative to the blank baseline, not proof that the model identifies dark-matter substructure rather than radial brightness or host mass (see `#865` for counterfactual controls).
-- **Maps kept outside the repo:** Per-image `.npz` attribution maps and raw `saliency.json` files stay outside Git; their SHA-256 digests are recorded above.
+- **External release & kept maps:** All 35 `saliency.json` files, the 7 kept seed-0 `maps.npz` files, `run_meta.json`, and `SHA256SUMS` are published at [`v2.1.0-phase4-saliency-63`](https://github.com/ThatKJ/deeplense-robustness-research/releases/tag/v2.1.0-phase4-saliency-63) (`phase4_731_saliency_63_v1.tar.gz`, SHA-256 `f11b002531ac02a41959b23b1cd991046f9c26d7758dce67f22cb7b28c52c969`). The **28 seed 1–4 `maps.npz` files were not kept**; only their SHA-256 digests were recorded above. Per-image scalar values for all 35 checkpoints × 63 images are committed in [`saliency_63_per_image.csv`](saliency_63_per_image.csv).
