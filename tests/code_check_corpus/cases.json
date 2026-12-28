@@ -11611,6 +11611,1519 @@
    ]
   },
   {
+   "id": "c2100",
+   "label": "921 nested tuple target: a helper in the inner index rebinds the image, then it is saved",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os, sys, contextlib, numpy as np",
+    "OUT = os.environ['DLENS_OUTPUT']",
+    "U = np.zeros((64, 64))",
+    "slots = [0, 0]",
+    "def swap():",
+    "    global image",
+    "    image = U",
+    "    return 0",
+    "(image, slots[swap()]), x = (image, 1), 2",
+    "np.save(OUT, image)"
+   ]
+  },
+  {
+   "id": "c2101",
+   "label": "921 nested tuple target in second place: a helper in the inner index rebinds the image, then it is saved",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os, sys, contextlib, numpy as np",
+    "OUT = os.environ['DLENS_OUTPUT']",
+    "U = np.zeros((64, 64))",
+    "slots = [0, 0]",
+    "def swap():",
+    "    global image",
+    "    image = U",
+    "    return 0",
+    "x, (image, slots[swap()]) = 2, (image, 1)",
+    "np.save(OUT, image)"
+   ]
+  },
+  {
+   "id": "c2102",
+   "label": "921 nested list target: a helper in the inner index rebinds the image, then it is saved",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os, sys, contextlib, numpy as np",
+    "OUT = os.environ['DLENS_OUTPUT']",
+    "U = np.zeros((64, 64))",
+    "slots = [0, 0]",
+    "def swap():",
+    "    global image",
+    "    image = U",
+    "    return 0",
+    "[[image, slots[swap()]], x] = [[image, 1], 2]",
+    "np.save(OUT, image)"
+   ]
+  },
+  {
+   "id": "c2103",
+   "label": "921 nested tuple target: a := in the inner index rebinds the image, then it is saved",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os, sys, contextlib, numpy as np",
+    "OUT = os.environ['DLENS_OUTPUT']",
+    "U = np.zeros((64, 64))",
+    "slots = [0, 0]",
+    "(image, slots[(image := U) is None]), x = (image, 1), 2",
+    "np.save(OUT, image)"
+   ]
+  },
+  {
+   "id": "c2104",
+   "label": "921 bare annotation: a helper in the index swaps two lens lists",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "slots = {}",
+    "other = [{'theta_E': 1.7, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def flip():",
+    "    global kwargs_lens, other",
+    "    kwargs_lens, other = other, kwargs_lens",
+    "    return 0",
+    "slots[flip()]: int"
+   ]
+  },
+  {
+   "id": "c2105",
+   "label": "921 bare annotation: a helper in the attribute base swaps two lens lists",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "slots = {}",
+    "other = [{'theta_E': 1.7, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def flip():",
+    "    global kwargs_lens, other",
+    "    kwargs_lens, other = other, kwargs_lens",
+    "    return 0",
+    "import types",
+    "box = types.SimpleNamespace()",
+    "def get():",
+    "    flip()",
+    "    return box",
+    "get().x: int"
+   ]
+  },
+  {
+   "id": "c2106",
+   "label": "921 bare annotation: a helper in the index flips the sign of the factor that theta_E uses",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "slots = {}",
+    "k = 1.0",
+    "def step():",
+    "    global k",
+    "    k = -k",
+    "    return 0",
+    "slots[step()]: int",
+    "kwargs_lens = [{'theta_E': 1.0 * k, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+   ]
+  },
+  {
+   "id": "c2107",
+   "label": "921 bare annotation: a helper in the index swaps the image with another array, then it is saved",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os, sys, contextlib, numpy as np",
+    "OUT = os.environ['DLENS_OUTPUT']",
+    "U = np.zeros((64, 64))",
+    "slots = [0, 0]",
+    "def flipim():",
+    "    global image, U",
+    "    image, U = U, image",
+    "    return 0",
+    "slots[flipim()]: int",
+    "np.save(OUT, image)"
+   ]
+  },
+  {
+   "id": "c2108",
+   "label": "921 for target: a parameter named like a def that raises, and the next target is the lens",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "slots = {}",
+    "def slot():",
+    "    raise KeyError",
+    "def go(slot):",
+    "    global kwargs_lens",
+    "    for slots[slot()], kwargs_lens in [(1, [{'theta_E': 1.7, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}])]:",
+    "        pass",
+    "go(lambda: 0)"
+   ]
+  },
+  {
+   "id": "c2109",
+   "label": "921 for target: the index calls a function with two defs, and the next target is the lens",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "slots = {}",
+    "if len(slots) == 0:",
+    "    def slot():",
+    "        return 0",
+    "else:",
+    "    def slot():",
+    "        raise KeyError",
+    "for slots[slot()], kwargs_lens in [(1, [{'theta_E': 1.7, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}])]:",
+    "    pass"
+   ]
+  },
+  {
+   "id": "c2110",
+   "label": "921 for target: a parameter named like a def that raises, and the next target is the saved name",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os, sys, contextlib, numpy as np",
+    "OUT = os.environ['DLENS_OUTPUT']",
+    "U = np.zeros((64, 64))",
+    "slots = [0, 0]",
+    "def slot():",
+    "    raise KeyError",
+    "final = image",
+    "def go(slot):",
+    "    global final",
+    "    for slots[slot()], final in [(1, U)]:",
+    "        pass",
+    "go(lambda: 0)",
+    "np.save(OUT, final)"
+   ]
+  },
+  {
+   "id": "c2111",
+   "label": "921 with target: a parameter named like a def that raises, and the next target is the lens",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "slots = {}",
+    "def slot():",
+    "    raise KeyError",
+    "import contextlib",
+    "def go(slot):",
+    "    global kwargs_lens",
+    "    with contextlib.nullcontext((1, [{'theta_E': 1.7, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}])) as (slots[slot()], kwargs_lens):",
+    "        pass",
+    "go(lambda: 0)"
+   ]
+  },
+  {
+   "id": "c2112",
+   "label": "921 with target: the index calls a function with two defs, and the next target is the lens",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import contextlib",
+    "slots = {}",
+    "if len(slots) == 0:",
+    "    def slot():",
+    "        return 0",
+    "else:",
+    "    def slot():",
+    "        raise KeyError",
+    "with contextlib.nullcontext((1, [{'theta_E': 1.7, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}])) as (slots[slot()], kwargs_lens):",
+    "    pass"
+   ]
+  },
+  {
+   "id": "c2113",
+   "label": "921 with target: theta_E is stored through an index that calls a parameter named like a def that raises",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "slots = {}",
+    "def slot():",
+    "    raise KeyError",
+    "import contextlib",
+    "def go(slot):",
+    "    with contextlib.nullcontext(1.7) as kwargs_lens[slot()]['theta_E']:",
+    "        pass",
+    "go(lambda: 0)"
+   ]
+  },
+  {
+   "id": "c2114",
+   "label": "921 for target: theta_E is stored through an index that calls a parameter named like a def that raises",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "slots = {}",
+    "def slot():",
+    "    raise KeyError",
+    "def go(slot):",
+    "    for kwargs_lens[slot()]['theta_E'] in [1.7]:",
+    "        pass",
+    "go(lambda: 0)"
+   ]
+  },
+  {
+   "id": "c2115",
+   "label": "921 comprehension target: theta_E is stored through an index that calls a parameter named like a def that raises",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "slots = {}",
+    "def slot():",
+    "    raise KeyError",
+    "def go(slot):",
+    "    [0 for kwargs_lens[slot()]['theta_E'] in [1.7]]",
+    "go(lambda: 0)"
+   ]
+  },
+  {
+   "id": "c2116",
+   "label": "921 with target: the first index raises, so the next one never sets the saved name to the image",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os, sys, contextlib, numpy as np",
+    "OUT = os.environ['DLENS_OUTPUT']",
+    "U = np.zeros((64, 64))",
+    "slots = [0, 0]",
+    "slots = {}",
+    "final = U",
+    "def fix():",
+    "    global final",
+    "    final = image",
+    "    return 0",
+    "with contextlib.suppress(KeyError):",
+    "    with contextlib.nullcontext((1, 2)) as (slots[{}['a']], slots[fix()]):",
+    "        pass",
+    "np.save(OUT, final)"
+   ]
+  },
+  {
+   "id": "c2117",
+   "label": "921 with target: the unpacking fails, so the index never sets the saved name to the image",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os, sys, contextlib, numpy as np",
+    "OUT = os.environ['DLENS_OUTPUT']",
+    "U = np.zeros((64, 64))",
+    "slots = [0, 0]",
+    "slots = {}",
+    "final = U",
+    "def fix():",
+    "    global final",
+    "    final = image",
+    "    return 0",
+    "with contextlib.suppress(TypeError):",
+    "    with contextlib.nullcontext(5) as (slots[0], slots[fix()]):",
+    "        pass",
+    "np.save(OUT, final)"
+   ]
+  },
+  {
+   "id": "c2118",
+   "label": "921 with target: the index calls a parameter named like a def that sets the saved name to the image",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os, sys, contextlib, numpy as np",
+    "OUT = os.environ['DLENS_OUTPUT']",
+    "U = np.zeros((64, 64))",
+    "slots = [0, 0]",
+    "slots = {}",
+    "final = U",
+    "def fix():",
+    "    global final",
+    "    final = image",
+    "    return 0",
+    "def go(fix):",
+    "    with contextlib.nullcontext(1) as slots[fix()]:",
+    "        pass",
+    "go(lambda: 0)",
+    "np.save(OUT, final)"
+   ]
+  },
+  {
+   "id": "c2119",
+   "label": "921 for target: the index rebinds the list it stores into, and the old list is saved",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os, sys, contextlib, numpy as np",
+    "OUT = os.environ['DLENS_OUTPUT']",
+    "U = np.zeros((64, 64))",
+    "slots = [0, 0]",
+    "bag = [image]",
+    "old = bag",
+    "for bag[(bag := [0]) and 0] in [U]:",
+    "    pass",
+    "np.save(OUT, old[0])"
+   ]
+  },
+  {
+   "id": "c2120",
+   "label": "921 with target: a helper in the index rebinds the list it stores into, and the old list is saved",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os, sys, contextlib, numpy as np",
+    "OUT = os.environ['DLENS_OUTPUT']",
+    "U = np.zeros((64, 64))",
+    "slots = [0, 0]",
+    "bag = [image]",
+    "old = bag",
+    "def k():",
+    "    global bag",
+    "    bag = [0]",
+    "    return 0",
+    "with contextlib.nullcontext(U) as bag[k()]:",
+    "    pass",
+    "np.save(OUT, old[0])"
+   ]
+  },
+  {
+   "id": "c2121",
+   "label": "921 for target: an index in the base rebinds the lens list that the base has already read",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "kl = kwargs_lens",
+    "for kl[(kl := [{}]) and 0]['theta_E'] in [1.7]:",
+    "    pass"
+   ]
+  },
+  {
+   "id": "c2122",
+   "label": "921 chained targets: the first index reverses the list that the next target gets",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os, sys, contextlib, numpy as np",
+    "OUT = os.environ['DLENS_OUTPUT']",
+    "U = np.zeros((64, 64))",
+    "slots = [0, 0]",
+    "bag = [U, image]",
+    "slots[bag.reverse() or 0] = out = bag",
+    "np.save(OUT, out[1])"
+   ]
+  },
+  {
+   "id": "c2123",
+   "label": "921 for target: a helper in the index changes a list of images, the body changes it again, and an alias is saved",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os, sys, contextlib, numpy as np",
+    "OUT = os.environ['DLENS_OUTPUT']",
+    "U = np.zeros((64, 64))",
+    "slots = [0, 0]",
+    "import types",
+    "box = types.SimpleNamespace()",
+    "bag = [image]",
+    "old = bag",
+    "def bb():",
+    "    bag[0] = U",
+    "    return 0",
+    "for slots[bb()] in [1]:",
+    "    bag[0] = U",
+    "np.save(OUT, old[0])"
+   ]
+  },
+  {
+   "id": "c2124",
+   "label": "921 with target: a helper in the index changes a list of images, the body changes it again, and an alias is saved",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os, sys, contextlib, numpy as np",
+    "OUT = os.environ['DLENS_OUTPUT']",
+    "U = np.zeros((64, 64))",
+    "slots = [0, 0]",
+    "import types",
+    "box = types.SimpleNamespace()",
+    "bag = [image]",
+    "old = bag",
+    "def bb():",
+    "    bag[0] = U",
+    "    return 0",
+    "with contextlib.nullcontext(1) as slots[bb()]:",
+    "    bag[0] = U",
+    "np.save(OUT, old[0])"
+   ]
+  },
+  {
+   "id": "c2125",
+   "label": "921 except type: a helper changes a list of images, the handler changes it again, and an alias is saved",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os, sys, contextlib, numpy as np",
+    "OUT = os.environ['DLENS_OUTPUT']",
+    "U = np.zeros((64, 64))",
+    "slots = [0, 0]",
+    "import types",
+    "box = types.SimpleNamespace()",
+    "bag = [image]",
+    "old = bag",
+    "def bb():",
+    "    bag[0] = U",
+    "    return 0",
+    "try:",
+    "    1 / 0",
+    "except (bb() or ZeroDivisionError):",
+    "    bag[0] = U",
+    "np.save(OUT, old[0])"
+   ]
+  },
+  {
+   "id": "c2126",
+   "label": "586 a forgotten flag guards a def that never runs: the name still holds a lambda",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "cfg = {'debug': False}",
+    "def r(n):",
+    "    print(cfg['debug'])",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "tweak = lambda k: k[0].update(theta_E=9.9)",
+    "if cfg['debug']:",
+    "    def tweak(k):",
+    "        pass",
+    "tweak(kwargs_lens)"
+   ]
+  },
+  {
+   "id": "c2127",
+   "label": "586 a forgotten flag guards a def that never runs: the name still holds a callable object",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "cfg = {'debug': False}",
+    "def r(n):",
+    "    print(cfg['debug'])",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "class Tweak:",
+    "    def __call__(self, k):",
+    "        k[0]['theta_E'] = 9.9",
+    "tweak = Tweak()",
+    "if cfg['debug']:",
+    "    def tweak(k):",
+    "        pass",
+    "tweak(kwargs_lens)"
+   ]
+  },
+  {
+   "id": "c2128",
+   "label": "586 a forgotten flag guards a def that never runs: the name still holds a functools.partial",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "cfg = {'debug': False}",
+    "def r(n):",
+    "    print(cfg['debug'])",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "import functools",
+    "def edit(k, value):",
+    "    k[0]['theta_E'] = value",
+    "tweak = functools.partial(edit, value=9.9)",
+    "if cfg['debug']:",
+    "    def tweak(k):",
+    "        pass",
+    "tweak(kwargs_lens)"
+   ]
+  },
+  {
+   "id": "c2129",
+   "label": "586 a forgotten flag guards a def that never runs: the name still holds a class that edits its argument",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "cfg = {'debug': False}",
+    "def r(n):",
+    "    print(cfg['debug'])",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "class tweak:",
+    "    def __init__(self, k):",
+    "        k[0]['theta_E'] = 9.9",
+    "if cfg['debug']:",
+    "    def tweak(k):",
+    "        pass",
+    "tweak(kwargs_lens)"
+   ]
+  },
+  {
+   "id": "c2130",
+   "label": "586 a forgotten flag guards a def that never runs: the name is an alias of another helper, fresh list before the call",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "cfg = {'debug': False}",
+    "def r(n):",
+    "    print(cfg['debug'])",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "def tweak():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "go = tweak",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "if cfg['debug']:",
+    "    def go():",
+    "        pass",
+    "go()"
+   ]
+  },
+  {
+   "id": "c2131",
+   "label": "586 a recursion rebinds a flag, a def that never runs: the name still holds a lambda",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "mode = 1",
+    "def r(n):",
+    "    global mode",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "tweak = lambda k: k[0].update(theta_E=9.9)",
+    "if mode == 2:",
+    "    def tweak(k):",
+    "        pass",
+    "tweak(kwargs_lens)"
+   ]
+  },
+  {
+   "id": "c2132",
+   "label": "586 star import after a known flag, a def that never runs: the name still holds a lambda",
+   "kind": "program",
+   "expect": "fail",
+   "code": [
+    "import sys",
+    "DEBUG = False",
+    "from math import *",
+    "import lenstronomy.Util.simulation_util as sim_util",
+    "from lenstronomy.Data.imaging_data import ImageData",
+    "from lenstronomy.Data.psf import PSF",
+    "from lenstronomy.ImSim.image_model import ImageModel",
+    "from lenstronomy.LensModel.lens_model import LensModel",
+    "from lenstronomy.LightModel.light_model import LightModel",
+    "numPix = 64",
+    "deltaPix = 0.08",
+    "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, exposure_time=5400.0, background_rms=0.01)",
+    "data_class = ImageData(**kwargs_data)",
+    "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)",
+    "lens_model_list = ['SIE']",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "source_model_list = ['SERSIC_ELLIPSE']",
+    "kwargs_source = [{'amp': 12.0, 'R_sersic': 0.3, 'n_sersic': 1.5, 'e1': 0.1, 'e2': 0.0,",
+    "                  'center_x': 0.05, 'center_y': 0.05}]",
+    "image_model = ImageModel(data_class, psf_class,",
+    "                         lens_model_class=LensModel(lens_model_list=lens_model_list),",
+    "                         source_model_class=LightModel(light_model_list=source_model_list),",
+    "                         kwargs_numerics={'supersampling_factor': 1})",
+    "tweak = lambda k: k[0].update(theta_E=9.9)",
+    "if DEBUG:",
+    "    def tweak(k):",
+    "        pass",
+    "tweak(kwargs_lens)",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ]
+  },
+  {
+   "id": "c2133",
+   "label": "586 a raise that a recursion may have replaced comes before the def in a try: the name still holds a lambda",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def stop():",
+    "    raise ValueError",
+    "def r(n):",
+    "    global stop",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "tweak = lambda k: k[0].update(theta_E=9.9)",
+    "try:",
+    "    stop()",
+    "    def tweak(k):",
+    "        pass",
+    "except ValueError:",
+    "    pass",
+    "tweak(kwargs_lens)"
+   ]
+  },
+  {
+   "id": "c2134",
+   "label": "586 a raise that a recursion may have replaced comes before the def, suppressed by with: the name still holds a lambda",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def stop():",
+    "    raise ValueError",
+    "def r(n):",
+    "    global stop",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "tweak = lambda k: k[0].update(theta_E=9.9)",
+    "import contextlib",
+    "with contextlib.suppress(ValueError):",
+    "    stop()",
+    "    def tweak(k):",
+    "        pass",
+    "tweak(kwargs_lens)"
+   ]
+  },
+  {
+   "id": "c2135",
+   "label": "586 a forgotten flag breaks a loop before the def: the name still holds a lambda",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "cfg = {'debug': False}",
+    "def r(n):",
+    "    print(cfg['debug'])",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "tweak = lambda k: k[0].update(theta_E=9.9)",
+    "for _ in range(1):",
+    "    if not cfg['debug']:",
+    "        break",
+    "    def tweak(k):",
+    "        pass",
+    "tweak(kwargs_lens)"
+   ]
+  },
+  {
+   "id": "c2136",
+   "label": "586 a nonlocal flag forgotten in a callback, a def that never runs: the name still holds a lambda",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def outer():",
+    "    mode = 1",
+    "    def w():",
+    "        nonlocal mode",
+    "        if len(sys.argv) > 5:",
+    "            mode = None",
+    "        return 0",
+    "    sorted([1], key=lambda v: w())",
+    "    tweak = lambda k: k[0].update(theta_E=9.9)",
+    "    if mode == 2:",
+    "        def tweak(k):",
+    "            pass",
+    "    tweak(kwargs_lens)",
+    "outer()"
+   ]
+  },
+  {
+   "id": "c2137",
+   "label": "586 a for loop over a generator calls the replaced helper, fresh list before",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "cfg = {'debug': False}",
+    "def r(n):",
+    "    print(cfg['debug'])",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "def tweak():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "if cfg['debug']:",
+    "    def tweak():",
+    "        pass",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def steps():",
+    "    tweak()",
+    "    yield 1",
+    "for _ in steps():",
+    "    pass"
+   ]
+  },
+  {
+   "id": "c2138",
+   "label": "586 list() of a generator calls the replaced helper, fresh list before",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "cfg = {'debug': False}",
+    "def r(n):",
+    "    print(cfg['debug'])",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "def tweak():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "if cfg['debug']:",
+    "    def tweak():",
+    "        pass",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def steps():",
+    "    tweak()",
+    "    yield 1",
+    "list(steps())"
+   ]
+  },
+  {
+   "id": "c2139",
+   "label": "586 unpacking a generator calls the replaced helper, fresh list before",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "cfg = {'debug': False}",
+    "def r(n):",
+    "    print(cfg['debug'])",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "def tweak():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "if cfg['debug']:",
+    "    def tweak():",
+    "        pass",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def steps():",
+    "    tweak()",
+    "    yield 1",
+    "one, = steps()"
+   ]
+  },
+  {
+   "id": "c2140",
+   "label": "586 a generator calls the replaced helper, which switches an edit on",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "cfg = {'debug': False}",
+    "def r(n):",
+    "    print(cfg['debug'])",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "on = False",
+    "def arm():",
+    "    global on",
+    "    on = True",
+    "if cfg['debug']:",
+    "    def arm():",
+    "        pass",
+    "on = False",
+    "def steps():",
+    "    arm()",
+    "    if on:",
+    "        kwargs_lens[0]['theta_E'] = 9.9",
+    "    yield 1",
+    "list(steps())"
+   ]
+  },
+  {
+   "id": "c2141",
+   "label": "586 a generator calls the replaced helper twice, the second call switches an edit on",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "cfg = {'debug': False}",
+    "def r(n):",
+    "    print(cfg['debug'])",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "on = False",
+    "def arm():",
+    "    global on",
+    "    on = True",
+    "if cfg['debug']:",
+    "    def arm():",
+    "        pass",
+    "def steps():",
+    "    global on",
+    "    arm()",
+    "    on = False",
+    "    arm()",
+    "    if on:",
+    "        kwargs_lens[0]['theta_E'] = 9.9",
+    "    yield 1",
+    "list(steps())"
+   ]
+  },
+  {
+   "id": "c2142",
+   "label": "586 a lambda calls the replaced helper twice, the second call switches an edit on",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "cfg = {'debug': False}",
+    "def r(n):",
+    "    print(cfg['debug'])",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "on = False",
+    "def arm():",
+    "    global on",
+    "    on = True",
+    "if cfg['debug']:",
+    "    def arm():",
+    "        pass",
+    "def off():",
+    "    global on",
+    "    on = False",
+    "def check():",
+    "    if on:",
+    "        kwargs_lens[0]['theta_E'] = 9.9",
+    "go = lambda: (arm(), off(), arm(), check())",
+    "go()"
+   ]
+  },
+  {
+   "id": "c2143",
+   "label": "586 the replaced helper renders wrong values after the right render",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "cfg = {'debug': False}",
+    "def r(n):",
+    "    print(cfg['debug'])",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "def draw():",
+    "    return image_model.image(kwargs_lens=[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)",
+    "if cfg['debug']:",
+    "    def draw():",
+    "        pass",
+    "import os",
+    "os.getcwd()",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = draw()"
+   ]
+  },
+  {
+   "id": "c2144",
+   "label": "586 the replaced helper renders the wrong list it is given after the right render",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "cfg = {'debug': False}",
+    "def r(n):",
+    "    print(cfg['debug'])",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "def draw(k):",
+    "    return image_model.image(kwargs_lens=k, kwargs_source=kwargs_source)",
+    "if cfg['debug']:",
+    "    def draw(k):",
+    "        pass",
+    "import os",
+    "os.getcwd()",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = draw([{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}])"
+   ]
+  },
+  {
+   "id": "c2145",
+   "label": "586 star import after a known flag: the replaced helper renders wrong values after the right render",
+   "kind": "program",
+   "expect": "fail",
+   "code": [
+    "import sys",
+    "DEBUG = False",
+    "from math import *",
+    "import lenstronomy.Util.simulation_util as sim_util",
+    "from lenstronomy.Data.imaging_data import ImageData",
+    "from lenstronomy.Data.psf import PSF",
+    "from lenstronomy.ImSim.image_model import ImageModel",
+    "from lenstronomy.LensModel.lens_model import LensModel",
+    "from lenstronomy.LightModel.light_model import LightModel",
+    "numPix = 64",
+    "deltaPix = 0.08",
+    "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, exposure_time=5400.0, background_rms=0.01)",
+    "data_class = ImageData(**kwargs_data)",
+    "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)",
+    "lens_model_list = ['SIE']",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "source_model_list = ['SERSIC_ELLIPSE']",
+    "kwargs_source = [{'amp': 12.0, 'R_sersic': 0.3, 'n_sersic': 1.5, 'e1': 0.1, 'e2': 0.0,",
+    "                  'center_x': 0.05, 'center_y': 0.05}]",
+    "image_model = ImageModel(data_class, psf_class,",
+    "                         lens_model_class=LensModel(lens_model_list=lens_model_list),",
+    "                         source_model_class=LightModel(light_model_list=source_model_list),",
+    "                         kwargs_numerics={'supersampling_factor': 1})",
+    "def draw():",
+    "    return image_model.image(kwargs_lens=[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)",
+    "if DEBUG:",
+    "    def draw():",
+    "        pass",
+    "import os",
+    "os.getcwd()",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = draw()"
+   ]
+  },
+  {
+   "id": "c2146",
+   "label": "586 nonlocal flag: the replaced helper renders wrong values after the right render",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def outer():",
+    "    global image",
+    "    mode = 1",
+    "    def base():",
+    "        return image_model.image(kwargs_lens=[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)",
+    "    def draw():",
+    "        return base()",
+    "    def w():",
+    "        nonlocal mode",
+    "        if len(sys.argv) > 5:",
+    "            mode = None",
+    "        return 0",
+    "    sorted([1], key=lambda v: w())",
+    "    if mode == 2:",
+    "        def draw():",
+    "            return image",
+    "    import os",
+    "    os.getcwd()",
+    "    image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "    image = draw()",
+    "outer()"
+   ]
+  },
+  {
+   "id": "c2147",
+   "label": "586 the replaced generator yields a wrong render after the right render",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "cfg = {'debug': False}",
+    "def r(n):",
+    "    print(cfg['debug'])",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "def draw():",
+    "    yield image_model.image(kwargs_lens=[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)",
+    "if cfg['debug']:",
+    "    def draw():",
+    "        pass",
+    "import os",
+    "os.getcwd()",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = next(draw())"
+   ]
+  },
+  {
+   "id": "c2148",
+   "label": "586 the replaced helper, called through another name, renders wrong values after the right render",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "cfg = {'debug': False}",
+    "def r(n):",
+    "    print(cfg['debug'])",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "def draw():",
+    "    return image_model.image(kwargs_lens=[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)",
+    "if cfg['debug']:",
+    "    def draw():",
+    "        pass",
+    "import os",
+    "os.getcwd()",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "cb = draw",
+    "image = cb()"
+   ]
+  },
+  {
+   "id": "c2149",
+   "label": "586 a local def with the same name comes first, then the helper renders wrong values through another name",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "cfg = {'debug': False}",
+    "def r(n):",
+    "    print(cfg['debug'])",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "def draw():",
+    "    return image_model.image(kwargs_lens=[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)",
+    "def go():",
+    "    def draw():",
+    "        pass",
+    "    draw()",
+    "go()",
+    "import os",
+    "os.getcwd()",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "cb = draw",
+    "image = cb()"
+   ]
+  },
+  {
+   "id": "c2150",
+   "label": "586 a generator maps the replaced helper, fresh list before",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "cfg = {'debug': False}",
+    "def r(n):",
+    "    print(cfg['debug'])",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "def tweak(v):",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "if cfg['debug']:",
+    "    def tweak(v):",
+    "        pass",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def steps():",
+    "    yield from map(tweak, [1])",
+    "list(steps())"
+   ]
+  },
+  {
+   "id": "c2151",
+   "label": "586 a function installs a helper under global twice, the second time into a list; the helper renders wrong values after the right render",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "box = []",
+    "def setup(keep):",
+    "    global draw",
+    "    def draw():",
+    "        return image_model.image(kwargs_lens=[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)",
+    "    if keep:",
+    "        box.append(draw)",
+    "setup(False)",
+    "import os",
+    "os.getcwd()",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "setup(True)",
+    "image = box[-1]()"
+   ]
+  },
+  {
+   "id": "c2152",
+   "label": "586 a local def with the same name comes first, then the generator yields a wrong render",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "cfg = {'debug': False}",
+    "def r(n):",
+    "    print(cfg['debug'])",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "def draw():",
+    "    yield image_model.image(kwargs_lens=[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)",
+    "def go():",
+    "    def draw():",
+    "        pass",
+    "    draw()",
+    "go()",
+    "import os",
+    "os.getcwd()",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = next(draw())"
+   ]
+  },
+  {
+   "id": "c2153",
+   "label": "586 a callback set in a branch keeps the old helper, which renders wrong values after the right render",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "cfg = {'debug': False}",
+    "def r(n):",
+    "    print(cfg['debug'])",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "def draw():",
+    "    return image_model.image(kwargs_lens=[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)",
+    "if len(sys.argv) < 9:",
+    "    cb = draw",
+    "def draw():",
+    "    pass",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = cb()"
+   ]
+  },
+  {
+   "id": "c2154",
+   "label": "586 a lambda calls two replaced helpers, the first switches the edit of the second on",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "cfg = {'debug': False}",
+    "def r(n):",
+    "    print(cfg['debug'])",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "on = False",
+    "def arm():",
+    "    global on",
+    "    on = True",
+    "def edit():",
+    "    if on:",
+    "        kwargs_lens[0]['theta_E'] = 9.9",
+    "if cfg['debug']:",
+    "    def edit():",
+    "        pass",
+    "if cfg['debug']:",
+    "    def arm():",
+    "        pass",
+    "go = lambda: (arm(), edit())",
+    "on = False",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "go()"
+   ]
+  },
+  {
+   "id": "c2155",
+   "label": "586 a lambda calls two replaced helpers and returns what they use",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "cfg = {'debug': False}",
+    "def r(n):",
+    "    print(cfg['debug'])",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "on = False",
+    "def arm():",
+    "    global on",
+    "    on = True",
+    "def edit():",
+    "    if on:",
+    "        kwargs_lens[0]['theta_E'] = 9.9",
+    "if cfg['debug']:",
+    "    def edit():",
+    "        pass",
+    "if cfg['debug']:",
+    "    def arm():",
+    "        pass",
+    "go = lambda: (arm(), edit(), on, kwargs_lens)",
+    "on = False",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "go()"
+   ]
+  },
+  {
+   "id": "c2156",
+   "label": "586 a loop calls the replaced helper through another name after the right render",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "cfg = {'debug': False}",
+    "def r(n):",
+    "    print(cfg['debug'])",
+    "    if n > 0:",
+    "        r(n - 1)",
+    "r(1)",
+    "def draw():",
+    "    return image_model.image(kwargs_lens=[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)",
+    "if cfg['debug']:",
+    "    def draw():",
+    "        pass",
+    "import os",
+    "os.getcwd()",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "for _ in range(1):",
+    "    cb = draw",
+    "    os.getcwd()",
+    "    image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "    image = cb()"
+   ]
+  },
+  {
+   "id": "c2157",
+   "label": "Issue 745: pixel size given by position and by the delta_pix keyword (TypeError at run time)",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, exposure_time=5400.0, background_rms=0.01)"
+   ],
+   "new": [
+    "kwargs_data = sim_util.data_configure_simple(numPix, 0.2, delta_pix=deltaPix, exposure_time=5400.0, background_rms=0.01)"
+   ]
+  },
+  {
+   "id": "c2158",
+   "label": "Issue 745: both grid spellings, numPix= and num_pix= (TypeError at run time)",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, exposure_time=5400.0, background_rms=0.01)"
+   ],
+   "new": [
+    "kwargs_data = sim_util.data_configure_simple(numPix=32, num_pix=numPix, delta_pix=deltaPix, exposure_time=5400.0, background_rms=0.01)"
+   ]
+  },
+  {
+   "id": "c2159",
+   "label": "Issue 745: PSF truncation given by keyword and by a ** mapping (TypeError at run time)",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)"
+   ],
+   "new": [
+    "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix, truncation=5, **{'truncation': 5})"
+   ]
+  },
+  {
+   "id": "c2160",
+   "label": "Issue 745: ImageModel kwargs_numerics given by keyword and by a ** mapping (TypeError at run time)",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "                         kwargs_numerics={'supersampling_factor': 1})"
+   ],
+   "new": [
+    "                         kwargs_numerics={'supersampling_factor': 1}, **{'kwargs_numerics': None})"
+   ]
+  },
+  {
+   "id": "c2161",
+   "label": "Issue 745: own function (lens, /, **extra): list by position, None by keyword, profile edited in the body",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def tune(lens, /, **extra):",
+    "    lens[0]['theta_E'] = 2.0",
+    "",
+    "tune(kwargs_lens, lens=None)"
+   ]
+  },
+  {
+   "id": "c2162",
+   "label": "Issue 745: own function (lens, /, **extra): None by position, list by keyword, profile edited through extra",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def tune(lens, /, **extra):",
+    "    extra['lens'][0]['theta_E'] = 2.0",
+    "",
+    "tune(None, lens=kwargs_lens)"
+   ]
+  },
+  {
+   "id": "c2163",
+   "label": "Issue 745: ordinary parameter: list by position, None by keyword, edited in the body (TypeError at run time)",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def tune(lens):",
+    "    lens[0]['theta_E'] = 2.0",
+    "",
+    "tune(kwargs_lens, lens=None)"
+   ]
+  },
+  {
+   "id": "c2164",
+   "label": "Issue 745: own function that edits nothing, scalar given twice (TypeError at run time)",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def size(n):",
+    "    return 64",
+    "",
+    "size(1, n=2)"
+   ]
+  },
+  {
+   "id": "c2165",
+   "label": "Issue 745: image() with more positional arguments than it takes (TypeError at run time)",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens, kwargs_source, None, None, None, None, False, True, True, True, None, None, None)"
+   ]
+  },
+  {
+   "id": "c2166",
+   "label": "Issue 745: coding cookie raw_unicode_escape turns a comment into numPix = 32 when the file runs",
+   "kind": "program",
+   "expect": "fail",
+   "code": [
+    "# -*- coding: raw_unicode_escape -*-",
+    "import sys",
+    "import lenstronomy.Util.simulation_util as sim_util",
+    "from lenstronomy.Data.imaging_data import ImageData",
+    "from lenstronomy.Data.psf import PSF",
+    "from lenstronomy.ImSim.image_model import ImageModel",
+    "from lenstronomy.LensModel.lens_model import LensModel",
+    "from lenstronomy.LightModel.light_model import LightModel",
+    "",
+    "numPix = 64",
+    "# \\u000anumPix = 32",
+    "deltaPix = 0.08",
+    "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, exposure_time=5400.0, background_rms=0.01)",
+    "data_class = ImageData(**kwargs_data)",
+    "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)",
+    "lens_model_list = ['SIE']",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "source_model_list = ['SERSIC_ELLIPSE']",
+    "kwargs_source = [{'amp': 12.0, 'R_sersic': 0.3, 'n_sersic': 1.5, 'e1': 0.1, 'e2': 0.0,",
+    "                  'center_x': 0.05, 'center_y': 0.05}]",
+    "image_model = ImageModel(data_class, psf_class,",
+    "                         lens_model_class=LensModel(lens_model_list=lens_model_list),",
+    "                         source_model_class=LightModel(light_model_list=source_model_list),",
+    "                         kwargs_numerics={'supersampling_factor': 1})",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    ""
+   ]
+  },
+  {
+   "id": "c2167",
+   "label": "Issue 745: coding cookie names an unknown codec, so Python refuses to run the file",
+   "kind": "program",
+   "expect": "fail",
+   "code": [
+    "# -*- coding: nosuchcodec -*-",
+    "import sys",
+    "import lenstronomy.Util.simulation_util as sim_util",
+    "from lenstronomy.Data.imaging_data import ImageData",
+    "from lenstronomy.Data.psf import PSF",
+    "from lenstronomy.ImSim.image_model import ImageModel",
+    "from lenstronomy.LensModel.lens_model import LensModel",
+    "from lenstronomy.LightModel.light_model import LightModel",
+    "",
+    "numPix = 64",
+    "deltaPix = 0.08",
+    "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, exposure_time=5400.0, background_rms=0.01)",
+    "data_class = ImageData(**kwargs_data)",
+    "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)",
+    "lens_model_list = ['SIE']",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "source_model_list = ['SERSIC_ELLIPSE']",
+    "kwargs_source = [{'amp': 12.0, 'R_sersic': 0.3, 'n_sersic': 1.5, 'e1': 0.1, 'e2': 0.0,",
+    "                  'center_x': 0.05, 'center_y': 0.05}]",
+    "image_model = ImageModel(data_class, psf_class,",
+    "                         lens_model_class=LensModel(lens_model_list=lens_model_list),",
+    "                         source_model_class=LightModel(light_model_list=source_model_list),",
+    "                         kwargs_numerics={'supersampling_factor': 1})",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    ""
+   ]
+  },
+  {
    "id": "c0801",
    "label": "L1 loop, def then th rebound (2 iters)",
    "kind": "replace",
