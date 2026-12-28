@@ -18974,6 +18974,403 @@
    ]
   },
   {
+   "id": "c1281",
+   "label": "921 walrus in a subscript target's index runs once: theta is 0.5, walking it twice gives 1.0",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "theta = 0.25",
+    "slots = {}",
+    "slots[(theta := theta * 2)] = 'x'",
+    "kwargs_lens = [{'theta_E': theta, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+   ]
+  },
+  {
+   "id": "c1282",
+   "label": "921 helper called in a subscript target's index runs once: theta is 0.9, walking it twice gives 1.0",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "theta = 0.8",
+    "def slot():",
+    "    global theta",
+    "    theta += 0.1",
+    "    return 0",
+    "slots = [None]",
+    "slots[slot()] = 'x'",
+    "kwargs_lens = [{'theta_E': theta, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+   ]
+  },
+  {
+   "id": "c1283",
+   "label": "921 helper called in an attribute target's base runs once: theta is 0.9, walking it twice gives 1.0",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import types",
+    "theta = 0.8",
+    "box = types.SimpleNamespace()",
+    "def get_box():",
+    "    global theta",
+    "    theta += 0.1",
+    "    return box",
+    "get_box().name = 'x'",
+    "kwargs_lens = [{'theta_E': theta, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+   ]
+  },
+  {
+   "id": "c1284",
+   "label": "921 walrus in an annotated target's index runs once: theta is 0.5, walking it twice gives 1.0",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "theta = 0.25",
+    "slots = {}",
+    "slots[(theta := theta * 2)]: str = 'x'",
+    "kwargs_lens = [{'theta_E': theta, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+   ]
+  },
+  {
+   "id": "c1285",
+   "label": "921 helper called in a tuple target's index runs once: theta is 0.9, walking it twice gives 1.0",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "theta = 0.8",
+    "def slot():",
+    "    global theta",
+    "    theta += 0.1",
+    "    return 0",
+    "slots = [None]",
+    "slots[slot()], other = 'x', 'y'",
+    "kwargs_lens = [{'theta_E': theta, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+   ]
+  },
+  {
+   "id": "c1286",
+   "label": "921 walrus in a chained target's index runs once: theta is 0.5, walking it twice gives 1.0",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "theta = 0.25",
+    "slots = {}",
+    "name = slots[(theta := theta * 2)] = 'x'",
+    "kwargs_lens = [{'theta_E': theta, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+   ]
+  },
+  {
+   "id": "c1287",
+   "label": "921 helper called in a slice target runs once: start is 0.9, walking it twice gives 1.0",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "start = 0.8",
+    "grid = [0, 0, 0]",
+    "def edge():",
+    "    global start",
+    "    start += 0.1",
+    "    return 1",
+    "grid[0:edge()] = [5]",
+    "kwargs_lens = [{'theta_E': start, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+   ]
+  },
+  {
+   "id": "c1288",
+   "label": "921 helper called in a subscript target's index rebinds kwargs_lens, and a second walk would rebind it to the right values",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "values = [1.7, 1.0]",
+    "turn = 0",
+    "def slot():",
+    "    global turn, kwargs_lens",
+    "    kwargs_lens = [{'theta_E': values[turn], 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    turn += 1",
+    "    return 0",
+    "slots = [None]",
+    "slots[slot()] = 'x'"
+   ]
+  },
+  {
+   "id": "c1289",
+   "label": "921 running total in a subscript target's index sets the source amp: it is 8, walking it twice gives 12",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "total = 4.0",
+    "log = {}",
+    "log[(total := total + 4.0)] = 'half'",
+    "kwargs_source = [{'amp': total, 'R_sersic': 0.3, 'n_sersic': 1.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.05, 'center_y': 0.05}]"
+   ]
+  },
+  {
+   "id": "c1290",
+   "label": "921 generic function defined in a helper, then an edit of the lens dict",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "class Model:",
+    "    pass",
+    "def tune():",
+    "    def pick[T: Model](x: T) -> T:",
+    "        return x",
+    "    kwargs_lens[0]['theta_E'] = 1.7",
+    "tune()"
+   ]
+  },
+  {
+   "id": "c1291",
+   "label": "921 generic method in a class body, then an edit of the lens dict",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "class Model:",
+    "    pass",
+    "class Setup:",
+    "    def pick[T: Model](self, x: T) -> T:",
+    "        return x",
+    "    kwargs_lens[0].update(theta_E=1.7)"
+   ]
+  },
+  {
+   "id": "c1292",
+   "label": "921 type alias of a script class in a helper, then an edit of the lens dict",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "class Model:",
+    "    pass",
+    "def tune():",
+    "    type Models = list[Model]",
+    "    kwargs_lens[0].update(theta_E=1.7)",
+    "tune()"
+   ]
+  },
+  {
+   "id": "c1293",
+   "label": "921 generic function defined in a mapped callback, then an edit of the lens dict",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "class Model:",
+    "    pass",
+    "def tune(_=None):",
+    "    def pick[T: Model](x: T) -> T:",
+    "        return x",
+    "    kwargs_lens[0].update(theta_E=1.7)",
+    "list(map(tune, [1]))"
+   ]
+  },
+  {
+   "id": "c1294",
+   "label": "921 generic function defined in a helper that edits the dict it was given",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "class Config:",
+    "    seed = 3",
+    "def prepare(kw):",
+    "    def load[C: Config](kind: type[C]) -> C:",
+    "        return kind()",
+    "    kw['theta_E'] = 1.7",
+    "prepare(kwargs_lens[0])"
+   ]
+  },
+  {
+   "id": "c1295",
+   "label": "921 generic function defined in a helper, then an edit of the source dict",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "class Config:",
+    "    seed = 3",
+    "def prepare():",
+    "    def load[C: Config](kind: type[C]) -> C:",
+    "        return kind()",
+    "    kwargs_source[0]['amp'] = 20.0",
+    "prepare()"
+   ]
+  },
+  {
+   "id": "c1296",
+   "label": "921 generic function defined in a method, then an edit of the lens dict",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "class Config:",
+    "    seed = 3",
+    "class Runner:",
+    "    def go(self):",
+    "        def load[C: Config](kind: type[C]) -> C:",
+    "            return kind()",
+    "        kwargs_lens[0]['theta_E'] = 1.7",
+    "Runner().go()"
+   ]
+  },
+  {
+   "id": "c1297",
+   "label": "921 type alias of a Callable in a helper, then an edit of the lens dict",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "from collections.abc import Callable",
+    "def tune():",
+    "    type Step = Callable[[float], float]",
+    "    scale: Step = lambda v: v * 1.7",
+    "    kwargs_lens[0]['theta_E'] = scale(kwargs_lens[0]['theta_E'])",
+    "tune()"
+   ]
+  },
+  {
+   "id": "c1298",
+   "label": "921 type alias of an alias in a helper, then an edit through an annotated name",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def tune():",
+    "    type Kwargs = dict[str, float]",
+    "    type KwargsList = list[Kwargs]",
+    "    fitted: KwargsList = kwargs_lens",
+    "    fitted[0]['theta_E'] = 1.7",
+    "tune()"
+   ]
+  },
+  {
+   "id": "c1299",
+   "label": "921 type statement in a helper: its value edits the lens dict, and is read there",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def go():",
+    "    type Alias = kwargs_lens[0].update(theta_E=1.7)",
+    "    Alias.__value__",
+    "go()"
+   ]
+  },
+  {
+   "id": "c1550",
+   "label": "921 type statement in a class body: its value edits the lens dict, and is read after the class",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "class Box:",
+    "    type Alias = kwargs_lens[0].update(theta_E=1.7)",
+    "Box.Alias.__value__"
+   ]
+  },
+  {
+   "id": "c1551",
+   "label": "921 type statement at the top passes an editing callback, and its value is read after the lens dict is defined",
+   "kind": "program",
+   "expect": "fail",
+   "code": [
+    "import sys",
+    "import lenstronomy.Util.simulation_util as sim_util",
+    "from lenstronomy.Data.imaging_data import ImageData",
+    "from lenstronomy.Data.psf import PSF",
+    "from lenstronomy.ImSim.image_model import ImageModel",
+    "from lenstronomy.LensModel.lens_model import LensModel",
+    "from lenstronomy.LightModel.light_model import LightModel",
+    "",
+    "def edit():",
+    "    kwargs_lens[0].update(theta_E=1.7)",
+    "def hook(fn):",
+    "    return fn()",
+    "type Alias = hook(edit)",
+    "",
+    "numPix = 64",
+    "deltaPix = 0.08",
+    "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, exposure_time=5400.0, background_rms=0.01)",
+    "data_class = ImageData(**kwargs_data)",
+    "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)",
+    "lens_model_list = ['SIE']",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "source_model_list = ['SERSIC_ELLIPSE']",
+    "kwargs_source = [{'amp': 12.0, 'R_sersic': 0.3, 'n_sersic': 1.5, 'e1': 0.1, 'e2': 0.0,",
+    "                  'center_x': 0.05, 'center_y': 0.05}]",
+    "image_model = ImageModel(data_class, psf_class,",
+    "                         lens_model_class=LensModel(lens_model_list=lens_model_list),",
+    "                         source_model_class=LightModel(light_model_list=source_model_list),",
+    "                         kwargs_numerics={'supersampling_factor': 1})",
+    "Alias.__value__",
+    "sim_util.np.random.seed(1)",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    ""
+   ]
+  },
+  {
+   "id": "c1552",
+   "label": "921 type statement at the top saves another array, and its value is read after the real save",
+   "kind": "program",
+   "expect": "fail",
+   "code": [
+    "import sys",
+    "import lenstronomy.Util.simulation_util as sim_util",
+    "from lenstronomy.Data.imaging_data import ImageData",
+    "from lenstronomy.Data.psf import PSF",
+    "from lenstronomy.ImSim.image_model import ImageModel",
+    "from lenstronomy.LensModel.lens_model import LensModel",
+    "from lenstronomy.LightModel.light_model import LightModel",
+    "",
+    "import os, numpy as np",
+    "OUT = os.environ[\"DLENS_OUTPUT\"]",
+    "",
+    "other = np.ones((64, 64))",
+    "type Alias = np.save(OUT, other)",
+    "",
+    "numPix = 64",
+    "deltaPix = 0.08",
+    "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, exposure_time=5400.0, background_rms=0.01)",
+    "data_class = ImageData(**kwargs_data)",
+    "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)",
+    "lens_model_list = ['SIE']",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "source_model_list = ['SERSIC_ELLIPSE']",
+    "kwargs_source = [{'amp': 12.0, 'R_sersic': 0.3, 'n_sersic': 1.5, 'e1': 0.1, 'e2': 0.0,",
+    "                  'center_x': 0.05, 'center_y': 0.05}]",
+    "image_model = ImageModel(data_class, psf_class,",
+    "                         lens_model_class=LensModel(lens_model_list=lens_model_list),",
+    "                         source_model_class=LightModel(light_model_list=source_model_list),",
+    "                         kwargs_numerics={'supersampling_factor': 1})",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "np.save(OUT, image)",
+    "Alias.__value__",
+    ""
+   ]
+  },
+  {
+   "id": "c1553",
+   "label": "921 type statement: the bound of its type parameter edits the lens dict",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "type Alias[T: kwargs_lens[0].update(theta_E=1.7)] = int",
+    "Alias.__type_params__[0].__bound__"
+   ]
+  },
+  {
+   "id": "c1554",
+   "label": "921 type statement in a helper: the bound of its type parameter edits the lens dict",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def go():",
+    "    type Alias[T: kwargs_lens[0].update(theta_E=1.7)] = int",
+    "    Alias.__type_params__[0].__bound__",
+    "go()"
+   ]
+  },
+  {
+   "id": "c1555",
+   "label": "921 type statement: a constraint of its type parameter edits the lens dict",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "type Alias[T: (int, kwargs_lens[0].update(theta_E=1.7))] = int",
+    "Alias.__type_params__[0].__constraints__"
+   ]
+  },
+  {
    "id": "c1322",
    "label": "586 def possibly redefined under global, called from a callback that repoints a global alias first",
    "kind": "insert",
