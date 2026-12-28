@@ -151,6 +151,7 @@ _DYNAMIC_ESCAPE_UNAMBIGUOUS = frozenset({
     "__code__", "FunctionType", "CodeType", "LambdaType",
 })
 _DYNAMIC_ESCAPE_NAMES = frozenset({
+    "get_type_hints", "ForwardRef",
     "exec", "eval", "globals", "locals", "vars", "builtins", "importlib",
     "inspect", "gc", "modules", "attrgetter", "ctypes",
 }) | _DYNAMIC_ESCAPE_UNAMBIGUOUS
@@ -2940,6 +2941,7 @@ class _Walker:
     ) -> None:
         self.bound_names = bound_names
         self.own_operator_methods: frozenset[str] = frozenset()
+        self._annotation_lambdas: dict[tuple[int, str], ast.Lambda] = {}
         self.binding_sites = binding_sites or Counter()
         self.shadowed_exits = shadowed_exits
         self.numpy_aliases = numpy_aliases
@@ -3973,7 +3975,21 @@ class _Walker:
                 return True  # the rest of the block never runs
         return False
 
+    def _walk_annotations(self, node: ast.stmt, state: _State) -> None:
+        """An annotation may run now or later: walk it like the body of a lambda."""
+        for expr in _annotation_expressions(node):
+            if isinstance(expr, (ast.Constant, ast.Name)):
+                continue  # nothing to run
+            key = (id(node), ast.dump(expr))
+            wrapper = self._annotation_lambdas.get(key)
+            if wrapper is None:
+                no_args = ast.arguments(posonlyargs=[], args=[], kwonlyargs=[], kw_defaults=[], defaults=[])
+                wrapper = ast.fix_missing_locations(ast.Lambda(args=no_args, body=expr))
+                self._annotation_lambdas[key] = wrapper
+            self.escape_function(self.lambda_def(wrapper), state)
+
     def statement(self, node: ast.stmt, state: _State) -> bool:
+        self._walk_annotations(node, state)
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             a = node.args
             for expr in (*a.defaults, *(d for d in a.kw_defaults if d is not None)):
@@ -6242,46 +6258,33 @@ def _own_operator_methods(tree: ast.Module) -> frozenset[str]:
     return frozenset(names)
 
 
-def _annotation_may_run_code(annotation: ast.expr) -> bool:
-    """True when evaluating the annotation, now or later, could call something."""
-    for node in ast.walk(annotation):
-        if isinstance(node, (ast.Call, ast.NamedExpr)):
-            return True
-        # A string annotation runs when typing.get_type_hints() or similar evaluates it.
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            try:
-                parsed = ast.parse(node.value, mode="eval")
-            except (SyntaxError, ValueError):
-                continue
-            if any(isinstance(sub, (ast.Call, ast.NamedExpr)) for sub in ast.walk(parsed)):
-                return True
-    return False
-
-
-def _has_annotation_effects(tree: ast.Module) -> bool:
-    """True when an annotation can run code the walk misses."""
-    for node in ast.walk(tree):
-        annotations = []
-        if isinstance(node, ast.arg):
-            annotations.append(node.annotation)
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            annotations.append(node.returns)
-        elif isinstance(node, ast.AnnAssign):
-            annotations.append(node.annotation)
-        for annotation in annotations:
-            if annotation is not None and _annotation_may_run_code(annotation):
-                return True
-    return False
+def _annotation_expressions(node: ast.stmt) -> Iterator[ast.expr]:
+    """The annotations of a def or annotated assignment, and every string in them that parses."""
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        a = node.args
+        params = (*a.posonlyargs, *a.args, a.vararg, *a.kwonlyargs, a.kwarg)
+        annotations = [p.annotation for p in params if p is not None] + [node.returns]
+    elif isinstance(node, ast.AnnAssign):
+        annotations = [node.annotation]
+    else:
+        return
+    pending = [x for x in annotations if x is not None]
+    while pending:
+        expr = pending.pop(0)
+        yield expr
+        # typing.get_type_hints() and similar evaluate strings later, even nested ones.
+        for sub in ast.walk(expr):
+            if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                try:
+                    pending.append(ast.parse(sub.value, mode="eval").body)
+                except (SyntaxError, ValueError, MemoryError, RecursionError):
+                    continue
 
 
 def extract_lenstronomy_inputs(code: str) -> _Extracted:
     """Walk the script and recover the lenstronomy input values."""
     tree = ast.parse(code)
-    if (
-        _has_dynamic_escape(tree)
-        or _has_lenstronomy_escape(tree)
-        or _has_annotation_effects(tree)
-    ):
+    if _has_dynamic_escape(tree) or _has_lenstronomy_escape(tree):
         found = _Extracted()
         for attr in _ALL_EXTRACTED_FIELDS:
             setattr(found, attr, UNRESOLVED)
