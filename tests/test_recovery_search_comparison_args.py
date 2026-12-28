@@ -234,3 +234,107 @@ def test_main_rejects_colliding_output_paths(
     else:
         assert not out.exists()
         assert not Path(md_out).exists()
+
+
+@pytest.mark.parametrize(
+    ("extra_args", "expected_msg"),
+    [
+        (["--n-candidates", "0"], "num_candidates must be >= 1"),
+        (["--top-k", "0"], "top_k must be >= 1"),
+        (["--recheck-epochs", "1001"], "recheck_epochs must be <= 1000"),
+        (["--halving-rungs", "2,1001"], "halving_rungs entries must be <= 1000"),
+        (["--halving-rungs", "4,2"], "halving_rungs must be strictly increasing"),
+        (["--halving-eta", "1"], "halving_eta must be an integer >= 2"),
+        (["--explore-k", "-1"], "explore_k must be >= 0"),
+        (["--time-cap-s", "0"], "time_cap_s must be a positive finite number"),
+        (["--recheck-top-n", "-1"], "recheck_top_n must be >= 0"),
+        (
+            ["--halving-rungs", "2,4", "--recheck-epochs", "2"],
+            "recheck_epochs (2) must be >= search final budget (4)",
+        ),
+    ],
+)
+def test_main_rejects_invalid_search_args_before_data_or_models(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    extra_args: list[str],
+    expected_msg: str,
+) -> None:
+    import dlens.agents._architecture_search as arch_search
+    import dlens.tools._torch_backends as torch_backends
+    import dlens.tools._training as training
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Invalid search args must fail before data, hashing, model, or training calls")
+
+    monkeypatch.setattr(training, "require_distinct_dirs", unexpected)
+    monkeypatch.setattr(training, "build_dataset_ref", unexpected)
+    monkeypatch.setattr(script, "_dir_filelist_sha256", unexpected)
+    monkeypatch.setattr(arch_search, "ArchitectureGenerator", unexpected)
+    monkeypatch.setattr(arch_search, "ArchitectureJudge", unexpected)
+    monkeypatch.setattr(torch_backends, "TorchTrainBackend", unexpected)
+
+    with pytest.raises(SystemExit) as exc_info:
+        script.main(_base_args(tmp_path, *extra_args))
+
+    assert exc_info.value.code == 2
+    assert expected_msg in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("extra_args", "expected_msg"),
+    [
+        (["--n-candidates", "0"], "num_candidates must be >= 1"),
+        (["--top-k", "0"], "top_k must be >= 1"),
+    ],
+)
+def test_live_llm_rejects_invalid_search_args_without_constructing_models(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    extra_args: list[str],
+    expected_msg: str,
+) -> None:
+    import dlens.agents._architecture_search as arch_search
+    import dlens.tools._torch_backends as torch_backends
+    import dlens.tools._training as training
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("--live-llm must not touch data or build model clients for invalid search args")
+
+    monkeypatch.setattr(training, "require_distinct_dirs", unexpected)
+    monkeypatch.setattr(training, "build_dataset_ref", unexpected)
+    monkeypatch.setattr(script, "_dir_filelist_sha256", unexpected)
+    monkeypatch.setattr(arch_search, "ArchitectureGenerator", unexpected)
+    monkeypatch.setattr(arch_search, "ArchitectureJudge", unexpected)
+    monkeypatch.setattr(torch_backends, "TorchTrainBackend", unexpected)
+
+    args = [
+        "--live-llm",
+        "--data-root",
+        str(tmp_path),
+        "--out",
+        str(tmp_path / "out.json"),
+        *extra_args,
+    ]
+    with pytest.raises(SystemExit) as exc_info:
+        script.main(args)
+
+    assert exc_info.value.code == 2
+    assert expected_msg in capsys.readouterr().err
+
+
+def test_main_accepts_max_epochs_1000_boundary(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="No .npy samples found"):
+        script.main(
+            _base_args(
+                tmp_path,
+                "--candidate-epochs",
+                "1000",
+                "--halving-rungs",
+                "500,1000",
+                "--recheck-epochs",
+                "1000",
+            )
+        )

@@ -25,8 +25,8 @@ def main() -> None:
     p = argparse.ArgumentParser(
         description="Split DeepLense .npy images into train/val"
     )
-    p.add_argument("--src", required=True)
-    p.add_argument("--out", required=True)
+    p.add_argument("--src", required=True, type=os.path.expanduser)
+    p.add_argument("--out", required=True, type=os.path.expanduser)
     p.add_argument("--classes", required=True, help="Comma-separated class names.")
     p.add_argument("--val-frac", type=float, default=0.2)
     p.add_argument("--seed", type=int, default=0)
@@ -88,6 +88,8 @@ def main() -> None:
                     stat = os.stat(source)
                 except OSError as exc:
                     p.error(f"cannot resolve input {fp}: {exc.strerror or exc}")
+                if not os.path.isfile(source):
+                    p.error(f"input {fp} is not a regular file")
                 identity = (stat.st_dev, stat.st_ino)
                 if membership.setdefault(identity, split) != split:
                     p.error(f"{fp} would appear in both train and val")

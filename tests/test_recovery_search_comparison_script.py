@@ -356,6 +356,67 @@ def test_live_llm_filters_unbuildable_and_duplicate_before_judging(tmp_path, mon
     assert len(seen_prompts) == 1
     assert "bad_zero" not in seen_prompts[0]
     assert "cand_shortlist_1_dup" not in seen_prompts[0]
+    # The filter dropped 2 of the 4 proposals, so the recorded pool size
+    # is the filtered count, not the requested --n-candidates.
+    report = json.loads(out_json.read_text(encoding="utf-8"))
+    assert report["config"]["n_candidates"] == 2
+
+
+def test_live_llm_empty_pool_raises_no_evaluable_candidate(tmp_path, monkeypatch):
+    # If the filter drops every proposal, main() raises the same
+    # RuntimeError ArchitectureSearch raises on an empty pool (on main
+    # that error only surfaces downstream, after a pointless judge call;
+    # the guard raises it before judging, and without it setting
+    # n_candidates = 0 would raise a misleading ValueError instead).
+    import dlens.agents._architecture_search as arch_search
+    from scripts import run_recovery_search_comparison as script
+
+    _write_tiny_dataset(tmp_path, splits=("train_small", "val"))
+    unbuildable = ArchitectureSpec(
+        name="bad_zero",
+        family="vit",
+        input_shape=(150, 150),
+        channels=1,
+        num_classes=3,
+        depths=None,
+        widths=None,
+    )
+
+    class _StubGen:
+        async def arun(self, prompt, **kwargs):
+            return types.SimpleNamespace(
+                output=arch_search.CandidateProposals(
+                    candidates=[unbuildable], reasoning="stub"
+                )
+            )
+
+    judge_calls: list[str] = []
+
+    class _StubJudge:
+        async def arun(self, prompt, **kwargs):
+            judge_calls.append(prompt)
+            return types.SimpleNamespace(
+                output=arch_search.JudgeVerdict(ranking=[], reasoning="stub")
+            )
+
+    monkeypatch.setattr(arch_search, "ArchitectureGenerator", lambda: _StubGen())
+    monkeypatch.setattr(arch_search, "ArchitectureJudge", lambda: _StubJudge())
+
+    with pytest.raises(
+        RuntimeError, match="architecture search produced no evaluable candidate"
+    ):
+        script.main(
+            [
+                "--live-llm",
+                "--data-root",
+                str(tmp_path),
+                "--n-candidates",
+                "1",
+                "--out",
+                str(tmp_path / "empty.json"),
+            ]
+        )
+    assert judge_calls == []
 
 
 def test_stats_helpers_and_canonical_digest(tmp_path):
@@ -1351,3 +1412,313 @@ def test_resummarize_drops_old_equal_budget_value_without_flag(tmp_path):
         if not flag:
             # The saved retrain test value is never carried over either.
             assert comp["equal_budget_baseline_test_accuracy"] is None
+
+
+def _live_spec(name, depths, widths=(16, 32), family="cnn"):
+    return ArchitectureSpec(
+        name=name,
+        family=family,
+        input_shape=(150, 150),
+        channels=1,
+        num_classes=3,
+        depths=list(depths) if depths is not None else None,
+        widths=list(widths) if widths is not None else None,
+    )
+
+
+def _train_ref():
+    return types.SimpleNamespace(num_classes=3, image_shape=(150, 150))
+
+
+def test_filter_live_candidates_suffixes_duplicate_names():
+    from scripts import run_recovery_search_comparison as script
+
+    proposed = [
+        _live_spec("cnn_small", [2, 2]),
+        _live_spec("cnn_small", [3, 2]),
+        _live_spec("cnn_small", [2, 3]),
+    ]
+    specs = script._filter_live_candidates(proposed, _train_ref())
+    assert [s.name for s in specs] == ["cnn_small", "cnn_small_2", "cnn_small_3"]
+    # No candidate dropped and structures untouched.
+    assert [s.depths for s in specs] == [[2, 2], [3, 2], [2, 3]]
+
+
+def test_filter_live_candidates_suffix_skips_taken_names():
+    from scripts import run_recovery_search_comparison as script
+
+    proposed = [
+        _live_spec("cnn_small", [2, 2]),
+        _live_spec("cnn_small_2", [3, 2]),
+        _live_spec("cnn_small", [2, 3]),
+        _live_spec("cnn_small_2", [3, 3]),
+    ]
+    specs = script._filter_live_candidates(proposed, _train_ref())
+    assert [s.name for s in specs] == [
+        "cnn_small",
+        "cnn_small_2",
+        "cnn_small_3",
+        "cnn_small_2_2",
+    ]
+
+
+def test_filter_live_candidates_unique_names_unchanged():
+    from scripts import run_recovery_search_comparison as script
+
+    proposed = [
+        _live_spec("cnn_small", [2, 2]),
+        _live_spec("CNN_small", [3, 2]),
+        _live_spec(" cnn_small ", [2, 3]),
+        _live_spec("resnet34", None, widths=None, family="resnet"),
+    ]
+    specs = script._filter_live_candidates(proposed, _train_ref())
+    # Exact-name matching only: case/whitespace variants are distinct labels
+    # (and distinct checkpoint keys), so nothing is renamed or rewritten.
+    assert specs == proposed
+
+
+def test_filter_live_candidates_renamed_preset_keeps_structure():
+    from dlens.agents._architecture_search import _has_default_size, _structure_key
+    from scripts import run_recovery_search_comparison as script
+
+    # resnet34 with explicit depths first, then a bare resnet34 preset whose
+    # size comes from its name; same for resnet18.
+    proposed = [
+        _live_spec("resnet34", [2, 2], family="resnet"),
+        _live_spec("resnet34", None, widths=None, family="resnet"),
+        _live_spec("resnet18", [3, 3], family="resnet"),
+        _live_spec("resnet18", None, widths=None, family="resnet"),
+    ]
+    specs = script._filter_live_candidates(proposed, _train_ref())
+    assert [s.name for s in specs] == [
+        "resnet34",
+        "resnet34_2",
+        "resnet18",
+        "resnet18_2",
+    ]
+    # Renamed presets carry their preset size explicitly, so the search
+    # filter keeps them and their structure is unchanged.
+    assert specs[1].depths == [3, 4, 6, 3]
+    assert specs[1].widths == [64, 128, 256, 512]
+    assert specs[3].depths == [2, 2, 2, 2]
+    assert specs[3].widths == [64, 128, 256, 512]
+    for original, renamed in zip(proposed, specs, strict=True):
+        assert _structure_key(renamed) == _structure_key(original)
+        assert not _has_default_size(renamed)
+    # Candidates that already had depths keep them as proposed.
+    assert specs[0].depths == [2, 2]
+    assert specs[2].depths == [3, 3]
+
+
+class _StructureStubTrain:
+    """Train stub encoding structure (and timeout) in the checkpoint path.
+
+    ``correct`` maps (depths tuple, epochs) to val-correct counts out of 6;
+    ``timeout_repeats`` makes every repeat training of the same candidate at
+    the same epochs report ``timed_out`` with a worse checkpoint.
+    """
+
+    correct: dict = {}
+    timeout_repeats = False
+    calls: dict = {}
+
+    def __init__(self, output_root=None, seed=0):
+        self.output_root = output_root
+        self.seed = seed
+
+    def train(self, dataset, architecture, config, **kwargs):
+        tag = ",".join(str(d) for d in (architecture.depths or []))
+        key = (self.output_root, architecture.name, tag, config.epochs)
+        seen = type(self).calls.get(key, 0)
+        type(self).calls[key] = seen + 1
+        timed_out = type(self).timeout_repeats and seen > 0
+        suffix = "|timeout" if timed_out else ""
+        result = MockTrainBackend().train(dataset, architecture, config)
+        return result.model_copy(
+            update={
+                "weights_path": f"{tag}{suffix}@{config.epochs}",
+                "metrics": {
+                    "train_accuracy": 0.9,
+                    "epochs_run": float(config.epochs),
+                    "timed_out": 1.0 if timed_out else 0.0,
+                },
+                "epochs_run": config.epochs,
+            }
+        )
+
+
+class _StructureStubInfer:
+    """Infer stub scoring checkpoints by the structure tag in their path."""
+
+    def infer(self, weights_path, dataset):
+        tag, epochs_raw = weights_path.split("@", 1)
+        epochs = int(epochs_raw)
+        if tag.endswith("|timeout"):
+            n_correct = 2
+        else:
+            depths = tuple(int(d) for d in tag.split(",") if d)
+            n_correct = _StructureStubTrain.correct[(depths, epochs)]
+        result = MockInferBackend().infer(weights_path, dataset)
+        labels = list(result.true_labels)
+        preds = []
+        probs = []
+        for idx, lbl in enumerate(labels):
+            row = [0.05, 0.05, 0.05]
+            pred = lbl if idx < n_correct else (lbl + 1) % 3
+            row[pred] = 0.90
+            preds.append(pred)
+            probs.append(row)
+        return result.model_copy(
+            update={
+                "accuracy": n_correct / len(labels),
+                "predictions": preds,
+                "probabilities": probs,
+            }
+        )
+
+
+def _run_live_comparison(tmp_path, monkeypatch, *, candidates, ranking, correct,
+                         timeout_repeats=False, recheck_epochs=4, extra_args=()):
+    import dlens.agents._architecture_search as arch_search
+    import dlens.tools._torch_backends as torch_backends
+    from scripts import run_recovery_search_comparison as script
+
+    _write_tiny_dataset(tmp_path, splits=("train_small", "val"))
+    out_json = tmp_path / "live_dup.json"
+    _StructureStubTrain.correct = correct
+    _StructureStubTrain.timeout_repeats = timeout_repeats
+    _StructureStubTrain.calls = {}
+
+    class _StubGen:
+        async def arun(self, prompt, **kwargs):
+            return types.SimpleNamespace(
+                output=arch_search.CandidateProposals(
+                    candidates=list(candidates), reasoning="stub"
+                )
+            )
+
+    class _StubJudge:
+        async def arun(self, prompt, **kwargs):
+            return types.SimpleNamespace(
+                output=arch_search.JudgeVerdict(ranking=list(ranking), reasoning="stub")
+            )
+
+    monkeypatch.setattr(arch_search, "ArchitectureGenerator", lambda: _StubGen())
+    monkeypatch.setattr(arch_search, "ArchitectureJudge", lambda: _StubJudge())
+    monkeypatch.setattr(torch_backends, "TorchTrainBackend", _StructureStubTrain)
+    monkeypatch.setattr(torch_backends, "TorchInferBackend", _StructureStubInfer)
+
+    rc = script.main(
+        [
+            "--live-llm",
+            "--data-root",
+            str(tmp_path),
+            "--n-candidates",
+            str(len(candidates)),
+            "--top-k",
+            "2",
+            "--candidate-epochs",
+            "4",
+            "--explore-k",
+            "1",
+            "--halving-rungs",
+            "4",
+            "--recheck-top-n",
+            "2",
+            "--recheck-epochs",
+            str(recheck_epochs),
+            "--out",
+            str(out_json),
+            *extra_args,
+        ]
+    )
+    assert rc == 0
+    return json.loads(out_json.read_text(encoding="utf-8"))
+
+
+def _saved_val_correct(report, arm):
+    details = report["winner_eval_details"]
+    preds = details[f"{arm}_val_predictions"]
+    labels = details["val_true_labels"]
+    return sum(int(p == y) for p, y in zip(preds, labels, strict=True))
+
+
+def _dup_candidates():
+    # Two different structures proposed under one name, plus a third model.
+    return [
+        _live_spec("cnn_small", [2, 2]),
+        _live_spec("cnn_small", [3, 2]),
+        _live_spec("other", [2, 3]),
+    ]
+
+
+_DUP_CORRECT = {((2, 2), 4): 5, ((3, 2), 4): 4, ((2, 3), 4): 3}
+
+
+@pytest.mark.parametrize("ranking", [[0, 1, 2], [1, 0, 2]])
+def test_same_name_winner_checkpoint_saved_in_both_arms(
+    tmp_path, monkeypatch, ranking
+):
+    # Cases A/B: winner trained first or second; each arm must save the
+    # winner's own checkpoint (5/6), not the same-name runner-up's (4/6).
+    report = _run_live_comparison(
+        tmp_path,
+        monkeypatch,
+        candidates=_dup_candidates(),
+        ranking=ranking,
+        correct=_DUP_CORRECT,
+    )
+    assert report["config"]["n_candidates"] == 3
+    for arm in ("baseline", "recovery"):
+        assert report[arm]["winner"]["depths"] == [2, 2]
+        assert _saved_val_correct(report, arm) == 5
+    names = [c["name"] for c in report["baseline"]["proposed"]]
+    assert len(set(names)) == 3
+
+
+def test_recheck_picking_same_name_other_model_flips_winner(tmp_path, monkeypatch):
+    # Case C: at 4 epochs [2,2] wins, at the 8-epoch recheck [3,2] wins.
+    correct = {
+        ((2, 2), 4): 5,
+        ((3, 2), 4): 4,
+        ((2, 3), 4): 3,
+        ((2, 2), 8): 4,
+        ((3, 2), 8): 6,
+    }
+    report = _run_live_comparison(
+        tmp_path,
+        monkeypatch,
+        candidates=_dup_candidates(),
+        ranking=[0, 1, 2],
+        correct=correct,
+        recheck_epochs=8,
+    )
+    comp = report["comparison"]
+    assert report["baseline"]["winner"]["depths"] == [2, 2]
+    assert report["recovery"]["winner"]["depths"] == [3, 2]
+    assert comp["winner_changed"] is True
+    assert comp["recovery_recheck_flipped_winner"] is True
+    assert _saved_val_correct(report, "recovery") == 6
+
+
+def test_timed_out_recheck_keeps_finished_winner_checkpoint(tmp_path, monkeypatch):
+    # Case D: distinct names, recheck budget equals the last halving rung,
+    # and both rechecks time out; the finished winner checkpoint (5/6)
+    # must stay saved instead of the cut-off recheck checkpoint (2/6).
+    candidates = [
+        _live_spec("cand_a", [2, 2]),
+        _live_spec("cand_b", [3, 2]),
+        _live_spec("other", [2, 3]),
+    ]
+    report = _run_live_comparison(
+        tmp_path,
+        monkeypatch,
+        candidates=candidates,
+        ranking=[0, 1, 2],
+        correct=_DUP_CORRECT,
+        timeout_repeats=True,
+        extra_args=("--time-cap-s", "60"),
+    )
+    assert report["recovery"]["winner"]["name"] == "cand_a"
+    assert _saved_val_correct(report, "baseline") == 5
+    assert _saved_val_correct(report, "recovery") == 5
