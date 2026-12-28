@@ -88,6 +88,8 @@ def main() -> None:
                     stat = os.stat(source)
                 except OSError as exc:
                     p.error(f"cannot resolve input {fp}: {exc.strerror or exc}")
+                if not os.path.isfile(source):
+                    p.error(f"input {fp} is not a regular file")
                 identity = (stat.st_dev, stat.st_ino)
                 if membership.setdefault(identity, split) != split:
                     p.error(f"{fp} would appear in both train and val")
