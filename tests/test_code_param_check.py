@@ -22,7 +22,12 @@ from dlens.agents._simulation_codegen import SimulationCodegenAgent
 from dlens.agents._two_stage_codegen import TwoStageSimulationAgent
 from dlens.schemas._codegen import SimSpec
 from dlens.schemas._lens_params import LensParameterSet
-from dlens.tools._code_param_check import _numbers_match, compare_code_to_params
+from dlens.tools._code_param_check import (
+    _BUILDER_SIGNATURES,
+    _NO_DEFAULT,
+    _numbers_match,
+    compare_code_to_params,
+)
 from dlens.tools._sandbox import LocalSandbox
 
 _PARAMS = LensParameterSet.model_validate(GOOD_PARAMS)
@@ -652,6 +657,230 @@ def test_psf_kernel_is_not_reported_for_other_psf_types():
     for other in ("NONE", "GAUSSIAN"):
         changed = _IMAGE_MODEL_PROGRAM.replace(_GAUSSIAN_PSF_LINE, _GAUSSIAN_PSF_LINE.replace("GAUSSIAN", other))
         assert "psf_kernel" not in compare_code_to_params(changed, _PARAMS).unresolved
+
+
+_DATA_LINE = (
+    "kwargs_data = sim_util.data_configure_simple("
+    "numPix, deltaPix, exposure_time=5400.0, background_rms=0.01)"
+)
+_IMAGE_DATA_LINE = "data_class = ImageData(**kwargs_data)"
+
+
+def _program_with(old: str, new: str) -> str:
+    assert _IMAGE_MODEL_PROGRAM.count(old) == 1, old
+    return _IMAGE_MODEL_PROGRAM.replace(old, new)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "field", "actual"),
+    [
+        (
+            _GAUSSIAN_PSF_LINE,
+            "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, truncation=3, pixel_size=deltaPix)",
+            "PSF.truncation",
+            3,
+        ),
+        (_GAUSSIAN_PSF_LINE, "psf_class = PSF('GAUSSIAN', 0.15, 3, deltaPix)", "PSF.truncation", 3),
+        (
+            _GAUSSIAN_PSF_LINE,
+            "psf_kwargs = {'psf_type': 'GAUSSIAN', 'fwhm': 0.15, 'truncation': 3, "
+            "'pixel_size': deltaPix}\npsf_class = PSF(**psf_kwargs)",
+            "PSF.truncation",
+            3,
+        ),
+        (_DATA_LINE, _DATA_LINE[:-1] + ", center_ra=0.3)", "data_configure_simple.center_ra", 0.3),
+        (_DATA_LINE, _DATA_LINE[:-1] + ", center_dec=0.3)", "data_configure_simple.center_dec", 0.3),
+        (_DATA_LINE, _DATA_LINE[:-1] + ", inverse=True)", "data_configure_simple.inverse", True),
+        (_DATA_LINE, _DATA_LINE[:-1] + ", inverse=1)", "data_configure_simple.inverse", 1),
+        (
+            _IMAGE_DATA_LINE,
+            "data_class = ImageData(**kwargs_data, ra_shift=0.3)",
+            "ImageData.ra_shift",
+            0.3,
+        ),
+        (
+            _IMAGE_DATA_LINE,
+            "data_class = ImageData(**kwargs_data, gradient_boost_factor=2.0)",
+            "ImageData.gradient_boost_factor",
+            2.0,
+        ),
+    ],
+    ids=[
+        "psf-truncation-keyword",
+        "psf-truncation-positional",
+        "psf-truncation-dict",
+        "grid-centre-ra",
+        "grid-centre-dec",
+        "grid-inverse",
+        "grid-inverse-one",
+        "image-shifted",
+        "image-gradient-boost",
+    ],
+)
+def test_builder_argument_off_its_default_diverges(old, new, field, actual):
+    comp = compare_code_to_params(_program_with(old, new), _PARAMS)
+    assert not comp.passed
+    assert _diverged(comp) == {field: actual}
+    assert comp.unresolved == []
+    assert any(m.startswith(field) and "default" in m for m in comp.messages)
+
+
+def test_grid_arguments_by_position_are_judged_too():
+    program = _program_with(
+        _DATA_LINE,
+        "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, 5400.0, 0.01, 0.3, 0.3, True)",
+    )
+    comp = compare_code_to_params(program, _PARAMS)
+    assert not comp.passed
+    assert _diverged(comp) == {
+        "data_configure_simple.center_ra": 0.3,
+        "data_configure_simple.center_dec": 0.3,
+        "data_configure_simple.inverse": True,
+    }
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (
+            _GAUSSIAN_PSF_LINE,
+            "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, truncation=5, pixel_size=deltaPix)",
+        ),
+        (
+            _GAUSSIAN_PSF_LINE,
+            "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, truncation=5.0, pixel_size=deltaPix)",
+        ),
+        (_GAUSSIAN_PSF_LINE, "psf_class = PSF('GAUSSIAN', 0.15, 5, deltaPix)"),
+        (
+            _GAUSSIAN_PSF_LINE,
+            "psf_kwargs = {'psf_type': 'GAUSSIAN', 'fwhm': 0.15, 'truncation': 5, "
+            "'pixel_size': deltaPix}\npsf_class = PSF(**psf_kwargs)",
+        ),
+        (_DATA_LINE, _DATA_LINE[:-1] + ", center_ra=0, center_dec=0.0, inverse=False)"),
+        (_DATA_LINE, _DATA_LINE[:-1] + ", center_ra=0.3 - 0.1 - 0.2)"),
+        (_DATA_LINE, _DATA_LINE[:-1] + ", inverse=0)"),
+        (
+            _DATA_LINE,
+            "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, 5400.0, 0.01, 0, 0, False)",
+        ),
+        (
+            _IMAGE_DATA_LINE,
+            "data_class = ImageData(**kwargs_data, ra_shift=0, dec_shift=0.0, gradient_boost_factor=None)",
+        ),
+    ],
+    ids=[
+        "psf-truncation-5",
+        "psf-truncation-5.0",
+        "psf-positional-defaults",
+        "psf-dict-default",
+        "grid-defaults-by-keyword",
+        "grid-default-folded-from-floats",
+        "grid-inverse-int-zero",
+        "grid-defaults-by-position",
+        "image-shift-defaults",
+    ],
+)
+def test_builder_argument_written_out_at_its_default_passes(old, new):
+    comp = compare_code_to_params(_program_with(old, new), _PARAMS)
+    assert comp.passed, comp.messages
+    assert comp.unresolved == []
+    assert comp.diverged == []
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "field"),
+    [
+        (
+            _GAUSSIAN_PSF_LINE,
+            "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix, foo=1)",
+            "PSF.foo",
+        ),
+        (_DATA_LINE, _DATA_LINE[:-1] + ", foo=1)", "data_configure_simple.foo"),
+        (_IMAGE_DATA_LINE, "data_class = ImageData(**kwargs_data, foo=1)", "ImageData.foo"),
+        (
+            _DATA_LINE,
+            "kwargs_data = sim_util.data_configure_simple("
+            "numPix, deltaPix, 5400.0, 0.01, 0, 0, False, 9)",
+            "data_configure_simple.<positional>",
+        ),
+    ],
+    ids=["unknown-psf-argument", "unknown-data-argument", "unknown-image-data-argument", "past-the-signature"],
+)
+def test_argument_the_table_does_not_know_is_unresolved(old, new, field):
+    comp = compare_code_to_params(_program_with(old, new), _PARAMS)
+    assert not comp.passed
+    assert comp.unresolved == [field]
+    assert any(m.startswith(field) and "cannot be verified" in m for m in comp.messages)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "field"),
+    [
+        (
+            _GAUSSIAN_PSF_LINE,
+            "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, truncation=int(sys.argv[1]), "
+            "pixel_size=deltaPix)",
+            "PSF.truncation",
+        ),
+        (
+            _GAUSSIAN_PSF_LINE,
+            "import json\nextra = json.loads(sys.argv[1])\n"
+            "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix, **extra)",
+            "PSF.truncation",
+        ),
+        (
+            _DATA_LINE,
+            _DATA_LINE[:-1] + ", center_ra=float(sys.argv[1]))",
+            "data_configure_simple.center_ra",
+        ),
+    ],
+    ids=["runtime-truncation", "opaque-dict-expansion", "runtime-centre"],
+)
+def test_builder_argument_computed_at_runtime_is_unresolved(old, new, field):
+    comp = compare_code_to_params(_program_with(old, new), _PARAMS)
+    assert not comp.passed
+    assert field in comp.unresolved
+
+
+@pytest.mark.parametrize(
+    ("keyword", "value"),
+    [
+        ("image_data", "None"),
+        ("exposure_time", "5400.0"),
+        ("background_rms", "None"),
+        ("ra_at_xy_0", "0"),
+        ("dec_at_xy_0", "0"),
+        ("transform_pix2angle", "None"),
+    ],
+    ids=["image_data", "exposure_time", "background_rms", "ra_at_xy_0", "dec_at_xy_0", "transform_pix2angle"],
+)
+def test_image_data_keyword_the_kwargs_dict_already_holds_is_unresolved(keyword, value):
+    # ImageData(**kwargs_data, background_rms=None) gives background_rms twice: TypeError.
+    program = _program_with(_IMAGE_DATA_LINE, f"data_class = ImageData(**kwargs_data, {keyword}={value})")
+    comp = compare_code_to_params(program, _PARAMS)
+    assert not comp.passed
+    assert comp.unresolved == [f"ImageData.{keyword}"]
+
+
+def test_builder_signature_table_matches_lenstronomy_1_9_2():
+    lenstronomy = pytest.importorskip("lenstronomy")
+    if lenstronomy.__version__ != "1.9.2":
+        pytest.skip(f"the table is for lenstronomy 1.9.2, found {lenstronomy.__version__}")
+    import inspect
+
+    import lenstronomy.Util.simulation_util as sim_util
+    from lenstronomy.Data.imaging_data import ImageData
+    from lenstronomy.Data.psf import PSF
+
+    builders = {
+        "data_configure_simple": sim_util.data_configure_simple,
+        "PSF": PSF.__init__,
+        "ImageData": ImageData.__init__,
+    }
+    for name, builder in builders.items():
+        parameters = [p for p in inspect.signature(builder).parameters.values() if p.name != "self"]
+        actual = [(p.name, _NO_DEFAULT if p.default is p.empty else p.default) for p in parameters]
+        assert actual == list(_BUILDER_SIGNATURES[name]), name
 
 
 def _insert_before(program: str, anchor: str, snippet: str) -> str:

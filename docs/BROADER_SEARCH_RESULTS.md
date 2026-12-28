@@ -23,6 +23,13 @@ Raw: `docs/broader_search/` (`run_partial.log`, `e4_budget_validity.json`,
 > - **Two slips in the text:** the eight evaluated candidates come from three families,
 >   not four, and in round 3 the judge ranked nine candidates, not ten, because a
 >   duplicate was dropped.
+> - **"A factor of roughly 450" is gone (2026-12-28).** It divided the gain of
+>   `hybrid_conv2_attn6` from 10 to 25 epochs (0.28) by that of `cnn_deeper_s4`
+>   (0.0006), which is a single validation image of 1,800. The text now gives the mean
+>   gains of the two groups in percentage points. The conclusion isn't affected
+>   ([#987](https://github.com/ML4SCI/DeepLense-AI-Scientist/issues/987)).
+> - **The judge's first choices (2026-12-28):** the measurements contradict them in
+>   rounds 1 and 2, not "every time", because round 3's first choice was never trained.
 
 Two changes, both requested by the mentor: broaden the buildable space beyond
 convnets, and make the search genuinely iterative. Then run it once for real.
@@ -87,7 +94,8 @@ winner (0.8983) was *worse* than round 1's and the code correctly kept round 1's
 The LLM judge ranked an **equivariant model first in all three rounds**, out of ten
 candidates in rounds 1 and 2 and nine in round 3. Measured, those models finished
 last (0.7206) and second-last (0.8056) of the eight evaluated. Its stated reasoning is
-a capacity-and-inductive-bias argument; the outcome contradicts it every time.
+a capacity-and-inductive-bias argument; the outcome contradicts it in both rounds
+where its first choice was trained.
 
 This is the same shape as the judge result in `docs/AGENT_RELIABILITY.md`
 (stable but not valid), on a different search and a broader space.
@@ -120,11 +128,11 @@ Kendall tau between the two budgets is **+1.000 on the shortlist** (winner
 preserved) and **+0.905 over all seven** — the only swap is `hybrid` overtaking
 `mlpmixer`. By the usual proxy-fidelity test, this budget looks sound.
 
-It is not. The same proxy under-measures attention-based models by ~0.28
-accuracy while under-measuring convnets by ~0.0006 — a factor of roughly 450.
-At 10 epochs `vit_small_8b_d192` scores **0.3967 on a 3-class problem**, barely
-above the 0.333 chance floor: the search was not measuring its quality, it was
-measuring an untrained network.
+It is not. From 10 to 25 epochs the attention-based models gain +27.03 percentage
+points on average and the convolutional ones +0.04, so the same proxy under-measures
+the first group and not the second. At 10 epochs `vit_small_8b_d192` scores **0.3967
+on a 3-class problem**, barely above the 0.333 chance floor: the search was not
+measuring its quality, it was measuring an untrained network.
 
 **This is the finding.** A low-fidelity proxy can preserve rank almost perfectly
 while being catastrophically family-biased in magnitude. Rank correlation — the
