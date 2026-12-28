@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import numpy as np
@@ -33,6 +34,48 @@ def _staged(tmp_path: Path, raw: Path) -> tuple[Path, dict]:
     train = tmp_path / "train"
     m5.stage_files([p for c in m5.CLASSES for p in split[c]["staged"]], train)
     return train, split
+
+
+def test_stage_files_refuses_duplicate_name(tmp_path):
+    raw = tmp_path / "raw"
+    (raw / "no_sub").mkdir(parents=True)
+    (raw / "cdm").mkdir(parents=True)
+    first = raw / "no_sub" / "00000.npy"
+    second = raw / "cdm" / "00000.npy"
+    first.write_bytes(b"first")
+    second.write_bytes(b"second")
+    dest = tmp_path / "val"
+
+    with pytest.raises(FileExistsError, match=re.escape(str(second))):
+        m5.stage_files([first, second], dest)
+
+    assert first.read_bytes() == b"first"
+    assert second.read_bytes() == b"second"
+    assert (dest / "00000.npy").read_bytes() == b"first"
+
+
+def test_stage_files_refuses_duplicate_name_without_symlinks(tmp_path, monkeypatch):
+    def refuse(self, target, target_is_directory=False):
+        raise OSError(22, "symlinks disabled")
+
+    monkeypatch.setattr(Path, "symlink_to", refuse)
+    raw = tmp_path / "raw"
+    (raw / "no_sub").mkdir(parents=True)
+    (raw / "cdm").mkdir(parents=True)
+    first = raw / "no_sub" / "00000.npy"
+    second = raw / "cdm" / "00000.npy"
+    first.write_bytes(b"first")
+    second.write_bytes(b"second")
+    dest = tmp_path / "val"
+
+    with pytest.raises(FileExistsError, match=re.escape(str(second))):
+        m5.stage_files([first, second], dest)
+
+    assert first.read_bytes() == b"first"
+    assert second.read_bytes() == b"second"
+    staged = dest / "00000.npy"
+    assert staged.is_file() and not staged.is_symlink()
+    assert staged.read_bytes() == b"first"
 
 
 def test_split_is_deterministic_disjoint_and_sized(tmp_path):
