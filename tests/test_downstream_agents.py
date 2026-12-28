@@ -55,6 +55,67 @@ def _make_dataset(tmp_path: Path, n_per: int = 6, shape: tuple[int, int] = (4, 4
     )
 
 
+# Check exact parity at batch boundaries, including a partial final batch.
+@pytest.mark.parametrize(
+    ("batch_size", "expected_batches"),
+    [(1, [1] * 10), (3, [3, 3, 3, 1]), (5, [5, 5]), (16, [10])],
+    ids=["single-sample", "partial-tail", "exact-boundary", "below-bound"],
+)
+def test_centroid_backends_bound_distance_batches_without_changing_results(
+    tmp_path, monkeypatch, batch_size, expected_batches
+):
+    from dlens.tools import _training
+
+    dataset = _make_dataset(tmp_path, n_per=5)
+    x, y = load_dataset(dataset)
+    mean, std = x.mean(axis=0), x.std(axis=0)
+    std[std == 0] = 1.0
+    normalized = (x - mean) / std
+    centroids = np.stack([normalized[y == c].mean(axis=0) for c in range(2)])
+    norm = np.linalg.norm
+    reference = norm(normalized[:, None, :] - centroids[None, :, :], axis=2)
+    predictions = reference.argmin(axis=1)
+    logits = -reference
+    logits -= logits.max(axis=1, keepdims=True)
+    probabilities = np.exp(logits)
+    probabilities /= probabilities.sum(axis=1, keepdims=True)
+
+    monkeypatch.setattr(_training, "_CENTROID_BATCH_SIZE", batch_size, raising=False)
+    batch_lengths = []
+    batch_distances = []
+
+    def record_norm(values, *, axis):
+        batch_lengths.append(values.shape[0])
+        distances = norm(values, axis=axis)
+        batch_distances.append(distances)
+        return distances
+
+    monkeypatch.setattr(np.linalg, "norm", record_norm)
+    trained = CentroidTrainBackend(output_root=str(tmp_path / "models")).train(
+        dataset, _arch(), _cfg()
+    )
+    assert batch_lengths == expected_batches
+    np.testing.assert_array_equal(np.concatenate(batch_distances), reference)
+    assert trained.metrics["train_accuracy"] == float((predictions == y).mean())
+    with np.load(trained.weights_path) as checkpoint:
+        expected = {
+            "centroids": centroids, "mean": mean, "std": std,
+            "class_names": dataset.class_names, "image_shape": dataset.image_shape,
+        }
+        assert set(checkpoint.files) == set(expected)
+        for key, value in expected.items():
+            np.testing.assert_array_equal(checkpoint[key], value)
+
+    batch_lengths.clear()
+    batch_distances.clear()
+    inferred = CentroidInferBackend().infer(trained.weights_path, dataset)
+    assert batch_lengths == expected_batches
+    np.testing.assert_array_equal(np.concatenate(batch_distances), reference)
+    assert inferred.accuracy == trained.metrics["train_accuracy"]
+    np.testing.assert_array_equal(inferred.predictions, predictions)
+    np.testing.assert_array_equal(inferred.probabilities, probabilities)
+
+
 def _arch() -> ArchitectureSpec:
     return ArchitectureSpec(
         name="baseline", family=ArchFamily.RESNET, input_shape=(4, 4), channels=1, num_classes=2

@@ -99,6 +99,22 @@ def _standardize(x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     return (x - mu) / sd, mu, sd
 
 
+# Bound the broadcast temporary while keeping the same Euclidean calculation.
+_CENTROID_BATCH_SIZE = 128
+
+
+def _centroid_distances(xn: np.ndarray, centroids: np.ndarray) -> np.ndarray:
+    distances = np.empty(
+        (len(xn), len(centroids)), dtype=np.result_type(xn.real, centroids.real)
+    )
+    for start in range(0, len(xn), _CENTROID_BATCH_SIZE):
+        stop = start + _CENTROID_BATCH_SIZE
+        distances[start:stop] = np.linalg.norm(
+            xn[start:stop, None, :] - centroids[None, :, :], axis=2
+        )
+    return distances
+
+
 class TrainingDivergedError(RuntimeError):
     """Training produced a non-finite loss or non-finite weights.
 
@@ -144,7 +160,8 @@ class CentroidTrainBackend:
         xn, mu, sd = _standardize(x)
         centroids = np.stack([xn[y == c].mean(axis=0) for c in range(k)])
         # nearest-centroid train accuracy
-        dists = np.linalg.norm(xn[:, None, :] - centroids[None, :, :], axis=2)
+        # Share the same memory bound as centroid inference.
+        dists = _centroid_distances(xn, centroids)
         acc = float((dists.argmin(axis=1) == y).mean())
 
         run_id = str(uuid.uuid4())[:8]
