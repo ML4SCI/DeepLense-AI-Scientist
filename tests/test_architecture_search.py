@@ -1782,6 +1782,7 @@ def test_search_probe_handles_duplicate_candidate_names(monkeypatch):
         ({"strategy": "halving", "halving_rungs": []}, "halving_rungs must not be empty"),
         ({"strategy": "halving", "halving_rungs": "1,2"}, "halving_rungs must be a sequence"),
         ({"strategy": "halving", "halving_rungs": [0, 2]}, "entries must be integers >= 1"),
+        ({"strategy": "halving", "halving_rungs": [1, 1001]}, "entries must be <= 1000"),
         ({"strategy": "halving", "halving_rungs": [True, 2]}, "entries must be integers >= 1"),
         ({"halving_rungs": [4, 2]}, "strictly increasing"),
         ({"halving_rungs": [2, 2]}, "strictly increasing"),
@@ -2214,6 +2215,7 @@ def test_search_halving_breaks_ties_in_pool_order(monkeypatch):
         ({"recheck_top_n": -1, "recheck_epochs": 4}, "recheck_top_n"),
         ({"recheck_top_n": True, "recheck_epochs": 4}, "recheck_top_n"),
         ({"recheck_epochs": 0, "recheck_top_n": 1}, "recheck_epochs"),
+        ({"recheck_epochs": 1001, "recheck_top_n": 1}, "recheck_epochs must be <= 1000"),
         ({"recheck_epochs": True, "recheck_top_n": 1}, "recheck_epochs"),
         ({"recheck_epochs": 8}, "recheck_top_n > 0"),
         ({"recheck_top_n": 1}, "recheck_epochs is required"),
@@ -2241,6 +2243,25 @@ def test_search_rejects_invalid_recheck_options(kwargs, match):
             infer_backend=infer,
             **kwargs,
         )
+
+
+def test_search_accepts_max_epochs_boundary_for_halving_and_recheck():
+    backend = _TimedMockTrainBackend({}, [0.0])
+    infer = _NamedValInferBackend({})
+    search = ArchitectureSearch(
+        generator=ArchitectureGenerator(model=make_scripted_generator([])),
+        judge=ArchitectureJudge(model=make_scripted_judge([])),
+        train_backend=backend,
+        infer_backend=infer,
+        strategy="halving",
+        candidate_epochs=1000,
+        halving_rungs=[1, 1000],
+        recheck_top_n=1,
+        recheck_epochs=1000,
+    )
+    assert search.candidate_epochs == 1000
+    assert search.halving_rungs == (1, 1000)
+    assert search.recheck_epochs == 1000
 
 
 def test_search_recheck_flips_winner_at_full_budget(monkeypatch):
