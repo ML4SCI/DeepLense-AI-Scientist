@@ -4174,13 +4174,19 @@ class _Walker:
                 # in its base or index runs and can end the block before the next statement.
                 target = node.target
                 if isinstance(target, (ast.Subscript, ast.Attribute)):
-                    # A bare annotation stores nothing, so nothing is mutated here: only
-                    # the calls in the base and the index run, and they may end the block.
-                    if self.calls(target.value, state):
-                        return True
-                    if isinstance(target, ast.Subscript):
-                        return self._walk_slice_exprs(target.slice, state)
-                    return False
+                    # A bare annotation stores nothing, but its base and index are
+                    # evaluated. A call there runs, can end the block, and may leave the
+                    # container or the object it holds changed, so it counts as a store.
+                    has_call = any(
+                        isinstance(child, ast.Call)
+                        for part in (
+                            [target.value] + (target.slice.elts if isinstance(target.slice, ast.Tuple) else [target.slice])
+                            if isinstance(target, ast.Subscript)
+                            else [target.value]
+                        )
+                        for child in ast.walk(part)
+                    )
+                    return self.bind(target, UNRESOLVED, state, store=has_call)
                 return self.calls(target, state)
             if node.value is not None:  # a bare annotation binds nothing
                 value = _resolve(node.value, state.symbols, self._alloc, built_now, state.mutated, self.bound_names)
@@ -5258,6 +5264,7 @@ class _Walker:
         alias_ids: set[int] | None = None,
         value_alias_ids: set[int] | None = None,
         provenance: Any = None,
+        store: bool = True,
     ) -> bool:
         self._record_built(value)
         # A call in an earlier target may have changed an object that this value holds.
@@ -5319,13 +5326,15 @@ class _Walker:
             if isinstance(target, ast.Subscript):
                 if self._walk_slice_exprs(target.slice, state):
                     return True
-                self._invalidate_render_container_provenance(target.value, state)
-            self.invalidate(base_ids | self._mutable_target_ids(target.value, state), state)
-            # Storing a tracked object on an attribute or subscript escapes it into an
-            # untracked container/object whose subsequent reads aren't followed.
-            rhs_ids = _all_tracked_ids(value, include_self=True) | set(alias_ids or ()) | set(value_alias_ids or ())
-            if rhs_ids:
-                self.invalidate(rhs_ids, state)
+                if store:
+                    self._invalidate_render_container_provenance(target.value, state)
+            if store:
+                self.invalidate(base_ids | self._mutable_target_ids(target.value, state), state)
+                # Storing a tracked object on an attribute or subscript escapes it into an
+                # untracked container/object whose subsequent reads aren't followed.
+                rhs_ids = _all_tracked_ids(value, include_self=True) | set(alias_ids or ()) | set(value_alias_ids or ())
+                if rhs_ids:
+                    self.invalidate(rhs_ids, state)
         return False
 
     def _check_noncall_attribute(
