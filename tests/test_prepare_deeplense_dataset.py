@@ -127,6 +127,33 @@ def test_dangling_symlink_rejected_before_output(tmp_path, dry_run):
 
 
 @pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("symlink", [False, True], ids=["directory", "directory-symlink"])
+def test_nonregular_input_rejected_before_output(tmp_path, dry_run, symlink):
+    (tmp_path / "no_sub_0.npy").touch()
+    invalid = tmp_path / "no_sub_1.npy"
+    if symlink:
+        target = tmp_path / "target_directory"
+        target.mkdir()
+        try:
+            invalid.symlink_to(target, target_is_directory=True)
+        except (OSError, NotImplementedError) as exc:
+            pytest.skip(f"Directory symlinks unavailable: {exc}")
+    else:
+        invalid.mkdir()
+
+    out = tmp_path / "new-parent" / "out"
+    result = run(tmp_path, out, frac="0.5", dry_run=dry_run)
+    assert result.returncode == 2
+    assert result.stderr.splitlines()[-1] == (
+        f"{SCRIPT.name}: error: input {invalid} is not a regular file"
+    )
+    assert result.stdout == ""
+    assert "Traceback" not in result.stderr
+    assert not out.exists()
+    assert not out.parent.exists()
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
 def test_symlinks_to_same_image_across_splits_are_rejected(tmp_path, dry_run):
     image = tmp_path / "image.npy"
     image.touch()
