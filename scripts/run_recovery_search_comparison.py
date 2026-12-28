@@ -1327,6 +1327,15 @@ def main(argv: Optional[list[str]] = None) -> int:
     _guard_output_path(
         p, "--md-out", args.md_out, allow_docs_new=args.allow_docs_new, overwrite=args.overwrite
     )
+    if args.md_out:
+        out_resolved = Path(args.out).expanduser().resolve()
+        md_resolved = Path(args.md_out).expanduser().resolve()
+        if out_resolved == md_resolved or (
+            out_resolved.exists()
+            and md_resolved.exists()
+            and os.path.samefile(out_resolved, md_resolved)
+        ):
+            p.error("--out and --md-out must point to different files")
 
     if args.resummarize:
         return _run_resummarize(p, args, argv)
