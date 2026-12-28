@@ -521,7 +521,17 @@ def _apply(
     """
     arch_updates, cfg_updates, _ = _split_params(params)
     if arch_updates:
-        arch = ArchitectureSpec(**{**arch.model_dump(), **arch_updates})
+        data = arch.model_dump()
+        if "family" in arch_updates:
+            try:
+                next_family = ArchFamily(arch_updates["family"])
+            except ValueError:
+                next_family = arch_updates["family"]
+            # Stale depths/widths from another family bypass presets and guards.
+            if next_family != arch.family:
+                data["depths"] = None
+                data["widths"] = None
+        arch = ArchitectureSpec(**{**data, **arch_updates})
     if cfg_updates:
         cfg = TrainingConfig(**{**cfg.model_dump(), **cfg_updates})
         # The schema allows "mse" for other callers, but the loop only trains

@@ -1399,6 +1399,77 @@ def test_unknown_name_is_only_a_label_on_a_searched_spec(family):
     assert state.runs[1].architecture.depths == [1, 2]
 
 
+def _sized_cnn() -> ArchitectureSpec:
+    return ArchitectureSpec(
+        name="cnn_medium_s4",
+        family=ArchFamily.CNN,
+        input_shape=(8, 8),
+        channels=1,
+        num_classes=2,
+        depths=[2, 3, 3, 4],
+        widths=[32, 64, 128, 256],
+    )
+
+
+def test_family_switch_to_preset_clears_sizes_and_matches_preset_structure():
+    from dlens.agents._architecture_search import _structure_key
+
+    # A family switch drops the old CNN's depths/widths so resnet34 builds its real preset.
+    state, train = _run_design_change(_sized_cnn(), {"family": "resnet", "name": "resnet34"})
+    assert len(train.calls) >= 2
+    switched = train.calls[1]
+    assert switched.family == ArchFamily.RESNET
+    assert switched.name == "resnet34"
+    assert switched.depths is None
+    assert switched.widths is None
+    assert _structure_key(switched) == _structure_key(_arch("resnet34"))
+    assert len(state.runs) >= 2
+
+
+@pytest.mark.parametrize(
+    ("params", "expected_fragment"),
+    [
+        ({"family": "resnet", "name": "resnet50"}, "unknown preset 'resnet50'"),
+        (
+            {"family": "vit", "name": "vit_large"},
+            "vit architecture 'vit_large' without depths and widths",
+        ),
+        ({"family": "resnet"}, "unknown preset 'cnn_medium_s4'"),
+        (
+            {"family": "vit"},
+            "vit architecture 'cnn_medium_s4' without depths and widths",
+        ),
+    ],
+)
+def test_family_switch_from_sized_cnn_stops_on_unresolvable_targets(params, expected_fragment):
+    state, train = _run_design_change(_sized_cnn(), params)
+    assert len(train.calls) == 1
+    assert len(state.runs) == 1
+    last = state.runs[-1].planner_decision
+    assert last.action == PlannerAction.REPORT
+    assert last.source == "loop_guard"
+    assert "[loop guard]" in last.rationale
+    assert expected_fragment in last.rationale
+    assert last.planner_decision is not None
+    assert last.planner_decision.updated_params == params
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"name": "cnn_renamed", "learning_rate": 5e-4},
+        {"family": "cnn", "name": "cnn_renamed", "learning_rate": 5e-4},
+    ],
+)
+def test_same_family_rename_with_learning_rate_keeps_explicit_sizes(params):
+    state, train = _run_design_change(_sized_cnn(), params)
+    assert len(train.calls) >= 2
+    assert train.calls[1].name == "cnn_renamed"
+    assert train.calls[1].depths == [2, 3, 3, 4]
+    assert train.calls[1].widths == [32, 64, 128, 256]
+    assert state.runs[1].training_config.learning_rate == 5e-4
+
+
 @pytest.mark.parametrize(
     "bad_params",
     [
