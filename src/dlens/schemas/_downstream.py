@@ -145,17 +145,42 @@ class InferResult(BaseModel):
     true_labels: Optional[list[int]] = Field(
         default=None, description="Ground-truth labels, if the data was labeled."
     )
-    accuracy: Optional[float] = Field(default=None, description="Accuracy, if labels present.")
+    accuracy: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        allow_inf_nan=False,
+        description="Accuracy in [0, 1], if labels present.",
+    )
     backend: str = Field(default="unknown", description="Inference backend used.")
+
+    @field_validator("accuracy", mode="before")
+    @classmethod
+    def _reject_bool_accuracy(cls, value: object) -> object:
+        if isinstance(value, bool):
+            raise ValueError("accuracy must be a number in [0, 1], not bool.")
+        return value
 
 
 class AnalysisResult(BaseModel):
     """Output of the Analysis stage: evaluation summary for the planner to consume."""
 
-    accuracy: float = Field(description="Overall accuracy.")
+    accuracy: float = Field(
+        ge=0.0,
+        le=1.0,
+        allow_inf_nan=False,
+        description="Overall accuracy in [0, 1].",
+    )
     macro_auc: Optional[float] = Field(default=None, description="Macro one-vs-rest ROC AUC.")
     confusion_matrix: list[list[int]] = Field(description="Rows = true, cols = predicted.")
     per_class: dict[str, dict[str, float]] = Field(
         description="class_name -> {precision, recall, f1, support}."
     )
     summary: str = Field(description="Short human-readable summary of performance.")
+
+    @field_validator("accuracy", mode="before")
+    @classmethod
+    def _reject_bool_accuracy(cls, value: object) -> object:
+        if isinstance(value, bool):
+            raise ValueError("accuracy must be a number in [0, 1], not bool.")
+        return value
