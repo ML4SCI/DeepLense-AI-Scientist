@@ -449,6 +449,11 @@ def test_judge_ranks_repeated_index_keeps_first_position():
     assert judge_ranks(search) == {"a": 2, "b": 1, "c": 3}
 
 
+def test_judge_ranks_accept_one_shot_iterator():
+    search = {"proposed": _cands("a", "b"), "judge_ranking": iter([1, 0])}
+    assert judge_ranks(search) == {"a": 2, "b": 1}
+
+
 @pytest.mark.parametrize(
     "ranking",
     [[0, 3], [0, -1], [0, True], [0, 1.0],
