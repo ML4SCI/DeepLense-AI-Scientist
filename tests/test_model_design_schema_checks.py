@@ -13,6 +13,7 @@ from pydantic import ValidationError
 from dlens.schemas._experiment import ExperimentState
 from dlens.schemas._model_design import (
     ArchitectureSpec,
+    DatasetCharacteristics,
     TrainingConfig,
     characteristics_from_sim_outputs,
 )
@@ -149,3 +150,40 @@ def test_training_config_accepts_one_and_patience_above_epochs():
     assert config.learning_rate == 1.0
     assert config.weight_decay == 1.0
     assert config.early_stop_patience == 5000   
+# --------------------------------------------------------------------------- #
+# Unknown fields (#1009): a misspelled field must be refused and named, not
+# silently dropped so that the default is used instead.
+# --------------------------------------------------------------------------- #
+
+BASE_TRAINING = {"loss": "cross_entropy", "learning_rate": 1e-3}
+BASE_CHARACTERISTICS = {"image_shape": (64, 64), "channels": 3}
+
+
+@pytest.mark.parametrize(
+    "model, data, unknown",
+    [
+        (ArchitectureSpec, {**BASE_ARCH, "depth": [2, 2], "width": [16, 32]}, "depth"),
+        (TrainingConfig, {**BASE_TRAINING, "epochs_": 5}, "epochs_"),
+        (TrainingConfig, {**BASE_TRAINING, "early_stopping_patience": 4}, "early_stopping_patience"),
+        (DatasetCharacteristics, {"image_shape": (64, 64), "chanels": 3}, "chanels"),
+    ],
+    ids=["architecture_depth_width", "training_epochs_", "training_early_stopping_patience",
+         "characteristics_chanels"],
+)
+def test_design_models_reject_unknown_field(model, data, unknown):
+    with pytest.raises(ValidationError, match=unknown):
+        model(**data)
+
+
+@pytest.mark.parametrize(
+    "model, data",
+    [
+        (ArchitectureSpec, BASE_ARCH),
+        (TrainingConfig, {**BASE_TRAINING, "epochs": 5, "early_stop_patience": 4}),
+        (DatasetCharacteristics, BASE_CHARACTERISTICS),
+    ],
+    ids=["architecture", "training_config", "characteristics"],
+)
+def test_design_models_round_trip_as_json(model, data):
+    original = model(**data)
+    assert model.model_validate(original.model_dump(mode="json")) == original

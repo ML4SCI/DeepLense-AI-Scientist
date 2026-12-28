@@ -186,3 +186,155 @@ def test_main_defaults_recheck_epochs_to_twice_candidate_epochs(
     assert rc == 0
     report = json.loads(out_json.read_text(encoding="utf-8"))
     assert report["config"]["recheck_epochs"] == 8
+
+
+@pytest.mark.parametrize("mode", ["source", "resummarize"])
+@pytest.mark.parametrize("alias", ["same", "dot", "parent", "existing", "hardlink"])
+def test_main_rejects_colliding_output_paths(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    mode: str,
+    alias: str,
+) -> None:
+    out = tmp_path / "report.json"
+    md_out = str(out)
+    original = b"existing report\x00\n"
+    overwrite = alias in {"existing", "hardlink"}
+    if overwrite:
+        out.write_bytes(original)
+    if alias == "dot":
+        # Keep the literal ./ in the CLI string rather than normalizing it with Path.
+        md_out = f"{tmp_path}/./report.json"
+    elif alias == "parent":
+        (tmp_path / "sub").mkdir()
+        md_out = f"{tmp_path}/sub/../report.json"
+    elif alias == "hardlink":
+        link = tmp_path / "report.md"
+        try:
+            link.hardlink_to(out)
+        except (OSError, NotImplementedError) as exc:
+            pytest.skip(f"hard links are not supported: {exc}")
+        md_out = str(link)
+
+    args = ["--out", str(out), "--md-out", md_out]
+    if mode == "source":
+        args += ["--source", SOURCE, "--data-root", str(tmp_path)]
+    else:
+        args += ["--resummarize", str(REPO / "docs" / "recovery_search_comparison.json")]
+    if overwrite:
+        args.append("--overwrite")
+
+    with pytest.raises(SystemExit) as exc_info:
+        script.main(args)
+    assert exc_info.value.code == 2
+    assert "--out and --md-out must point to different files" in capsys.readouterr().err
+    if overwrite:
+        assert out.read_bytes() == original
+        assert Path(md_out).read_bytes() == original
+    else:
+        assert not out.exists()
+        assert not Path(md_out).exists()
+
+
+@pytest.mark.parametrize(
+    ("extra_args", "expected_msg"),
+    [
+        (["--n-candidates", "0"], "num_candidates must be >= 1"),
+        (["--top-k", "0"], "top_k must be >= 1"),
+        (["--recheck-epochs", "1001"], "recheck_epochs must be <= 1000"),
+        (["--halving-rungs", "2,1001"], "halving_rungs entries must be <= 1000"),
+        (["--halving-rungs", "4,2"], "halving_rungs must be strictly increasing"),
+        (["--halving-eta", "1"], "halving_eta must be an integer >= 2"),
+        (["--explore-k", "-1"], "explore_k must be >= 0"),
+        (["--time-cap-s", "0"], "time_cap_s must be a positive finite number"),
+        (["--recheck-top-n", "-1"], "recheck_top_n must be >= 0"),
+        (
+            ["--halving-rungs", "2,4", "--recheck-epochs", "2"],
+            "recheck_epochs (2) must be >= search final budget (4)",
+        ),
+    ],
+)
+def test_main_rejects_invalid_search_args_before_data_or_models(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    extra_args: list[str],
+    expected_msg: str,
+) -> None:
+    import dlens.agents._architecture_search as arch_search
+    import dlens.tools._torch_backends as torch_backends
+    import dlens.tools._training as training
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Invalid search args must fail before data, hashing, model, or training calls")
+
+    monkeypatch.setattr(training, "require_distinct_dirs", unexpected)
+    monkeypatch.setattr(training, "build_dataset_ref", unexpected)
+    monkeypatch.setattr(script, "_dir_filelist_sha256", unexpected)
+    monkeypatch.setattr(arch_search, "ArchitectureGenerator", unexpected)
+    monkeypatch.setattr(arch_search, "ArchitectureJudge", unexpected)
+    monkeypatch.setattr(torch_backends, "TorchTrainBackend", unexpected)
+
+    with pytest.raises(SystemExit) as exc_info:
+        script.main(_base_args(tmp_path, *extra_args))
+
+    assert exc_info.value.code == 2
+    assert expected_msg in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("extra_args", "expected_msg"),
+    [
+        (["--n-candidates", "0"], "num_candidates must be >= 1"),
+        (["--top-k", "0"], "top_k must be >= 1"),
+    ],
+)
+def test_live_llm_rejects_invalid_search_args_without_constructing_models(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    extra_args: list[str],
+    expected_msg: str,
+) -> None:
+    import dlens.agents._architecture_search as arch_search
+    import dlens.tools._torch_backends as torch_backends
+    import dlens.tools._training as training
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("--live-llm must not touch data or build model clients for invalid search args")
+
+    monkeypatch.setattr(training, "require_distinct_dirs", unexpected)
+    monkeypatch.setattr(training, "build_dataset_ref", unexpected)
+    monkeypatch.setattr(script, "_dir_filelist_sha256", unexpected)
+    monkeypatch.setattr(arch_search, "ArchitectureGenerator", unexpected)
+    monkeypatch.setattr(arch_search, "ArchitectureJudge", unexpected)
+    monkeypatch.setattr(torch_backends, "TorchTrainBackend", unexpected)
+
+    args = [
+        "--live-llm",
+        "--data-root",
+        str(tmp_path),
+        "--out",
+        str(tmp_path / "out.json"),
+        *extra_args,
+    ]
+    with pytest.raises(SystemExit) as exc_info:
+        script.main(args)
+
+    assert exc_info.value.code == 2
+    assert expected_msg in capsys.readouterr().err
+
+
+def test_main_accepts_max_epochs_1000_boundary(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="No .npy samples found"):
+        script.main(
+            _base_args(
+                tmp_path,
+                "--candidate-epochs",
+                "1000",
+                "--halving-rungs",
+                "500,1000",
+                "--recheck-epochs",
+                "1000",
+            )
+        )

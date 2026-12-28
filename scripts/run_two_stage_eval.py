@@ -34,12 +34,15 @@ from collections import Counter
 import json
 import math
 import os
+from pathlib import Path
 import platform
 import subprocess
 import sys
 import time
 
 from dlens.config import _env, needs_responses_api
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def _build_openai_model(model_id: str):
@@ -70,9 +73,24 @@ def _prompt_table() -> dict[str, dict]:
 def _git_rev() -> str:
     try:
         return subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True,
-                              text=True, check=True).stdout.strip()
+                              text=True, check=True, cwd=REPO_ROOT).stdout.strip()
     except Exception:
         return "unknown"
+
+
+def _previous_run_files(out_dir: str) -> list[str]:
+    """Files an earlier run saved in ``out_dir``: its JSON and its programs (#1031).
+
+    A second run would replace that JSON and leave the programs next to it, so the
+    folder would hold programs its JSON doesn't list. Other files don't count.
+    """
+    if not os.path.isdir(out_dir):
+        return []
+    return sorted(
+        name for name in os.listdir(out_dir)
+        if name == "two_stage_eval.json"
+        or name.endswith((".generated.py", ".REJECTED.py"))
+    )
 
 
 def _comparison_summary(cmp_) -> dict:
@@ -99,7 +117,8 @@ def _comparison_summary(cmp_) -> dict:
 
 async def main() -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--out-dir", required=True)
+    p.add_argument("--out-dir", required=True,
+                   help="Folder for the results; each run needs a new or empty folder.")
     p.add_argument("--prompts", required=True,
                    help="Comma list of prompt names (see dlens.data.sim_prompts / eval_prompts)")
     p.add_argument("--model", default=_env("DLENS_LLM") or "gpt-5.2")
@@ -126,6 +145,12 @@ async def main() -> int:
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         p.error(
             f"argument --timeout: must be a finite positive number (got {args.timeout})"
+        )
+    previous = _previous_run_files(args.out_dir)
+    if previous:
+        p.error(
+            f"argument --out-dir: {args.out_dir} already holds files from an earlier "
+            f"run ({', '.join(previous)}); choose a new or empty folder"
         )
 
     from dlens.agents._param_extraction import ParamExtractionAgent
@@ -154,16 +179,18 @@ async def main() -> int:
     if args.offline:
         from dlens.agents._scripted_codegen import make_scripted_codegen_model
         from dlens.agents._scripted_param_extraction import (
-            GOOD_PARAMS, make_scripted_extraction_model, render_offline_program,
+            GOOD_PARAMS,
+            OfflineSandbox,
+            make_scripted_extraction_model,
+            render_offline_program,
         )
-        from dlens.tools._sandbox import LocalSandbox
         sandbox_name = "local(offline)"
         def make_agent() -> TwoStageSimulationAgent:
             return TwoStageSimulationAgent(
                 extractor=ParamExtractionAgent(model=make_scripted_extraction_model()),
                 codegen=SimulationCodegenAgent(
                     model=make_scripted_codegen_model(code=render_offline_program(GOOD_PARAMS)),
-                    sandbox=LocalSandbox(), max_retries=args.max_codegen_retries,
+                    sandbox=OfflineSandbox(), max_retries=args.max_codegen_retries,
                     timeout=args.timeout),
                 max_extraction_retries=args.max_extraction_retries,
                 max_codegen_passes=args.max_codegen_passes,

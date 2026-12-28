@@ -42,6 +42,8 @@ def test_round3_validation_accuracy(tmp_path, monkeypatch, first_accuracy):
             )
 
     out = tmp_path / "round3.json"
+    if first_accuracy is not None:
+        out.write_bytes(b"previous report")
     monkeypatch.setattr(script, "_ref", lambda root, classes: dataset)
     monkeypatch.setattr(script, "ROUND3", script.ROUND3[:2])
     monkeypatch.setattr(_torch_backends, "TorchTrainBackend", lambda **kwargs: StubTrain())
@@ -64,6 +66,99 @@ def test_round3_validation_accuracy(tmp_path, monkeypatch, first_accuracy):
     assert "NaN" not in raw
     assert [row["val_accuracy"] for row in report["results"]] == [0.0, 0.5]
     assert report["round3_winner"] == second
+    # No time was ever recorded for this candidate, so its entry can't give one (#940).
+    (deferred,) = report["deferred"]
+    assert deferred["name"] == "equivariant_c4_wider"
+    assert deferred["reason"] == (
+        "never evaluated: the original run stopped after 7 of 10 epochs, with no recorded time"
+    )
+
+
+@pytest.mark.parametrize("stage", ["tune", "round3"])
+def test_main_refuses_to_overwrite_input(stage, input_and_alias, tmp_path, monkeypatch, capsys):
+    source, out = input_and_alias
+    before = source.read_bytes()
+    monkeypatch.setattr(script, "_ref", lambda *args: pytest.fail("dataset loaded"))
+    monkeypatch.setattr("sys.argv", [
+        "finish_broader_search.py", "--stage", stage, "--data-root", str(tmp_path),
+        "--test-root", str(tmp_path), "--round3-json", str(source), "--out", str(out),
+    ])
+    with pytest.raises(SystemExit) as exc:
+        asyncio.run(script.main())
+    assert exc.value.code == 2
+    assert "--out and --round3-json must be different files" in capsys.readouterr().err
+    assert source.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "decision, accuracy, best_family, changed",
+    [
+        # A family-only switch keeps the name, so only the spec shows the change.
+        ({"architecture": {"family": "resnet"}}, {"cnn": 0.8, "resnet": 0.9}, "resnet", True),
+        ({"architecture": {"family": "resnet"}}, {"cnn": 0.9, "resnet": 0.8}, "cnn", False),
+        ({"training": {"augment": True}}, {"cnn": 0.8, "resnet": 0.9}, "cnn", False),
+    ],
+    ids=["switch-wins", "switch-loses", "training-only"],
+)
+def test_tune_records_the_architecture_behind_the_test_numbers(
+    tmp_path, monkeypatch, decision, accuracy, best_family, changed
+):
+    # The tune output named only the starting `winner`, so when the planner
+    # switched the architecture the test numbers belonged to an unnamed model.
+    from dlens.agents._scripted_planner import make_scripted_planner_model
+    from dlens.schemas._downstream import TrainResult
+
+    n = 30
+    trained = []
+
+    class FakeTrain:
+        def __init__(self, output_root, seed):
+            self.root = tmp_path / "runs"
+            self.root.mkdir(exist_ok=True)
+
+        def train(self, dataset, arch, cfg):
+            trained.append(arch.family.value)
+            path = self.root / f"run{len(trained)}.txt"
+            path.write_text(str(accuracy[arch.family.value]))
+            return TrainResult(run_id=str(len(trained)), weights_path=str(path),
+                               backend="fake", num_classes=3,
+                               metrics={"train_accuracy": 1.0})
+
+    class FakeInfer:
+        def infer(self, weights_path, dataset):
+            k = round(float(open(weights_path).read()) * n)
+            y = [i % 3 for i in range(n)]
+            p = [t if i < k else (t + 1) % 3 for i, t in enumerate(y)]
+            return InferResult(run_id="i", num_samples=n, num_classes=3, predictions=p,
+                               true_labels=y, accuracy=k / n, backend="fake")
+
+    dataset = DatasetRef(root=str(tmp_path), class_names=["no_sub", "cdm", "axion"],
+                         image_shape=(150, 150), num_samples=n)
+    action = "design_model" if "architecture" in decision else "train"
+    monkeypatch.setattr(script, "_ref", lambda root, classes: dataset)
+    monkeypatch.setattr(_torch_backends, "TorchTrainBackend", FakeTrain)
+    monkeypatch.setattr(_torch_backends, "TorchInferBackend", FakeInfer)
+    monkeypatch.setattr("dlens.config.build_llm", lambda model_id=None: make_scripted_planner_model(
+        [{"action": action, "rationale": "scripted", "updated_params": decision}]))
+    out_path = tmp_path / "tune.json"
+    monkeypatch.setattr("sys.argv", [
+        "finish_broader_search.py", "--stage", "tune", "--data-root", str(tmp_path),
+        "--test-root", str(tmp_path), "--tune-iterations", "3", "--out", str(out_path),
+    ])
+
+    assert asyncio.run(script.main()) == 0
+    out = json.loads(out_path.read_text())
+
+    assert trained[0] == "cnn" and len(trained) == 2
+    assert out["winner"]["name"] == script.INCUMBENT[0]
+    assert out["winner"]["family"] == "cnn"
+    assert out["best_architecture"] == script.INCUMBENT[0]
+    assert out["best_architecture_spec"]["family"] == best_family
+    assert out["architecture_changed"] is changed
+    # The reported test numbers are those of the model named above.
+    assert out["test"]["test_accuracy"] == accuracy[best_family]
+    if not changed:
+        assert out["best_architecture_spec"] == out["winner"]
 
 
 @pytest.mark.parametrize(

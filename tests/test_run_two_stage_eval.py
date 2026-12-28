@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
 import sys
 from pathlib import Path
 
@@ -98,6 +99,45 @@ def test_invalid_prompt_lists_fail_before_output(monkeypatch, tmp_path, capsys, 
     assert asyncio.run(script.main()) == 2
     assert not out_dir.exists()
     assert message in capsys.readouterr().err
+
+
+def _folder_contents(folder: Path) -> dict[str, bytes]:
+    return {p.name: p.read_bytes() for p in folder.iterdir()}
+
+
+@pytest.mark.parametrize("previous", [
+    "two_stage_eval.json",
+    "var_redshifts_1.generated.py",
+    "var_redshifts_1.pass1.REJECTED.py",
+])
+def test_out_dir_with_a_previous_run_is_refused(monkeypatch, tmp_path, capsys, previous):
+    """A folder holding an earlier run's files is refused and left as it was (#1031)."""
+    (tmp_path / previous).write_text("from an earlier run\n", encoding="utf-8")
+    before = _folder_contents(tmp_path)
+    monkeypatch.setattr(sys, "argv", [
+        "run_two_stage_eval.py", "--offline", "--out-dir", str(tmp_path),
+        "--prompts", "Model_I_no_sub",
+    ])
+
+    with pytest.raises(SystemExit) as exc_info:
+        asyncio.run(script.main())
+
+    assert exc_info.value.code == 2
+    err = capsys.readouterr().err
+    assert "--out-dir" in err
+    assert previous in err
+    assert _folder_contents(tmp_path) == before
+
+
+def test_out_dir_with_only_other_files_still_works(monkeypatch, tmp_path):
+    """Files the script doesn't write don't block a run, and are kept."""
+    (tmp_path / "notes.txt").write_text("my notes\n", encoding="utf-8")
+
+    _run(monkeypatch, tmp_path)
+
+    assert (tmp_path / "notes.txt").read_text(encoding="utf-8") == "my notes\n"
+    assert (tmp_path / "two_stage_eval.json").exists()
+    assert (tmp_path / "Model_I_no_sub.generated.py").exists()
 
 
 @pytest.mark.parametrize(
@@ -216,3 +256,25 @@ def test_valid_codegen_settings_pass_validation(
         asyncio.run(script.main())
 
     assert not (tmp_path / "output").exists()
+
+
+@pytest.mark.parametrize("in_other_repo", [True, False], ids=["other-repo", "no-repo"])
+def test_git_rev_is_the_dlens_commit_from_any_folder(monkeypatch, tmp_path, in_other_repo):
+    """The saved commit is DLens's, not that of the folder the script starts in (#964)."""
+    def git(folder, *args):
+        return subprocess.run(["git", "-C", str(folder), *args], capture_output=True,
+                              text=True, check=True).stdout.strip()
+
+    if in_other_repo:
+        git(tmp_path, "init", "-q")
+        git(tmp_path, "-c", "user.name=t", "-c", "user.email=t@t", "-c",
+            "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "x")
+    monkeypatch.chdir(tmp_path)
+
+    assert script._git_rev() == git(Path(__file__).parent, "rev-parse", "HEAD")
+
+
+def test_git_rev_is_unknown_when_git_fails(monkeypatch, tmp_path):
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "missing"))
+
+    assert script._git_rev() == "unknown"

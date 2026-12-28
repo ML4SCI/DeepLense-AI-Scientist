@@ -463,6 +463,19 @@ def _axion_mass_note(axion_mass: float) -> str | None:
     return None
 
 
+def _vortex_z_halo_note(z_halo: float) -> str | None:
+    """Say when DeepLenseSim's vortex length does not fit ``z_halo`` (#1045).
+
+    Its formula is only valid at 0.5. Returns ``None`` there. Nothing is rejected.
+    """
+    if z_halo == 0.5:
+        return None
+    return (
+        f"z_halo={z_halo}: DeepLenseSim's vortex length is only valid for "
+        "z_halo=0.5 and is not rescaled, so the vortex has the wrong angular size."
+    )
+
+
 def format_dataset_plan(
     plan: DatasetPlan,
     *,
@@ -520,9 +533,10 @@ def format_dataset_plan(
             f"{spec.num_images} images ({breakdown}){extra_str}"
         )
         if spec.substructure_type.value == "vortex" and eff_axion is not None:
-            note = _axion_mass_note(eff_axion)
-            if note is not None:
-                lines.append(f"      Note: {note}")
+            eff_z_halo = plan.z_halo if spec.z_halo is None else spec.z_halo
+            for note in (_axion_mass_note(eff_axion), _vortex_z_halo_note(eff_z_halo)):
+                if note is not None:
+                    lines.append(f"      Note: {note}")
     lines.extend(
         [
             f"  Total images:   {est.total_images:,} ({est.total_chunks} chunks)",
@@ -571,11 +585,11 @@ def format_plan(cfg: SimConfig | DatasetPlan, *, backend: str | None = None) -> 
         "Model_II": "Model_II (64x64 px, Euclid instrument)",
         "Model_III": "Model_III (64x64 px, HST instrument)",
     }[cfg.model_config_name.value]
-    note_line = ""
+    note_lines = ""
     if cfg.substructure_type.value == "vortex" and cfg.axion_mass is not None:
-        note = _axion_mass_note(cfg.axion_mass)
-        if note is not None:
-            note_line = f"  Note:          {note}\n"
+        for note in (_axion_mass_note(cfg.axion_mass), _vortex_z_halo_note(cfg.z_halo)):
+            if note is not None:
+                note_lines += f"  Note:          {note}\n"
     backend_line = ""
     if backend is not None:
         shown = "mock (synthetic test images, not DeepLenseSim)" if backend == "mock" else backend
@@ -584,7 +598,7 @@ def format_plan(cfg: SimConfig | DatasetPlan, *, backend: str | None = None) -> 
     return (
         f"{bar}\n  PROPOSED SIMULATION PLAN (awaiting your approval)\n{bar}\n"
         f"  Substructure:  {sub}\n"
-        f"{note_line}"
+        f"{note_lines}"
         f"  Configuration: {model}\n"
         f"  Num images:    {cfg.num_images}\n"
         f"  Halo mass:     {cfg.halo_mass:.2e} M_sun\n"

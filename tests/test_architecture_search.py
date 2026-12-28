@@ -9,12 +9,14 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
+from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError, UnexpectedModelBehavior
 
 from dlens.agents._architecture_search import (
     ArchitectureGenerator,
     ArchitectureJudge,
     ArchitectureSearch,
     CandidateEval,
+    SearchCallError,
 )
 from dlens.agents._scripted_search import make_scripted_generator, make_scripted_judge
 from dlens.schemas._downstream import DatasetRef, InferResult, TrainResult
@@ -342,8 +344,7 @@ def _metric_specs(names):
 
 
 def test_search_evaluation_preserves_zero_accuracy(monkeypatch):
-    probabilities = [[0.8, 0.2], [0.7, 0.3], [0.3, 0.7], [0.2, 0.8]]
-    search = _metric_search([0.0], probabilities)
+    search = _metric_search([0.0])
     monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
     dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(8, 8), num_samples=4)
 
@@ -439,8 +440,7 @@ def test_best_rejects_empty_mismatched_and_nonfinite_evaluations(score):
 def test_evaluate_and_best_prefer_positive_over_zero_in_either_order(
     monkeypatch, names, accuracies
 ):
-    probabilities = [[0.8, 0.2], [0.7, 0.3], [0.3, 0.7], [0.2, 0.8]]
-    search = _metric_search(accuracies, probabilities)
+    search = _metric_search(accuracies)
     monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
     dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(8, 8), num_samples=4)
     specs = _metric_specs(names)
@@ -1782,6 +1782,7 @@ def test_search_probe_handles_duplicate_candidate_names(monkeypatch):
         ({"strategy": "halving", "halving_rungs": []}, "halving_rungs must not be empty"),
         ({"strategy": "halving", "halving_rungs": "1,2"}, "halving_rungs must be a sequence"),
         ({"strategy": "halving", "halving_rungs": [0, 2]}, "entries must be integers >= 1"),
+        ({"strategy": "halving", "halving_rungs": [1, 1001]}, "entries must be <= 1000"),
         ({"strategy": "halving", "halving_rungs": [True, 2]}, "entries must be integers >= 1"),
         ({"halving_rungs": [4, 2]}, "strictly increasing"),
         ({"halving_rungs": [2, 2]}, "strictly increasing"),
@@ -2214,6 +2215,7 @@ def test_search_halving_breaks_ties_in_pool_order(monkeypatch):
         ({"recheck_top_n": -1, "recheck_epochs": 4}, "recheck_top_n"),
         ({"recheck_top_n": True, "recheck_epochs": 4}, "recheck_top_n"),
         ({"recheck_epochs": 0, "recheck_top_n": 1}, "recheck_epochs"),
+        ({"recheck_epochs": 1001, "recheck_top_n": 1}, "recheck_epochs must be <= 1000"),
         ({"recheck_epochs": True, "recheck_top_n": 1}, "recheck_epochs"),
         ({"recheck_epochs": 8}, "recheck_top_n > 0"),
         ({"recheck_top_n": 1}, "recheck_epochs is required"),
@@ -2241,6 +2243,25 @@ def test_search_rejects_invalid_recheck_options(kwargs, match):
             infer_backend=infer,
             **kwargs,
         )
+
+
+def test_search_accepts_max_epochs_boundary_for_halving_and_recheck():
+    backend = _TimedMockTrainBackend({}, [0.0])
+    infer = _NamedValInferBackend({})
+    search = ArchitectureSearch(
+        generator=ArchitectureGenerator(model=make_scripted_generator([])),
+        judge=ArchitectureJudge(model=make_scripted_judge([])),
+        train_backend=backend,
+        infer_backend=infer,
+        strategy="halving",
+        candidate_epochs=1000,
+        halving_rungs=[1, 1000],
+        recheck_top_n=1,
+        recheck_epochs=1000,
+    )
+    assert search.candidate_epochs == 1000
+    assert search.halving_rungs == (1, 1000)
+    assert search.recheck_epochs == 1000
 
 
 def test_search_recheck_flips_winner_at_full_budget(monkeypatch):
@@ -2746,11 +2767,21 @@ class _FailingTrainBackend:
 
     name = "failing-test"
 
-    def __init__(self, errors: dict[str, Exception]) -> None:
+    def __init__(
+        self,
+        errors: dict[str, Exception],
+        *,
+        clock: list[float] | None = None,
+        durations: dict[str, float] | None = None,
+    ) -> None:
         self._errors = errors
+        self._clock = clock
+        self._durations = durations or {}
         self.trained: list[str] = []
 
     def train(self, dataset, architecture, config):
+        if self._clock is not None:
+            self._clock[0] += self._durations.get(architecture.name, 0.0)
         err = self._errors.get(architecture.name)
         if err is not None:
             raise err
@@ -2765,8 +2796,10 @@ class _FailingTrainBackend:
         )
 
 
-def _failing_search(batches, errors, accuracies, *, ranking=None, rounds=1, **kwargs):
-    backend = _FailingTrainBackend(errors)
+def _failing_search(
+    batches, errors, accuracies, *, ranking=None, rounds=1, clock=None, durations=None, **kwargs
+):
+    backend = _FailingTrainBackend(errors, clock=clock, durations=durations)
     search = ArchitectureSearch(
         generator=ArchitectureGenerator(model=make_scripted_generator(batches)),
         judge=ArchitectureJudge(model=make_scripted_judge(ranking or [0, 1])),
@@ -2856,6 +2889,65 @@ def test_search_keeps_finished_rounds_when_a_later_round_fails_entirely(monkeypa
         ("r2_a", "RuntimeError"), ("r2_b", "ValueError")
     ]
     assert len(result.rounds) == 2
+
+
+def _default_size(name: str, family: str = "resnet") -> dict:
+    return {**_cand(name, family), "depths": None, "widths": None}
+
+
+@pytest.mark.parametrize(
+    ("second_round", "unbuildable", "duplicate"),
+    [
+        pytest.param(
+            [_cand("r2_a"), _cand("r2_b", "cnn")],
+            [],
+            ["r2_a", "r2_b"],
+            id="duplicates",
+        ),
+        pytest.param(
+            [_default_size("resnet50"), _default_size("r2_vit", "vit")],
+            ["resnet50", "r2_vit"],
+            [],
+            id="unbuildable",
+        ),
+        pytest.param(
+            [_cand("r2_a"), _default_size("resnet50")],
+            ["resnet50"],
+            ["r2_a"],
+            id="mixed",
+        ),
+    ],
+)
+def test_search_records_the_round_that_stops_it_early(
+    monkeypatch, second_round, unbuildable, duplicate
+):
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+    search, backend = _failing_search(
+        [[_cand("r1_a"), _cand("r1_b", "cnn")], second_round],
+        {},
+        {"r1_a": 1.0, "r1_b": 0.5},
+        rounds=3,
+    )
+
+    result = _run(search)
+
+    assert backend.trained == ["r1_a", "r1_b"]
+    assert result.winner.name == "r1_a"
+    assert [r.round_index for r in result.round_records] == [1, 2]
+    assert "round3_generate_s" not in result.timings
+    stopped = result.round_records[1]
+    assert [c.name for c in stopped.proposed] == [c["name"] for c in second_round]
+    assert stopped.dropped_unbuildable == unbuildable
+    assert stopped.dropped_duplicate == duplicate
+    assert stopped.judge_ranking == []
+    assert stopped.shortlist == []
+    assert stopped.evals == []
+    assert stopped.failed == []
+    assert stopped.round_winner == ""
+    assert len(result.rounds) == 2 and result.rounds[1] == []
+    assert [c.name for r in result.round_records for c in r.proposed] == [
+        c.name for c in result.proposed
+    ]
 
 
 def test_search_keeps_the_incumbent_when_every_candidate_fails_to_build(monkeypatch):
@@ -2977,6 +3069,96 @@ def test_probe_drops_a_candidate_that_raises_and_keeps_the_listing_aligned(monke
     assert result.winner.name == "probe_ok"
 
 
+def test_failed_probe_time_is_included_in_round_probe_total(monkeypatch):
+    from types import SimpleNamespace
+
+    clock = [0.0]
+    monkeypatch.setattr(
+        "dlens.agents._architecture_search.time", SimpleNamespace(monotonic=lambda: clock[0])
+    )
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+    search, _ = _failing_search(
+        [[_cand("probe_bad"), _cand("probe_ok", "cnn")]],
+        {"probe_bad": RuntimeError("probe training failed")},
+        {"probe_ok": 1.0},
+        clock=clock,
+        durations={"probe_bad": 7.0, "probe_ok": 10.0},
+        probe_cost=True,
+    )
+
+    result = _run(search)
+
+    record = result.round_records[0]
+    assert result.timings["round1_probe_s"] == 17.0
+    assert record.probe_times_s == [10.0]
+    assert [(f.name, f.stage) for f in record.failed] == [("probe_bad", "probe")]
+    assert result.timings["search_total_s"] == 27.0
+
+
+def test_all_failed_probes_still_count_toward_round_probe_total(monkeypatch):
+    from types import SimpleNamespace
+
+    clock = [0.0]
+    monkeypatch.setattr(
+        "dlens.agents._architecture_search.time", SimpleNamespace(monotonic=lambda: clock[0])
+    )
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+    search, _ = _failing_search(
+        [
+            [_cand("r1_a"), _cand("r1_b", "cnn")],
+            [
+                _cand("r2_a", "resnet", [1, 2], [16, 32]),
+                _cand("r2_b", "cnn", [2, 2], [8, 16]),
+            ],
+        ],
+        {
+            "r1_a": RuntimeError("first probe training failed"),
+            "r1_b": ValueError("second probe training failed"),
+        },
+        {"r2_a": 1.0, "r2_b": 0.5},
+        clock=clock,
+        durations={"r1_a": 7.0, "r1_b": 3.0, "r2_a": 1.0, "r2_b": 1.0},
+        rounds=2,
+        probe_cost=True,
+    )
+
+    result = _run(search)
+
+    first = result.round_records[0]
+    assert result.timings["round1_probe_s"] == 10.0
+    assert first.probe_times_s == []
+    assert [(f.name, f.stage) for f in first.failed] == [
+        ("r1_a", "probe"),
+        ("r1_b", "probe"),
+    ]
+    assert result.winner.name == "r2_a"
+
+
+def test_failed_evaluation_time_is_included_in_search_total(monkeypatch):
+    from types import SimpleNamespace
+
+    clock = [0.0]
+    monkeypatch.setattr(
+        "dlens.agents._architecture_search.time", SimpleNamespace(monotonic=lambda: clock[0])
+    )
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+    search, _ = _failing_search(
+        [[_cand("eval_bad"), _cand("eval_ok", "cnn")]],
+        {"eval_bad": RuntimeError("evaluation failed")},
+        {"eval_ok": 1.0},
+        clock=clock,
+        durations={"eval_bad": 7.0, "eval_ok": 10.0},
+    )
+
+    result = _run(search)
+
+    assert result.timings["round1_c0_eval_bad_s"] == 7.0
+    assert result.timings["round1_c1_eval_ok_s"] == 10.0
+    assert result.timings["search_total_s"] == 17.0
+    record = result.round_records[0]
+    assert [(f.name, f.stage) for f in record.failed] == [("eval_bad", "evaluate")]
+
+
 def test_halving_drops_a_candidate_that_raises_at_a_rung(monkeypatch):
     monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
     backend = _FailingTrainBackend({"h_boom": RuntimeError("rung blew up")})
@@ -3035,3 +3217,95 @@ def test_evaluate_still_raises_when_called_without_a_failure_sink(monkeypatch):
 
     with pytest.raises(RuntimeError, match="no sink here"):
         asyncio.run(search._evaluate([spec], _DATASET, _DATASET, {}, tag="test"))
+
+
+class _FailsOnCall:
+    """Wraps a scripted agent and raises ``error`` on its ``failing_call``-th call."""
+
+    def __init__(self, agent, failing_call: int, error: Exception) -> None:
+        self.agent = agent
+        self.failing_call = failing_call
+        self.error = error
+        self.calls = 0
+
+    async def arun(self, prompt):
+        self.calls += 1
+        if self.calls == self.failing_call:
+            raise self.error
+        return await self.agent.arun(prompt)
+
+
+def _outage_search(monkeypatch, **kwargs):
+    # A fixed clock keeps the seconds stored in each round record equal between runs.
+    monkeypatch.setattr("dlens.agents._architecture_search.time", Mock(monotonic=lambda: 0.0))
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+    search, _ = _failing_search(
+        [
+            [_cand("r1_a"), _cand("r1_b", "cnn"), _unsized("r1_unsized")],
+            [_cand("r2_a", "vit", [1, 1], [16, 32]), _unsized("r2_unsized")],
+            [_cand("r3_a", "cnn", [1, 1], [16, 32]), _unsized("r3_unsized")],
+        ],
+        {},
+        # Round 1 stays the best, so the winner is not just the last finished round's.
+        {"r1_a": 1.0, "r1_b": 0.5, "r2_a": 0.5, "r3_a": 0.5},
+        **kwargs,
+    )
+    return search
+
+
+@pytest.mark.parametrize("failing_round", [2, 3])
+@pytest.mark.parametrize("call", ["generator", "judge"])
+@pytest.mark.parametrize(
+    ("error", "class_name"),
+    [
+        (
+            ModelHTTPError(status_code=429, model_name="fake", body="secret-request-detail"),
+            "ModelHTTPError",
+        ),
+        (
+            ModelAPIError(model_name="fake", message="Connection error. secret-request-detail"),
+            "ModelAPIError",
+        ),
+    ],
+    ids=["http-429", "connection"],
+)
+def test_api_error_in_a_later_round_keeps_the_finished_rounds(
+    monkeypatch, capsys, call, error, class_name, failing_round
+):
+    finished = _run(_outage_search(monkeypatch, rounds=failing_round - 1))
+    search = _outage_search(monkeypatch, rounds=failing_round, recheck_top_n=1, recheck_epochs=2)
+    setattr(search, call, _FailsOnCall(getattr(search, call), failing_round, error))
+
+    with pytest.raises(SearchCallError) as exc_info:
+        _run(search)
+
+    assert exc_info.value.__cause__ is error
+    assert str(exc_info.value) == f"{call} call failed in round {failing_round} ({class_name})"
+    result = exc_info.value.result
+    assert result.model_dump(exclude={"timings"}) == finished.model_dump(exclude={"timings"})
+    assert "search_total_s" in result.timings
+    # The class name is reported; the error's own text is not.
+    assert "secret-request-detail" not in result.model_dump_json()
+    assert "secret-request-detail" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("call", ["generator", "judge"])
+def test_unexpected_model_behavior_in_round_two_propagates_unchanged(monkeypatch, call):
+    error = UnexpectedModelBehavior("invalid output")
+    search = _outage_search(monkeypatch, rounds=2)
+    setattr(search, call, _FailsOnCall(getattr(search, call), 2, error))
+
+    with pytest.raises(UnexpectedModelBehavior) as exc_info:
+        _run(search)
+    assert exc_info.value is error
+
+
+@pytest.mark.parametrize("call", ["generator", "judge"])
+def test_api_error_in_round_one_propagates_unchanged(monkeypatch, call):
+    error = ModelHTTPError(status_code=429, model_name="fake")
+    search = _outage_search(monkeypatch, rounds=2)
+    setattr(search, call, _FailsOnCall(getattr(search, call), 1, error))
+
+    with pytest.raises(ModelHTTPError) as exc_info:
+        _run(search)
+    assert exc_info.value is error

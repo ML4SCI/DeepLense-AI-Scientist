@@ -12,7 +12,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
 from dlens.schemas._downstream import AnalysisResult, InferResult, TrainResult
@@ -32,6 +32,8 @@ class PlannerAction(str, Enum):
 
 class PlannerDecision(BaseModel):
     """A planner decision: next stage + rationale + parameter overrides."""
+
+    model_config = ConfigDict(extra="forbid")
 
     action: PlannerAction = Field(description="Next stage to route to.")
     rationale: str = Field(description="Why this decision was made.")

@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 from pydantic import ValidationError
+from pydantic_ai import ModelResponse, ToolCallPart
 from pydantic_ai import exceptions as pydantic_ai_exceptions
 from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError
 from pydantic_ai.models.function import FunctionModel
@@ -2299,3 +2300,36 @@ def test_keyboard_interrupt_on_a_later_run_passes_straight_through(stage):
     with pytest.raises(KeyboardInterrupt) as exc_info:
         _run_with_failing_stage(stage, error, fail_on=3)
     assert exc_info.value is error
+
+
+def test_loop_retries_misspelled_updated_params_and_trains_again():
+    # The planner first misspells ``updated_params`` as ``updated_param``. The schema
+    # must refuse it so the planner is asked again; the corrected reply then gives a
+    # second training run with the new learning rate (#1009).
+    calls = []
+
+    def respond(messages, info):
+        calls.append(1)
+        key = "updated_param" if len(calls) == 1 else "updated_params"
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {
+            "action": "train",
+            "rationale": "lower the learning rate",
+            key: {"learning_rate": 1e-4},
+        })])
+
+    train = _CountingTrain()
+    loop = ExperimentLoop(
+        strategy=ReActPlannerStrategy(ExperimentPlanner(model=FunctionModel(respond))),
+        train_backend=train,
+        infer_backend=MockInferBackend(),
+    )
+    state = asyncio.run(loop.run(
+        hypothesis="h", train_ref=_ref(), val_ref=_ref(),
+        architecture=_arch(), training_config=_cfg(learning_rate=1e-3),
+        max_iterations=4, gap_threshold=0.06, patience=3,
+    ))
+    assert len(calls) >= 2  # the misspelled reply was asked for again
+    assert len(train.calls) == 2
+    assert len(state.runs) == 2
+    assert state.runs[1].training_config.learning_rate == 1e-4
+    assert state.runs[0].planner_decision.updated_params == {"learning_rate": 1e-4}

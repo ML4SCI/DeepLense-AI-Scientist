@@ -180,3 +180,13 @@ def test_shadow_error_round_trips_and_invalid_guard_kind_rejected():
 
     with pytest.raises(ValidationError):
         ExperimentRun(iteration=0, shadow_guard_kind="collapsed")
+
+
+def test_planner_decision_rejects_unknown_field():
+    # A misspelled ``updated_params`` must be refused and named, not dropped (#1009).
+    with pytest.raises(ValidationError, match="updated_param\\b"):
+        PlannerDecision.model_validate({
+            "action": "train",
+            "rationale": "lower lr",
+            "updated_param": {"learning_rate": 1e-4},
+        })

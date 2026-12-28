@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import platform
 import shutil
 import sys
@@ -67,6 +68,7 @@ _ROOT = Path(__file__).resolve().parents[1]
 if str(_ROOT) not in sys.path:  # allow `python scripts/...` as well as `-m`/pytest
     sys.path.insert(0, str(_ROOT))
 
+from dlens.schemas._model_design import MAX_EPOCHS  # noqa: E402
 from dlens.tools._calibration import (  # noqa: E402
     DEFAULT_LOG_EPS,
     build_calibration_report,
@@ -205,10 +207,13 @@ def stage_files(files: list[Path], dest: Path) -> None:
     """Symlink (or copy where links are not allowed) ``files`` into ``dest``."""
     dest.mkdir(parents=True, exist_ok=False)
     for src in files:
+        staged = dest / src.name
+        if os.path.lexists(staged):
+            raise FileExistsError(f"Refusing to overwrite {staged} with {src}")
         try:
-            (dest / src.name).symlink_to(src.resolve())
+            staged.symlink_to(src.resolve())
         except OSError:
-            shutil.copy2(src, dest / src.name)
+            shutil.copy2(src, staged)
 
 
 def probabilities_payload(
@@ -483,6 +488,8 @@ def main(argv: list[str] | None = None) -> int:
     a = p.parse_args(argv)
     if a.epochs < 1 or a.bootstrap_replicates < 0:
         p.error("--epochs must be >= 1 and --bootstrap-replicates >= 0")
+    if a.epochs > MAX_EPOCHS:
+        p.error(f"--epochs must be <= {MAX_EPOCHS} (the TrainingConfig limit), got {a.epochs}")
     try:
         check_device(a.device)
     except ValueError as exc:

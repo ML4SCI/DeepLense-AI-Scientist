@@ -60,7 +60,7 @@ def simulate_and_assemble(sim_backend, root: Path, n_images: int = 6) -> Dataset
             substructure_type=cls,
             model_config_name=SimModelConfig.MODEL_II,
             num_images=n_images,
-            z_source=1.5,
+            z_source=1.0,
             axion_mass=1e-23 if cls == SubstructureType.VORTEX else None,
         )
         out = execute_simulation(cfg, backend=sim_backend, output_root=str(raw), make_preview=False)

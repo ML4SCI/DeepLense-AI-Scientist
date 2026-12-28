@@ -158,7 +158,12 @@ class _RecordingTrainBackend:
             tr = self._inner.train(dataset, architecture, config, deadline=deadline)
         # Probe calls run with _output_root redirected to a temp dir that is
         # deleted afterwards, so their checkpoints must not be recorded.
-        if getattr(self._inner, "_output_root", None) == self._initial_output_root:
+        # A timed-out training can never win either, and recording it could
+        # replace the finished checkpoint saved under the same key.
+        if (
+            getattr(self._inner, "_output_root", None) == self._initial_output_root
+            and not tr.metrics.get("timed_out")
+        ):
             self.weights_by_key[(architecture.name, config.epochs)] = tr.weights_path
             self.last_weights_by_name[architecture.name] = tr.weights_path
         return tr
@@ -301,11 +306,13 @@ def _total_candidate_epochs(dump: dict[str, Any], default_epochs: int) -> int:
 
 
 def _filter_live_candidates(proposed, train_ref):
-    """Filter unbuildable and duplicate live proposals identically to ArchitectureSearch."""
+    """Filter unbuildable and duplicate live proposals identically to
+    ArchitectureSearch, and additionally make candidate names unique."""
     from dlens.agents._architecture_search import _has_default_size, _structure_key
 
     candidates = []
     round_seen: set[tuple] = set()
+    taken_names: set[str] = set()
     for c in proposed:
         if not c.is_buildable() or _has_default_size(c):
             continue
@@ -322,6 +329,21 @@ def _filter_live_candidates(proposed, train_ref):
         if key in round_seen:
             continue
         round_seen.add(key)
+        if c.name in taken_names:
+            # Checkpoints and the summary are keyed by name, so a repeated
+            # label would let one candidate be scored as another. Suffix
+            # it instead of dropping the candidate.
+            suffix = 2
+            while f"{c.name}_{suffix}" in taken_names:
+                suffix += 1
+            rename: dict[str, Any] = {"name": f"{c.name}_{suffix}"}
+            if c.depths is None:
+                # A preset name (resnet18/resnet34) carries the size; write
+                # it out so the renamed spec still builds the same model.
+                rename["depths"] = list(key[3])
+                rename["widths"] = list(key[4])
+            c = c.model_copy(update=rename)
+        taken_names.add(c.name)
         candidates.append(c)
     return candidates
 
@@ -488,16 +510,34 @@ def summarize_comparison(
         ev["name"] for ev in rec_evals if ev.get("source") == "explore"
     }
     recheck_evals = recovery.get("recheck_evals") or []
-    pre_recheck_best = None
-    finished_history = [
+    finished_recheck_evals = [
         ev
-        for ev in rec_evals
+        for ev in recheck_evals
         if not ev.get("timed_out") and math.isfinite(float(ev["val_accuracy"]))
     ]
-    if finished_history:
-        pre_recheck_best = max(
-            finished_history, key=lambda ev: float(ev["val_accuracy"])
-        )["name"]
+    # The search already picked the pre-recheck winner from the final-rung
+    # survivors; recomputing it as a budget-blind max over ``rounds`` can
+    # crown an eliminated short-rung candidate and invent (or hide) a flip.
+    # Trust ``round_records[].round_winner`` when recorded, and only fall
+    # back to the old calculation for dumps without round records.
+    pre_recheck_best = None
+    round_winners = [
+        record.get("round_winner")
+        for record in (recovery.get("round_records") or [])
+        if isinstance(record, dict) and record.get("round_winner")
+    ]
+    if round_winners:
+        pre_recheck_best = round_winners[-1]
+    else:
+        finished_history = [
+            ev
+            for ev in rec_evals
+            if not ev.get("timed_out") and math.isfinite(float(ev["val_accuracy"]))
+        ]
+        if finished_history:
+            pre_recheck_best = max(
+                finished_history, key=lambda ev: float(ev["val_accuracy"])
+            )["name"]
 
     base_val_ci = (
         _wilson_ci(sum(baseline_val_correct), len(baseline_val_correct))
@@ -537,7 +577,7 @@ def summarize_comparison(
     )
 
     raw_recheck_copy_val = None
-    for ev in recheck_evals:
+    for ev in finished_recheck_evals:
         if ev["name"] == base_winner:
             raw_recheck_copy_val = float(ev["val_accuracy"])
             break
@@ -545,10 +585,28 @@ def summarize_comparison(
         round(raw_recheck_copy_val, 6) if raw_recheck_copy_val is not None else None
     )
 
+    # Equal-budget values compare the baseline at the recheck budget
+    # against the recovery winner's recheck eval. Without a finished
+    # recheck for the winner there is nothing at the recheck budget to
+    # compare against. Without an actual retrain value, the baseline
+    # winner's finished recheck copy is that equal-budget value; a
+    # timed-out copy supplies none (raw_recheck_copy_val only comes
+    # from finished rechecks).
+    winner_has_finished_recheck = any(
+        ev["name"] == rec_winner for ev in finished_recheck_evals
+    )
+    if not winner_has_finished_recheck:
+        equal_budget_baseline_val = None
+        equal_budget_baseline_val_correct = None
+        equal_budget_baseline_test = None
+        equal_budget_baseline_test_correct = None
+    elif equal_budget_baseline_val is None:
+        equal_budget_baseline_val = raw_recheck_copy_val
+
     raw_eq_base_val = (
         float(equal_budget_baseline_val)
         if equal_budget_baseline_val is not None
-        else raw_recheck_copy_val
+        else None
     )
     eq_base_val = round(raw_eq_base_val, 6) if raw_eq_base_val is not None else None
     eq_base_val_ci = (
@@ -654,7 +712,7 @@ def summarize_comparison(
         "recovery_regret": recovery_regret,
         "recovery_explored_won": rec_winner in explored_names,
         "recovery_recheck_flipped_winner": (
-            bool(recheck_evals)
+            bool(finished_recheck_evals)
             and pre_recheck_best is not None
             and rec_winner != pre_recheck_best
         ),
@@ -663,7 +721,8 @@ def summarize_comparison(
         "recovery_recheck_evals": len(recheck_evals),
         "recovery_timed_out_evals": sum(
             1 for ev in rec_evals if ev.get("timed_out")
-        ),
+        )
+        + sum(1 for ev in recheck_evals if ev.get("timed_out")),
         "baseline_candidate_epochs": base_epochs_total,
         "recovery_candidate_epochs": rec_epochs_total,
         "baseline_wall_s": round(float(baseline_wall_s), 3),
@@ -699,6 +758,7 @@ def format_markdown_report(payload: dict[str, Any]) -> str:
     recheck_by_name = {
         ev["name"]: float(ev["val_accuracy"])
         for ev in (payload["recovery"].get("recheck_evals") or [])
+        if not ev.get("timed_out")
     }
     pool_by_name = {r["name"]: float(r["val_accuracy"]) for r in pool_rows}
     pool_rank_by_name = {r["name"]: idx + 1 for idx, r in enumerate(pool_rows)}
@@ -898,7 +958,8 @@ def format_markdown_report(payload: dict[str, Any]) -> str:
                     f"`{ev['name']}` @ {ep} ep: {b_acc:.4f} vs {r_acc:.4f} ({diff_imgs}/{cfg['n_val']} images)"
                 )
     if (
-        comp.get("recheck_copy_baseline_val") is not None
+        cfg.get("equal_budget_baseline")
+        and comp.get("recheck_copy_baseline_val") is not None
         and comp.get("equal_budget_baseline_val_at_recheck") is not None
     ):
         diff_12 = round(
@@ -914,7 +975,7 @@ def format_markdown_report(payload: dict[str, Any]) -> str:
         pool_by_name = {r["name"]: float(r["val_accuracy"]) for r in pool_rows}
         for ev in payload["recovery"].get("recheck_evals") or []:
             nm = ev["name"]
-            if nm in pool_by_name:
+            if not ev.get("timed_out") and nm in pool_by_name:
                 diff_p = round(abs(float(ev["val_accuracy"]) - pool_by_name[nm]) * cfg["n_val"])
                 noise_notes.append(
                     f"`{nm}` @ {cfg['recheck_epochs']} ep vs validity run: "
@@ -938,7 +999,11 @@ def format_markdown_report(payload: dict[str, Any]) -> str:
         entries: list[str] = []
         if name in recheck_by_name:
             entries.append(f"{recheck_by_name[name]:.4f} (recheck)")
-        if is_baseline and comp.get("equal_budget_baseline_val_at_recheck") is not None:
+        if (
+            is_baseline
+            and cfg.get("equal_budget_baseline")
+            and comp.get("equal_budget_baseline_val_at_recheck") is not None
+        ):
             entries.append(f"{comp['equal_budget_baseline_val_at_recheck']:.4f} (equal-budget retrain)")
         if name in pool_by_name:
             entries.append(f"{pool_by_name[name]:.4f} (pool)")
@@ -1139,7 +1204,7 @@ def _run_resummarize(
     eq_val_corr, eq_base_val = _correct_and_acc(
         details.get("equal_budget_baseline_val_predictions"), val_labels
     )
-    if eq_base_val is None:
+    if eq_base_val is None and cfg.get("equal_budget_baseline"):
         eq_base_val = old_comp.get("equal_budget_baseline_val_at_recheck")
 
     base_test_corr, base_test_acc = _correct_and_acc(
@@ -1155,8 +1220,15 @@ def _run_resummarize(
     eq_test_corr, eq_test_acc = _correct_and_acc(
         details.get("equal_budget_baseline_test_predictions"), test_labels
     )
-    if eq_test_acc is None:
+    if eq_test_acc is None and cfg.get("equal_budget_baseline"):
         eq_test_acc = old_comp.get("equal_budget_baseline_test_accuracy")
+    if not cfg.get("equal_budget_baseline"):
+        # No baseline retrain ran, so any recorded equal-budget value was
+        # the recheck copy relabelled; drop it instead of carrying it over.
+        eq_val_corr = None
+        eq_base_val = None
+        eq_test_corr = None
+        eq_test_acc = None
 
     payload["pool_12ep"] = pool_rows or None
     payload["pool_provenance"] = pool_provenance or None
@@ -1277,6 +1349,15 @@ def main(argv: Optional[list[str]] = None) -> int:
     _guard_output_path(
         p, "--md-out", args.md_out, allow_docs_new=args.allow_docs_new, overwrite=args.overwrite
     )
+    if args.md_out:
+        out_resolved = Path(args.out).expanduser().resolve()
+        md_resolved = Path(args.md_out).expanduser().resolve()
+        if out_resolved == md_resolved or (
+            out_resolved.exists()
+            and md_resolved.exists()
+            and os.path.samefile(out_resolved, md_resolved)
+        ):
+            p.error("--out and --md-out must point to different files")
 
     if args.resummarize:
         return _run_resummarize(p, args, argv)
@@ -1313,6 +1394,43 @@ def main(argv: Optional[list[str]] = None) -> int:
     from dlens.schemas._model_design import ArchitectureSpec, TrainingConfig
     from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
     from dlens.tools._training import build_dataset_ref, require_distinct_dirs
+
+    common_search_kwargs = dict(
+        num_candidates=10 if args.n_candidates is None else args.n_candidates,
+        top_k=args.top_k,
+        rounds=args.max_rounds,
+        candidate_epochs=args.candidate_epochs,
+    )
+    recovery_kwargs = dict(
+        explore_k=args.explore_k,
+        explore_seed=args.explore_seed,
+        time_cap_s=args.time_cap_s,
+        probe_cost=args.probe_cost,
+        strategy="halving",
+        halving_eta=args.halving_eta,
+        halving_rungs=halving_rungs,
+        recheck_top_n=args.recheck_top_n,
+        recheck_epochs=args.recheck_epochs,
+    )
+    try:
+        # Validate both baseline and recovery search configs before dataset access or model calls.
+        ArchitectureSearch(
+            train_backend=object(),
+            infer_backend=object(),
+            generator=object(),
+            judge=object(),
+            **common_search_kwargs,
+        )
+        ArchitectureSearch(
+            train_backend=object(),
+            infer_backend=object(),
+            generator=object(),
+            judge=object(),
+            **common_search_kwargs,
+            **recovery_kwargs,
+        )
+    except ValueError as exc:
+        p.error(str(exc))
 
     root = os.path.expanduser(args.data_root)
     train_path = os.path.join(root, args.train_dir)
@@ -1361,6 +1479,9 @@ def main(argv: Optional[list[str]] = None) -> int:
             )
         )
         specs = _filter_live_candidates(gen_out.output.candidates, train_ref)
+        if not specs:
+            raise RuntimeError("architecture search produced no evaluable candidate")
+        args.n_candidates = len(specs)
         listing = "\n".join(
             f"[{i}] name={c.name} family={c.family.value} depths={c.depths} "
             f"widths={c.widths} params={_params_m(c)}M"
@@ -1480,18 +1601,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         p.error(str(exc))
 
     base_arm = _run_arm("baseline")
-    rec_arm = _run_arm(
-        "recovery",
-        explore_k=args.explore_k,
-        explore_seed=args.explore_seed,
-        time_cap_s=args.time_cap_s,
-        probe_cost=args.probe_cost,
-        strategy="halving",
-        halving_eta=args.halving_eta,
-        halving_rungs=halving_rungs,
-        recheck_top_n=args.recheck_top_n,
-        recheck_epochs=args.recheck_epochs,
-    )
+    rec_arm = _run_arm("recovery", **recovery_kwargs)
 
     eq_base_val: Optional[float] = None
     eq_scored: dict[str, Any] = {}

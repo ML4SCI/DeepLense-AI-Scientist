@@ -95,8 +95,25 @@ def load_dataset(ref: DatasetRef) -> tuple[np.ndarray, np.ndarray]:
 def _standardize(x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     mu = x.mean(axis=0)
     sd = x.std(axis=0)
-    sd[sd == 0] = 1.0
+    # Rounding can give a constant pixel a tiny non-zero std, so also compare its values.
+    sd[(sd == 0) | (x.max(axis=0) == x.min(axis=0))] = 1.0
     return (x - mu) / sd, mu, sd
+
+
+# Bound the broadcast temporary while keeping the same Euclidean calculation.
+_CENTROID_BATCH_SIZE = 128
+
+
+def _centroid_distances(xn: np.ndarray, centroids: np.ndarray) -> np.ndarray:
+    distances = np.empty(
+        (len(xn), len(centroids)), dtype=np.result_type(xn.real, centroids.real)
+    )
+    for start in range(0, len(xn), _CENTROID_BATCH_SIZE):
+        stop = start + _CENTROID_BATCH_SIZE
+        distances[start:stop] = np.linalg.norm(
+            xn[start:stop, None, :] - centroids[None, :, :], axis=2
+        )
+    return distances
 
 
 class TrainingDivergedError(RuntimeError):
@@ -144,7 +161,8 @@ class CentroidTrainBackend:
         xn, mu, sd = _standardize(x)
         centroids = np.stack([xn[y == c].mean(axis=0) for c in range(k)])
         # nearest-centroid train accuracy
-        dists = np.linalg.norm(xn[:, None, :] - centroids[None, :, :], axis=2)
+        # Share the same memory bound as centroid inference.
+        dists = _centroid_distances(xn, centroids)
         acc = float((dists.argmin(axis=1) == y).mean())
 
         run_id = str(uuid.uuid4())[:8]

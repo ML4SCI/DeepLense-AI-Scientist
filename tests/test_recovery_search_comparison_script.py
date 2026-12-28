@@ -356,6 +356,67 @@ def test_live_llm_filters_unbuildable_and_duplicate_before_judging(tmp_path, mon
     assert len(seen_prompts) == 1
     assert "bad_zero" not in seen_prompts[0]
     assert "cand_shortlist_1_dup" not in seen_prompts[0]
+    # The filter dropped 2 of the 4 proposals, so the recorded pool size
+    # is the filtered count, not the requested --n-candidates.
+    report = json.loads(out_json.read_text(encoding="utf-8"))
+    assert report["config"]["n_candidates"] == 2
+
+
+def test_live_llm_empty_pool_raises_no_evaluable_candidate(tmp_path, monkeypatch):
+    # If the filter drops every proposal, main() raises the same
+    # RuntimeError ArchitectureSearch raises on an empty pool (on main
+    # that error only surfaces downstream, after a pointless judge call;
+    # the guard raises it before judging, and without it setting
+    # n_candidates = 0 would raise a misleading ValueError instead).
+    import dlens.agents._architecture_search as arch_search
+    from scripts import run_recovery_search_comparison as script
+
+    _write_tiny_dataset(tmp_path, splits=("train_small", "val"))
+    unbuildable = ArchitectureSpec(
+        name="bad_zero",
+        family="vit",
+        input_shape=(150, 150),
+        channels=1,
+        num_classes=3,
+        depths=None,
+        widths=None,
+    )
+
+    class _StubGen:
+        async def arun(self, prompt, **kwargs):
+            return types.SimpleNamespace(
+                output=arch_search.CandidateProposals(
+                    candidates=[unbuildable], reasoning="stub"
+                )
+            )
+
+    judge_calls: list[str] = []
+
+    class _StubJudge:
+        async def arun(self, prompt, **kwargs):
+            judge_calls.append(prompt)
+            return types.SimpleNamespace(
+                output=arch_search.JudgeVerdict(ranking=[], reasoning="stub")
+            )
+
+    monkeypatch.setattr(arch_search, "ArchitectureGenerator", lambda: _StubGen())
+    monkeypatch.setattr(arch_search, "ArchitectureJudge", lambda: _StubJudge())
+
+    with pytest.raises(
+        RuntimeError, match="architecture search produced no evaluable candidate"
+    ):
+        script.main(
+            [
+                "--live-llm",
+                "--data-root",
+                str(tmp_path),
+                "--n-candidates",
+                "1",
+                "--out",
+                str(tmp_path / "empty.json"),
+            ]
+        )
+    assert judge_calls == []
 
 
 def test_stats_helpers_and_canonical_digest(tmp_path):
@@ -1016,3 +1077,648 @@ def test_specs_from_source_preserves_paper_run_specs_and_ranking():
     specs, ranked = script._specs_from_source(paper_section)
     assert [s.name for s in specs] == [c["name"] for c in paper_section["proposed"]]
     assert ranked == [4, 2, 3, 6, 7, 5, 8, 0, 1, 9]
+
+
+def _summary_dump(winner, winner_val, rounds, recheck, round_records="missing"):
+    dump = {
+        "winner": {"name": winner},
+        "winner_eval": {"val_accuracy": winner_val},
+        "rounds": rounds,
+        "recheck_evals": recheck,
+    }
+    if round_records != "missing":
+        dump["round_records"] = round_records
+    return dump
+
+
+def test_pre_recheck_best_from_round_winner_table():
+    """Flip compares against round_winner, not a cross-budget max (#936)."""
+    from scripts.run_recovery_search_comparison import summarize_comparison
+
+    baseline = _summary_dump("A", 0.45, [[{"name": "A", "val_accuracy": 0.45}]], [])
+    # A/B promoted to the 4-epoch rung, C/D eliminated at 2 epochs with
+    # higher short-budget scores; recheck keeps A the winner.
+    rounds = [[
+        {"name": "A", "val_accuracy": 0.45, "epochs_completed": 4},
+        {"name": "B", "val_accuracy": 0.44, "epochs_completed": 4},
+        {"name": "C", "val_accuracy": 0.50, "epochs_completed": 2},
+        {"name": "D", "val_accuracy": 0.49, "epochs_completed": 2},
+    ]]
+    recheck = [
+        {"name": "A", "val_accuracy": 0.46, "epochs_completed": 8},
+        {"name": "B", "val_accuracy": 0.43, "epochs_completed": 8},
+    ]
+    cases = [
+        # (round_records, expected flip)
+        ([{"round_winner": "A"}], False),  # no flip: A already winning
+        ([{"round_winner": "B"}], True),  # real flip: B -> A at recheck
+        ([], True),  # empty records: old cross-budget max crowns C
+        ("missing", True),  # no records key: same old fallback
+        ([{"round_winner": None}], True),  # winner not recorded: fallback
+    ]
+    for round_records, expected in cases:
+        recovery = _summary_dump("A", 0.46, rounds, recheck, round_records)
+        comp = summarize_comparison(
+            baseline, recovery, baseline_wall_s=1.0, recovery_wall_s=1.0
+        )
+        assert comp["recovery_recheck_flipped_winner"] is expected, round_records
+
+    # Cut candidate C is brought back for the recheck (recheck_top_n=3
+    # shape) and wins it: a real flip away from round winner A, even
+    # though C also holds the cross-budget max in rounds.
+    recovery = _summary_dump(
+        "C",
+        0.52,
+        rounds,
+        [
+            {"name": "A", "val_accuracy": 0.46, "epochs_completed": 8},
+            {"name": "B", "val_accuracy": 0.43, "epochs_completed": 8},
+            {"name": "C", "val_accuracy": 0.52, "epochs_completed": 8},
+        ],
+        [{"round_winner": "A"}],
+    )
+    comp = summarize_comparison(baseline, recovery, baseline_wall_s=1.0, recovery_wall_s=1.0)
+    assert comp["recovery_recheck_flipped_winner"] is True
+
+    # Finalist B raised at the 4-epoch rung, so it has no finished eval
+    # in rounds; A was already the round winner and stays winner at
+    # recheck: no flip, despite cut candidate C's higher 2-epoch score.
+    raised_rounds = [[
+        {"name": "A", "val_accuracy": 0.45, "epochs_completed": 4},
+        {"name": "C", "val_accuracy": 0.50, "epochs_completed": 2},
+        {"name": "D", "val_accuracy": 0.49, "epochs_completed": 2},
+    ]]
+    recovery = _summary_dump("A", 0.46, raised_rounds, recheck, [{"round_winner": "A"}])
+    comp = summarize_comparison(baseline, recovery, baseline_wall_s=1.0, recovery_wall_s=1.0)
+    assert comp["recovery_recheck_flipped_winner"] is False
+
+
+def test_timed_out_baseline_recheck_variants():
+    """Timed-out recheck evals never supply the baseline copy value."""
+    from scripts.run_recovery_search_comparison import summarize_comparison
+
+    baseline = _summary_dump("base_m", 0.60, [[{"name": "base_m", "val_accuracy": 0.60}]], [])
+    rounds = [[
+        {"name": "rec_m", "val_accuracy": 0.70, "epochs_completed": 4},
+        {"name": "base_m", "val_accuracy": 0.60, "epochs_completed": 4},
+    ]]
+    records = [{"round_winner": "rec_m"}]
+
+    # Baseline recheck timed out: no copy value, and the recheck copy is
+    # not relabelled as an equal-budget retrain.
+    recovery = _summary_dump(
+        "rec_m", 0.72, rounds,
+        [
+            {"name": "rec_m", "val_accuracy": 0.72},
+            {"name": "base_m", "val_accuracy": 0.99, "timed_out": True},
+        ],
+        records,
+    )
+    comp = summarize_comparison(baseline, recovery, baseline_wall_s=1.0, recovery_wall_s=1.0)
+    assert comp["recheck_copy_baseline_val"] is None
+    assert comp["recheck_copy_val_delta"] is None
+    assert comp["equal_budget_baseline_val_at_recheck"] is None
+    assert comp["equal_budget_val_delta"] is None
+    assert comp["recovery_timed_out_evals"] == 1
+
+    # A finished baseline copy after a timed-out one is the one used,
+    # and with no retrain value it also fills the equal-budget section.
+    recovery["recheck_evals"].append({"name": "base_m", "val_accuracy": 0.61})
+    comp = summarize_comparison(baseline, recovery, baseline_wall_s=1.0, recovery_wall_s=1.0)
+    assert comp["recheck_copy_baseline_val"] == 0.61
+    assert comp["equal_budget_baseline_val_at_recheck"] == 0.61
+    assert comp["equal_budget_val_delta"] == 0.11
+    assert comp["recovery_timed_out_evals"] == 1
+
+    # Timed-out history evals and recheck evals both count.
+    recovery["rounds"][0].append(
+        {"name": "slow_m", "val_accuracy": 0.10, "timed_out": True}
+    )
+    comp = summarize_comparison(baseline, recovery, baseline_wall_s=1.0, recovery_wall_s=1.0)
+    assert comp["recovery_timed_out_evals"] == 2
+
+
+def test_no_finished_winner_recheck_omits_equal_budget():
+    """Every recheck timed out / failed: no flip, no equal-budget values."""
+    from scripts.run_recovery_search_comparison import summarize_comparison
+
+    baseline = _summary_dump("base_m", 0.60, [[{"name": "base_m", "val_accuracy": 0.60}]], [])
+    rounds = [[
+        {"name": "rec_m", "val_accuracy": 0.70, "epochs_completed": 4},
+        {"name": "base_m", "val_accuracy": 0.60, "epochs_completed": 4},
+    ]]
+    records = [{"round_winner": "rec_m"}]
+    eq_keys = [
+        "equal_budget_baseline_val_at_recheck",
+        "equal_budget_baseline_val_ci95",
+        "equal_budget_val_delta",
+        "equal_budget_val_delta_ci95",
+        "equal_budget_baseline_test_accuracy",
+        "equal_budget_baseline_test_ci95",
+        "equal_budget_test_delta",
+        "equal_budget_test_delta_ci95",
+        "equal_budget_test_mcnemar_p",
+    ]
+    variants = [
+        # Every recheck timed out.
+        [
+            {"name": "rec_m", "val_accuracy": 0.72, "timed_out": True},
+            {"name": "base_m", "val_accuracy": 0.61, "timed_out": True},
+        ],
+        # Every recheck raised: no evals recorded at all.
+        [],
+        # Only the baseline copy finished; the winner's recheck timed out.
+        [
+            {"name": "rec_m", "val_accuracy": 0.72, "timed_out": True},
+            {"name": "base_m", "val_accuracy": 0.61},
+        ],
+    ]
+    for recheck in variants:
+        recovery = _summary_dump("rec_m", 0.70, rounds, recheck, records)
+        comp = summarize_comparison(
+            baseline,
+            recovery,
+            baseline_wall_s=1.0,
+            recovery_wall_s=1.0,
+            recovery_test_accuracy=0.71,
+            equal_budget_baseline_val=0.62,
+            equal_budget_baseline_val_correct=[1, 1, 0, 1],
+            recovery_val_correct=[1, 1, 1, 0],
+            equal_budget_baseline_test=0.63,
+            equal_budget_baseline_test_correct=[1, 0, 1, 1],
+            recovery_test_correct=[1, 1, 0, 1],
+        )
+        assert comp["recovery_recheck_flipped_winner"] is False, recheck
+        for key in eq_keys:
+            assert comp[key] is None, (key, recheck)
+    # Timed-out rechecks are counted even when nothing finished.
+    recovery = _summary_dump("rec_m", 0.70, rounds, variants[0], records)
+    comp = summarize_comparison(baseline, recovery, baseline_wall_s=1.0, recovery_wall_s=1.0)
+    assert comp["recovery_timed_out_evals"] == 2
+    assert comp["recheck_copy_baseline_val"] is None
+
+
+def _markdown_payload(equal_budget_baseline):
+    return {
+        "mode": "replay-source",
+        "source": "docs/paper_run.json",
+        "config": {
+            "n_candidates": 4,
+            "top_k": 2,
+            "max_rounds": 1,
+            "train_dir": "train_small",
+            "val_dir": "val",
+            "test_dir": None,
+            "n_train": 100,
+            "n_val": 100,
+            "candidate_epochs": 4,
+            "halving_rungs": [2, 4],
+            "recheck_epochs": 12,
+            "explore_k": 1,
+            "time_cap_s": 60.0,
+            "probe_cost": True,
+            "recheck_top_n": 2,
+            "equal_budget_baseline": equal_budget_baseline,
+        },
+        "baseline": {"rounds": [], "winner": {"name": "base_m"}, "winner_eval": {"val_accuracy": 0.70}},
+        "recovery": {
+            "rounds": [],
+            "round_records": [],
+            "recheck_evals": [
+                {"name": "rec_m", "val_accuracy": 0.99, "timed_out": True},
+                {"name": "rec_m", "val_accuracy": 0.78},
+                {"name": "base_m", "val_accuracy": 0.71},
+            ],
+            "winner": {"name": "rec_m"},
+            "winner_eval": {"val_accuracy": 0.78},
+        },
+        "pool_12ep": [
+            {"name": "base_m", "judge_rank": 1, "status": "shortlisted", "val_accuracy": 0.72, "epochs": 12},
+            {"name": "rec_m", "judge_rank": 2, "status": "shortlisted", "val_accuracy": 0.76, "epochs": 12},
+        ],
+        "comparison": {
+            "baseline_winner": "base_m",
+            "recovery_winner": "rec_m",
+            "winner_changed": True,
+            "baseline_val_accuracy": 0.70,
+            "recovery_val_accuracy": 0.78,
+            "val_accuracy_delta": 0.08,
+            "equal_budget_baseline_val_at_recheck": 0.75,
+            "equal_budget_val_delta": 0.03,
+            "recheck_copy_baseline_val": 0.71,
+            "recheck_copy_val_delta": 0.07,
+            "pool_best_name": "rec_m",
+            "pool_best_val_accuracy": 0.76,
+            "recovery_regret": 0.0,
+            "baseline_regret": 0.04,
+            "recovery_explored_won": False,
+            "recovery_recheck_flipped_winner": True,
+            "baseline_evals": 2,
+            "recovery_evals": 3,
+            "recovery_recheck_evals": 3,
+            "recovery_timed_out_evals": 1,
+            "baseline_candidate_epochs": 8,
+            "recovery_candidate_epochs": 30,
+            "baseline_wall_s": 10.0,
+            "recovery_wall_s": 20.0,
+        },
+    }
+
+
+def test_equal_budget_retrain_notes_only_when_flag_set():
+    """Retrain notes need the flag; timed-out rechecks stay out of notes."""
+    from scripts import run_recovery_search_comparison as script
+
+    md_off = script.format_markdown_report(_markdown_payload(False))
+    assert "equal-budget retrain" not in md_off
+    # The timed-out 0.99 recheck must not appear as a replicate/pool note;
+    # the finished 0.78 copy is the one recorded.
+    assert "0.9900" not in md_off
+    assert "0.7800 (recheck)" in md_off
+
+    md_on = script.format_markdown_report(_markdown_payload(True))
+    assert "0.7500 (equal-budget retrain)" in md_on
+    assert "0.9900" not in md_on
+
+
+def test_timed_out_baseline_recheck_next_to_retrain_shows_only_retrain():
+    """A timed-out baseline recheck must not surface next to the retrain.
+
+    Unlike the rec_m case above, no finished base_m recheck follows the
+    timed-out one, so nothing masks a missing timed_out filter in
+    recheck_by_name: the baseline's only 12-epoch scores in the report
+    are the retrain (and pool) values.
+    """
+    from scripts import run_recovery_search_comparison as script
+
+    payload = _markdown_payload(True)
+    payload["recovery"]["recheck_evals"] = [
+        {"name": "rec_m", "val_accuracy": 0.78},
+        {"name": "base_m", "val_accuracy": 0.99, "timed_out": True},
+    ]
+    payload["comparison"]["recheck_copy_baseline_val"] = None
+    payload["comparison"]["recheck_copy_val_delta"] = None
+
+    md = script.format_markdown_report(payload)
+    assert "0.9900" not in md
+    assert "0.7500 (equal-budget retrain)" in md
+    assert "`base_m` 0.7500 (equal-budget retrain), 0.7200 (pool)" in md
+
+
+def test_resummarize_drops_old_equal_budget_value_without_flag(tmp_path):
+    """Re-summarize must not carry over an invented equal-budget value.
+
+    The saved payload's base_m recheck copy scored 0.71; the saved
+    equal-budget value 0.75 is only real when the retrain flag was set.
+    Without the flag the section falls back to the finished recheck
+    copy (0.71, not the saved 0.75), and a timed-out copy leaves no
+    equal-budget value at all.
+    """
+    from scripts import run_recovery_search_comparison as script
+
+    def _saved(flag, base_recheck_timed_out):
+        payload = _markdown_payload(flag)
+        if base_recheck_timed_out:
+            for ev in payload["recovery"]["recheck_evals"]:
+                if ev["name"] == "base_m":
+                    ev["timed_out"] = True
+        payload["winner_eval_details"] = {}
+        payload["comparison"] = {
+            "baseline_wall_s": 10.0,
+            "recovery_wall_s": 20.0,
+            "equal_budget_baseline_val_at_recheck": 0.75,
+            "equal_budget_baseline_test_accuracy": 0.74,
+        }
+        path = tmp_path / f"saved_{flag}_{base_recheck_timed_out}.json"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        return path
+
+    cases = [
+        # (flag, base recheck timed out, expected val, expected delta)
+        (False, True, None, None),  # nothing finished to fall back to
+        (False, False, 0.71, 0.07),  # finished copy, not saved 0.75
+        (True, False, 0.75, 0.03),  # real retrain wins over the copy
+        (True, True, 0.75, 0.03),  # retrain stands without a copy
+    ]
+    for flag, timed_out, expected, expected_delta in cases:
+        out_json = tmp_path / f"out_{flag}_{timed_out}.json"
+        rc = script.main(
+            ["--resummarize", str(_saved(flag, timed_out)), "--out", str(out_json)]
+        )
+        assert rc == 0
+        comp = json.loads(out_json.read_text(encoding="utf-8"))["comparison"]
+        assert comp["equal_budget_baseline_val_at_recheck"] == expected, (flag, timed_out)
+        assert comp["equal_budget_val_delta"] == expected_delta, (flag, timed_out)
+        if not flag:
+            # The saved retrain test value is never carried over either.
+            assert comp["equal_budget_baseline_test_accuracy"] is None
+
+
+def _live_spec(name, depths, widths=(16, 32), family="cnn"):
+    return ArchitectureSpec(
+        name=name,
+        family=family,
+        input_shape=(150, 150),
+        channels=1,
+        num_classes=3,
+        depths=list(depths) if depths is not None else None,
+        widths=list(widths) if widths is not None else None,
+    )
+
+
+def _train_ref():
+    return types.SimpleNamespace(num_classes=3, image_shape=(150, 150))
+
+
+def test_filter_live_candidates_suffixes_duplicate_names():
+    from scripts import run_recovery_search_comparison as script
+
+    proposed = [
+        _live_spec("cnn_small", [2, 2]),
+        _live_spec("cnn_small", [3, 2]),
+        _live_spec("cnn_small", [2, 3]),
+    ]
+    specs = script._filter_live_candidates(proposed, _train_ref())
+    assert [s.name for s in specs] == ["cnn_small", "cnn_small_2", "cnn_small_3"]
+    # No candidate dropped and structures untouched.
+    assert [s.depths for s in specs] == [[2, 2], [3, 2], [2, 3]]
+
+
+def test_filter_live_candidates_suffix_skips_taken_names():
+    from scripts import run_recovery_search_comparison as script
+
+    proposed = [
+        _live_spec("cnn_small", [2, 2]),
+        _live_spec("cnn_small_2", [3, 2]),
+        _live_spec("cnn_small", [2, 3]),
+        _live_spec("cnn_small_2", [3, 3]),
+    ]
+    specs = script._filter_live_candidates(proposed, _train_ref())
+    assert [s.name for s in specs] == [
+        "cnn_small",
+        "cnn_small_2",
+        "cnn_small_3",
+        "cnn_small_2_2",
+    ]
+
+
+def test_filter_live_candidates_unique_names_unchanged():
+    from scripts import run_recovery_search_comparison as script
+
+    proposed = [
+        _live_spec("cnn_small", [2, 2]),
+        _live_spec("CNN_small", [3, 2]),
+        _live_spec(" cnn_small ", [2, 3]),
+        _live_spec("resnet34", None, widths=None, family="resnet"),
+    ]
+    specs = script._filter_live_candidates(proposed, _train_ref())
+    # Exact-name matching only: case/whitespace variants are distinct labels
+    # (and distinct checkpoint keys), so nothing is renamed or rewritten.
+    assert specs == proposed
+
+
+def test_filter_live_candidates_renamed_preset_keeps_structure():
+    from dlens.agents._architecture_search import _has_default_size, _structure_key
+    from scripts import run_recovery_search_comparison as script
+
+    # resnet34 with explicit depths first, then a bare resnet34 preset whose
+    # size comes from its name; same for resnet18.
+    proposed = [
+        _live_spec("resnet34", [2, 2], family="resnet"),
+        _live_spec("resnet34", None, widths=None, family="resnet"),
+        _live_spec("resnet18", [3, 3], family="resnet"),
+        _live_spec("resnet18", None, widths=None, family="resnet"),
+    ]
+    specs = script._filter_live_candidates(proposed, _train_ref())
+    assert [s.name for s in specs] == [
+        "resnet34",
+        "resnet34_2",
+        "resnet18",
+        "resnet18_2",
+    ]
+    # Renamed presets carry their preset size explicitly, so the search
+    # filter keeps them and their structure is unchanged.
+    assert specs[1].depths == [3, 4, 6, 3]
+    assert specs[1].widths == [64, 128, 256, 512]
+    assert specs[3].depths == [2, 2, 2, 2]
+    assert specs[3].widths == [64, 128, 256, 512]
+    for original, renamed in zip(proposed, specs, strict=True):
+        assert _structure_key(renamed) == _structure_key(original)
+        assert not _has_default_size(renamed)
+    # Candidates that already had depths keep them as proposed.
+    assert specs[0].depths == [2, 2]
+    assert specs[2].depths == [3, 3]
+
+
+class _StructureStubTrain:
+    """Train stub encoding structure (and timeout) in the checkpoint path.
+
+    ``correct`` maps (depths tuple, epochs) to val-correct counts out of 6;
+    ``timeout_repeats`` makes every repeat training of the same candidate at
+    the same epochs report ``timed_out`` with a worse checkpoint.
+    """
+
+    correct: dict = {}
+    timeout_repeats = False
+    calls: dict = {}
+
+    def __init__(self, output_root=None, seed=0):
+        self.output_root = output_root
+        self.seed = seed
+
+    def train(self, dataset, architecture, config, **kwargs):
+        tag = ",".join(str(d) for d in (architecture.depths or []))
+        key = (self.output_root, architecture.name, tag, config.epochs)
+        seen = type(self).calls.get(key, 0)
+        type(self).calls[key] = seen + 1
+        timed_out = type(self).timeout_repeats and seen > 0
+        suffix = "|timeout" if timed_out else ""
+        result = MockTrainBackend().train(dataset, architecture, config)
+        return result.model_copy(
+            update={
+                "weights_path": f"{tag}{suffix}@{config.epochs}",
+                "metrics": {
+                    "train_accuracy": 0.9,
+                    "epochs_run": float(config.epochs),
+                    "timed_out": 1.0 if timed_out else 0.0,
+                },
+                "epochs_run": config.epochs,
+            }
+        )
+
+
+class _StructureStubInfer:
+    """Infer stub scoring checkpoints by the structure tag in their path."""
+
+    def infer(self, weights_path, dataset):
+        tag, epochs_raw = weights_path.split("@", 1)
+        epochs = int(epochs_raw)
+        if tag.endswith("|timeout"):
+            n_correct = 2
+        else:
+            depths = tuple(int(d) for d in tag.split(",") if d)
+            n_correct = _StructureStubTrain.correct[(depths, epochs)]
+        result = MockInferBackend().infer(weights_path, dataset)
+        labels = list(result.true_labels)
+        preds = []
+        probs = []
+        for idx, lbl in enumerate(labels):
+            row = [0.05, 0.05, 0.05]
+            pred = lbl if idx < n_correct else (lbl + 1) % 3
+            row[pred] = 0.90
+            preds.append(pred)
+            probs.append(row)
+        return result.model_copy(
+            update={
+                "accuracy": n_correct / len(labels),
+                "predictions": preds,
+                "probabilities": probs,
+            }
+        )
+
+
+def _run_live_comparison(tmp_path, monkeypatch, *, candidates, ranking, correct,
+                         timeout_repeats=False, recheck_epochs=4, extra_args=()):
+    import dlens.agents._architecture_search as arch_search
+    import dlens.tools._torch_backends as torch_backends
+    from scripts import run_recovery_search_comparison as script
+
+    _write_tiny_dataset(tmp_path, splits=("train_small", "val"))
+    out_json = tmp_path / "live_dup.json"
+    _StructureStubTrain.correct = correct
+    _StructureStubTrain.timeout_repeats = timeout_repeats
+    _StructureStubTrain.calls = {}
+
+    class _StubGen:
+        async def arun(self, prompt, **kwargs):
+            return types.SimpleNamespace(
+                output=arch_search.CandidateProposals(
+                    candidates=list(candidates), reasoning="stub"
+                )
+            )
+
+    class _StubJudge:
+        async def arun(self, prompt, **kwargs):
+            return types.SimpleNamespace(
+                output=arch_search.JudgeVerdict(ranking=list(ranking), reasoning="stub")
+            )
+
+    monkeypatch.setattr(arch_search, "ArchitectureGenerator", lambda: _StubGen())
+    monkeypatch.setattr(arch_search, "ArchitectureJudge", lambda: _StubJudge())
+    monkeypatch.setattr(torch_backends, "TorchTrainBackend", _StructureStubTrain)
+    monkeypatch.setattr(torch_backends, "TorchInferBackend", _StructureStubInfer)
+
+    rc = script.main(
+        [
+            "--live-llm",
+            "--data-root",
+            str(tmp_path),
+            "--n-candidates",
+            str(len(candidates)),
+            "--top-k",
+            "2",
+            "--candidate-epochs",
+            "4",
+            "--explore-k",
+            "1",
+            "--halving-rungs",
+            "4",
+            "--recheck-top-n",
+            "2",
+            "--recheck-epochs",
+            str(recheck_epochs),
+            "--out",
+            str(out_json),
+            *extra_args,
+        ]
+    )
+    assert rc == 0
+    return json.loads(out_json.read_text(encoding="utf-8"))
+
+
+def _saved_val_correct(report, arm):
+    details = report["winner_eval_details"]
+    preds = details[f"{arm}_val_predictions"]
+    labels = details["val_true_labels"]
+    return sum(int(p == y) for p, y in zip(preds, labels, strict=True))
+
+
+def _dup_candidates():
+    # Two different structures proposed under one name, plus a third model.
+    return [
+        _live_spec("cnn_small", [2, 2]),
+        _live_spec("cnn_small", [3, 2]),
+        _live_spec("other", [2, 3]),
+    ]
+
+
+_DUP_CORRECT = {((2, 2), 4): 5, ((3, 2), 4): 4, ((2, 3), 4): 3}
+
+
+@pytest.mark.parametrize("ranking", [[0, 1, 2], [1, 0, 2]])
+def test_same_name_winner_checkpoint_saved_in_both_arms(
+    tmp_path, monkeypatch, ranking
+):
+    # Cases A/B: winner trained first or second; each arm must save the
+    # winner's own checkpoint (5/6), not the same-name runner-up's (4/6).
+    report = _run_live_comparison(
+        tmp_path,
+        monkeypatch,
+        candidates=_dup_candidates(),
+        ranking=ranking,
+        correct=_DUP_CORRECT,
+    )
+    assert report["config"]["n_candidates"] == 3
+    for arm in ("baseline", "recovery"):
+        assert report[arm]["winner"]["depths"] == [2, 2]
+        assert _saved_val_correct(report, arm) == 5
+    names = [c["name"] for c in report["baseline"]["proposed"]]
+    assert len(set(names)) == 3
+
+
+def test_recheck_picking_same_name_other_model_flips_winner(tmp_path, monkeypatch):
+    # Case C: at 4 epochs [2,2] wins, at the 8-epoch recheck [3,2] wins.
+    correct = {
+        ((2, 2), 4): 5,
+        ((3, 2), 4): 4,
+        ((2, 3), 4): 3,
+        ((2, 2), 8): 4,
+        ((3, 2), 8): 6,
+    }
+    report = _run_live_comparison(
+        tmp_path,
+        monkeypatch,
+        candidates=_dup_candidates(),
+        ranking=[0, 1, 2],
+        correct=correct,
+        recheck_epochs=8,
+    )
+    comp = report["comparison"]
+    assert report["baseline"]["winner"]["depths"] == [2, 2]
+    assert report["recovery"]["winner"]["depths"] == [3, 2]
+    assert comp["winner_changed"] is True
+    assert comp["recovery_recheck_flipped_winner"] is True
+    assert _saved_val_correct(report, "recovery") == 6
+
+
+def test_timed_out_recheck_keeps_finished_winner_checkpoint(tmp_path, monkeypatch):
+    # Case D: distinct names, recheck budget equals the last halving rung,
+    # and both rechecks time out; the finished winner checkpoint (5/6)
+    # must stay saved instead of the cut-off recheck checkpoint (2/6).
+    candidates = [
+        _live_spec("cand_a", [2, 2]),
+        _live_spec("cand_b", [3, 2]),
+        _live_spec("other", [2, 3]),
+    ]
+    report = _run_live_comparison(
+        tmp_path,
+        monkeypatch,
+        candidates=candidates,
+        ranking=[0, 1, 2],
+        correct=_DUP_CORRECT,
+        timeout_repeats=True,
+        extra_args=("--time-cap-s", "60"),
+    )
+    assert report["recovery"]["winner"]["name"] == "cand_a"
+    assert _saved_val_correct(report, "baseline") == 5
+    assert _saved_val_correct(report, "recovery") == 5

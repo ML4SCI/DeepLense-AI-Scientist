@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import itertools
 import math
 
 import pytest
@@ -14,6 +15,7 @@ from dlens.agents._param_extraction import ExtractedParameters, ParamExtractionA
 from dlens.agents._scripted_codegen import make_scripted_codegen_model
 from dlens.agents._scripted_param_extraction import (
     GOOD_PARAMS,
+    OfflineSandbox,
     make_scripted_extraction_model,
     render_offline_program,
 )
@@ -423,6 +425,42 @@ def test_validator_snr_is_not_estimated_for_several_sources():
     assert res.passed, res.messages
 
 
+_MAIN_LENS = ("SIE", {"theta_E": 1.0, "e1": 0.1, "e2": 0.0, "center_x": 0.0, "center_y": 0.0})
+
+
+def _snr_result(*lenses):
+    """Validate GOOD_PARAMS at source amp 2.5 with these (profile, kwargs) lenses, in this order."""
+    params = copy.deepcopy(GOOD_PARAMS)
+    params["kwargs_source"][0]["amp"] = 2.5
+    params["lens_model_list"] = [name for name, _ in lenses]
+    params["kwargs_lens"] = [dict(kw) for _, kw in lenses]
+    return validate_parameters(LensParameterSet.model_validate(params))
+
+
+# The second perturber almost covers the source, so it also has the larger theta_E / beta.
+@pytest.mark.parametrize("position", [(1.0, 0.0), (0.051, 0.05)])
+def test_validator_snr_ignores_the_order_of_the_lenses(position):
+    # lenstronomy adds the deflections of all lenses, so their order doesn't change the image.
+    small = ("SIS", {"theta_E": 0.12, "center_x": position[0], "center_y": position[1]})
+    shear = ("SHEAR", {"gamma1": 0.03, "gamma2": 0.02})
+    alone = _snr_result(_MAIN_LENS)
+    assert alone.checks["snr"] is True
+    for lenses in ([_MAIN_LENS, small], [_MAIN_LENS, small, shear]):
+        for order in itertools.permutations(lenses):
+            res = _snr_result(*order)
+            assert res.snr_estimate == alone.snr_estimate, [name for name, _ in order]
+            assert res.passed, res.messages
+
+
+def test_validator_snr_of_equal_lenses_uses_the_one_closest_to_the_source():
+    near = ("SIS", {"theta_E": 0.8, "center_x": 0.0, "center_y": 0.0})
+    far = ("SIS", {"theta_E": 0.8, "center_x": 1.0, "center_y": 0.0})
+    expected = _snr_result(near).snr_estimate
+    assert expected != _snr_result(far).snr_estimate
+    assert _snr_result(near, far).snr_estimate == expected
+    assert _snr_result(far, near).snr_estimate == expected
+
+
 def test_blurred_centre_matches_the_gaussian_closed_form():
     from dlens.tools._param_validator import _blurred_centre
 
@@ -477,7 +515,7 @@ def test_two_stage_happy_path():
         extractor=ParamExtractionAgent(model=make_scripted_extraction_model()),
         codegen=SimulationCodegenAgent(
             model=make_scripted_codegen_model(code=render_offline_program(GOOD_PARAMS)),
-            sandbox=LocalSandbox(),
+            sandbox=OfflineSandbox(),
         ),
     )
     res = asyncio.run(agent.run(SimSpec(description="canonical lens")))
@@ -513,7 +551,7 @@ def _recording_codegen(codes):
             {"reasoning": "scripted", "code": next(responses)},
         )])
 
-    return _RecordingCodegen(model=FunctionModel(respond), sandbox=LocalSandbox())
+    return _RecordingCodegen(model=FunctionModel(respond), sandbox=OfflineSandbox())
 
 
 def test_two_stage_preserves_caller_notes_on_both_codegen_passes():
@@ -584,7 +622,7 @@ def test_two_stage_rejects_image_of_the_wrong_size():
         extractor=ParamExtractionAgent(model=make_scripted_extraction_model()),
         codegen=SimulationCodegenAgent(
             model=make_scripted_codegen_model(code=_wrong_size_program()),
-            sandbox=LocalSandbox(),
+            sandbox=OfflineSandbox(),
             max_retries=2,
         ),
     )
@@ -618,7 +656,7 @@ def test_two_stage_retries_codegen_when_image_size_is_wrong():
 
     agent = TwoStageSimulationAgent(
         extractor=ParamExtractionAgent(model=make_scripted_extraction_model()),
-        codegen=SimulationCodegenAgent(model=FunctionModel(respond), sandbox=LocalSandbox()),
+        codegen=SimulationCodegenAgent(model=FunctionModel(respond), sandbox=OfflineSandbox()),
     )
     res = asyncio.run(agent.run(SimSpec(description="x")))
     assert res.ok
@@ -633,7 +671,7 @@ def test_two_stage_retries_extraction_on_validation_failure():
         extractor=ParamExtractionAgent(model=make_scripted_extraction_model(fail_first=True)),
         codegen=SimulationCodegenAgent(
             model=make_scripted_codegen_model(code=render_offline_program(GOOD_PARAMS)),
-            sandbox=LocalSandbox(),
+            sandbox=OfflineSandbox(),
         ),
     )
     res = asyncio.run(agent.run(SimSpec(description="x")))
@@ -710,7 +748,7 @@ def test_two_stage_accepts_one_extraction_retry():
         extractor=ParamExtractionAgent(model=make_scripted_extraction_model()),
         codegen=SimulationCodegenAgent(
             model=make_scripted_codegen_model(code=render_offline_program(GOOD_PARAMS)),
-            sandbox=LocalSandbox(),
+            sandbox=OfflineSandbox(),
         ),
         max_extraction_retries=1,
     )

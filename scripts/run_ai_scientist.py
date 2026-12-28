@@ -28,10 +28,23 @@ import argparse
 import asyncio
 import json
 import os
+import sys
 import time
+import traceback
+from typing import Any
 
-from dlens.agents._architecture_search import ArchitectureGenerator, ArchitectureJudge, ArchitectureSearch
-from dlens.agents._experiment_loop import ExperimentLoop, best_run_by_val_accuracy
+from dlens.agents._architecture_search import (
+    ArchitectureGenerator,
+    ArchitectureJudge,
+    ArchitectureSearch,
+    SearchCallError,
+)
+from dlens.agents._experiment_loop import (
+    ExperimentLoop,
+    ExperimentLoopError,
+    RunFailedError,
+    best_run_by_val_accuracy,
+)
 from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStrategy
 from dlens.config import DEFAULT_LLM, OPEN_WEIGHT_PROVIDERS, _llm_model_id, build_llm
 from dlens.schemas._model_design import MAX_EPOCHS, TrainingConfig
@@ -42,9 +55,26 @@ from dlens.tools._training import require_distinct_dirs
 RULE = "=" * 78
 
 
+def _save_partial(
+    out: str, payload: dict[str, Any], exc: SearchCallError | ExperimentLoopError
+) -> int:
+    """Save what finished before the failure and return exit code 1.
+
+    It goes in its own file next to ``out``, so an earlier completed result is kept.
+    """
+    root, ext = os.path.splitext(out)
+    path = (root if ext.lower() == ".json" else out) + ".partial.json"
+    payload.update(completed=False, error_class=type(exc.__cause__).__name__)
+    with open(path, "w") as fh:
+        json.dump(payload, fh, indent=2)
+    print(f"{exc}; the run is incomplete", file=sys.stderr)
+    print(f"  partial log -> {path}")
+    return 1
+
+
 async def main() -> int:
     p = argparse.ArgumentParser(description="AI Scientist: architecture search + tuning loop")
-    p.add_argument("--data-root", required=True)
+    p.add_argument("--data-root", type=os.path.expanduser, required=True)
     p.add_argument("--train-dir", default="train_small")
     p.add_argument("--val-dir", default="val")
     p.add_argument("--classes", default="no_sub,cdm,axion")
@@ -74,7 +104,7 @@ async def main() -> int:
     p.add_argument("--candidate-epochs", type=int, default=4)
     p.add_argument("--tune-epochs", type=int, default=25, help="Epochs for tuning-loop iterations.")
     p.add_argument("--tune-iterations", type=int, default=4)
-    p.add_argument("--out-json", default=None)
+    p.add_argument("--out-json", type=os.path.expanduser, default=None)
     args = p.parse_args()
     classes = [c.strip() for c in args.classes.split(",")]
     if not all(classes) or len(set(classes)) != len(classes):
@@ -172,7 +202,19 @@ async def main() -> int:
         refine_variants=args.refine_variants,
         candidate_epochs=args.candidate_epochs,
     )
-    result = await search.search(task_description=task, train_ref=train_ref, val_ref=val_ref)
+    partial: dict[str, Any] = {"llm": llm_id}
+    if args.planner_provider:
+        partial["planner"] = {
+            "provider": args.planner_provider,
+            "model": getattr(planner_llm, "model_name", None) or "",
+        }
+    try:
+        result = await search.search(task_description=task, train_ref=train_ref, val_ref=val_ref)
+    except SearchCallError as exc:
+        phase_a = round(time.monotonic() - tA, 1)
+        partial["search"] = exc.result.model_dump(mode="json")
+        partial["runtime_s"] = {"phase_a": phase_a, "total": phase_a}
+        return _save_partial(out, partial, exc)
     phase_a = time.monotonic() - tA
     print(f"\n  PHASE A winner: {result.winner.name} "
           f"(val={result.winner_eval.val_accuracy:.4f}, ~{result.winner_eval.params_m}M params) "
@@ -191,13 +233,28 @@ async def main() -> int:
     cfg = TrainingConfig(loss="cross_entropy", optimizer="adamw", learning_rate=3e-4,
                          batch_size=32, epochs=args.tune_epochs, weight_decay=1e-4,
                          lr_scheduler="cosine")
-    state = await loop.run(
-        hypothesis=(f"Tune the search winner '{result.winner.name}' to close any "
-                    "generalization gap on DeepLense Model_I."),
-        train_ref=train_ref, val_ref=val_ref,
-        architecture=result.winner, training_config=cfg,
-        max_iterations=args.tune_iterations,
-    )
+    try:
+        state = await loop.run(
+            hypothesis=(f"Tune the search winner '{result.winner.name}' to close any "
+                        "generalization gap on DeepLense Model_I."),
+            train_ref=train_ref, val_ref=val_ref,
+            architecture=result.winner, training_config=cfg,
+            max_iterations=args.tune_iterations,
+        )
+    except ExperimentLoopError as exc:
+        phase_b = time.monotonic() - tB
+        if isinstance(exc, RunFailedError):
+            # A local error, so show all of it. A planner error can carry request details.
+            traceback.print_exception(exc.__cause__)
+        best = best_run_by_val_accuracy(exc.state)
+        partial["search"] = result.model_dump(mode="json")
+        partial["tuning"] = exc.state.model_dump(mode="json", exclude={
+            "runs": {"__all__": {"infer_result": {"predictions", "probabilities", "true_labels"}}}
+        })
+        partial["best_iteration"] = best.iteration if best is not None else None
+        partial["runtime_s"] = {"phase_a": round(phase_a, 1), "phase_b": round(phase_b, 1),
+                                "total": round(phase_a + phase_b, 1)}
+        return _save_partial(out, partial, exc)
     phase_b = time.monotonic() - tB
 
     # ---------------- summary ----------------

@@ -36,6 +36,7 @@ from dlens.tools._torch_backends import _load_images
 from dlens.tools._training import (
     CentroidTrainBackend,
     MockTrainBackend,
+    _standardize,
     build_dataset_ref,
     get_train_backend,
     load_dataset,
@@ -53,6 +54,67 @@ def _make_dataset(tmp_path: Path, n_per: int = 6, shape: tuple[int, int] = (4, 4
     return DatasetRef(
         root=str(tmp_path), class_names=classes, image_shape=shape, num_samples=n_per * len(classes)
     )
+
+
+# Check exact parity at batch boundaries, including a partial final batch.
+@pytest.mark.parametrize(
+    ("batch_size", "expected_batches"),
+    [(1, [1] * 10), (3, [3, 3, 3, 1]), (5, [5, 5]), (16, [10])],
+    ids=["single-sample", "partial-tail", "exact-boundary", "below-bound"],
+)
+def test_centroid_backends_bound_distance_batches_without_changing_results(
+    tmp_path, monkeypatch, batch_size, expected_batches
+):
+    from dlens.tools import _training
+
+    dataset = _make_dataset(tmp_path, n_per=5)
+    x, y = load_dataset(dataset)
+    mean, std = x.mean(axis=0), x.std(axis=0)
+    std[std == 0] = 1.0
+    normalized = (x - mean) / std
+    centroids = np.stack([normalized[y == c].mean(axis=0) for c in range(2)])
+    norm = np.linalg.norm
+    reference = norm(normalized[:, None, :] - centroids[None, :, :], axis=2)
+    predictions = reference.argmin(axis=1)
+    logits = -reference
+    logits -= logits.max(axis=1, keepdims=True)
+    probabilities = np.exp(logits)
+    probabilities /= probabilities.sum(axis=1, keepdims=True)
+
+    monkeypatch.setattr(_training, "_CENTROID_BATCH_SIZE", batch_size, raising=False)
+    batch_lengths = []
+    batch_distances = []
+
+    def record_norm(values, *, axis):
+        batch_lengths.append(values.shape[0])
+        distances = norm(values, axis=axis)
+        batch_distances.append(distances)
+        return distances
+
+    monkeypatch.setattr(np.linalg, "norm", record_norm)
+    trained = CentroidTrainBackend(output_root=str(tmp_path / "models")).train(
+        dataset, _arch(), _cfg()
+    )
+    assert batch_lengths == expected_batches
+    np.testing.assert_array_equal(np.concatenate(batch_distances), reference)
+    assert trained.metrics["train_accuracy"] == float((predictions == y).mean())
+    with np.load(trained.weights_path) as checkpoint:
+        expected = {
+            "centroids": centroids, "mean": mean, "std": std,
+            "class_names": dataset.class_names, "image_shape": dataset.image_shape,
+        }
+        assert set(checkpoint.files) == set(expected)
+        for key, value in expected.items():
+            np.testing.assert_array_equal(checkpoint[key], value)
+
+    batch_lengths.clear()
+    batch_distances.clear()
+    inferred = CentroidInferBackend().infer(trained.weights_path, dataset)
+    assert batch_lengths == expected_batches
+    np.testing.assert_array_equal(np.concatenate(batch_distances), reference)
+    assert inferred.accuracy == trained.metrics["train_accuracy"]
+    np.testing.assert_array_equal(inferred.predictions, predictions)
+    np.testing.assert_array_equal(inferred.probabilities, probabilities)
 
 
 def _arch() -> ArchitectureSpec:
@@ -353,6 +415,26 @@ def test_dataset_ref_rejects_duplicate_class_names():
         )
 
 
+def test_dataset_ref_rejects_blank_class_names():
+    for class_names in ([""], ["a", ""], ["a", "   "], ["a", "\t"]):
+        with pytest.raises(ValidationError, match="blank"):
+            DatasetRef(
+                root="data",
+                class_names=class_names,
+                image_shape=(2, 2),
+            )
+
+
+def test_dataset_ref_accepts_names_with_spaces_unchanged():
+    ref = DatasetRef(
+        root="data",
+        class_names=["no sub", " cdm", "a_b"],
+        image_shape=(2, 2),
+    )
+
+    assert ref.class_names == ["no sub", " cdm", "a_b"]
+
+
 def test_dataset_ref_json_rejects_duplicate_class_names():
     with pytest.raises(ValidationError, match="cdm"):
         DatasetRef.model_validate_json(
@@ -585,6 +667,58 @@ def test_real_backends_chain(tmp_path: Path):
     assert len(ar.confusion_matrix) == 2 and len(ar.confusion_matrix[0]) == 2
     assert set(ar.per_class) == {"a", "b"}
     assert ar.macro_auc is not None and 0.0 <= ar.macro_auc <= 1.0
+
+
+def _make_split_with_pixel(
+    root: Path, pixel: float, *, jitter: float, seed: int, n_per: int = 30
+) -> DatasetRef:
+    """Two separable float64 classes whose first pixel is ``pixel`` plus normal noise."""
+    root.mkdir()
+    rng = np.random.default_rng(seed)
+    for label, name in enumerate(["a", "b"]):
+        for i in range(n_per):
+            image = label + rng.normal(0, 0.05, size=(8, 8))
+            image[0, 0] = pixel + jitter * rng.normal()
+            np.save(root / f"{name}_{i:04d}.npy", image)
+    return DatasetRef(
+        root=str(root), class_names=["a", "b"], image_shape=(8, 8), num_samples=2 * n_per
+    )
+
+
+@pytest.mark.parametrize("pixel", [0.1, 0.7])
+def test_centroid_train_saves_unit_std_for_constant_pixel(tmp_path: Path, pixel: float):
+    # The mean of these constants is rounded, so their computed std is tiny but not zero.
+    dataset = _make_split_with_pixel(tmp_path / "train", pixel, jitter=0.0, seed=0)
+    trained = CentroidTrainBackend(output_root=str(tmp_path / "models")).train(
+        dataset, _arch(), _cfg()
+    )
+    x, _ = load_dataset(dataset)
+    with np.load(trained.weights_path) as checkpoint:
+        assert checkpoint["std"][0] == 1.0
+        np.testing.assert_array_equal(checkpoint["std"][1:], x[:, 1:].std(axis=0))
+
+
+def test_centroid_val_accuracy_does_not_depend_on_constant_pixel_value(tmp_path: Path):
+    accuracy = {}
+    for pixel in (0.5, 0.1):
+        root = tmp_path / str(pixel)
+        root.mkdir()
+        train = _make_split_with_pixel(root / "train", pixel, jitter=0.0, seed=0)
+        val = _make_split_with_pixel(root / "val", pixel, jitter=0.01, seed=1)
+        trained = CentroidTrainBackend(output_root=str(root / "models")).train(
+            train, _arch(), _cfg()
+        )
+        accuracy[pixel] = CentroidInferBackend().infer(trained.weights_path, val).accuracy
+    assert accuracy[0.5] == 1.0
+    assert accuracy[0.1] == accuracy[0.5]
+
+
+@pytest.mark.parametrize("scale", [1.0, 1e-20])
+def test_standardize_keeps_exact_std_of_varying_pixels(scale: float):
+    # Real variation in very small values must not be mistaken for rounding error.
+    x = scale * np.random.default_rng(0).normal(size=(30, 4))
+    _, _, sd = _standardize(x)
+    np.testing.assert_array_equal(sd, x.std(axis=0))
 
 
 def test_mock_backends_are_deterministic():
@@ -1237,6 +1371,83 @@ def test_compute_analysis_valid_finite_probabilities_computes_macro_auc():
     assert analysis.macro_auc == pytest.approx(1.0)
     assert "macro_auc=1.000" in analysis.summary
     assert analysis.accuracy == pytest.approx(1.0)
+
+
+def test_compute_analysis_rejects_predictions_contradicting_probability_rows():
+    result = InferResult(
+        run_id="contradictory-probs",
+        num_samples=2,
+        num_classes=2,
+        predictions=[1, 0],
+        probabilities=[[0.9, 0.1], [0.1, 0.9]],
+        true_labels=[0, 1],
+        backend="test",
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=r"InferResult\.predictions\[0\]=1 \('b'\) has probability 0\.1, "
+        r"below the row maximum 0\.9",
+    ):
+        compute_analysis(result, ["a", "b"])
+
+
+def test_compute_analysis_rejects_reversed_probability_rows_three_classes():
+    probabilities = [
+        [0.8, 0.1, 0.1],
+        [0.1, 0.8, 0.1],
+        [0.1, 0.1, 0.8],
+    ]
+    result = InferResult(
+        run_id="reversed-probs",
+        num_samples=3,
+        num_classes=3,
+        predictions=[0, 1, 2],
+        probabilities=probabilities[::-1],
+        true_labels=[0, 1, 2],
+        backend="test",
+    )
+
+    with pytest.raises(ValueError, match=r"InferResult\.predictions\[0\]=0"):
+        compute_analysis(result, ["a", "b", "c"])
+
+
+def test_compute_analysis_accepts_tied_probability_maximum():
+    for predicted in ([1, 0], [0, 1]):
+        result = InferResult(
+            run_id="tied-probs",
+            num_samples=2,
+            num_classes=2,
+            predictions=predicted,
+            probabilities=[[0.5, 0.5], [0.5, 0.5]],
+            true_labels=predicted,
+            backend="test",
+        )
+
+        analysis = compute_analysis(result, ["a", "b"])
+
+        assert analysis.accuracy == pytest.approx(1.0)
+        assert analysis.macro_auc == pytest.approx(0.5)
+
+
+def test_compute_analysis_non_finite_contradiction_keeps_warning_path():
+    # Row 0 contradicts its probabilities and row 1 is non-finite; the
+    # existing warning path wins and the new check does not run.
+    result = InferResult(
+        run_id="non-finite-contradiction",
+        num_samples=2,
+        num_classes=2,
+        predictions=[1, 0],
+        probabilities=[[0.9, 0.1], [float("nan"), 0.9]],
+        true_labels=[0, 1],
+        backend="test",
+    )
+
+    with pytest.warns(RuntimeWarning, match="first bad row: 1"):
+        analysis = compute_analysis(result, ["a", "b"])
+
+    assert analysis.macro_auc is None
+    assert analysis.accuracy == pytest.approx(0.0)
 
 
 def test_experiment_run_assembly(tmp_path: Path):

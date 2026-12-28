@@ -24,6 +24,17 @@ ordering and format. A published dataset recipe may instead hash every
 are present; otherwise the recipe may include files outside the loader-visible
 class inventory.
 
+## Seeds and splits
+
+Every image's seed comes from the plan's `seed` and its position in the plan,
+not from the plan ID or output folder. Two plans with the same seed therefore
+use the same random numbers, and with the same settings they write the same
+images, so give each split (training, validation, test) its own seed.
+`run_experiment_loop.py --write-run-manifest` stops before training when a
+validation image is a byte-for-byte copy of a training image; for other
+scripts, `scripts/audit_dataset_splits.py --fail-on-cross-split-duplicates`
+runs the same check.
+
 ## Manifest verification
 
 `DatasetManifest.to_dataset_ref()` preserves the original behavior for a

@@ -11,7 +11,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Annotated, Literal, Optional
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from dlens.schemas._simulation import SimOutput
 
@@ -36,6 +36,8 @@ class ArchFamily(str, Enum):
 
 class DatasetCharacteristics(BaseModel):
     """What the model-design agent needs to know about the data."""
+
+    model_config = ConfigDict(extra="forbid")
 
     task: TaskType = Field(default=TaskType.CLASSIFICATION, description="Learning task.")
     # Bounds mirror ``ArchitectureSpec`` (the fields these values are copied into by
@@ -84,6 +86,8 @@ class ArchitectureSpec(BaseModel):
     ``BUILDABLE_FAMILIES`` can be instantiated — candidate generators must stay
     inside that space.
     """
+
+    model_config = ConfigDict(extra="forbid")
 
     name: str = Field(description="Concrete architecture label, e.g. 'resnet18' or 'cnn_s3w64'.")
     family: ArchFamily = Field(description="Architecture family.")
@@ -138,6 +142,8 @@ class ArchitectureSpec(BaseModel):
 
 class TrainingConfig(BaseModel):
     """Training hyperparameters (the ``training_config`` slot)."""
+
+    model_config = ConfigDict(extra="forbid")
 
     loss: Literal["cross_entropy", "mse"] = Field(
         description="Loss function ('cross_entropy' or 'mse')."

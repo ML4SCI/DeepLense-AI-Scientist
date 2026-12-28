@@ -37,6 +37,7 @@ from dataclasses import dataclass
 from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field, model_serializer
+from pydantic_ai.exceptions import ModelAPIError
 
 from dlens.agents._base import BaseAgentConfig, DLensBaseAgent, OutputSchema
 from dlens.config import build_llm
@@ -171,6 +172,43 @@ class ArchSearchResult(BaseModel):
         if not self.recheck_failed:
             data.pop("recheck_failed", None)
         return data
+
+
+class SearchCallError(RuntimeError):
+    """A generator or judge model API call failed after at least one finished round.
+
+    Raised ``from`` the API error, with the finished rounds in ``result``, so callers
+    still fail loudly but can save what finished.
+    """
+
+    def __init__(self, message: str, *, result: ArchSearchResult) -> None:
+        super().__init__(message)
+        self.result = result
+
+
+def _partial_result(
+    records: list[RoundRecord],
+    rounds_evals: list[list[CandidateEval]],
+    winner: ArchitectureSpec,
+    winner_eval: CandidateEval,
+    timings: dict[str, float],
+) -> ArchSearchResult:
+    """The finished rounds only, as if the search had been run with that many rounds."""
+    timings["search_total_s"] = round(
+        sum(v for k, v in timings.items() if k != "search_total_s"), 1
+    )
+    return ArchSearchResult(
+        # From the records: the running lists can already hold the unfinished round.
+        proposed=[c for r in records for c in r.proposed],
+        dropped_unbuildable=[n for r in records for n in r.dropped_unbuildable],
+        judge_ranking=records[0].judge_ranking,
+        judge_reasoning=records[0].judge_reasoning,
+        rounds=rounds_evals,
+        round_records=records,
+        winner=winner,
+        winner_eval=winner_eval,
+        timings=timings,
+    )
 
 
 class ArchitectureGenerator(DLensBaseAgent):
@@ -402,6 +440,11 @@ class ArchitectureSearch:
                     raise ValueError(
                         f"halving_rungs entries must be integers >= 1, got {r!r}"
                     )
+                if r > MAX_EPOCHS:
+                    raise ValueError(
+                        f"halving_rungs entries must be <= {MAX_EPOCHS} (the TrainingConfig limit), "
+                        f"got {r!r}"
+                    )
             for a, b in zip(rungs_list, rungs_list[1:]):
                 if a >= b:
                     raise ValueError(
@@ -418,6 +461,11 @@ class ArchitectureSearch:
             or recheck_epochs < 1
         ):
             raise ValueError(f"recheck_epochs must be >= 1 or None, got {recheck_epochs!r}")
+        if recheck_epochs is not None and recheck_epochs > MAX_EPOCHS:
+            raise ValueError(
+                f"recheck_epochs must be <= {MAX_EPOCHS} (the TrainingConfig limit), "
+                f"got {recheck_epochs!r}"
+            )
         if recheck_top_n == 0 and recheck_epochs is not None:
             raise ValueError("recheck_epochs requires recheck_top_n > 0")
         if recheck_top_n > 0 and recheck_epochs is None:
@@ -494,6 +542,7 @@ class ArchitectureSearch:
     ) -> list[float]:
         probe_cfg = TrainingConfig(loss="cross_entropy", epochs=1, batch_size=32)
         probe_times: list[float] = []
+        round_probe_times: list[float] = []
         has_output_root = hasattr(self.train_backend, "_output_root")
         orig_root = getattr(self.train_backend, "_output_root", None)
         with tempfile.TemporaryDirectory(prefix="dlens_probe_") as tmp_dir:
@@ -508,14 +557,17 @@ class ArchitectureSearch:
                     except Exception as err:
                         if failures is None:
                             raise
+                        round_probe_times.append(round(time.monotonic() - p0, 3))
                         failures.append(_failure(i, spec.name, "probe", err))
                         _print_failure(f"round{rnd} probe", spec.name, err)
                         continue
-                    probe_times.append(round(time.monotonic() - p0, 3))
+                    elapsed = round(time.monotonic() - p0, 3)
+                    probe_times.append(elapsed)
+                    round_probe_times.append(elapsed)
             finally:
                 if has_output_root:
                     self.train_backend._output_root = orig_root
-        timings[f"round{rnd}_probe_s"] = round(sum(probe_times), 1)
+        timings[f"round{rnd}_probe_s"] = round(sum(round_probe_times), 1)
         return probe_times
 
     async def search(
@@ -570,7 +622,16 @@ class ArchitectureSearch:
                     history=table, n=self.num_candidates
                 )
             t0 = time.monotonic()
-            gen = await self.generator.arun(prompt)
+            try:
+                gen = await self.generator.arun(prompt)
+            except ModelAPIError as exc:
+                if best_spec is None or best_eval is None:
+                    raise
+                # Class name only: error bodies can carry request details.
+                raise SearchCallError(
+                    f"generator call failed in round {rnd} ({type(exc).__name__})",
+                    result=_partial_result(records, rounds_evals, best_spec, best_eval, timings),
+                ) from exc
             generate_s = round(time.monotonic() - t0, 1)
             timings[f"round{rnd}_generate_s"] = generate_s
             proposed = gen.output.candidates
@@ -641,11 +702,7 @@ class ArchitectureSearch:
                     cand_params = [v for i, v in enumerate(cand_params) if i not in dropped]
 
             if not candidates:
-                if not round_failures:
-                    print("[search] no usable candidates this round; stopping early", flush=True)
-                    break
-                print(f"[search] round-{rnd} winner: none (every candidate failed); "
-                      "keeping the incumbent", flush=True)
+                # Record the round even if it ends the search; `proposed` already lists it.
                 rounds_evals.append([])
                 records.append(RoundRecord(
                     round_index=rnd, proposed=proposed,
@@ -657,6 +714,11 @@ class ArchitectureSearch:
                     failed=round_failures, round_winner="",
                     generate_s=generate_s, judge_s=0.0, train_s=0.0,
                 ))
+                if not round_failures:
+                    print("[search] no usable candidates this round; stopping early", flush=True)
+                    break
+                print(f"[search] round-{rnd} winner: none (every candidate failed); "
+                      "keeping the incumbent", flush=True)
                 continue
 
             t0 = time.monotonic()
@@ -680,7 +742,16 @@ class ArchitectureSearch:
                     f"Candidates (probe_call_s = measured 1-epoch training call):\n{listing}\n\n"
                     f"Rank all candidate indices."
                 )
-            verdict = await self.judge.arun(judge_prompt)
+            try:
+                verdict = await self.judge.arun(judge_prompt)
+            except ModelAPIError as exc:
+                if best_spec is None or best_eval is None:
+                    raise
+                # Class name only: error bodies can carry request details.
+                raise SearchCallError(
+                    f"judge call failed in round {rnd} ({type(exc).__name__})",
+                    result=_partial_result(records, rounds_evals, best_spec, best_eval, timings),
+                ) from exc
             judged = list(dict.fromkeys(i for i in verdict.output.ranking if 0 <= i < len(candidates)))
             # The judge may omit indices; append anything it left out so the
             # shortlist is always well defined. The record keeps the judge's own order.
@@ -991,6 +1062,7 @@ class ArchitectureSearch:
             except Exception as err:
                 if failures is None:
                     raise
+                timings[f"{tag}_c{idx}_{spec.name}_s"] = round(time.monotonic() - t0, 1)
                 failures.append(_failure(idx, spec.name, "evaluate", err))
                 _print_failure(tag, spec.name, err)
                 continue
