@@ -23289,6 +23289,211 @@
    "new": [
     "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source, **{'kwargs_lens': kwargs_lens})"
    ]
+  },
+  {
+   "id": "c1556",
+   "label": "746 PSF truncation=3 (default 5)",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)"
+   ],
+   "new": [
+    "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, truncation=3, pixel_size=deltaPix)"
+   ]
+  },
+  {
+   "id": "c1557",
+   "label": "746 PSF truncation=3 by position",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)"
+   ],
+   "new": [
+    "psf_class = PSF('GAUSSIAN', 0.15, 3, deltaPix)"
+   ]
+  },
+  {
+   "id": "c1558",
+   "label": "746 PSF truncation=3 through a ** dict",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)"
+   ],
+   "new": [
+    "psf_kwargs = {'psf_type': 'GAUSSIAN', 'fwhm': 0.15, 'truncation': 3, 'pixel_size': deltaPix}",
+    "psf_class = PSF(**psf_kwargs)"
+   ]
+  },
+  {
+   "id": "c1559",
+   "label": "746 PSF truncation computed at run time",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)"
+   ],
+   "new": [
+    "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, truncation=int(sys.argv[1]), pixel_size=deltaPix)"
+   ]
+  },
+  {
+   "id": "c1560",
+   "label": "746 PSF argument lenstronomy 1.9.2 does not document",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)"
+   ],
+   "new": [
+    "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix, foo=1)"
+   ]
+  },
+  {
+   "id": "c1561",
+   "label": "746 grid centre moved: center_ra=0.3, center_dec=0.3",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, exposure_time=5400.0, background_rms=0.01)"
+   ],
+   "new": [
+    "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, exposure_time=5400.0, background_rms=0.01, center_ra=0.3, center_dec=0.3)"
+   ]
+  },
+  {
+   "id": "c1562",
+   "label": "746 grid flipped: inverse=True",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, exposure_time=5400.0, background_rms=0.01)"
+   ],
+   "new": [
+    "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, exposure_time=5400.0, background_rms=0.01, inverse=True)"
+   ]
+  },
+  {
+   "id": "c1563",
+   "label": "746 grid arguments by position: ra, dec, inverse",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, exposure_time=5400.0, background_rms=0.01)"
+   ],
+   "new": [
+    "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, 5400.0, 0.01, 0.3, 0.3, True)"
+   ]
+  },
+  {
+   "id": "c1564",
+   "label": "746 positional argument past the end of data_configure_simple",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, exposure_time=5400.0, background_rms=0.01)"
+   ],
+   "new": [
+    "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, 5400.0, 0.01, 0, 0, False, 9)"
+   ]
+  },
+  {
+   "id": "c1565",
+   "label": "746 ImageData image shifted: ra_shift=0.3",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "data_class = ImageData(**kwargs_data)"
+   ],
+   "new": [
+    "data_class = ImageData(**kwargs_data, ra_shift=0.3)"
+   ]
+  },
+  {
+   "id": "c1566",
+   "label": "746 ImageData gradient_boost_factor=2.0",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "data_class = ImageData(**kwargs_data)"
+   ],
+   "new": [
+    "data_class = ImageData(**kwargs_data, gradient_boost_factor=2.0)"
+   ]
+  },
+  {
+   "id": "c1567",
+   "label": "746 PSF truncation=5 written out (the default)",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)"
+   ],
+   "new": [
+    "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, truncation=5, pixel_size=deltaPix)"
+   ]
+  },
+  {
+   "id": "c1568",
+   "label": "746 PSF defaults by position",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)"
+   ],
+   "new": [
+    "psf_class = PSF('GAUSSIAN', 0.15, 5, deltaPix)"
+   ]
+  },
+  {
+   "id": "c1569",
+   "label": "746 grid defaults written out: center_ra=0, center_dec=0, inverse=False",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, exposure_time=5400.0, background_rms=0.01)"
+   ],
+   "new": [
+    "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, exposure_time=5400.0, background_rms=0.01, center_ra=0, center_dec=0, inverse=False)"
+   ]
+  },
+  {
+   "id": "c1570",
+   "label": "746 ImageData shifts written out at 0",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "data_class = ImageData(**kwargs_data)"
+   ],
+   "new": [
+    "data_class = ImageData(**kwargs_data, ra_shift=0, dec_shift=0)"
+   ]
+  },
+  {
+   "id": "c1571",
+   "label": "746 ImageData(**kwargs_data, background_rms=None): the key is given twice (TypeError)",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "data_class = ImageData(**kwargs_data)"
+   ],
+   "new": [
+    "data_class = ImageData(**kwargs_data, background_rms=None)"
+   ]
+  },
+  {
+   "id": "c1572",
+   "label": "746 ImageData(**kwargs_data, ra_at_xy_0=0): the key is given twice (TypeError)",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "data_class = ImageData(**kwargs_data)"
+   ],
+   "new": [
+    "data_class = ImageData(**kwargs_data, ra_at_xy_0=0)"
+   ]
   }
  ]
 }
