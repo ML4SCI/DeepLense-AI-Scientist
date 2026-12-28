@@ -2939,6 +2939,7 @@ class _Walker:
         binding_sites: Counter[str] | None = None,
     ) -> None:
         self.bound_names = bound_names
+        self.own_operator_methods: frozenset[str] = frozenset()
         self.binding_sites = binding_sites or Counter()
         self.shadowed_exits = shadowed_exits
         self.numpy_aliases = numpy_aliases
@@ -3963,6 +3964,7 @@ class _Walker:
             for el in target.elts:
                 self.delete(el, state)
         elif isinstance(target, (ast.Subscript, ast.Attribute)):
+            self._run_own_operator(target, state)
             self.invalidate(self._mutable_target_ids(target.value, state), state)
 
     def block(self, stmts: list[ast.stmt], state: _State) -> bool:
@@ -4615,6 +4617,8 @@ class _Walker:
                 return self.block(node.orelse, state)
         elif self.calls(node.iter, state, in_loop_iter=True):
             return True
+        else:
+            self._run_own_operator(node, state)
 
         entry = state.copy()
         all_breaks: list[_State] = []
@@ -5174,6 +5178,45 @@ class _Walker:
         walrus_state: _State | None = None,
     ) -> bool:
         """Follow the calls in an expression or simple statement; True if one never returns."""
+        if self._follow_calls(
+            node, state, built, in_loop_iter=in_loop_iter, walrus_state=walrus_state
+        ):
+            return True
+        self._run_own_operator(node, state, built)
+        return False
+
+    def _run_own_operator(
+        self, node: ast.AST, state: _State, built: dict[int, Any] | None = None
+    ) -> None:
+        """Treat an operation that could reach an own operator method as an unknown call."""
+        methods, operands = _operator_use(node)
+        if not methods & self.own_operator_methods or not operands:
+            return
+        values = [
+            _resolve(o, state.symbols, built=built, mutated=state.mutated, bound=self.bound_names)
+            for o in operands
+        ]
+        # Numbers, strings, lists and dicts keep their built-in operators.
+        if all(v != UNRESOLVED and not isinstance(v, _Built) for v in values):
+            return
+        arguments = list(operands)
+        if isinstance(node, ast.Subscript):
+            arguments.append(node.slice)  # only the base decides, but the method gets the index too
+        ids: set[int] = set()
+        for operand in arguments:
+            ids.update(self._expr_tracked_ids(operand, state, built))
+        self.invalidate(ids, state)
+        self.run_escaped(state)
+
+    def _follow_calls(
+        self,
+        node: ast.AST,
+        state: _State,
+        built: dict[int, Any] | None = None,
+        *,
+        in_loop_iter: bool = False,
+        walrus_state: _State | None = None,
+    ) -> bool:
         if isinstance(node, ast.Lambda):
             a = node.args
             for expr in (*a.defaults, *(d for d in a.kw_defaults if d is not None)):
@@ -6152,42 +6195,51 @@ _COMPARE_METHODS = {
 }
 
 
-_SUBSCRIPT_METHODS = {ast.Load: "__getitem__", ast.Store: "__setitem__", ast.Del: "__delitem__"}
+_SUBSCRIPT_METHODS = {
+    ast.Load: ("__getitem__", "__missing__", "__class_getitem__"),
+    ast.Store: ("__setitem__",),
+    ast.Del: ("__delitem__",),
+}
 
 
-def _used_operator_methods(tree: ast.Module) -> set[str]:
-    """Names of the operator methods that the script's operators could dispatch to."""
-    used: set[str] = set()
+def _operator_use(node: ast.AST) -> tuple[set[str], list[ast.expr]]:
+    """The operator methods ``node`` could dispatch to, and the operands they receive."""
+    if isinstance(node, (ast.BinOp, ast.AugAssign)):
+        name = _OPERATOR_NAMES[type(node.op)]
+        methods = {f"__{name}__", f"__r{name}__"}
+        if isinstance(node, ast.BinOp):
+            return methods, [node.left, node.right]
+        return methods | {f"__i{name}__"}, [node.target, node.value]
+    if isinstance(node, ast.Subscript):
+        return set(_SUBSCRIPT_METHODS[type(node.ctx)]), [node.value]
+    if isinstance(node, ast.UnaryOp) and type(node.op) in _UNARY_METHODS:
+        return {_UNARY_METHODS[type(node.op)]}, [node.operand]
+    if isinstance(node, ast.Compare):
+        methods = {m for op in node.ops for m in _COMPARE_METHODS.get(type(op), ())}
+        return methods, [node.left, *node.comparators]
+    # A for loop or ** over an own object runs __getitem__ without brackets.
+    # ** needs keys() first, so only a class that defines it can be spread.
+    if isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
+        return {"__getitem__"}, [node.iter]
+    if isinstance(node, ast.Dict):
+        spread = [v for k, v in zip(node.keys, node.values) if k is None]
+        return {"keys"}, spread
+    if isinstance(node, ast.Call):
+        return {"keys"}, [k.value for k in node.keywords if k.arg is None]
+    return set(), []
+
+
+def _own_operator_methods(tree: ast.Module) -> frozenset[str]:
+    """Names of the methods that the script's own classes define."""
+    names: set[str] = set()
     for node in ast.walk(tree):
-        if isinstance(node, (ast.BinOp, ast.AugAssign)):
-            name = _OPERATOR_NAMES[type(node.op)]
-            used.update((f"__{name}__", f"__r{name}__"))
-            if isinstance(node, ast.AugAssign):
-                used.add(f"__i{name}__")
-        elif isinstance(node, ast.Subscript):
-            used.add(_SUBSCRIPT_METHODS[type(node.ctx)])
-        elif isinstance(node, ast.UnaryOp) and type(node.op) in _UNARY_METHODS:
-            used.add(_UNARY_METHODS[type(node.op)])
-        elif isinstance(node, ast.Compare):
-            for op in node.ops:
-                used.update(_COMPARE_METHODS.get(type(op), ()))
-    return used
-
-
-def _may_have_effects(method: ast.stmt) -> bool:
-    """False only for a plain method that just returns or computes values."""
-    if not isinstance(method, ast.FunctionDef) or method.decorator_list:
-        return True
-    for stmt in method.body:
-        for node in ast.walk(stmt):
-            if isinstance(node, (ast.Call, ast.Global, ast.Nonlocal, ast.Delete,
-                                 ast.Import, ast.ImportFrom, ast.NamedExpr)):
-                return True
-            if isinstance(node, (ast.Attribute, ast.Subscript)) and not isinstance(node.ctx, ast.Load):
-                return True
-            if isinstance(node, ast.AugAssign):
-                return True
-    return False
+        if isinstance(node, ast.ClassDef):
+            for item in node.body:
+                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    names.add(item.name)
+                elif isinstance(item, ast.Assign):
+                    names.update(t.id for t in item.targets if isinstance(t, ast.Name))
+    return frozenset(names)
 
 
 def _annotation_may_run_code(annotation: ast.expr) -> bool:
@@ -6206,19 +6258,9 @@ def _annotation_may_run_code(annotation: ast.expr) -> bool:
     return False
 
 
-def _has_operator_or_annotation_effects(tree: ast.Module) -> bool:
-    """True when an own operator method or an annotation can run code the walk misses."""
-    used = _used_operator_methods(tree)
+def _has_annotation_effects(tree: ast.Module) -> bool:
+    """True when an annotation can run code the walk misses."""
     for node in ast.walk(tree):
-        if isinstance(node, ast.ClassDef):
-            for item in node.body:
-                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    if item.name in used and _may_have_effects(item):
-                        return True
-                elif isinstance(item, ast.Assign) and any(
-                    isinstance(t, ast.Name) and t.id in used for t in item.targets
-                ):
-                    return True
         annotations = []
         if isinstance(node, ast.arg):
             annotations.append(node.annotation)
@@ -6238,7 +6280,7 @@ def extract_lenstronomy_inputs(code: str) -> _Extracted:
     if (
         _has_dynamic_escape(tree)
         or _has_lenstronomy_escape(tree)
-        or _has_operator_or_annotation_effects(tree)
+        or _has_annotation_effects(tree)
     ):
         found = _Extracted()
         for attr in _ALL_EXTRACTED_FIELDS:
@@ -6277,6 +6319,7 @@ def extract_lenstronomy_inputs(code: str) -> _Extracted:
         walker.numpy_output_path_names,
         walker.numpy_output_path_expr_ids,
     )
+    walker.own_operator_methods = _own_operator_methods(tree)
     ended = walker.block(tree.body, state)
     # Re-walk escaped callbacks at script completion only when the main walk found
     # a direct render call. This supplies final globals to atexit callbacks for the
