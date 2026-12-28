@@ -315,6 +315,16 @@ def _load_images(ref: DatasetRef) -> tuple[np.ndarray, np.ndarray]:
     return x, np.asarray(ys, dtype=np.int64)
 
 
+def _normalization_stats(images: np.ndarray) -> tuple[float, float]:
+    # Preserve the float32 statistics used by published runs when finite.
+    with np.errstate(over="ignore", invalid="ignore"):
+        mean, std = float(images.mean()), float(images.std())
+    if std == 0.0 or not (np.isfinite(mean) and np.isfinite(std)):
+        mean, std = float(images.mean(dtype=np.float64)), float(images.std(dtype=np.float64))
+    std = std or 1.0
+    return mean, std
+
+
 def _normalize_images(images: np.ndarray, mean: float, std: float) -> np.ndarray:
     with np.errstate(over="raise"):
         try:
@@ -552,12 +562,7 @@ class TorchTrainBackend:
                     f"for class(es) {missing}."
                 )
 
-        # Preserve the float32 statistics used by published runs when finite.
-        with np.errstate(over="ignore", invalid="ignore"):
-            mean, std = float(x.mean()), float(x.std())
-        if std == 0.0 or not (np.isfinite(mean) and np.isfinite(std)):
-            mean, std = float(x.mean(dtype=np.float64)), float(x.std(dtype=np.float64))
-        std = std or 1.0
+        mean, std = _normalization_stats(x)
         x = _normalize_images(x, mean, std)
         if es_x is not None:
             es_x = _normalize_images(es_x, mean, std)
