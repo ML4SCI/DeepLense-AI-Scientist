@@ -88,6 +88,12 @@ def main() -> int:
     if not all(classes) or len(set(classes)) != len(classes):
         p.error("--classes must contain unique, nonempty class names")
 
+    if os.path.isdir(args.out):
+        p.error(
+            f"argument --out: {args.out} is a directory; "
+            f"pass a file path such as {os.path.join(args.out, 'results.json')}"
+        )
+
     out_resolved = Path(args.out).expanduser().resolve()
     for protected in PUBLISHED_E4_ARTIFACTS:
         protected_resolved = protected.resolve()
