@@ -239,13 +239,13 @@ def test_main_rejects_colliding_output_paths(
 @pytest.mark.parametrize(
     ("extra_args", "expected_msg"),
     [
-        (["--n-candidates", "0"], "num_candidates must be >= 1"),
-        (["--top-k", "0"], "top_k must be >= 1"),
+        (["--n-candidates", "0"], "num_candidates must be an integer >= 1"),
+        (["--top-k", "0"], "top_k must be an integer >= 1"),
         (["--recheck-epochs", "1001"], "recheck_epochs must be <= 1000"),
         (["--halving-rungs", "2,1001"], "halving_rungs entries must be <= 1000"),
         (["--halving-rungs", "4,2"], "halving_rungs must be strictly increasing"),
         (["--halving-eta", "1"], "halving_eta must be an integer >= 2"),
-        (["--explore-k", "-1"], "explore_k must be >= 0"),
+        (["--explore-k", "-1"], "explore_k must be an integer >= 0"),
         (["--time-cap-s", "0"], "time_cap_s must be a positive finite number"),
         (["--recheck-top-n", "-1"], "recheck_top_n must be >= 0"),
         (
@@ -285,8 +285,8 @@ def test_main_rejects_invalid_search_args_before_data_or_models(
 @pytest.mark.parametrize(
     ("extra_args", "expected_msg"),
     [
-        (["--n-candidates", "0"], "num_candidates must be >= 1"),
-        (["--top-k", "0"], "top_k must be >= 1"),
+        (["--n-candidates", "0"], "num_candidates must be an integer >= 1"),
+        (["--top-k", "0"], "top_k must be an integer >= 1"),
     ],
 )
 def test_live_llm_rejects_invalid_search_args_without_constructing_models(

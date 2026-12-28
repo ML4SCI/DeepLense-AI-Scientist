@@ -398,8 +398,8 @@ class ArchitectureSearch:
             ("candidate_epochs", candidate_epochs),
             ("rounds", rounds),
         ):
-            if isinstance(value, bool) or value < 1:
-                raise ValueError(f"{name} must be >= 1, got {value!r}")
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"{name} must be an integer >= 1, got {value!r}")
         # Otherwise TrainingConfig rejects it only in _evaluate, after the
         # generator and judge calls.
         if candidate_epochs > MAX_EPOCHS:
@@ -407,8 +407,8 @@ class ArchitectureSearch:
                 f"candidate_epochs must be <= {MAX_EPOCHS} (the TrainingConfig limit), "
                 f"got {candidate_epochs!r}"
             )
-        if isinstance(explore_k, bool) or explore_k < 0:
-            raise ValueError(f"explore_k must be >= 0, got {explore_k!r}")
+        if isinstance(explore_k, bool) or not isinstance(explore_k, int) or explore_k < 0:
+            raise ValueError(f"explore_k must be an integer >= 0, got {explore_k!r}")
         if explore_seed is not None and isinstance(explore_seed, bool):
             raise ValueError(f"explore_seed must be an int or None, got {explore_seed!r}")
         if time_cap_s is not None and (
