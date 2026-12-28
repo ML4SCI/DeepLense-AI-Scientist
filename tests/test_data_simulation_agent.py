@@ -2002,3 +2002,9 @@ def test_breaking_arun_stream_events_on_result_allows_immediate_reject(tmp_path:
             await stream.aclose()
 
     asyncio.run(run())
+
+
+def test_sim_system_prompt_documents_model_ii_iii_source_redshift_limit():
+    assert "z_source <= 1.0" in SIM_SYSTEM_PROMPT
+    assert "Model_II" in SIM_SYSTEM_PROMPT
+    assert "Model_III" in SIM_SYSTEM_PROMPT
