@@ -6273,6 +6273,11 @@ class _Walker:
         state.found = final.found
         state.last_render_ids = final.last_render_ids
         state.render_expr_values.update(final.render_expr_values)
+        # A name the function did not bind itself is the caller's, so what the body did to
+        # its render provenance (a store through it, for instance) belongs to the caller.
+        for name, provenance in final.render_values.items():
+            if name not in fn_locals:
+                state.render_values[name] = provenance
         state.save_events = final.save_events
 
         returned_provenance = final.return_render_ids
