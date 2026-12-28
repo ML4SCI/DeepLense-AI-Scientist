@@ -234,3 +234,28 @@ def test_main_rejects_colliding_output_paths(
     else:
         assert not out.exists()
         assert not Path(md_out).exists()
+@pytest.mark.parametrize("out_flag", ["--out", "--md-out"])
+def test_main_refuses_to_overwrite_resummarize_input(
+    out_flag, input_and_alias, tmp_path, capsys
+):
+    from scripts import run_recovery_search_comparison as script
+
+    source, out = input_and_alias
+    before = source.read_bytes()
+    other_out = tmp_path / ("report.md" if out_flag == "--out" else "report.json")
+    argv = [
+        "--resummarize",
+        str(source),
+        "--out",
+        str(out if out_flag == "--out" else other_out),
+        "--overwrite",
+    ]
+    if out_flag == "--md-out":
+        argv.extend(["--md-out", str(out)])
+
+    with pytest.raises(SystemExit) as exc:
+        script.main(argv)
+
+    assert exc.value.code == 2
+    assert "must be different files" in capsys.readouterr().err
+    assert source.read_bytes() == before
