@@ -245,12 +245,20 @@ are 0.002–0.021.
   gets identical outputs apart from the seed metadata.
 - Saliency explains the true-class logit, and the #360 models predict the true class
   on only 35–40 of the 63 images per seed, so some maps explain a wrong prediction.
+- The blank baseline image is itself put in a class: no_sub in all five measured seeds
+  and in four of the five #360 seeds, and cdm in #360 seed 1. IG adds up to the
+  difference from the blank image's score, so 83 of the 105 measured and 79 of the 105
+  #360 no_sub maps add up to a drop in the no_sub logit. In #360 seed 1, none of the 21
+  no_sub maps adds up to a drop, but all 21 cdm maps add up to a drop in the cdm logit.
+  `ig_over_input` uses absolute values, so it doesn't show the direction
+  ([#1090](https://github.com/ML4SCI/DeepLense-AI-Scientist/issues/1090)).
 - The 21 images per class are 7 conditions of 3 lens groups, so they are not 21
   independent images. Group by group, the 0.25″ preference does not hold everywhere:
   in group 099, no_sub is below its randomised value in #360 seeds 1 and 3 and in
   measured seed 1, and axion in #360 seed 1 and measured seeds 1 and 2. cdm in group
   099 is below its randomised value in every #360 seed and in measured seeds 0, 1, 3
-  and 4.
+  and 4, and cdm in group 000 in #360 seeds 0 and 1 (1.013 against 1.058, and 0.941
+  against 1.031).
 - For no_sub, `ring_matched` is byte-identical to `nominal` by design, so those rows
   repeat each other, as on the measured-run page.
 - The measured run (2026-12-19, commit `9d5305f`) predates
@@ -301,7 +309,8 @@ folder, both outside the repository). The other files are unchanged.
 The #360 checkpoints are the archive's; `model.pt` in each seed folder is a
 byte-identical copy.
 
-The measured run's five checkpoints (as `cnn_medium_s4_seed<N>.pt`) and the ten
+The measured run's five checkpoints (as `cnn_medium_s4_seed<N>.pt`) and five
+`maps.npz` files (as `measured_run_seed<N>_maps.npz`), and the ten
 `val_probabilities.json` files, five per set, are in the release
 [`model1-measured-run-checkpoints-v1`](https://github.com/WadekarPrashant/DeepLense-AI-Scientist/releases/tag/model1-measured-run-checkpoints-v1).
 Its `SHA256SUMS` lists the same hashes as the table below and the measured run's
