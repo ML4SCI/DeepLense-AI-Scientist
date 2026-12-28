@@ -287,12 +287,14 @@ def judge_ranks(search: Mapping[str, Any]) -> dict[str, Optional[int]]:
             judged.append(name)
 
     ranks: dict[str, Optional[int]] = dict.fromkeys(judged)
-    for position, index in enumerate(dict.fromkeys(ranking), start=1):
+    # Check every entry first: True and 1.0 hash like 1, so deduplication would hide them.
+    for index in ranking:
         if (not isinstance(index, int) or isinstance(index, bool)
                 or not 0 <= index < len(judged)):
             raise ValueError(
                 f"judge_ranking index {index!r} is outside the {len(judged)} judged candidates"
             )
+    for position, index in enumerate(dict.fromkeys(ranking), start=1):
         ranks[judged[index]] = position
     return ranks
 
