@@ -3026,6 +3026,10 @@ class _Walker:
         self.shadowed_exits = shadowed_exits
         self.numpy_aliases = numpy_aliases
         self.functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
+        # The def a name held before it was redefined: a call may run either one.
+        self.earlier_defs: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
+        # How deep the walk is inside an assignment target's sub-expressions.
+        self.target_depth = 0
         self.active: list[str] = []
         self.returns: list[list[_State]] = []  # one list per running function
         self.loop_breaks: list[list[_State]] = []  # break exits per running loop
@@ -4094,6 +4098,8 @@ class _Walker:
                 if self.calls(expr, state):  # default values run when the def does
                     return True
             self._capture_defaults(node, state)
+            if node.name in self.functions:
+                self.earlier_defs[node.name] = self.functions[node.name]
             self.functions[node.name] = node  # the body runs only where it is called
             self._defs += 1
             for deco in reversed(node.decorator_list):
@@ -4385,6 +4391,7 @@ class _Walker:
             if self.calls(expr, state):
                 return True
         saved = dict(self.functions)
+        saved_earlier = dict(self.earlier_defs)
         body = state.copy()
         class_globals = _direct_globals(node.body)
         self._isolated_scope_depth += 1
@@ -4407,6 +4414,7 @@ class _Walker:
         overwritten_globals = (propagated_class_globals - class_globals) & class_bindings
         class_globals |= propagated_class_globals
         self.functions = saved
+        self.earlier_defs = saved_earlier
         self._defs += 1
         self.invalidate(body.mutated, state)
         state.found = _merge([state, body]).found
@@ -5288,6 +5296,7 @@ class _Walker:
             value = fresh
         if isinstance(target, ast.Name):
             self.functions.pop(target.id, None)  # no longer the def that was bound to this name
+            self.earlier_defs.pop(target.id, None)
             state.render_values.pop(target.id, None)
             state.symbols[target.id] = value
             if alias_ids:
@@ -5332,7 +5341,12 @@ class _Walker:
             # Python evaluates the base and then the index before it stores, so a call
             # there runs even though the target itself only holds a value. Walk them
             # here, right before the store, left to right, exactly once.
-            if self.calls(target.value, state):
+            self.target_depth += 1
+            try:
+                ended = self.calls(target.value, state)
+            finally:
+                self.target_depth -= 1
+            if ended:
                 return True
             # Python reads the base before the index runs, so remember what the base was
             # then: an index can rebind the very name the base was read from.
@@ -5347,7 +5361,12 @@ class _Walker:
                 bound=self.bound_names,
             )
             if isinstance(target, ast.Subscript):
-                if self._walk_slice_exprs(target.slice, state):
+                self.target_depth += 1
+                try:
+                    slice_ended = self._walk_slice_exprs(target.slice, state)
+                finally:
+                    self.target_depth -= 1
+                if slice_ended:
                     return True
                 if store:
                     self._invalidate_render_container_provenance(target.value, state)
@@ -5790,6 +5809,15 @@ class _Walker:
                 self._escape_call_args(call, state, built)
                 self.escape_function(fn, state)
                 return False
+            earlier = self.earlier_defs.get(call.func.id) if self.target_depth else None
+            if earlier is not None and earlier is not fn:
+                # The name has two defs and either may be the one that runs: run both and
+                # keep what each of them changed.
+                other = state.copy()
+                first = self.run(earlier, call, other, built)
+                second = self.run(fn, call, state, built)
+                state.take(_merge([other, state]))
+                return first and second
             return self.run(fn, call, state, built)
         if not modeled and not self._is_safe_unmodeled_builtin(call, state, built, in_loop_iter):
             self._escape_call_args(call, state, built, include_receiver=True)
@@ -6241,6 +6269,7 @@ class _Walker:
         fn_locals = frozenset(_direct_local_bindings(fn))
         shared = set(fn_globals | fn_nonlocals)
         saved_functions = dict(self.functions)
+        saved_earlier_defs = dict(self.earlier_defs)
         # A parameter shadows any def of the same name: the call in the body runs the
         # value that was passed, not the function defined outside.
         for name in (
@@ -6266,6 +6295,7 @@ class _Walker:
         self.active.pop()
         functions_changed = self.functions != saved_functions
         self.functions = saved_functions
+        self.earlier_defs = saved_earlier_defs
         if functions_changed:
             self._defs += 1
         if not paths:
