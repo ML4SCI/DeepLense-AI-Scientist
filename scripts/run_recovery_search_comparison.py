@@ -1373,6 +1373,43 @@ def main(argv: Optional[list[str]] = None) -> int:
     from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
     from dlens.tools._training import build_dataset_ref, require_distinct_dirs
 
+    common_search_kwargs = dict(
+        num_candidates=10 if args.n_candidates is None else args.n_candidates,
+        top_k=args.top_k,
+        rounds=args.max_rounds,
+        candidate_epochs=args.candidate_epochs,
+    )
+    recovery_kwargs = dict(
+        explore_k=args.explore_k,
+        explore_seed=args.explore_seed,
+        time_cap_s=args.time_cap_s,
+        probe_cost=args.probe_cost,
+        strategy="halving",
+        halving_eta=args.halving_eta,
+        halving_rungs=halving_rungs,
+        recheck_top_n=args.recheck_top_n,
+        recheck_epochs=args.recheck_epochs,
+    )
+    try:
+        # Validate both baseline and recovery search configs before dataset access or model calls.
+        ArchitectureSearch(
+            train_backend=object(),
+            infer_backend=object(),
+            generator=object(),
+            judge=object(),
+            **common_search_kwargs,
+        )
+        ArchitectureSearch(
+            train_backend=object(),
+            infer_backend=object(),
+            generator=object(),
+            judge=object(),
+            **common_search_kwargs,
+            **recovery_kwargs,
+        )
+    except ValueError as exc:
+        p.error(str(exc))
+
     root = os.path.expanduser(args.data_root)
     train_path = os.path.join(root, args.train_dir)
     val_path = os.path.join(root, args.val_dir)
@@ -1539,18 +1576,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         p.error(str(exc))
 
     base_arm = _run_arm("baseline")
-    rec_arm = _run_arm(
-        "recovery",
-        explore_k=args.explore_k,
-        explore_seed=args.explore_seed,
-        time_cap_s=args.time_cap_s,
-        probe_cost=args.probe_cost,
-        strategy="halving",
-        halving_eta=args.halving_eta,
-        halving_rungs=halving_rungs,
-        recheck_top_n=args.recheck_top_n,
-        recheck_epochs=args.recheck_epochs,
-    )
+    rec_arm = _run_arm("recovery", **recovery_kwargs)
 
     eq_base_val: Optional[float] = None
     eq_scored: dict[str, Any] = {}

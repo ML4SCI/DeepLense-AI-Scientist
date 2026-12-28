@@ -440,6 +440,11 @@ class ArchitectureSearch:
                     raise ValueError(
                         f"halving_rungs entries must be integers >= 1, got {r!r}"
                     )
+                if r > MAX_EPOCHS:
+                    raise ValueError(
+                        f"halving_rungs entries must be <= {MAX_EPOCHS} (the TrainingConfig limit), "
+                        f"got {r!r}"
+                    )
             for a, b in zip(rungs_list, rungs_list[1:]):
                 if a >= b:
                     raise ValueError(
@@ -456,6 +461,11 @@ class ArchitectureSearch:
             or recheck_epochs < 1
         ):
             raise ValueError(f"recheck_epochs must be >= 1 or None, got {recheck_epochs!r}")
+        if recheck_epochs is not None and recheck_epochs > MAX_EPOCHS:
+            raise ValueError(
+                f"recheck_epochs must be <= {MAX_EPOCHS} (the TrainingConfig limit), "
+                f"got {recheck_epochs!r}"
+            )
         if recheck_top_n == 0 and recheck_epochs is not None:
             raise ValueError("recheck_epochs requires recheck_top_n > 0")
         if recheck_top_n > 0 and recheck_epochs is None:
