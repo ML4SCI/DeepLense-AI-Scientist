@@ -7,7 +7,8 @@ that the five checkpoints trained for
 [#360](https://github.com/ML4SCI/DeepLense-AI-Scientist/issues/360) have different
 weights, and that a side-by-side comparison was pending. This page is that comparison:
 the #360 checkpoints scored on the same 3,600 validation images and explained on the
-same 63 saliency images, with the same scripts, settings, machine and devices.
+same 63 saliency images, with the same scripts, settings, machine and devices as the
+measured run. The two sets were trained on different machines (see [Setup](#setup)).
 
 Nothing published changes. The measured-run numbers below are copied from its
 [`README.md`](README.md) and [`summary.json`](summary.json), which stay exactly as they
@@ -17,27 +18,36 @@ The two sets are shown side by side and never pooled.
 In short:
 
 - **Accuracy** is 0.649–0.823 for the measured run (mean 0.731, 95% interval
-  [0.643, 0.820]) and 0.651–0.856 for the #360 set (mean 0.777, [0.680, 0.875]). The
-  two intervals overlap almost entirely.
-- **The seeds behave alike in both sets.** Seed 1 is the weakest in both (0.6486 and
-  0.6506), and the class each seed misses most is the same in seeds 0–3.
+  [0.643, 0.820]) and 0.651–0.856 for the #360 set (mean 0.777, [0.680, 0.874]). The
+  intervals overlap, so five seeds per set can't tell the two means apart: the #360
+  mean is higher by 0.046, with a 95% Welch interval of [−0.063, +0.155].
+- **Some seed patterns repeat.** Seed 1 is the weakest in both sets (0.6486 and
+  0.6506), and the class each seed misses most is the same in seeds 0–3. Others don't:
+  in seeds 0, 2 and 4 the two sets' bootstrap accuracy intervals don't overlap, and
+  seeds 0 and 4 have temperatures on opposite sides of 1. With five seeds, two
+  unrelated sets would share the same weakest seed one time in five, so this is a lead
+  for [#783](https://github.com/ML4SCI/DeepLense-AI-Scientist/issues/783), not a
+  result.
 - **Split-half temperature scaling lowers the pooled ECE in every seed of both sets**:
   mean 0.0715 → 0.0395 for the measured run and 0.0752 → 0.0253 for the #360 set. The
   fitted temperature is on the same side of 1 in seeds 1, 2 and 3 only.
-- **Saliency:** at 0.25″, no_sub and axion put more attribution on the ring than the
-  randomised-weights model in every seed of both sets. cdm is weaker in both sets, and
-  in #360 seeds 0, 1 and 3 it is not above its randomised value at 0.5″.
+- **Saliency:** at 0.25″, averaged over the 21 images of each class, no_sub and axion
+  put more attribution on the ring than the randomised-weights model in every seed of
+  both sets; lens group by lens group they don't always (see [Caveats](#caveats)). cdm
+  is weaker in both sets, and in #360 seeds 0, 1 and 3 it is not above its randomised
+  value at 0.5″.
 
 ## Setup
 
 | | Measured run | #360 set |
 |---|---|---|
 | Checkpoints | trained in the run for #426, seeds 0–4 | the #360 archive `shift360_model1_checkpoints_v1.tar.gz` (SHA-256 `cc42ac2b613125c6dc1f5f7c57b737bd1e5d1c3f21faae17dbc90565ed74c6a4`), seeds 0–4, the same checkpoints as [`model1_reference_run`](../model1_reference_run/README.md) |
-| Training | the #360 config, training-set digest `88738158b813e36cb2699b7d1c0e1520a69aa75a4bde90146ec7319e96c80c35` | the same config and digest, checked against the archive's `manifest.json` (SHA-256 `fa256e1f0d542a9b902c74c363ca28a44c7d371cf14172dd8f96318be96443cf`) |
+| Training | the #360 config, training-set digest `88738158b813e36cb2699b7d1c0e1520a69aa75a4bde90146ec7319e96c80c35`, on the machine below (MPS) | the same config and digest, checked against the archive's `manifest.json` (SHA-256 `fa256e1f0d542a9b902c74c363ca28a44c7d371cf14172dd8f96318be96443cf`), but on another machine: Python 3.13.13, torch 2.13.0, macOS 27.2.1 (arm64), as recorded in the archive's `checkpoint_metadata.json` and the measured run's caveats |
 | Scoring | `run_model1_calibration_seeds.py`, commit `9d5305f`, MPS | the same script at commit `63984acd673c8eb5beaa4cdfd40e28446044748f` with `--checkpoints-dir` ([#785](https://github.com/ML4SCI/DeepLense-AI-Scientist/pull/785)), MPS |
 | Saliency | `run_saliency.py`, defaults, CPU | `run_saliency.py` at `63984ac`, defaults, CPU |
 | BatchNorm | running statistics as trained (`model.eval()`) | the same |
-| Machine | Apple M1 (8 GB), macOS 27.0.1; Python 3.12.15, torch 2.13.0, numpy 2.4.6 | the same machine and versions |
+| Machine for scoring and saliency | Apple M1 (8 GB), macOS 27.0.1; Python 3.12.15, torch 2.13.0, numpy 2.4.6 | the same machine and versions |
+| Date | 2026-12-19 | 2026-12-24 |
 | Time | about 570 s of training per seed; about 1,330 s of saliency per seed | 12.0–12.8 s of inference per seed (202 s for the whole scoring run); 1,314–1,336 s of saliency per seed |
 | LLM calls | none | none |
 
@@ -63,7 +73,7 @@ the script checks that its hash is unchanged.
 
 ## Inputs
 
-The inputs were regenerated, not copied, and checked against the published hashes
+The images were regenerated, not copied, and checked against the published hashes
 before use:
 
 | Input | Check | Result |
@@ -71,7 +81,7 @@ before use:
 | Raw images, 10,800 | raw-data list hash from the [measured run](README.md#files-outside-the-repository-sha-256) | `b731fe6ea5ec9f00720f71c9024225aa8c2a91a659998e2522692c273a6c157e`, equal |
 | Training set, 1,800 | canonical digest | `88738158b813e36cb2699b7d1c0e1520a69aa75a4bde90146ec7319e96c80c35`, equal |
 | Validation set, 3,600 | canonical digest of the images outside the 2,400-per-class train slice, against the same digest of the measured run's validation files | `7c08f94e2a4b9205cead7957dcdb9c2ef10f2d4ed21a892663acf439267cff50`, equal |
-| Benchmark, groups 000–099 | benchmark list hash (2,100 images and `manifest.json`) | `d12c9b6089f5c16b96e6ccc1ec7e8aaa460ba4346c83d3c86f15d0624a0001b8`, equal |
+| Benchmark, groups 000–099 | benchmark list hash (2,100 images and `manifest.json`) | `d12c9b6089f5c16b96e6ccc1ec7e8aaa460ba4346c83d3c86f15d0624a0001b8`, equal with the published `manifest.json` in the folder; with the regenerated one it is `86bafcd7bd34f395830e5b41fd7548314bd59937f0f3460f59665265314741ef` (see below) |
 
 The images were made with the measured run's commands (`gen_model1_dataset.py` and
 `gen_model1_distribution_shift.py --groups 100`, at commit `9d5305f`), with the
@@ -81,9 +91,11 @@ simulator versions pinned in `sandbox/Dockerfile` (Python 3.10, numpy 1.26.4, sc
 images are byte-identical to the measured run's. The regenerated benchmark
 `manifest.json` differs from the published one only in the last digit of 15
 floating-point metadata values (for example `exposure` 1181.307157479427 against
-1181.3071574794271), so the published manifest (SHA-256
-`d4fc6b19b17fc5a10a2ab50a68749c7d5391a3ffdb755c67b1da08aad7911cfd`) was used. It
-describes the same 2,100 images, and every `saliency.json` records its hash.
+1181.3071574794271); its SHA-256 is
+`76448f831b847a45aa92025f58de69c7cb4a831dd12417a82ff00cbf8704fcd5`. The published
+manifest (SHA-256 `d4fc6b19b17fc5a10a2ab50a68749c7d5391a3ffdb755c67b1da08aad7911cfd`)
+was used instead, so the image hashes and ring radii are exactly the measured run's.
+It describes the same 2,100 images, and every `saliency.json` records its hash.
 
 ## Calibration per seed (3,600 validation images)
 
@@ -133,6 +145,11 @@ is the mean of the two 1,800-image values. The pooled value is the one to quote.
 | 3 | 0.0651 / 0.0895 | 0.0368 / 0.0343 | 0.0368 / 0.0359 | 0.5465 → 0.5120 | 0.3248 → 0.3068 |
 | 4 | 0.0575 / 0.0473 | 0.0266 / 0.0321 | 0.0365 / 0.0361 | 0.4406 → 0.4349 | 0.2681 → 0.2644 |
 | Mean | 0.0715 / 0.0752 | 0.0395 [0.0202, 0.0588] / 0.0253 [0.0114, 0.0392] | 0.0439 [0.0252, 0.0625] / 0.0311 [0.0191, 0.0431] | 0.5153 → 0.4911 | 0.3151 → 0.3017 |
+
+The averaged ECE before scaling is 0.0727 for the measured run and 0.0761 for the
+#360 set (means of the two halves). In #360 seed 0, scaling lowers the pooled ECE
+(0.0198 → 0.0146) but raises the averaged one (0.0228 → 0.0277); in every other seed
+of both sets, both fall.
 
 The measured run's NLL and Brier before and after scaling are in its
 [README](README.md#temperature-scaling-fitted-on-one-half-and-scored-on-the-other)
@@ -228,6 +245,12 @@ are 0.002–0.021.
   gets identical outputs apart from the seed metadata.
 - Saliency explains the true-class logit, and the #360 models predict the true class
   on only 35–40 of the 63 images per seed, so some maps explain a wrong prediction.
+- The 21 images per class are 7 conditions of 3 lens groups, so they are not 21
+  independent images. Group by group, the 0.25″ preference does not hold everywhere:
+  in group 099, no_sub is below its randomised value in #360 seeds 1 and 3 and in
+  measured seed 1, and axion in #360 seed 1 and measured seeds 1 and 2. cdm in group
+  099 is below its randomised value in every #360 seed and in measured seeds 0, 1, 3
+  and 4.
 - For no_sub, `ring_matched` is byte-identical to `nominal` by design, so those rows
   repeat each other, as on the measured-run page.
 - The measured run (2026-12-19, commit `9d5305f`) predates
@@ -275,8 +298,15 @@ folder, both outside the repository). The other files are unchanged.
 
 ## Files outside the repository (SHA-256)
 
-The checkpoints are the archive's; `model.pt` in each seed folder is a byte-identical
-copy.
+The #360 checkpoints are the archive's; `model.pt` in each seed folder is a
+byte-identical copy.
+
+The measured run's five checkpoints (as `cnn_medium_s4_seed<N>.pt`) and the ten
+`val_probabilities.json` files, five per set, are in the release
+[`model1-measured-run-checkpoints-v1`](https://github.com/WadekarPrashant/DeepLense-AI-Scientist/releases/tag/model1-measured-run-checkpoints-v1).
+Its `SHA256SUMS` lists the same hashes as the table below and the measured run's
+[file table](README.md#files-outside-the-repository-sha-256); renaming a file does not
+change its hash.
 
 | Seed | Checkpoint | `val_probabilities.json` | `maps.npz` | `saliency.json` before the path edit |
 |---|---|---|---|---|
