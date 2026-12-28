@@ -29,7 +29,8 @@ class _RecordingFakeBackend:
             }
         )
         return types.SimpleNamespace(
-            weights_path=f"{self._output_root}/{architecture.name}@{config.epochs}"
+            weights_path=f"{self._output_root}/{architecture.name}@{config.epochs}",
+            metrics={},
         )
 
 
@@ -85,3 +86,36 @@ def test_proxy_forwards_deadline_and_output_root_and_skips_probe_recording(tmp_p
     # No deadline set: inner is called without the kwarg at all.
     search._train_with_cap(dataset, spec, cfg, None)
     assert inner.calls[2]["kwargs"] == {}
+
+
+def test_proxy_does_not_record_timed_out_training(tmp_path):
+    runs_root = str(tmp_path / "runs")
+    inner = _RecordingFakeBackend(runs_root)
+    proxy = _RecordingTrainBackend(inner)
+    spec = _spec()
+    dataset = _dataset()
+    cfg = TrainingConfig(loss="cross_entropy", epochs=4, batch_size=32)
+
+    # Finished training (no timed_out key) is recorded.
+    proxy.train(dataset, spec, cfg)
+    finished = f"{runs_root}/cand_a@4"
+    assert proxy.weights_by_key == {("cand_a", 4): finished}
+    assert proxy.last_weights_by_name == {"cand_a": finished}
+
+    # A timed-out retrain at the same budget must not replace it.
+    inner.train = lambda *a, **k: types.SimpleNamespace(
+        weights_path=f"{runs_root}/cand_a@4-timeout",
+        metrics={"timed_out": 1.0},
+    )
+    proxy.train(dataset, spec, cfg)
+    assert proxy.weights_by_key == {("cand_a", 4): finished}
+    assert proxy.last_weights_by_name == {"cand_a": finished}
+
+    # timed_out=0.0 is a finished run and is recorded again.
+    inner.train = lambda *a, **k: types.SimpleNamespace(
+        weights_path=f"{runs_root}/cand_a@4-rerun",
+        metrics={"timed_out": 0.0},
+    )
+    proxy.train(dataset, spec, cfg)
+    assert proxy.weights_by_key == {("cand_a", 4): f"{runs_root}/cand_a@4-rerun"}
+    assert proxy.last_weights_by_name == {"cand_a": f"{runs_root}/cand_a@4-rerun"}
