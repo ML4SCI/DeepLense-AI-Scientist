@@ -25,8 +25,8 @@ def main() -> None:
     p = argparse.ArgumentParser(
         description="Split DeepLense .npy images into train/val"
     )
-    p.add_argument("--src", required=True)
-    p.add_argument("--out", required=True)
+    p.add_argument("--src", required=True, type=os.path.expanduser)
+    p.add_argument("--out", required=True, type=os.path.expanduser)
     p.add_argument("--classes", required=True, help="Comma-separated class names.")
     p.add_argument("--val-frac", type=float, default=0.2)
     p.add_argument("--seed", type=int, default=0)

@@ -685,3 +685,117 @@ def test_existing_output_is_refused_in_process_and_left_unchanged(
     assert snapshot(out) == original
     assert sorted(out.rglob("*")) == entries
     assert marker.read_text(encoding="utf-8") == "keep me"
+
+
+def _isolated_home_env(home):
+    return {**os.environ, "HOME": str(home), "USERPROFILE": str(home)}
+
+
+def test_src_expands_tilde_in_home(tmp_path):
+    home = tmp_path / "home"
+    raw = home / "raw"
+    raw.mkdir(parents=True)
+    for cls in ("no_sub", "cdm"):
+        for i in range(2):
+            (raw / f"{cls}_{i}.npy").touch()
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    out = tmp_path / "out"
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            SCRIPT,
+            "--src=~/raw",
+            f"--out={out}",
+            "--classes",
+            "no_sub,cdm",
+            "--val-frac",
+            "0.5",
+        ],
+        cwd=cwd,
+        env=_isolated_home_env(home),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "no_sub: 1 train / 1 val" in result.stdout
+    assert "cdm: 1 train / 1 val" in result.stdout
+    assert list(cwd.iterdir()) == []
+
+
+def test_src_expands_tilde_with_dry_run(tmp_path):
+    home = tmp_path / "home"
+    raw = home / "raw"
+    raw.mkdir(parents=True)
+    for cls in ("no_sub", "cdm"):
+        for i in range(2):
+            (raw / f"{cls}_{i}.npy").touch()
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    out = tmp_path / "out"
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            SCRIPT,
+            "--src=~/raw",
+            f"--out={out}",
+            "--classes",
+            "no_sub,cdm",
+            "--val-frac",
+            "0.5",
+            "--dry-run",
+        ],
+        cwd=cwd,
+        env=_isolated_home_env(home),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "no_sub: 1 train / 1 val" in result.stdout
+    assert "cdm: 1 train / 1 val" in result.stdout
+    assert not out.exists()
+    assert list(cwd.iterdir()) == []
+
+
+def test_out_expands_tilde_in_home(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    src = tmp_path / "raw"
+    src.mkdir()
+    for cls in ("no_sub", "cdm"):
+        for i in range(2):
+            (src / f"{cls}_{i}.npy").touch()
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            SCRIPT,
+            f"--src={src}",
+            "--out=~/split",
+            "--classes",
+            "no_sub,cdm",
+            "--val-frac",
+            "0.5",
+        ],
+        cwd=cwd,
+        env=_isolated_home_env(home),
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert sorted(p.name for p in (home / "split" / "train").iterdir()) == [
+        "cdm_00000.npy",
+        "no_sub_00000.npy",
+    ]
+    assert sorted(p.name for p in (home / "split" / "val").iterdir()) == [
+        "cdm_00000.npy",
+        "no_sub_00000.npy",
+    ]
+    assert list(cwd.iterdir()) == []
