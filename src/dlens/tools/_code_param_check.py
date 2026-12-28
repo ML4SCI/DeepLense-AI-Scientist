@@ -3456,6 +3456,21 @@ class _Walker:
         if isinstance(target, ast.Name):
             state.render_values[target.id] = UNRESOLVED
 
+    def _invalidate_render_container_value(self, value: Any, state: _State) -> None:
+        """Invalidate render provenance for the container a name held before an index ran."""
+        if not isinstance(value, (list, dict)):
+            return
+        object_ids = set(_obj_ids(value))
+        for name, current in state.symbols.items():
+            is_container = isinstance(current, (list, dict))
+            aliases = set(state.aliases.get(name, ()))
+            if is_container and (
+                current is value or (object_ids and object_ids & set(_obj_ids(current)))
+            ):
+                state.render_values[name] = UNRESOLVED
+            elif object_ids and aliases & object_ids:
+                state.render_values[name] = UNRESOLVED
+
     def _bind_render_provenance(
         self, target: ast.AST, provenance: Any, state: _State
     ) -> None:
@@ -5313,11 +5328,21 @@ class _Walker:
             # Python reads the base before the index runs, so remember what the base was
             # then: an index can rebind the very name the base was read from.
             base_ids = self._mutable_target_ids(target.value, state)
+            # The index can rebind the name the base was read from, so keep the object the
+            # base held: the store lands in that object, and its aliases see it change.
+            base_value = _resolve(
+                target.value,
+                state.symbols,
+                built=None,
+                mutated=state.mutated,
+                bound=self.bound_names,
+            )
             if isinstance(target, ast.Subscript):
                 if self._walk_slice_exprs(target.slice, state):
                     return True
                 if store:
                     self._invalidate_render_container_provenance(target.value, state)
+                    self._invalidate_render_container_value(base_value, state)
             if store:
                 self.invalidate(base_ids | self._mutable_target_ids(target.value, state), state)
                 # Storing a tracked object on an attribute or subscript escapes it into an
