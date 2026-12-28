@@ -11,6 +11,7 @@ from pydantic_ai.exceptions import ModelHTTPError, UnexpectedModelBehavior
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import FunctionModel
 
+from dlens.agents import _experiment_loop
 from dlens.agents._scripted_planner import make_scripted_planner_model
 from dlens.config import OPEN_WEIGHT_PROVIDERS
 from dlens.schemas._downstream import InferResult
@@ -436,16 +437,19 @@ def test_invalid_open_weight_output_preserves_completed_arms(tmp_path, monkeypat
 
 
 def test_open_weight_http_error_still_preserves_completed_arms(tmp_path, monkeypatch):
+    error = ModelHTTPError(status_code=503, model_name="local", body="Service unavailable")
+
     def unavailable(messages, info):
-        raise ModelHTTPError(
-            status_code=503, model_name="local", body="Service unavailable"
-        )
+        raise error
 
     monkeypatch.setattr(
         cli, "_open_weight_model", lambda args: FunctionModel(unavailable)
     )
     out = tmp_path / "out"
-    with pytest.raises(ModelHTTPError):
+    # Newer main wraps API errors in PlannerCallError; the pinned experiment
+    # revision propagates the original ModelHTTPError directly.
+    expected_error = getattr(_experiment_loop, "PlannerCallError", ModelHTTPError)
+    with pytest.raises(expected_error) as exc_info:
         run_comparison(
             out,
             "--mock",
@@ -458,6 +462,7 @@ def test_open_weight_http_error_still_preserves_completed_arms(tmp_path, monkeyp
             "--planner-provider",
             "ollama",
         )
+    assert exc_info.value is error or exc_info.value.__cause__ is error
     for arm in ("random", "tree"):
         assert (out / arm / "seed_7.json").is_file()
     assert not (out / "open_weight" / "seed_7.json").exists()
