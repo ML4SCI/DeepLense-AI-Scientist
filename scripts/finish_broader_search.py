@@ -21,6 +21,7 @@ import asyncio
 import json
 import os
 import time
+from pathlib import Path
 
 # Round 3's shortlist, transcribed from docs/broader_search/run_partial.log.
 ROUND3 = [
@@ -106,6 +107,13 @@ async def main() -> int:
                    help="Training seed; the pilot protocol uses 0 and 1.")
     p.add_argument("--out", required=True)
     args = p.parse_args()
+    if args.round3_json is not None:
+        out_path = Path(args.out).expanduser().resolve()
+        round3_path = Path(args.round3_json).expanduser().resolve()
+        if out_path == round3_path or (
+            out_path.exists() and round3_path.exists() and out_path.samefile(round3_path)
+        ):
+            p.error("--out and --round3-json must be different files")
     if args.stage == "tune" and not args.test_root:
         p.error("--test-root is required for --stage tune")
     if args.seed < 0:
