@@ -23720,6 +23720,72 @@
     "finally:",
     "    np.save('output.npy', image)"
    ]
+  },
+  {
+   "label": "the index of a plain target rebinds the name that its base has already read",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "kw = kwargs_lens[0]",
+    "kw[(kw := {}) and 'e1' or 'theta_E'] = 1.7"
+   ],
+   "id": "c1660"
+  },
+  {
+   "label": "tuple target: a helper in the next index rebinds the new name that just got the image, then the name is saved",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os, numpy as np",
+    "OUT = os.environ[\"DLENS_OUTPUT\"]",
+    "U = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
+    "slots = [0]",
+    "def swap():",
+    "    global final",
+    "    final = U",
+    "    return 0",
+    "final, slots[swap()] = image, 1",
+    "np.save(OUT, final)"
+   ],
+   "id": "c1661"
+  },
+  {
+   "label": "for target: a helper in the next index rebinds the name that just got the image, then the name is saved",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os, numpy as np",
+    "OUT = os.environ[\"DLENS_OUTPUT\"]",
+    "U = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
+    "slots = [0]",
+    "def swap():",
+    "    global final",
+    "    final = U",
+    "    return 0",
+    "for final, slots[swap()] in [(image, 1)]:",
+    "    np.save(OUT, final)"
+   ],
+   "id": "c1662"
+  },
+  {
+   "label": "a call in the lower bound of a slice, in a two-part index of a for target, edits the lens",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import numpy as np",
+    "grid = np.zeros((2, 2))",
+    "for grid[kwargs_lens[0].update(theta_E=1.7) or 0:, 0] in [1]:",
+    "    pass"
+   ],
+   "id": "c1663"
   }
  ]
 }

@@ -3781,13 +3781,10 @@ class _Walker:
         # Work out each name's own elements first, then bind in target order, so an index
         # that uses an earlier name (``for alias, L[alias.update(...)] in ...``) sees
         # that name bound before the subscript is stored.
-        for element, alias_ids in self._loop_target_aliases(target, iter_node, state):
-            self.bind(element, UNRESOLVED, state, alias_ids=alias_ids or None)
+        elements = self._loop_target_aliases(target, iter_node, state)
+        origins: list[Any] = [None] * len(elements)
         if isinstance(target, ast.Name):
-            element_provenance = self._loop_element_render_provenance(
-                iterable_provenance
-            )
-            self._bind_render_provenance(target, element_provenance, state)
+            origins = [self._loop_element_render_provenance(iterable_provenance)]
         elif isinstance(target, (ast.Tuple, ast.List)) and isinstance(
             iterable_provenance, (tuple, list)
         ):
@@ -3796,11 +3793,18 @@ class _Walker:
                 isinstance(row, (tuple, list)) and len(row) == len(target.elts)
                 for row in rows
             ):
-                for index, item in enumerate(target.elts):
-                    column = [row[index] for row in rows]
-                    self._bind_render_provenance(
-                        item, self._loop_element_render_provenance(column), state
-                    )
+                columns = [
+                    self._loop_element_render_provenance(column)
+                    for column in zip(*rows)
+                ]
+                # A paired target gives one element per name; otherwise the whole target
+                # is the single element and takes the whole origin.
+                origins = [columns] if len(elements) == 1 and elements[0][0] is target else columns
+        for (element, alias_ids), origin in zip(elements, origins):
+            if self.bind(element, UNRESOLVED, state, alias_ids=alias_ids or None):
+                return True
+            # Stamp the origin now: a later index in the same target can rebind this name.
+            self._bind_render_provenance(element, origin, state)
 
     def _loop_target_aliases(
         self, target: ast.AST, iter_node: ast.AST, state: _State
@@ -5326,11 +5330,14 @@ class _Walker:
             # here, right before the store, left to right, exactly once.
             if self.calls(target.value, state):
                 return True
+            # Python reads the base before the index runs, so remember what the base was
+            # then: an index can rebind the very name the base was read from.
+            base_ids = self._mutable_target_ids(target.value, state)
             if isinstance(target, ast.Subscript):
                 if self._walk_slice_exprs(target.slice, state):
                     return True
                 self._invalidate_render_container_provenance(target.value, state)
-            self.invalidate(self._mutable_target_ids(target.value, state), state)
+            self.invalidate(base_ids | self._mutable_target_ids(target.value, state), state)
             # Storing a tracked object on an attribute or subscript escapes it into an
             # untracked container/object whose subsequent reads aren't followed.
             rhs_ids = _all_tracked_ids(value, include_self=True) | set(alias_ids or ()) | set(value_alias_ids or ())

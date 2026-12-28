@@ -6738,3 +6738,40 @@ def test_signed_literals_and_unpacked_type_parameters_are_static() -> None:
     )
     comp = compare_code_to_params(_insert_before_render(dynamic), _PARAMS)
     assert comp.passed, comp.messages
+
+
+def test_a_target_index_that_rebinds_the_base_name_is_unresolved() -> None:
+    # Python reads the base before the index runs, so the lens is edited through the
+    # name the base was read from, not through the dict the index leaves behind.
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    code = _IMAGE_MODEL_PROGRAM.replace(
+        render,
+        "\n".join([
+            "kw = kwargs_lens[0]",
+            "kw[(kw := {}) and 'e1' or 'theta_E'] = 1.7",
+            render,
+        ]),
+        1,
+    )
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+def test_a_for_target_index_that_rebinds_the_new_name_is_unresolved() -> None:
+    # The index runs after the name is stored, so it replaces the render with another array.
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    loop = [
+        "import os, numpy as np",
+        'OUT = os.environ["DLENS_OUTPUT"]',
+        "U = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
+        "slots = [0]",
+        "def swap():",
+        "    global final",
+        "    final = U",
+        "    return 0",
+        "for final, slots[swap()] in [(image, 1)]:",
+        "    np.save(OUT, final)",
+    ]
+    code = _IMAGE_MODEL_PROGRAM.replace(render, "\n".join([render, *loop]), 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert not compare_code_to_params(code, _PARAMS).passed
