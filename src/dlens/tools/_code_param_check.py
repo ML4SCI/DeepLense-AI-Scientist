@@ -86,6 +86,7 @@ Where each field is looked for:
 from __future__ import annotations
 
 import ast
+import builtins
 import re
 import warnings
 from collections import Counter
@@ -413,6 +414,9 @@ def _bindings(tree: ast.Module) -> Iterator[str]:
 def _bound_names(tree: ast.Module) -> frozenset[str]:
     """Every identifier bound anywhere in ``tree``."""
     return frozenset(_bindings(tree))
+
+
+_BUILTIN_NAMES = frozenset(dir(builtins))
 
 
 def _binding_sites(tree: ast.Module) -> Counter[str]:
@@ -2144,6 +2148,83 @@ def _safe_plain_dict_owners(tree: ast.Module) -> set[str]:
     return safe_owners
 
 
+def _type_expr_is_static(
+    node: ast.AST, imported: frozenset[str], rebound: frozenset[str]
+) -> bool:
+    """True when a type expression is a name, constant or union that cannot run code."""
+    if isinstance(node, ast.Constant):
+        return True
+    if isinstance(node, ast.Name):
+        return node.id in _BUILTIN_NAMES or (node.id in imported and node.id not in rebound)
+    if isinstance(node, ast.Tuple):
+        return all(_type_expr_is_static(el, imported, rebound) for el in node.elts)
+    if isinstance(node, ast.Attribute):
+        return _type_expr_is_static(node.value, imported, rebound)
+    if isinstance(node, ast.Subscript):
+        return _type_expr_is_static(node.value, imported, rebound) and _type_expr_is_static(
+            node.slice, imported, rebound
+        )
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+        return _type_expr_is_static(node.left, imported, rebound) and _type_expr_is_static(
+            node.right, imported, rebound
+        )
+    return False
+
+
+def _lazy_type_expr_runs_code(tree: ast.Module) -> bool:
+    """True when a type-parameter bound or default, or the value of a ``type`` statement, could run code.
+
+    Python evaluates these when something reads them. That can happen anywhere in the script, and
+    after their names were rebound, so the whole script is checked, as for a dynamic escape.
+    """
+    expressions: list[ast.expr] = []
+    imports: Counter[str] = Counter()
+    types: Counter[str] = Counter()  # names of type statements and type parameters
+    classes: Counter[str] = Counter()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            imports.update(alias.asname or alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ClassDef):
+            classes[node.name] += 1
+        elif isinstance(node, ast.TypeAlias):
+            types[node.name.id] += 1
+            expressions.append(node.value)
+        elif isinstance(node, _TYPE_PARAM_NODES):
+            types[node.name] += 1
+            bounds = (getattr(node, "bound", None), getattr(node, "default_value", None))
+            expressions += [expr for expr in bounds if expr is not None]
+    sites = _binding_sites(tree)
+
+    def static(node: ast.AST, alone: bool = False) -> bool:
+        if isinstance(node, ast.Constant):
+            return True
+        if isinstance(node, ast.Name):
+            name = node.id
+            if sites[name] == imports[name] + types[name]:
+                return sites[name] > 0 or name in _BUILTIN_NAMES
+            # Box[int], Box | None and Union[Box, int] can run the code of the script's own class.
+            return alone and sites[name] == imports[name] + types[name] + classes[name]
+        if isinstance(node, (ast.Tuple, ast.List)):  # a list as in Callable[[str], float]
+            return all(static(item, alone) for item in node.elts)
+        if isinstance(node, ast.Attribute):  # np.ndarray, but Alias.__value__ could be a class again
+            base = node.value
+            if isinstance(base, ast.Name) and types[base.id]:
+                return False
+            return isinstance(base, (ast.Name, ast.Attribute)) and static(base)
+        if isinstance(node, ast.Subscript):
+            return static(node.value) and static(node.slice)
+        if isinstance(node, ast.Starred):  # tuple[int, *Ts]: unpacking a type parameter runs nothing
+            return static(node.value)
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+            # Literal[-1, 1]: a sign on a numeric literal is still a constant.
+            return isinstance(node.operand, ast.Constant) and isinstance(node.operand.value, (int, float))
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+            return static(node.left) and static(node.right)
+        return False
+
+    return not all(static(expr, alone=True) for expr in expressions)
+
+
 def _has_dynamic_escape(tree: ast.Module) -> bool:
     """True when the script mentions dynamic execution or namespace/frame access anywhere.
 
@@ -2152,6 +2233,8 @@ def _has_dynamic_escape(tree: ast.Module) -> bool:
     name, every checked parameter is reported UNRESOLVED rather than matched.
     """
     dynamic_attribute_accessors = {"getattr", "setattr", "delattr"}
+    if _lazy_type_expr_runs_code(tree):
+        return True
     direct_accessor_calls = {
         id(node.func) for node in ast.walk(tree)
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
@@ -3373,6 +3456,27 @@ class _Walker:
         if isinstance(target, ast.Name):
             state.render_values[target.id] = UNRESOLVED
 
+    def _element_provenance_binder(
+        self, target: ast.AST, provenance: Any, state: _State
+    ) -> Any:
+        """Return a per-element provenance stamper for an unpacking target, or None.
+
+        ``bind`` calls it after each element of ``target`` binds, in target order, so the
+        stamp lands on the name before the next element's calls can invalidate it.
+        """
+        if not isinstance(target, (ast.Tuple, ast.List)):
+            return None
+        rows = provenance if isinstance(provenance, (tuple, list)) else None
+
+        def stamp(element: ast.AST, index: int | None) -> None:
+            if index is not None and rows is not None and len(rows) == len(target.elts):
+                origin = rows[index]
+            else:
+                origin = UNRESOLVED if provenance is not None else None
+            self._bind_render_provenance(element, origin, state)
+
+        return stamp
+
     def _bind_render_provenance(
         self, target: ast.AST, provenance: Any, state: _State
     ) -> None:
@@ -3674,7 +3778,11 @@ class _Walker:
         self, target: ast.AST, iter_node: ast.AST, state: _State
     ) -> None:
         iterable_provenance = self._render_provenance(iter_node, state)
-        self.bind(target, UNRESOLVED, state)
+        # Work out each name's own elements first, then bind in target order, so an index
+        # that uses an earlier name (``for alias, L[alias.update(...)] in ...``) sees
+        # that name bound before the subscript is stored.
+        for element, alias_ids in self._loop_target_aliases(target, iter_node, state):
+            self.bind(element, UNRESOLVED, state, alias_ids=alias_ids or None)
         if isinstance(target, ast.Name):
             element_provenance = self._loop_element_render_provenance(
                 iterable_provenance
@@ -3693,6 +3801,13 @@ class _Walker:
                     self._bind_render_provenance(
                         item, self._loop_element_render_provenance(column), state
                     )
+
+    def _loop_target_aliases(
+        self, target: ast.AST, iter_node: ast.AST, state: _State
+    ) -> list[tuple[ast.AST, set[int]]]:
+        """Each name of a loop target with the ids of its own elements, in target order."""
+        if isinstance(target, ast.Starred):
+            return self._loop_target_aliases(target.value, iter_node, state)
         paired = (isinstance(target, (ast.Tuple, ast.List))
                   and not any(isinstance(el, ast.Starred) for el in target.elts))
         if isinstance(iter_node, ast.Call):
@@ -3700,31 +3815,34 @@ class _Walker:
             if name == "enumerate" and iter_node.args:
                 elem_ids = self._iter_element_ids(iter_node.args[0], state)
                 if paired and len(target.elts) == 2:
-                    self._assign_aliases(target.elts[1], elem_ids, state)
-                else:
-                    self._assign_aliases(target, elem_ids, state)
-                return
+                    return [(target.elts[0], set()), (target.elts[1], elem_ids)]
+                return [(target, elem_ids)]
             if name == "items" and isinstance(iter_node.func, ast.Attribute):
                 val_ids = self._dict_value_ids(iter_node.func.value, state)
                 if paired and len(target.elts) == 2:
-                    self._assign_aliases(target.elts[1], val_ids, state)
-                else:
-                    self._assign_aliases(target, val_ids, state)
-                return
+                    return [(target.elts[0], set()), (target.elts[1], val_ids)]
+                return [(target, val_ids)]
             if name == "zip" and paired and len(target.elts) == len(iter_node.args):
-                for el, arg in zip(target.elts, iter_node.args):
-                    self._assign_aliases(el, self._iter_element_ids(arg, state), state)
-                return
+                return [
+                    (el, self._iter_element_ids(arg, state))
+                    for el, arg in zip(target.elts, iter_node.args)
+                ]
         val = _resolve(iter_node, state.symbols, bound=self.bound_names)
         if (paired and isinstance(val, (list, tuple)) and val
                 and all(isinstance(row, (list, tuple)) and len(row) == len(target.elts) for row in val)):
-            for idx, el in enumerate(target.elts):
-                col_ids: set[int] = set()
-                for row in val:
-                    col_ids.update(_all_tracked_ids(row[idx], include_self=True))
-                self._assign_aliases(el, col_ids, state)
-            return
-        self._assign_aliases(target, self._iter_element_ids(iter_node, state), state)
+            out: list[tuple[ast.AST, set[int]]] = []
+            for index, item in enumerate(target.elts):
+                column = [row[index] for row in val]
+                out.append((item, self._all_element_ids(column)))
+            return out
+        return [(target, self._iter_element_ids(iter_node, state))]
+
+    def _all_element_ids(self, values: list[Any]) -> set[int]:
+        """Every tracked id in a column of loop elements, the element itself included."""
+        ids: set[int] = set()
+        for value in values:
+            ids.update(_all_tracked_ids(value, include_self=True))
+        return ids
 
     def _invalidate_in_place(self, bad_ids: set[int], state: _State) -> None:
         """Mark mutated objects UNRESOLVED across ``state`` without notifying exception scopes."""
@@ -3995,6 +4113,11 @@ class _Walker:
             return False
         if isinstance(node, ast.ClassDef):
             return self.class_def(node, state)
+        if type(node).__name__ == "TypeAlias":
+            # ``type X = ...`` is lazy: ``_has_dynamic_escape`` already rejected a value
+            # that could run code, so only the name it binds is left to record.
+            self.bind(node.name, UNRESOLVED, state)
+            return False
         if isinstance(node, ast.If):
             if self.calls(node.test, state):
                 return True
@@ -4050,9 +4173,26 @@ class _Walker:
             value_alias_ids = self._expr_value_aliases(node.value, state) - _all_tracked_ids(value)
             render_provenance = self._render_provenance(node.value, state, built_now)
             for target in node.targets:
-                self.bind(target, value, state, alias_ids=alias_ids, value_alias_ids=value_alias_ids)
-                self._bind_render_provenance(target, render_provenance, state)
+                # Provenance is stamped one element at a time, right after that element
+                # binds, so a call in a later element (or its index) that invalidates an
+                # earlier name is not undone by a stamp for the whole target.
+                on_element = self._element_provenance_binder(target, render_provenance, state)
+                if self.bind(
+                    target,
+                    value,
+                    state,
+                    alias_ids=alias_ids,
+                    value_alias_ids=value_alias_ids,
+                    on_element=on_element,
+                ):
+                    return True
+                if on_element is None:
+                    self._bind_render_provenance(target, render_provenance, state)
         elif isinstance(node, ast.AnnAssign):
+            if node.value is None:
+                # A bare annotation stores nothing, but its target is evaluated, so a call
+                # there runs and can end the block before the next statement.
+                return self.calls(node.target, state)
             if node.value is not None:  # a bare annotation binds nothing
                 value = _resolve(node.value, state.symbols, self._alloc, built_now, state.mutated, self.bound_names)
                 alias_ids = self._expr_aliases(node.value, state) if value == UNRESOLVED else set()
@@ -4060,8 +4200,19 @@ class _Walker:
                 render_provenance = self._render_provenance(
                     node.value, state, built_now
                 )
-                self.bind(node.target, value, state, alias_ids=alias_ids, value_alias_ids=value_alias_ids)
-                self._bind_render_provenance(node.target, render_provenance, state)
+                on_element = self._element_provenance_binder(node.target, render_provenance, state)
+                if self.bind(
+                    node.target,
+                    value,
+                    state,
+                    alias_ids=alias_ids,
+                    value_alias_ids=value_alias_ids,
+                    on_element=on_element,
+                ):
+                    # A call in the target that never returns ends the block here.
+                    return True
+                if on_element is None:
+                    self._bind_render_provenance(node.target, render_provenance, state)
         elif isinstance(node, ast.AugAssign):
             if isinstance(node.op, _CONTAINER_AUG_OPS):
                 self._invalidate_render_container_provenance(
@@ -4154,6 +4305,20 @@ class _Walker:
                 self.bind(ast.Name(id=name, ctx=ast.Store()), UNRESOLVED, state)
         return False
 
+    def _walk_slice_exprs(self, node: ast.AST, state: _State) -> bool:
+        """Walk a subscript index: a plain expression, a slice, or a tuple of them."""
+        if isinstance(node, ast.Slice):
+            for part in (node.lower, node.upper, node.step):
+                if part is not None and self.calls(part, state):
+                    return True
+            return False
+        if isinstance(node, ast.Tuple):
+            for el in node.elts:
+                if self._walk_slice_exprs(el, state):
+                    return True
+            return False
+        return self.calls(node, state)
+
     def with_stmt(self, node: ast.With | ast.AsyncWith, state: _State) -> bool:
         """Run a ``with`` block; a context manager (e.g. suppress) may swallow exceptions."""
         if len(node.items) > 1:
@@ -4162,8 +4327,6 @@ class _Walker:
         item = node.items[0]
         if self.calls(item.context_expr, state):
             return True
-        if item.optional_vars is not None:
-            self.bind(item.optional_vars, UNRESOLVED, state)
         before, raises = state.copy(), self._raises
         ret_start = len(self.returns[-1]) if self.returns else 0
         brk_start = len(self.loop_breaks[-1]) if self.loop_breaks else 0
@@ -4178,6 +4341,12 @@ class _Walker:
         )
         self._exc_scopes.append(scope)
         try:
+            # The target is evaluated after the manager is entered, so an exception raised
+            # while binding it can be swallowed by the manager's ``__exit__``. The body is
+            # walked even when a call in the target never returns: the call may be a parameter
+            # or an unresolved name, and the manager may still run the body.
+            if item.optional_vars is not None:
+                self.bind(item.optional_vars, UNRESOLVED, state)
             ended = self.block(node.body, state)
         finally:
             self._exc_scopes.pop()
@@ -4923,7 +5092,31 @@ class _Walker:
                     paths.append(else_state)
                 elif self._raises != else_raises:
                     exc_states.append(else_state)
+        is_star = type(node).__name__ == "TryStar"
         for handler in node.handlers:
+            if handler.type is not None:
+                # Python evaluates the clause types one after another until one matches, so
+                # a type that does not match has still run. Walk each on the shared
+                # exception state with an exception scope of its own active, so what it
+                # changes reaches the later clauses, the finally body and any outer try, and
+                # a call in the type that rebinds a name and then raises keeps that change
+                # where a swallowing finally can still reach it.
+                type_scope = _ExcScope(
+                    body_exc.copy(),
+                    len(self._call_frames),
+                    self._isolated_scope_depth,
+                    track_conflicts=True,
+                )
+                self._exc_scopes.append(type_scope)
+                try:
+                    type_ended = self.calls(handler.type, body_exc)
+                finally:
+                    self._exc_scopes.pop()
+                self._fold_into_scope(type_scope, body_exc, None)
+                body_exc.take(_merge([body_exc, type_scope.full]))
+                # The handlers are walked even when a call in the type never returns: the call
+                # may be a parameter or an unresolved name, so the clause can still run.
+                del type_ended
             path = body_exc.copy()
             if handler.name:
                 path.symbols[handler.name] = UNRESOLVED
@@ -4951,11 +5144,19 @@ class _Walker:
                     paths.append(path)
                 if h_clause_raised or can_swallow:
                     exc_states.append(h_scope.full)
+                if is_star:
+                    # ``except*`` runs several bodies in turn, so a later clause also sees
+                    # what the earlier bodies did.
+                    body_exc.take(_merge([body_exc, path]))
             else:
                 if not self.block(handler.body, path):
                     paths.append(path)
                 elif self._raises != h_raises:
                     exc_states.append(path)
+                if is_star:
+                    # ``except*`` runs several bodies in turn, so a later clause also sees
+                    # what the earlier bodies did.
+                    body_exc.take(_merge([body_exc, path]))
 
         body_raised = self._raises != raises_before
         if not has_finally:
@@ -5070,8 +5271,14 @@ class _Walker:
         *,
         alias_ids: set[int] | None = None,
         value_alias_ids: set[int] | None = None,
-    ) -> None:
+        on_element: Any = None,
+    ) -> bool:
         self._record_built(value)
+        # A call in an earlier target may have changed an object that this value holds.
+        fresh = _replace_mutated(value, state.mutated, {})
+        if fresh is not value:
+            alias_ids = set(alias_ids or ()) | _all_tracked_ids(value, include_self=True)
+            value = fresh
         if isinstance(target, ast.Name):
             self.functions.pop(target.id, None)  # no longer the def that was bound to this name
             state.render_values.pop(target.id, None)
@@ -5087,26 +5294,41 @@ class _Walker:
             if target.id in _CONVENTIONAL:
                 state.found[f"assigned:{_CONVENTIONAL[target.id]}"] = value
             self._record_exc_point(state)
+            return False
         elif isinstance(target, (ast.Tuple, ast.List)):
             parts = list(value) if isinstance(value, (list, tuple)) else None
             starred = any(isinstance(el, ast.Starred) for el in target.elts)
             if parts is None or starred or len(parts) != len(target.elts):
                 elem_ids = _all_tracked_ids(value) | set(alias_ids or ()) | set(value_alias_ids or ())
-                for el in target.elts:
+                for index, el in enumerate(target.elts):
                     inner = el.value if isinstance(el, ast.Starred) else el
-                    self.bind(inner, UNRESOLVED, state, alias_ids=elem_ids)
+                    if self.bind(inner, UNRESOLVED, state, alias_ids=elem_ids):
+                        return True
+                    if on_element is not None:
+                        on_element(el, None)
             else:
                 extra_ids = set(alias_ids or ()) | set(value_alias_ids or ())
-                for el, part in zip(target.elts, parts):
+                for index, (el, part) in enumerate(zip(target.elts, parts)):
                     if part == UNRESOLVED:
-                        self.bind(el, part, state, alias_ids=extra_ids or None)
+                        if self.bind(el, part, state, alias_ids=extra_ids or None):
+                            return True
                     elif extra_ids and isinstance(part, (list, tuple, dict, _Built)):
                         part_vids = extra_ids - _all_tracked_ids(part)
-                        self.bind(el, part, state, value_alias_ids=part_vids or None)
-                    else:
-                        self.bind(el, part, state)
+                        if self.bind(el, part, state, value_alias_ids=part_vids or None):
+                            return True
+                    elif self.bind(el, part, state):
+                        return True
+                    if on_element is not None:
+                        on_element(el, index)
         elif isinstance(target, (ast.Subscript, ast.Attribute)):
+            # Python evaluates the base and then the index before it stores, so a call
+            # there runs even though the target itself only holds a value. Walk them
+            # here, right before the store, left to right, exactly once.
+            if self.calls(target.value, state):
+                return True
             if isinstance(target, ast.Subscript):
+                if self._walk_slice_exprs(target.slice, state):
+                    return True
                 self._invalidate_render_container_provenance(target.value, state)
             self.invalidate(self._mutable_target_ids(target.value, state), state)
             # Storing a tracked object on an attribute or subscript escapes it into an
@@ -5114,6 +5336,7 @@ class _Walker:
             rhs_ids = _all_tracked_ids(value, include_self=True) | set(alias_ids or ()) | set(value_alias_ids or ())
             if rhs_ids:
                 self.invalidate(rhs_ids, state)
+        return False
 
     def _check_noncall_attribute(
         self,
@@ -5352,11 +5575,14 @@ class _Walker:
                     if self.calls(kw.value, state, built, walrus_state=walrus_state):
                         return True
             return self.call(node, state, built, in_loop_iter=in_loop_iter)
-        # Python evaluates RHS before LHS target expressions in assignments.
+        # Python evaluates RHS before LHS target expressions in assignments, and each
+        # target sub-expression runs once. ``bind`` walks the target right before the
+        # store, so walking it here too would run its side effects twice. A bare
+        # annotation stores nothing but still evaluates its target, so walk it here.
         if isinstance(node, ast.Assign):
-            children = [node.value, *node.targets]
+            children = [node.value]
         elif isinstance(node, ast.AnnAssign):
-            children = ([node.value] if node.value is not None else []) + [node.target]
+            children = [node.value] if node.value is not None else [node.target]
         else:
             children = list(ast.iter_child_nodes(node))
         for child in children:
