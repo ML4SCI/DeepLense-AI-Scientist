@@ -344,8 +344,7 @@ def _metric_specs(names):
 
 
 def test_search_evaluation_preserves_zero_accuracy(monkeypatch):
-    probabilities = [[0.8, 0.2], [0.7, 0.3], [0.3, 0.7], [0.2, 0.8]]
-    search = _metric_search([0.0], probabilities)
+    search = _metric_search([0.0])
     monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
     dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(8, 8), num_samples=4)
 
@@ -441,8 +440,7 @@ def test_best_rejects_empty_mismatched_and_nonfinite_evaluations(score):
 def test_evaluate_and_best_prefer_positive_over_zero_in_either_order(
     monkeypatch, names, accuracies
 ):
-    probabilities = [[0.8, 0.2], [0.7, 0.3], [0.3, 0.7], [0.2, 0.8]]
-    search = _metric_search(accuracies, probabilities)
+    search = _metric_search(accuracies)
     monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
     dataset = DatasetRef(root="unused", class_names=["a", "b"], image_shape=(8, 8), num_samples=4)
     specs = _metric_specs(names)

@@ -1259,6 +1259,83 @@ def test_compute_analysis_valid_finite_probabilities_computes_macro_auc():
     assert analysis.accuracy == pytest.approx(1.0)
 
 
+def test_compute_analysis_rejects_predictions_contradicting_probability_rows():
+    result = InferResult(
+        run_id="contradictory-probs",
+        num_samples=2,
+        num_classes=2,
+        predictions=[1, 0],
+        probabilities=[[0.9, 0.1], [0.1, 0.9]],
+        true_labels=[0, 1],
+        backend="test",
+    )
+
+    with pytest.raises(
+        ValueError,
+        match=r"InferResult\.predictions\[0\]=1 \('b'\) has probability 0\.1, "
+        r"below the row maximum 0\.9",
+    ):
+        compute_analysis(result, ["a", "b"])
+
+
+def test_compute_analysis_rejects_reversed_probability_rows_three_classes():
+    probabilities = [
+        [0.8, 0.1, 0.1],
+        [0.1, 0.8, 0.1],
+        [0.1, 0.1, 0.8],
+    ]
+    result = InferResult(
+        run_id="reversed-probs",
+        num_samples=3,
+        num_classes=3,
+        predictions=[0, 1, 2],
+        probabilities=probabilities[::-1],
+        true_labels=[0, 1, 2],
+        backend="test",
+    )
+
+    with pytest.raises(ValueError, match=r"InferResult\.predictions\[0\]=0"):
+        compute_analysis(result, ["a", "b", "c"])
+
+
+def test_compute_analysis_accepts_tied_probability_maximum():
+    for predicted in ([1, 0], [0, 1]):
+        result = InferResult(
+            run_id="tied-probs",
+            num_samples=2,
+            num_classes=2,
+            predictions=predicted,
+            probabilities=[[0.5, 0.5], [0.5, 0.5]],
+            true_labels=predicted,
+            backend="test",
+        )
+
+        analysis = compute_analysis(result, ["a", "b"])
+
+        assert analysis.accuracy == pytest.approx(1.0)
+        assert analysis.macro_auc == pytest.approx(0.5)
+
+
+def test_compute_analysis_non_finite_contradiction_keeps_warning_path():
+    # Row 0 contradicts its probabilities and row 1 is non-finite; the
+    # existing warning path wins and the new check does not run.
+    result = InferResult(
+        run_id="non-finite-contradiction",
+        num_samples=2,
+        num_classes=2,
+        predictions=[1, 0],
+        probabilities=[[0.9, 0.1], [float("nan"), 0.9]],
+        true_labels=[0, 1],
+        backend="test",
+    )
+
+    with pytest.warns(RuntimeWarning, match="first bad row: 1"):
+        analysis = compute_analysis(result, ["a", "b"])
+
+    assert analysis.macro_auc is None
+    assert analysis.accuracy == pytest.approx(0.0)
+
+
 def test_experiment_run_assembly(tmp_path: Path):
     ds, arch, cfg = _make_dataset(tmp_path), _arch(), _cfg()
     tr = CentroidTrainBackend(output_root=str(tmp_path / "m")).train(ds, arch, cfg)
