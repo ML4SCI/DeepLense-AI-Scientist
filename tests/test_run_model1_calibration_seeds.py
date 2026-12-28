@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -563,3 +564,53 @@ def test_reuse_rejects_content_overlap_with_both_filenames(
     assert validation_file.name in message
     assert m5.sha256_file(training_file) in message
     assert not out.parent.exists()
+
+
+@pytest.mark.parametrize("use_copy_fallback", [False, True], ids=["symlink", "copy-fallback"])
+def test_stage_files_rejects_duplicate_basename_without_overwriting(
+    tmp_path, monkeypatch, use_copy_fallback,
+):
+    (tmp_path / "no_sub").mkdir()
+    (tmp_path / "cdm").mkdir()
+    a = tmp_path / "no_sub" / "00000.npy"
+    b = tmp_path / "cdm" / "00000.npy"
+    a.write_bytes(b"NO_SUB")
+    b.write_bytes(b"CDM")
+    dest = tmp_path / "val"
+
+    if use_copy_fallback:
+        def deny_symlink(self, target):
+            raise OSError("symlink privilege required")
+
+        monkeypatch.setattr(Path, "symlink_to", deny_symlink)
+
+    with pytest.raises(FileExistsError):
+        m5.stage_files([a, b], dest)
+
+    assert a.read_bytes() == b"NO_SUB"
+    assert b.read_bytes() == b"CDM"
+    assert (dest / "00000.npy").read_bytes() == b"NO_SUB"
+
+
+def test_stage_files_fallback_never_writes_through_dangling_symlink(tmp_path, monkeypatch):
+    src = tmp_path / "no_sub" / "00000.npy"
+    src.parent.mkdir()
+    src.write_bytes(b"NO_SUB")
+    missing_target = tmp_path / "missing.npy"
+    dest = tmp_path / "val"
+    real_symlink_to = Path.symlink_to
+
+    def create_dangling_then_fail(self, target):
+        real_symlink_to(self, missing_target)
+        raise OSError("symlink privilege required")
+
+    monkeypatch.setattr(Path, "symlink_to", create_dangling_then_fail)
+
+    with pytest.raises(OSError, match="privilege"):
+        m5.stage_files([src], dest)
+
+    staged = dest / "00000.npy"
+    assert staged.is_symlink()
+    assert os.readlink(staged) == str(missing_target)
+    assert not missing_target.exists()
+    assert src.read_bytes() == b"NO_SUB"
