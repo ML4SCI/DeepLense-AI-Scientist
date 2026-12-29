@@ -7162,3 +7162,86 @@ def test_a_nested_target_base_that_rebinds_its_own_name_is_unresolved() -> None:
     code = _IMAGE_MODEL_PROGRAM.replace(render, "\n".join([*block, render]), 1)
     assert code != _IMAGE_MODEL_PROGRAM
     assert not compare_code_to_params(code, _PARAMS).passed
+
+
+def test_a_tuple_target_whose_value_cannot_be_followed_does_not_end_the_block() -> None:
+    # Unpacking an unknown value may work, so the statements after it still run and the
+    # edit to the lens that follows is still seen.
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    block = [
+        "import numpy as np",
+        "xx, yy = np.meshgrid(np.arange(64), np.arange(64))",
+        "kwargs_lens[0]['theta_E'] = 1.7",
+    ]
+    code = _IMAGE_MODEL_PROGRAM.replace(render, "\n".join([*block, render]), 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+def test_a_chained_assignment_shares_one_literal_object_between_its_names() -> None:
+    # Python evaluates the right-hand side once: editing the second name edits the lens.
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    block = [
+        "kwargs_lens = kwargs_true = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+        "kwargs_true[0]['theta_E'] = 1.7",
+    ]
+    code = _IMAGE_MODEL_PROGRAM.replace(render, "\n".join([*block, render]), 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+def test_a_parameter_named_like_a_helper_does_not_hide_it_from_another_function() -> None:
+    # The parameter shadows the def inside setup only; prepare still calls the module-level
+    # rescale, which edits the lens.
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    block = [
+        "def rescale():",
+        "    kwargs_lens[0]['theta_E'] = 1.7",
+        "def prepare():",
+        "    rescale()",
+        "def setup(rescale=True):",
+        "    prepare()",
+        "setup()",
+    ]
+    code = _IMAGE_MODEL_PROGRAM.replace(render, "\n".join([*block, render]), 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+def test_a_store_that_raises_still_runs_the_enclosing_finally() -> None:
+    # The failing store raises KeyError, the finally body edits the lens, and the handler
+    # swallows it: the edit still counts.
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    block = [
+        "slots = {}",
+        "try:",
+        "    try:",
+        "        slots[{}['a']] = 1",
+        "    finally:",
+        "        kwargs_lens[0]['theta_E'] = 1.7",
+        "except KeyError:",
+        "    pass",
+    ]
+    code = _IMAGE_MODEL_PROGRAM.replace(render, "\n".join([*block, render]), 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+def test_a_script_class_named_nullcontext_does_not_hand_its_argument_over() -> None:
+    # Only contextlib's helper hands over its argument; this class enters with a lens of
+    # its own, so the with target is not the parameter and the render is not the parameters.
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    block = [
+        "class nullcontext:",
+        "    def __init__(self, value):",
+        "        pass",
+        "    def __enter__(self):",
+        "        return [{'theta_E': 1.7, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+        "    def __exit__(self, *exc):",
+        "        pass",
+        "with nullcontext([{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]) as kwargs_lens:",
+        "    pass",
+    ]
+    code = _IMAGE_MODEL_PROGRAM.replace(render, "\n".join([*block, render]), 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert not compare_code_to_params(code, _PARAMS).passed

@@ -3135,6 +3135,10 @@ class _Walker:
         self._isolated_scope_depth = 0
         self._walrus_iso_depth = 0
         self._global_writes: list[set[str]] = []
+        self._class_names: set[str] = set()  # classes the script defines itself
+        # Parameter names of the functions being walked: a parameter shadows a def of the
+        # same name inside its own body only, not in the functions that body calls.
+        self._param_shadowed_stack: list[frozenset[str]] = []
 
     def _alloc(self) -> int:
         self._next_obj_id += 1
@@ -4245,10 +4249,15 @@ class _Walker:
             alias_ids = self._expr_aliases(node.value, state) if value == UNRESOLVED else set()
             value_alias_ids = self._expr_value_aliases(node.value, state) - _all_tracked_ids(value)
             render_provenance = self._render_provenance(node.value, state, built_now)
+            read_value = isinstance(node.value, (ast.Name, ast.Attribute, ast.Subscript))
             for index, target in enumerate(node.targets):
-                # An earlier target's sub-expressions run before the value is bound to the
-                # next one, so the value is resolved again for each target after the first.
-                if index and len(node.targets) > 1:
+                # Python evaluates the right-hand side once, before the first target, so every
+                # target of a chained assignment shares that one value. A literal or an
+                # expression is rebuilt by resolving it again, which would make two objects
+                # where the script has one; a value read from a name is re-read because an
+                # earlier target's index can have changed what that name holds
+                # (``slots[bag.reverse() or 0] = out = bag``).
+                if index and read_value:
                     value = _resolve(
                         node.value, state.symbols, self._alloc, built_now, state.mutated, self.bound_names
                     )
@@ -4400,31 +4409,58 @@ class _Walker:
             return False
         if self._dict_read_raises(node):
             # Reading a key a dict literal does not have raises KeyError here, so the
-            # store never lands and nothing after it in the statement runs.
+            # store never lands and nothing after it in the statement runs. It counts as a
+            # raise, so an enclosing try still runs its finally body and handlers.
+            self._raises += 1
+            self._record_exc_point(state)
             return True
         return self.calls(node, state)
 
-    @staticmethod
-    def _dict_read_raises(node: ast.AST) -> bool:
-        """True when an index expression reads a key its dict literal cannot have."""
-        for sub in ast.walk(node):
-            if not isinstance(sub, ast.Subscript) or not isinstance(sub.value, ast.Dict):
-                continue
-            if not isinstance(sub.slice, ast.Constant):
-                continue
-            keys = list(sub.value.keys)
-            if any(k is None for k in keys):
-                continue  # ``**mapping`` could supply the key
-            if sub.slice.value not in [k.value for k in keys]:
-                return True
-        return False
+    @classmethod
+    def _dict_read_raises(cls, node: ast.AST) -> bool:
+        """True when an index expression that always runs reads a key its dict literal lacks.
+
+        Only the node itself and the elements of a tuple index are evaluated on every
+        path; a branch, a lambda body, a comprehension or a generator may never run, so a
+        read inside one is not a reason to end the block.
+        """
+        if isinstance(node, ast.Tuple):
+            return any(cls._dict_read_raises(el) for el in node.elts)
+        if isinstance(node, ast.Slice):
+            return any(
+                part is not None and cls._dict_read_raises(part)
+                for part in (node.lower, node.upper, node.step)
+            )
+        if not isinstance(node, ast.Subscript) or not isinstance(node.value, ast.Dict):
+            return False
+        if not isinstance(node.slice, ast.Constant):
+            return False
+        keys = list(node.value.keys)
+        if any(not isinstance(k, ast.Constant) for k in keys):
+            # ``**mapping`` or a computed key: the literal's key set is not known here.
+            return False
+        return node.slice.value not in [k.value for k in keys]
+
+    def _param_shadows(self, name: str) -> bool:
+        """True when a parameter of the function being walked has this name.
+
+        Only the innermost body counts: a call into another function sees that function's
+        own parameters (or none), never the caller's.
+        """
+        return bool(self._param_shadowed_stack) and name in self._param_shadowed_stack[-1]
 
     def _context_value(self, node: ast.AST, state: _State) -> Any:
         """The value a with-target receives: ``nullcontext(x)`` hands over ``x`` itself."""
         if isinstance(node, ast.Call) and len(node.args) == 1 and not node.keywords:
             func = node.func
             name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
-            if name == "nullcontext":
+            # A name the script defines itself (or rebinds) is not contextlib's helper.
+            shadowed = name is not None and (
+                name in self.functions
+                or name in self._class_names
+                or self._param_shadows(name)
+            )
+            if name == "nullcontext" and not shadowed:
                 return _resolve(
                     node.args[0],
                     state.symbols,
@@ -4491,6 +4527,7 @@ class _Walker:
 
     def class_def(self, node: ast.ClassDef, state: _State) -> bool:
         """A class body runs at definition time; explicit globals escape its local namespace."""
+        self._class_names.add(node.name)
         for expr in (*node.bases, *(k.value for k in node.keywords)):
             if self.calls(expr, state):
                 return True
@@ -5423,10 +5460,18 @@ class _Walker:
                 provenance = [None if provenance is None else UNRESOLVED] * len(target.elts)
             parts = list(value) if isinstance(value, (list, tuple)) else None
             if parts is None and (
-                value is None or isinstance(value, (int, float, complex, str, bytes, bool))
+                value is None
+                or (
+                    not isinstance(value, (str, bytes))
+                    and isinstance(value, (int, float, complex, bool))
+                )
             ):
-                # Unpacking a plain value raises TypeError before any element binds, so no
-                # element in this target runs and the block ends here.
+                # Unpacking a number or None raises TypeError before any element binds, so no
+                # element in this target runs and the block ends here. A string or bytes is a
+                # sequence (``a, b = "xy"`` binds two names), and an unknown value may be any
+                # sequence at all, so neither ends the block.
+                self._raises += 1
+                self._record_exc_point(state)
                 return True
             starred = any(isinstance(el, ast.Starred) for el in target.elts)
             if parts is None or starred or len(parts) != len(target.elts):
@@ -5558,7 +5603,12 @@ class _Walker:
             # The body runs only when called, perhaps later or elsewhere: what it changes counts now.
             self.escape_function(self.lambda_def(node), state)
             return False
-        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in self.functions:
+        if (
+            isinstance(node, ast.Name)
+            and isinstance(node.ctx, ast.Load)
+            and node.id in self.functions
+            and not self._param_shadows(node.id)
+        ):
             self.escape_function(self.functions[node.id], state)  # used other than as a direct call
             return False
         if isinstance(node, ast.NamedExpr):
@@ -5706,7 +5756,11 @@ class _Walker:
                     if self.calls(kw.value, state, built, walrus_state=walrus_state):
                         return True
             else:
-                direct = isinstance(node.func, ast.Name) and node.func.id in self.functions
+                direct = (
+                    isinstance(node.func, ast.Name)
+                    and node.func.id in self.functions
+                    and not self._param_shadows(node.func.id)
+                )
                 if not direct and self.calls(node.func, state, built, walrus_state=walrus_state):
                     return True
                 arg_iter = in_loop_iter and (
@@ -5911,7 +5965,11 @@ class _Walker:
         self._invalidate_out_argument(call, state, built)
         if self._record_exit(call, state):
             return True
-        if isinstance(call.func, ast.Name) and call.func.id in self.functions:
+        if (
+            isinstance(call.func, ast.Name)
+            and call.func.id in self.functions
+            and not self._param_shadows(call.func.id)
+        ):
             fn = self.functions[call.func.id]
             if _runs_later(fn):
                 # The call only creates a generator or coroutine: the body runs when that is
@@ -6380,15 +6438,19 @@ class _Walker:
         shared = set(fn_globals | fn_nonlocals)
         saved_functions = dict(self.functions)
         saved_earlier_defs = dict(self.earlier_defs)
-        # A parameter shadows any def of the same name: the call in the body runs the
-        # value that was passed, not the function defined outside.
-        for name in (
-            *positional,
-            *(k.arg for k in a.kwonlyargs),
-            *([a.vararg.arg] if a.vararg is not None else []),
-            *([a.kwarg.arg] if a.kwarg is not None else []),
-        ):
-            self.functions.pop(name, None)
+        # A parameter shadows any def of the same name: a call in the body runs the value
+        # that was passed, not the function defined outside. The shadow stays inside this
+        # body: a function this one calls still sees the module-level def.
+        self._param_shadowed_stack.append(
+            frozenset(
+                (
+                    *positional,
+                    *(k.arg for k in a.kwonlyargs),
+                    *([a.vararg.arg] if a.vararg is not None else []),
+                    *([a.kwarg.arg] if a.kwarg is not None else []),
+                )
+            )
+        )
         self.active.append(fn.name)
         self._call_frames.append((fn_globals, fn_nonlocals, fn_locals, self._isolated_scope_depth))
         self._global_writes.append(set(fn_globals))
@@ -6396,6 +6458,7 @@ class _Walker:
         try:
             ended = self.block(fn.body, local)
         finally:
+            self._param_shadowed_stack.pop()
             propagated_globals = self._global_writes.pop()
             if self._global_writes:
                 self._global_writes[-1].update(propagated_globals)
