@@ -78,6 +78,21 @@ def _git_rev() -> str:
         return "unknown"
 
 
+def _previous_run_files(out_dir: str) -> list[str]:
+    """Files an earlier run saved in ``out_dir``: its JSON and its programs (#1031).
+
+    A second run would replace that JSON and leave the programs next to it, so the
+    folder would hold programs its JSON doesn't list. Other files don't count.
+    """
+    if not os.path.isdir(out_dir):
+        return []
+    return sorted(
+        name for name in os.listdir(out_dir)
+        if name == "two_stage_eval.json"
+        or name.endswith((".generated.py", ".REJECTED.py"))
+    )
+
+
 def _comparison_summary(cmp_) -> dict:
     """Counts plus the full lists — the denominator is shape-dependent, so both
     the counts and the field names are recorded."""
@@ -102,7 +117,8 @@ def _comparison_summary(cmp_) -> dict:
 
 async def main() -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--out-dir", required=True)
+    p.add_argument("--out-dir", required=True,
+                   help="Folder for the results; each run needs a new or empty folder.")
     p.add_argument("--prompts", required=True,
                    help="Comma list of prompt names (see dlens.data.sim_prompts / eval_prompts)")
     p.add_argument("--model", default=_env("DLENS_LLM") or "gpt-5.2")
@@ -129,6 +145,12 @@ async def main() -> int:
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         p.error(
             f"argument --timeout: must be a finite positive number (got {args.timeout})"
+        )
+    previous = _previous_run_files(args.out_dir)
+    if previous:
+        p.error(
+            f"argument --out-dir: {args.out_dir} already holds files from an earlier "
+            f"run ({', '.join(previous)}); choose a new or empty folder"
         )
 
     from dlens.agents._param_extraction import ParamExtractionAgent

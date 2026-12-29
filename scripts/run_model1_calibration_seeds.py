@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import platform
 import shutil
 import sys
@@ -206,10 +207,13 @@ def stage_files(files: list[Path], dest: Path) -> None:
     """Symlink (or copy where links are not allowed) ``files`` into ``dest``."""
     dest.mkdir(parents=True, exist_ok=False)
     for src in files:
+        staged = dest / src.name
+        if os.path.lexists(staged):
+            raise FileExistsError(f"Refusing to overwrite {staged} with {src}")
         try:
-            (dest / src.name).symlink_to(src.resolve())
+            staged.symlink_to(src.resolve())
         except OSError:
-            shutil.copy2(src, dest / src.name)
+            shutil.copy2(src, staged)
 
 
 def probabilities_payload(
