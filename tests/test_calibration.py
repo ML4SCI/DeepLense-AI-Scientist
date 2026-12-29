@@ -739,6 +739,30 @@ def test_temperature_tolerates_nonzero_nll_roundoff():
     assert result["post_scaling"]["temperature"] == {"estimate": 1.0, "ci95": None}
 
 
+@pytest.mark.parametrize("mixed", [True, False], ids=["flat-draws", "ordinary"])
+def test_bootstrap_refits_match_direct_temperature_fits(mixed):
+    if mixed:
+        labels = np.arange(60) % 3
+        probs = np.full((60, 3), 1 / 3)
+        probs[np.arange(60), labels] = 1 - 2 / 3
+        probs[0] = [0.8, 0.1, 0.1]
+    else:
+        probs, labels = _make_synthetic_dataset(60)
+
+    post = bootstrap_calibration_intervals(
+        probs, labels, n_replicates=100, seed=0, refit_temperature=True
+    )["post_scaling"]
+    # Replay the paired draws, including those that omit the only informative row.
+    draws = np.random.default_rng(0).integers(len(labels), size=(100, len(labels)))
+    fits = [fit_temperature_scaling(probs[idx], labels[idx], split="val") for idx in draws]
+    temperatures = [fit["temperature"] for fit in fits]
+    alpha = 1 - 0.95
+    assert post["temperature"]["ci95"] == np.quantile(temperatures, [alpha / 2, 1 - alpha / 2]).tolist()
+    for metric in ("ece", "brier", "nll"):
+        values = [fit["post_scaling"][metric] for fit in fits]
+        assert post[metric]["ci95"] == pytest.approx(np.percentile(values, [2.5, 97.5]))
+
+
 def test_ece_note_is_reported_for_raw_and_post_scaling_intervals():
     probs, labels = _make_synthetic_dataset(60, seed=19)
     for refit in (False, True):
