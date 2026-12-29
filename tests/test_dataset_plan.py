@@ -16,6 +16,7 @@ import numpy as np
 import pytest
 from pydantic import ValidationError
 
+from dlens.agents._data_simulation import format_dataset_plan
 from dlens.schemas import (
     DEFAULT_CLASS_NAME_MAP,
     ChunkStatus,
@@ -1704,3 +1705,18 @@ def test_resume_allows_missing_image_shape_after_failed_first_chunk(tmp_path: Pa
     assert resumed.total_generated == expected.total_generated
     for name in sorted(p.name for p in expected_dir.glob("*.npy")):
         assert (out_dir / name).read_bytes() == (expected_dir / name).read_bytes()
+
+
+@pytest.mark.parametrize(
+    ("images", "expected"),
+    [
+        (596, "~1.0 min to ~6.0 min"),
+        (996, "~1.7 min to ~10 min"),
+        (5960, "~9.9 min to ~1.0 hr"),
+    ],
+)
+def test_plan_box_rounds_the_time_before_picking_the_unit(images: int, expected: str):
+    plan = DatasetPlan(classes=[{"substructure_type": "cdm", "num_images": images}])
+    text = format_dataset_plan(plan, backend_name="deeplense")
+    lines = [line.strip() for line in text.splitlines()]
+    assert f"Estimated time: {expected} (deeplense backend approx.)" in lines

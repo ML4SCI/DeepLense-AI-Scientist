@@ -101,11 +101,11 @@ def _format_bytes(num_bytes: int) -> str:
 def _format_duration(seconds: float) -> str:
     if seconds < 1.0:
         return "< 1s"
-    if seconds < 60.0:
+    if round(seconds) < 60:
         return f"~{round(seconds)}s"
     minutes = seconds / 60.0
-    if minutes < 60.0:
-        return f"~{minutes:.1f} min" if minutes < 10.0 else f"~{round(minutes)} min"
+    if round(minutes) < 60:
+        return f"~{minutes:.1f} min" if round(minutes, 1) < 10.0 else f"~{round(minutes)} min"
     return f"~{seconds / 3600.0:.1f} hr"
 
 
