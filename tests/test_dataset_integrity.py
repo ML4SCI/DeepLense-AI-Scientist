@@ -17,7 +17,7 @@ from dlens.tools._dataset_plan import execute_dataset_plan
 from dlens.tools._sim_backends import MockBackend
 
 
-def _build_manifest(tmp_path: Path):
+def _build_manifest(tmp_path: Path, *, hash_files: bool = True):
     plan = DatasetPlan(
         classes=[
             DatasetClassSpec(
@@ -35,7 +35,7 @@ def _build_manifest(tmp_path: Path):
         plan,
         backend=MockBackend(),
         output_root=tmp_path,
-        hash_files=True,
+        hash_files=hash_files,
     )
 
 
@@ -201,3 +201,100 @@ def test_loader_file_sha256s_matches_manifest_hashes_and_digest(tmp_path: Path):
     assert hashes == recorded
     assert dataset_sha256_from_hashes(hashes) == manifest.dataset_sha256
     assert canonical_dataset_sha256(manifest.output_dir, class_names) == manifest.dataset_sha256
+
+
+@pytest.mark.parametrize("verify", [False, True])
+def test_hash_files_manifest_rejects_all_hashes_stripped(tmp_path: Path, verify: bool):
+    manifest = _build_manifest(tmp_path)
+    missing_files = sorted(
+        filename for chunk in manifest.chunks for filename in chunk.filenames
+    )
+    manifest.dataset_sha256 = None
+    manifest.dataset_sha256_rule = None
+    for chunk in manifest.chunks:
+        chunk.file_sha256s = None
+
+    expected = (
+        "Manifest has hash_files=True, but per-file SHA-256 hash(es) are "
+        f"missing for: {missing_files!r}."
+    )
+    with pytest.raises(ValueError, match=re.escape(expected)):
+        manifest.to_dataset_ref(verify=verify)
+
+
+@pytest.mark.parametrize("verify", [False, True])
+def test_hash_files_manifest_rejects_partial_missing_file_hashes(
+    tmp_path: Path, verify: bool
+):
+    manifest = _build_manifest(tmp_path)
+    manifest.dataset_sha256 = None
+    manifest.dataset_sha256_rule = None
+    dropped = manifest.chunks[0].filenames[0]
+    manifest.chunks[0].file_sha256s.pop(dropped)
+
+    expected = (
+        "Manifest has hash_files=True, but per-file SHA-256 hash(es) are "
+        f"missing for: {[dropped]!r}."
+    )
+    with pytest.raises(ValueError, match=re.escape(expected)):
+        manifest.to_dataset_ref(verify=verify)
+
+
+@pytest.mark.parametrize("verify", [False, True])
+def test_hash_files_manifest_rejects_missing_single_file_hash_with_digest(
+    tmp_path: Path, verify: bool
+):
+    manifest = _build_manifest(tmp_path)
+    dropped = manifest.chunks[0].filenames[0]
+    manifest.chunks[0].file_sha256s.pop(dropped)
+
+    expected = (
+        "Manifest has hash_files=True, but per-file SHA-256 hash(es) are "
+        f"missing for: {[dropped]!r}."
+    )
+    with pytest.raises(ValueError, match=re.escape(expected)):
+        manifest.to_dataset_ref(verify=verify)
+
+
+@pytest.mark.parametrize("verify", [False, True])
+def test_hash_files_manifest_rejects_missing_dataset_digest(
+    tmp_path: Path, verify: bool
+):
+    manifest = _build_manifest(tmp_path)
+    manifest.dataset_sha256 = None
+    manifest.dataset_sha256_rule = None
+
+    expected = (
+        "Manifest has hash_files=True, but dataset_sha256 and "
+        "dataset_sha256_rule are missing."
+    )
+    with pytest.raises(ValueError, match=re.escape(expected)):
+        manifest.to_dataset_ref(verify=verify)
+
+
+@pytest.mark.parametrize("verify", [False, True])
+def test_complete_hash_files_manifest_passes_verification(
+    tmp_path: Path, verify: bool
+):
+    manifest = _build_manifest(tmp_path, hash_files=True)
+
+    ref = manifest.to_dataset_ref(verify=verify)
+
+    assert ref.root == str(Path(manifest.output_dir).resolve())
+    assert ref.num_samples == manifest.total_generated
+
+
+@pytest.mark.parametrize("verify", [False, True])
+def test_hashless_manifest_passes_without_hashes(tmp_path: Path, verify: bool):
+    manifest = _build_manifest(tmp_path, hash_files=False)
+    assert manifest.hash_files is False
+    assert manifest.dataset_sha256 is None
+    assert all(chunk.file_sha256s is None for chunk in manifest.chunks)
+
+    ref = manifest.to_dataset_ref(verify=verify)
+
+    expected_root = (
+        str(Path(manifest.output_dir).resolve()) if verify else manifest.output_dir
+    )
+    assert ref.root == expected_root
+    assert ref.num_samples == manifest.total_generated
