@@ -102,7 +102,7 @@ Mean over 21 images × 5 seeds (`105` evaluations per group):
 
 ## Randomized-Weights Sanity Check, Grad-CAM & IG Completeness
 
-| Arm | Signal-px Spearman (IG vs. rnd) | All-px Spearman (IG vs. rnd) | Grad-CAM vs. IG (sig-px) | Grad-CAM vs. rnd (all-px) | Rel. Gap med / p95 / max | `|gap/Δscore| > 0.5` | Mean s / seed |
+| Arm | Signal-px Spearman (IG vs. rnd) | All-px Spearman (IG vs. rnd) | Grad-CAM vs. IG (sig-px) | Grad-CAM vs. rnd (all-px) | Rel. Gap med / p95 / max | `\|gap/Δscore\| > 0.5` | Mean s / seed |
 |---|---|---|---|---|---|---:|---:|
 | cnn_medium_s4 (25 ep, MPS ref) | `0.553 ± 0.022` | `0.915 ± 0.004` | `0.345 ± 0.052` | `0.044 ± 0.040` | `0.004` / `0.073` / `2.645` | `1/315` | `94.3s` |
 | cnn_medium_s4 (25 ep, T4 ctrl) | `0.589 ± 0.010` | `0.922 ± 0.002` | `0.345 ± 0.025` | `0.162 ± 0.112` | `0.008` / `0.106` / `1.825` | `5/315` | `94.2s` |
