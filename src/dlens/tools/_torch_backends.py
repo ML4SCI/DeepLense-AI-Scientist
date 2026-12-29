@@ -204,6 +204,8 @@ def build_model(arch: ArchitectureSpec, dropout: float = 0.0):
 
     A Dropout layer is always present before the classifier (p=0 disables it) so
     checkpoint state_dict indices are stable regardless of the dropout setting.
+    For ``vit``, ``hybrid`` and ``mlpmixer`` the same ``dropout`` also acts inside
+    every block.
     """
     _require_torch()
     from torch import nn
