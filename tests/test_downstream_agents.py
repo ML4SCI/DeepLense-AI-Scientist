@@ -36,6 +36,7 @@ from dlens.tools._torch_backends import _load_images
 from dlens.tools._training import (
     CentroidTrainBackend,
     MockTrainBackend,
+    _normalize_centroid_images,
     _standardize,
     build_dataset_ref,
     get_train_backend,
@@ -711,6 +712,21 @@ def test_centroid_val_accuracy_does_not_depend_on_constant_pixel_value(tmp_path:
         accuracy[pixel] = CentroidInferBackend().infer(trained.weights_path, val).accuracy
     assert accuracy[0.5] == 1.0
     assert accuracy[0.1] == accuracy[0.5]
+
+
+# Older checkpoints can supply float32 statistics even though images are loaded as float64.
+@pytest.mark.parametrize("stats_dtype", [np.float32, np.float64])
+def test_centroid_normalization_preserves_values_and_input(stats_dtype):
+    x = np.array([[0.1, -2.0, 4.0], [0.1, 7.0, 1.0]], dtype=np.float64)
+    original = x.copy()
+    mu = np.array([0.1, 0.5, 2.0], dtype=stats_dtype)
+    sd = np.array([1.0, 3.0, 0.75], dtype=stats_dtype)
+    expected = (x - mu) / sd
+
+    normalized = _normalize_centroid_images(x, mu, sd)
+
+    np.testing.assert_array_equal(normalized, expected, strict=True)
+    np.testing.assert_array_equal(x, original, strict=True)
 
 
 @pytest.mark.parametrize("scale", [1.0, 1e-20])
