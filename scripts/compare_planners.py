@@ -27,8 +27,9 @@ same configurations initially; differences arise when their searches diverge.
 Use a new output directory for each invocation. The baseline counts as run one.
 Each completed arm is saved to <arm>/seed_<seed>.json immediately. These files
 survive an interrupted run. Only a complete comparison produces comparison.json.
-If a planner exhausts its output retries, that arm stops and retains its completed
-runs. The row records planner_failed so these outcomes count in the comparison.
+If a planner gives no valid decision, that arm stops and retains its completed
+runs. The row records planner_failed and stop_reason so these outcomes count in
+the comparison and the reason is preserved.
 Epochs can change during tuning. Wall time covers the loop, including planning
 and validation, but excludes the single held-out evaluation per arm and seed.
 training_seconds covers every training call, including one that diverged and
@@ -101,11 +102,11 @@ class TrainingOnly:
         start = time.perf_counter()
         try:
             decision = await self.strategy.decide(state)
-        except UnexpectedModelBehavior:
+        except UnexpectedModelBehavior as exc:
             self.planner_failed = True
             return PlannerDecision(
                 action=PlannerAction.STOP,
-                rationale="Planner failed to produce a valid decision after retries.",
+                rationale=f"Planner gave no valid decision: {exc}",
             )
         finally:
             self.planner_seconds += time.perf_counter() - start

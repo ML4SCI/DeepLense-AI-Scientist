@@ -422,6 +422,7 @@ def test_invalid_open_weight_output_preserves_completed_arms(tmp_path, monkeypat
         assert row["training_runs"] == len(row["trajectory"]) == 2
         assert row["trajectory"][-1]["decision"]["action"] == "stop"
         assert "valid decision" in row["stop_reason"]
+        assert "Exceeded maximum output retries" in row["stop_reason"]
         assert row["test_accuracy"] is not None
         assert row["planner_seconds"] > 0
         for arm in group:
@@ -481,5 +482,6 @@ def test_planner_failure_counts_time_spent_on_retries(monkeypatch):
     decision = asyncio.run(planner.decide(cli.ExperimentState(hypothesis="Test")))
 
     assert decision.action == cli.PlannerAction.STOP
+    assert "Exceeded maximum output retries" in decision.rationale
     assert planner.planner_failed is True
     assert planner.planner_seconds == 2.5
