@@ -65,6 +65,7 @@ from dlens.config import _llm_model_id, build_llm
 from dlens.schemas._downstream import DatasetRef, TrainResult
 from dlens.schemas._experiment import ExperimentState, PlannerAction, PlannerDecision
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
+from dlens.tools._console import escape_unencodable_stdout
 from dlens.tools._analysis import compute_analysis
 from dlens.tools._inference import MockInferBackend
 from dlens.tools._seed_intervals import seed_interval
@@ -361,6 +362,7 @@ def _write_json(path: Path, payload: dict) -> None:
 
 
 async def main(argv: list[str] | None = None) -> int:
+    escape_unencodable_stdout()
     parser = argparse.ArgumentParser(description="Paired comparison of experiment planners")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--mock", action="store_true", help="Offline scripted smoke test")

@@ -41,6 +41,7 @@ from collections import Counter
 from pathlib import Path
 
 from dlens.config import _env
+from dlens.tools._console import escape_unencodable_stdout
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BASE_STATE = REPO_ROOT / "docs" / "paper_run.json"
@@ -187,6 +188,7 @@ def entropy(counter: Counter) -> float:
 
 
 async def main() -> int:
+    escape_unencodable_stdout()
     p = argparse.ArgumentParser()
     p.add_argument("--out", required=True)
     p.add_argument("--trials", type=int, default=20)

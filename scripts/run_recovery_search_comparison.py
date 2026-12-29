@@ -1288,6 +1288,9 @@ def _run_resummarize(
 
 
 def main(argv: Optional[list[str]] = None) -> int:
+    from dlens.tools._console import escape_unencodable_stdout
+
+    escape_unencodable_stdout()
     p = argparse.ArgumentParser(description=__doc__)
     mode_group = p.add_mutually_exclusive_group(required=True)
     mode_group.add_argument("--source", help="Saved search JSON to replay candidates/judge")

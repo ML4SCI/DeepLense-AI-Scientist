@@ -33,6 +33,7 @@ from dlens.agents._tree_planner import TreeSearchPlannerStrategy
 from dlens.schemas._dataset_plan import DatasetManifest
 from dlens.schemas._downstream import DatasetRef
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
+from dlens.tools._console import escape_unencodable_stdout
 from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
 from dlens.tools._training import build_dataset_ref as _ref
 from dlens.tools._training import require_distinct_dirs
@@ -118,6 +119,7 @@ def _reject_copied_validation_images(
 
 
 async def main() -> int:
+    escape_unencodable_stdout()
     p = argparse.ArgumentParser(description="Closed-loop experiment planner (real run)")
     p.add_argument("--data-root", required=True)
     p.add_argument("--train-dir", default="train_small", help="Subdir with the training subset.")
