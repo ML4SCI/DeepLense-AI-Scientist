@@ -163,8 +163,8 @@ def main() -> int:
 
     for c in pick:
         spec = ArchitectureSpec.model_validate({
-            "name": c["name"], "family": c["family"], "input_shape": [150, 150],
-            "channels": 1, "num_classes": 3, "depths": c["depths"], "widths": c["widths"],
+            "name": c["name"], "family": c["family"], "input_shape": list(train_ref.image_shape),
+            "channels": 1, "num_classes": len(classes), "depths": c["depths"], "widths": c["widths"],
             "physics_informed": False, "rationale": "",
         })
         rank = ranks[spec.name]
