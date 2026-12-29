@@ -542,6 +542,71 @@ def test_loop_drop_exactly_at_regression_limit_allows_convergence():
     assert "gap closed" in state.runs[1].planner_decision.rationale
 
 
+@pytest.mark.parametrize(
+    "train_acc, val_acc",
+    [(0.81, 0.75), (0.70, 0.76), (0.6667, 1092 / 1800)],
+)
+def test_loop_gap_at_threshold_allows_convergence(train_acc, val_acc):
+    state = _run_scripted(
+        train_accs=[train_acc],
+        val_accs=[val_acc],
+        decisions=_DECISIONS,
+        val_ref=_ref3(n=1800),
+    )
+
+    assert len(state.runs) == 1
+    assert state.runs[0].planner_decision.source == "loop_guard"
+    assert "gap closed" in state.runs[0].planner_decision.rationale
+
+
+def test_loop_gap_one_image_above_threshold_calls_planner():
+    state = _run_scripted(
+        train_accs=[0.6672, 0.8],
+        val_accs=[1092 / 1800, 0.8],
+        decisions=_DECISIONS,
+        val_ref=_ref3(n=1800),
+    )
+
+    assert len(state.runs) == 2
+    assert state.runs[0].planner_decision.action == PlannerAction.TRAIN
+    assert state.runs[0].planner_decision.source == "planner"
+
+
+def test_loop_gap_at_chance_still_calls_planner():
+    binary_ref = _ref().model_copy(update={"num_samples": 1800})
+
+    state = _run_scripted(
+        train_accs=[0.56, 0.8],
+        val_accs=[0.5, 0.8],
+        decisions=_DECISIONS,
+        train_ref=binary_ref,
+        val_ref=binary_ref,
+    )
+
+    assert len(state.runs) == 2
+    assert state.runs[0].planner_decision.action == PlannerAction.TRAIN
+    assert state.runs[0].planner_decision.source == "planner"
+
+
+@pytest.mark.parametrize("train_acc, expected_runs", [(0.8, 1), (0.8002, 2)])
+def test_loop_zero_gap_threshold(train_acc, expected_runs):
+    state = _run_scripted(
+        train_accs=[train_acc, 0.8],
+        val_accs=[0.8, 0.8],
+        decisions=_DECISIONS,
+        val_ref=_ref3(n=1800),
+        gap_threshold=0,
+    )
+
+    assert len(state.runs) == expected_runs
+    decision = state.runs[0].planner_decision
+
+    if expected_runs == 1:
+        assert "gap closed" in decision.rationale
+    else:
+        assert decision.action == PlannerAction.TRAIN
+
+
 def test_loop_genuine_gap_closure_still_terminates_immediately():
     class _Raising:
         name = "should-not-run"
