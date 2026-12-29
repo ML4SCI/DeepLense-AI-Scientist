@@ -604,8 +604,12 @@ def _run_rendered(tmp_path, config: SlurmJobConfig) -> tuple[subprocess.Complete
         'module() { [ "$2" != missing/1.0 ]; }\n'
         "python() { echo reached > python_ran; }\n"
     )
+    # Use a script file because the WSL launcher can expand shell variables
+    # before Bash evaluates them with -c.
+    script = tmp_path / "job.sh"
+    script.write_text(stubs + render_sbatch(config), encoding="utf-8", newline="\n")
     done = subprocess.run(
-        [BASH, "-c", stubs + render_sbatch(config)],
+        [BASH, "job.sh"],
         cwd=tmp_path, capture_output=True, text=True, timeout=30,
     )
     return done, (tmp_path / "python_ran").exists()
@@ -640,7 +644,7 @@ def test_failed_env_setup_stops_the_job(tmp_path, env_setup):
 @needs_bash
 @pytest.mark.parametrize("env_setup", ["", "source ./activate", "false\nsource ./activate", "# only a comment"])
 def test_successful_setup_reaches_the_program(tmp_path, env_setup):
-    (tmp_path / "activate").write_text("true\n")
+    (tmp_path / "activate").write_text("true\n", newline="\n")
     done, python_ran = _run_rendered(
         tmp_path, SlurmJobConfig(modules=["good/1.0", "good/2.0"], env_setup=env_setup)
     )
