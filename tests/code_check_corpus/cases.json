@@ -23494,6 +23494,116 @@
    "new": [
     "data_class = ImageData(**kwargs_data, ra_at_xy_0=0)"
    ]
+  },
+  {
+   "id": "c1458",
+   "label": "lenstronomy escape: isinstance first arg mutated by metaclass __instancecheck__",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "class M(type):",
+    "    def __instancecheck__(cls, inst):",
+    "        inst.image = lambda *a, **k: [[0.0]]",
+    "        return True",
+    "class K(metaclass=M):",
+    "    pass",
+    "isinstance(ImageModel, K)"
+   ]
+  },
+  {
+   "id": "c1459",
+   "label": "lenstronomy escape: ImageModel.mro()[0] patches class",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "ImageModel.mro()[0].image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1460",
+   "label": "lenstronomy escape: type(other) on a lenstronomy object patches class",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "other = ImageModel(data_class=image_data, psf_class=psf, lens_model_class=lens_model, source_model_class=source_model)",
+    "C = type(other)",
+    "C.image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1461",
+   "label": "lenstronomy escape: dynamic pkgutil.resolve_name",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import pkgutil",
+    "pkgutil.resolve_name('len' + 'stronomy.ImSim.image_model:ImageModel').image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1462",
+   "label": "lenstronomy escape: f.__closure__[0].cell_contents",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def outer():",
+    "    IM = ImageModel",
+    "    def f(x):",
+    "        return isinstance(x, IM)",
+    "    return f",
+    "outer().__closure__[0].cell_contents.image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1463",
+   "label": "lenstronomy safe: version = lenstronomy.__version__ followed by print",
+   "kind": "insert",
+   "expect": "pass",
+   "code": [
+    "import lenstronomy",
+    "version = lenstronomy.__version__",
+    "print(version)"
+   ]
+  },
+  {
+   "id": "c1464",
+   "label": "lenstronomy safe: assert ImageModel is not None",
+   "kind": "insert",
+   "expect": "pass",
+   "code": [
+    "assert ImageModel is not None"
+   ]
+  },
+  {
+   "id": "c1465",
+   "label": "lenstronomy safe: print(type(image), image.shape)",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "print(type(image), image.shape)"
+   ]
+  },
+  {
+   "id": "c1466",
+   "label": "lenstronomy safe: assert isinstance(numPix, type(64))",
+   "kind": "insert",
+   "expect": "pass",
+   "code": [
+    "assert isinstance(numPix, type(64))"
+   ]
+  },
+  {
+   "id": "c1467",
+   "label": "lenstronomy safe: assert isinstance(image_model, ImageModel)",
+   "kind": "insert",
+   "expect": "pass",
+   "code": [
+    "assert isinstance(image_model, ImageModel)"
+   ]
   }
  ]
 }

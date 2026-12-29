@@ -191,11 +191,12 @@ _MUTATING_FUNCS = frozenset({
 _DYNAMIC_ESCAPE_UNAMBIGUOUS = frozenset({
     "__import__", "_getframe", "__main__", "f_globals", "f_locals", "f_builtins",
     "__globals__", "__builtins__", "__getattribute__", "__self__", "__subclasses__",
-    "__code__", "FunctionType", "CodeType", "LambdaType",
+    "__code__", "__closure__", "cell_contents", "FunctionType", "CodeType", "LambdaType",
 })
 _DYNAMIC_ESCAPE_NAMES = frozenset({
     "exec", "eval", "globals", "locals", "vars", "builtins", "importlib",
     "inspect", "gc", "modules", "attrgetter", "ctypes",
+    "pkgutil", "resolve_name", "pydoc", "locate", "mock", "patch",
 }) | _DYNAMIC_ESCAPE_UNAMBIGUOUS
 _UNSAFE_SERIALIZATION_MODULES = frozenset({
     "pickle", "_pickle", "cPickle", "marshal", "dill", "cloudpickle", "shelve",
@@ -1920,16 +1921,15 @@ def _has_lenstronomy_escape(tree: ast.Module) -> bool:
     if not lens_names:
         return False
 
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.For, ast.AsyncFor)) and isinstance(node.target, ast.Attribute):
-            if _root_name(node.target.value) in lens_names:
-                return True
-
     changed = True
     while changed:
         changed = False
         for node in ast.walk(tree):
-            if isinstance(node, ast.Assign) and _root_name(node.value) in lens_names:
+            if (
+                isinstance(node, ast.Assign)
+                and _root_name(node.value) in lens_names
+                and not (isinstance(node.value, ast.Attribute) and node.value.attr == "__version__")
+            ):
                 if _in_class_body_scope(node):
                     return True
                 for target in node.targets:
@@ -1941,6 +1941,7 @@ def _has_lenstronomy_escape(tree: ast.Module) -> bool:
                 and node.value is not None
                 and isinstance(node.target, ast.Name)
                 and _root_name(node.value) in lens_names
+                and not (isinstance(node.value, ast.Attribute) and node.value.attr == "__version__")
             ):
                 if _in_class_body_scope(node):
                     return True
@@ -1948,6 +1949,7 @@ def _has_lenstronomy_escape(tree: ast.Module) -> bool:
                     lens_names.add(node.target.id)
                     changed = True
 
+    bound_names = _bound_names(tree)
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute) and node.attr in ("__setattr__", "__delattr__"):
             return True
@@ -1956,10 +1958,18 @@ def _has_lenstronomy_escape(tree: ast.Module) -> bool:
                 return True
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in lens_names:
             cur: ast.AST = node
+            attrs: list[str] = []
             while isinstance(parents.get(cur), ast.Attribute):
                 cur = parents[cur]
+                attrs.append(cur.attr)
+            if "mro" in attrs or "__get__" in attrs:
+                return True
             parent = parents.get(cur)
-            if isinstance(cur, ast.Attribute) and cur.attr == "__version__":
+            if (
+                isinstance(cur, ast.Attribute)
+                and cur.attr == "__version__"
+                and isinstance(cur.ctx, ast.Load)
+            ):
                 continue
             if isinstance(parent, ast.Call) and parent.func is cur:
                 continue
@@ -1975,7 +1985,21 @@ def _has_lenstronomy_escape(tree: ast.Module) -> bool:
                 isinstance(parent, ast.Call)
                 and isinstance(parent.func, ast.Name)
                 and parent.func.id in ("isinstance", "issubclass")
-                and parent.func.id not in _bound_names(tree)
+                and parent.func.id not in bound_names
+                and len(parent.args) == 2
+                and parent.args[1] is cur
+                and not parent.keywords
+            ):
+                continue
+            if (
+                isinstance(parent, ast.Compare)
+                and len(parent.ops) == 1
+                and isinstance(parent.ops[0], (ast.Is, ast.IsNot))
+                and len(parent.comparators) == 1
+                and isinstance(parent.comparators[0], ast.Constant)
+                and parent.comparators[0].value is None
+                and parent.left is cur
+                and isinstance(parents.get(parent), ast.Assert)
             ):
                 continue
             return True
@@ -5195,6 +5219,11 @@ class _Walker:
             self._mutable_target_ids(node.value, state, built) | self._expr_aliases(node.value, state)
         ) & self._lenstronomy_ids
         if lenstronomy_ids:
+            if node.attr == "__class__":
+                self.invalidate(self._lenstronomy_ids, state)
+                state.found["rendered"] = UNRESOLVED
+                self._record_exc_point(state)
+                return
             self.invalidate(lenstronomy_ids, state)
             if node.attr == "image":
                 state.found["rendered"] = UNRESOLVED
@@ -5612,6 +5641,16 @@ class _Walker:
                 return False
             return self.run(fn, call, state, built)
         if not modeled and not self._is_safe_unmodeled_builtin(call, state, built, in_loop_iter):
+            if (
+                isinstance(call.func, ast.Name)
+                and call.func.id == "type"
+                and call.func.id not in self.bound_names
+                and any(
+                    self._expr_tracked_ids(arg, state, built, include_self=True) & self._lenstronomy_ids
+                    for arg in call.args
+                )
+            ):
+                self.invalidate(self._lenstronomy_ids, state)
             self._escape_call_args(call, state, built, include_receiver=True)
             self.run_escaped(state)
         return False
