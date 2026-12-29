@@ -41,14 +41,11 @@ runs the same check.
 hashless manifest: it does not scan the file inventory or hash files, and uses
 the manifest's `output_dir` as the `DatasetRef.root`. Passing
 `to_dataset_ref(verify=True)` requests full inventory verification. If the
-manifest records per-file hashes or a dataset digest, or sets
-`hash_files: true`, verification runs automatically, even without
-`verify=True`.
+manifest records per-file hashes or a dataset digest, verification runs
+automatically, even without `verify=True`.
 
 Verification checks the manifest class order, completed chunks, listed-file
-inventory, generated counts, and any recorded hashes. When `hash_files: true`
-is set, verification rejects the manifest if any listed file is missing a
-recorded SHA-256 hash or if `dataset_sha256` is missing. It rejects missing or
+inventory, generated counts, and any recorded hashes. It rejects missing or
 unexpected loader-visible `.npy` files and detects changed files when hashes
 are recorded. For verification, the dataset directory is selected in this
 order: an explicit `manifest_dir`, the directory recorded when the manifest

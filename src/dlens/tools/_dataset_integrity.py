@@ -162,23 +162,6 @@ def verify_dataset_manifest(
         raise ValueError(
             f"Unsupported dataset SHA-256 rule: {manifest.dataset_sha256_rule!r}."
         )
-    if manifest.hash_files:
-        missing_hashes = sorted(
-            filename
-            for filenames in listed_by_class.values()
-            for filename in filenames
-            if filename not in recorded_hashes
-        )
-        if missing_hashes:
-            raise ValueError(
-                "Manifest has hash_files=True, but per-file SHA-256 hash(es) are "
-                f"missing for: {missing_hashes!r}."
-            )
-        if not digest_present:
-            raise ValueError(
-                "Manifest has hash_files=True, but dataset_sha256 and "
-                "dataset_sha256_rule are missing."
-            )
 
     if recorded_hashes or digest_present:
         if digest_present:

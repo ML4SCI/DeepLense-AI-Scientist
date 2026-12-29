@@ -344,7 +344,7 @@ class DatasetManifest(BaseModel):
     def to_dataset_ref(
         self, *, verify: bool = False, manifest_dir: str | Path | None = None
     ) -> DatasetRef:
-        """Build a DatasetRef, verifying explicitly, for hash_files=True, or when hashes exist.
+        """Build a DatasetRef, verifying explicitly or whenever hashes are recorded.
 
         Hashless manifests retain their original ``output_dir`` path behavior
         unless ``verify=True`` is requested.
@@ -362,7 +362,7 @@ class DatasetManifest(BaseModel):
         has_recorded_hashes = self.dataset_sha256 is not None or any(
             chunk.file_sha256s for chunk in self.chunks
         )
-        should_verify = verify or self.hash_files or has_recorded_hashes
+        should_verify = verify or has_recorded_hashes
         dataset_directory = self.output_dir
         if should_verify:
             dataset_directory = (
