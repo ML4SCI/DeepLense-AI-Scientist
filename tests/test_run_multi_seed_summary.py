@@ -290,3 +290,63 @@ def test_existing_summary_fields_and_architecture_summary_are_preserved():
         assert {
             key: actual[key] for key in expected_unit_fields
         } == expected_unit_fields
+
+
+def _changed_row(architecture, seed, best_architecture):
+    row = _row(architecture, seed, {"test_accuracy": 0.8})
+    row["architecture_changed"] = True
+    row["best_architecture"] = best_architecture
+    return row
+
+
+def test_switched_run_is_listed_and_other_keys_unchanged():
+    rows = [
+        _row("cnn_medium_s4", 0, {"test_accuracy": 0.9}),
+        _changed_row("resnet34", 0, "resnet18"),
+    ]
+    summary = _summary(rows)
+    assert summary["experiment_a_architecture_changed"] == [
+        {
+            "run_id": "expA_resnet34_seed0",
+            "architecture": "resnet34",
+            "seed": 0,
+            "best_architecture": "resnet18",
+        }
+    ]
+    without = dict(summary)
+    del without["experiment_a_architecture_changed"]
+    plain_rows = [
+        _row("cnn_medium_s4", 0, {"test_accuracy": 0.9}),
+        _row("resnet34", 0, {"test_accuracy": 0.8}),
+    ]
+    assert without == _summary(plain_rows)
+
+
+def test_family_only_switch_with_same_name_is_listed():
+    rows = [_changed_row("resnet34", 1, "resnet34")]
+    summary = _summary(rows)
+    assert summary["experiment_a_architecture_changed"] == [
+        {
+            "run_id": "expA_resnet34_seed1",
+            "architecture": "resnet34",
+            "seed": 1,
+            "best_architecture": "resnet34",
+        }
+    ]
+
+
+def test_no_switch_means_no_changed_key():
+    rows = [
+        _row("cnn_medium_s4", 0, {"test_accuracy": 0.9}),
+        _row("resnet34", 0, {"test_accuracy": 0.8}),
+    ]
+    for row in rows:
+        row["architecture_changed"] = False
+        row["best_architecture"] = row["architecture"]
+    assert "experiment_a_architecture_changed" not in _summary(rows)
+
+
+def test_old_row_without_architecture_changed_works():
+    rows = [_row("resnet34", 0, {"test_accuracy": 0.8})]
+    assert "architecture_changed" not in rows[0]
+    assert "experiment_a_architecture_changed" not in _summary(rows)
