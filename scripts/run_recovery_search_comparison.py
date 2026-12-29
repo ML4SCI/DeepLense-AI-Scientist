@@ -363,14 +363,33 @@ def _load_pool_validity(
     """Combine E4/E3b pool measurements and verify provenance matches the run."""
     rows: list[dict[str, Any]] = []
     provenance: dict[str, dict[str, Any]] = {}
+    seen_names: dict[str, tuple[str, str]] = {}
+    seen_paths: set[Path] = set()
     for label, status_label, raw_path in (
         ("e4", "shortlisted", e4_path),
         ("e3b", "rejected", e3b_path),
     ):
         if not raw_path:
             continue
-        with open(os.path.expanduser(raw_path), encoding="utf-8") as fh:
+        resolved_path = Path(raw_path).expanduser().resolve()
+
+        if resolved_path in seen_paths:
+            raise ValueError(
+                f"The same JSON file was provided for both E4 and E3b pools: "
+                f"{raw_path!r}"
+            )
+
+        seen_paths.add(resolved_path)
+
+        with open(resolved_path, encoding="utf-8") as fh:
             data = json.load(fh)
+
+        file_mode = data.get("mode")
+        if file_mode is not None and file_mode != label:
+            raise ValueError(
+                f"{label} JSON {raw_path!r} has mode {file_mode!r}; "
+                f"expected {label!r}"
+            )
         src_val = data.get("source")
         src_norm = None
         if src_val:
@@ -404,6 +423,22 @@ def _load_pool_validity(
                     f"{label} JSON {key}={actual!r} does not match comparison {key}={expected!r}"
                 )
         for item in data.get("results", []):
+            name = item["name"]
+
+            if name in seen_names:
+                first_label, first_status = seen_names[name]
+
+                if first_status != status_label:
+                    raise ValueError(
+                        f"Candidate {name!r} appears in both the shortlisted and "
+                        f"rejected pools ({first_label} and {label} JSON)"
+                    )
+
+                raise ValueError(
+                    f"Candidate {name!r} appears more than once in the {label} JSON"
+                )
+
+            seen_names[name] = (label, status_label)
             rows.append(
                 {
                     "name": item["name"],
