@@ -26065,6 +26065,238 @@
     "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
     "image = draw()"
    ]
+  },
+  {
+   "id": "c1573",
+   "label": "746 data_configure_simple: *[1] after every argument",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, exposure_time=5400.0, background_rms=0.01)"
+   ],
+   "new": [
+    "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, 5400.0, 0.01, 0, 0, False, *[1])"
+   ]
+  },
+  {
+   "id": "c1574",
+   "label": "746 PSF: an unknown ** dict after every argument",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)"
+   ],
+   "new": [
+    "import json",
+    "psf_class = PSF('GAUSSIAN', 0.15, 5, deltaPix, None, None, 1, None, **json.loads('{\"foo\": 1}'))"
+   ]
+  },
+  {
+   "id": "c1575",
+   "label": "746 data_configure_simple: ** with a non-string key",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, exposure_time=5400.0, background_rms=0.01)"
+   ],
+   "new": [
+    "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, exposure_time=5400.0, background_rms=0.01, **{None: 0})"
+   ]
+  },
+  {
+   "id": "c1576",
+   "label": "746 PSF: truncation=5 written out on the try path only",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)"
+   ],
+   "new": [
+    "try:",
+    "    psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, truncation=5, pixel_size=deltaPix)",
+    "except TypeError:",
+    "    psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)"
+   ]
+  },
+  {
+   "id": "c1577",
+   "label": "746 kwargs_numerics supersampling_factor=5",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "kwargs_numerics={'supersampling_factor': 1})"
+   ],
+   "new": [
+    "kwargs_numerics={'supersampling_factor': 5})"
+   ]
+  },
+  {
+   "id": "c1578",
+   "label": "746 kwargs_numerics truncation=2 (Gaussian convolution truncation in 1.9.2)",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "kwargs_numerics={'supersampling_factor': 1})"
+   ],
+   "new": [
+    "kwargs_numerics={'supersampling_factor': 1, 'truncation': 2})"
+   ]
+  },
+  {
+   "id": "c1579",
+   "label": "746 kwargs_numerics supersampling_convolution=True",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "kwargs_numerics={'supersampling_factor': 1})"
+   ],
+   "new": [
+    "kwargs_numerics={'supersampling_factor': 1, 'supersampling_convolution': True})"
+   ]
+  },
+  {
+   "id": "c1580",
+   "label": "746 kwargs_numerics key Numerics does not take",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "kwargs_numerics={'supersampling_factor': 1})"
+   ],
+   "new": [
+    "kwargs_numerics={'supersampling_factor': 1, 'foo': 1})"
+   ]
+  },
+  {
+   "id": "c1581",
+   "label": "746 kwargs_numerics read from the command line",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "kwargs_numerics={'supersampling_factor': 1})"
+   ],
+   "new": [
+    "kwargs_numerics=json.loads(sys.argv[1]))"
+   ]
+  },
+  {
+   "id": "c1582",
+   "label": "746 LensModel multi_plane=True with redshifts (the issue's row)",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "LensModel(lens_model_list=lens_model_list)"
+   ],
+   "new": [
+    "LensModel(lens_model_list=lens_model_list, multi_plane=True, lens_redshift_list=[0.5], z_source=3.0, z_source_convention=1.0)"
+   ]
+  },
+  {
+   "id": "c1583",
+   "label": "746 LensModel multi_plane=True by position",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "LensModel(lens_model_list=lens_model_list)"
+   ],
+   "new": [
+    "LensModel(lens_model_list, None, None, None, None, True)"
+   ]
+  },
+  {
+   "id": "c1584",
+   "label": "746 LightModel smoothing=0.5 (default 0.001)",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "LightModel(light_model_list=source_model_list)"
+   ],
+   "new": [
+    "LightModel(light_model_list=source_model_list, smoothing=0.5)"
+   ]
+  },
+  {
+   "id": "c1585",
+   "label": "746 ImageModel kwargs_pixelbased given",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "kwargs_numerics={'supersampling_factor': 1})"
+   ],
+   "new": [
+    "kwargs_numerics={'supersampling_factor': 1}, kwargs_pixelbased={'foo': 1})"
+   ]
+  },
+  {
+   "id": "c1586",
+   "label": "746 LensModel argument lenstronomy 1.9.2 does not document",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "LensModel(lens_model_list=lens_model_list)"
+   ],
+   "new": [
+    "LensModel(lens_model_list=lens_model_list, foo=1)"
+   ]
+  },
+  {
+   "id": "c1587",
+   "label": "746 kwargs_numerics with every key at its default",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "kwargs_numerics={'supersampling_factor': 1})"
+   ],
+   "new": [
+    "kwargs_numerics={'supersampling_factor': 1, 'compute_mode': 'regular', 'supersampling_convolution': False, 'supersampling_kernel_size': 5, 'flux_evaluate_indexes': None, 'supersampled_indexes': None, 'compute_indexes': None, 'point_source_supersampling_factor': 1, 'convolution_kernel_size': None, 'convolution_type': 'fft_static', 'truncation': 4})"
+   ]
+  },
+  {
+   "id": "c1588",
+   "label": "746 LensModel with the validated z_lens and z_source",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "LensModel(lens_model_list=lens_model_list)"
+   ],
+   "new": [
+    "LensModel(lens_model_list=lens_model_list, z_lens=0.5, z_source=1.0)"
+   ]
+  },
+  {
+   "id": "c1589",
+   "label": "746 LensModel with every other argument at its default",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "LensModel(lens_model_list=lens_model_list)"
+   ],
+   "new": [
+    "LensModel(lens_model_list=lens_model_list, lens_redshift_list=None, cosmo=None, multi_plane=False, numerical_alpha_class=None, observed_convention_index=None, z_source_convention=None, cosmo_interp=False, z_interp_stop=None, num_z_interp=100, kwargs_interp=None)"
+   ]
+  },
+  {
+   "id": "c1590",
+   "label": "746 LightModel smoothing=0.001 written out",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "LightModel(light_model_list=source_model_list)"
+   ],
+   "new": [
+    "LightModel(light_model_list=source_model_list, smoothing=0.001)"
+   ]
+  },
+  {
+   "id": "c1591",
+   "label": "746 ImageModel with kwargs_numerics=None and the other classes None",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "kwargs_numerics={'supersampling_factor': 1})"
+   ],
+   "new": [
+    "kwargs_numerics=None, lens_light_model_class=None, point_source_class=None, extinction_class=None)"
+   ]
   }
  ]
 }
