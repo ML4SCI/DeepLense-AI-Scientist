@@ -75,6 +75,8 @@ async def run_two_stage(args) -> int:
     print(f"  passed: {res.param_validation.passed} | extraction attempts: {res.extraction_attempts}")
     for m in res.param_validation.messages:
         print(f"  - {m}")
+    for n in res.param_validation.notes:
+        print(f"  note: {n}")
     if res.codegen:
         print("--- codegen ---")
         print(f"  passed: {res.codegen.validation.passed} | attempts: {res.codegen.attempts} "

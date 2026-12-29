@@ -6,7 +6,9 @@ from __future__ import annotations
 import asyncio
 import copy
 import itertools
+import json
 import math
+import sys
 
 import pytest
 from pydantic import ValidationError
@@ -22,7 +24,7 @@ from dlens.agents._scripted_param_extraction import (
 from dlens.agents._simulation_codegen import SimulationCodegenAgent
 from dlens.agents._two_stage_codegen import TwoStageSimulationAgent, params_to_codegen_notes
 from dlens.schemas._codegen import SimSpec
-from dlens.schemas._lens_params import InstrumentBlock, LensParameterSet, PSFBlock
+from dlens.schemas._lens_params import InstrumentBlock, LensParameterSet, PSFBlock, TwoStageResult
 from dlens.tools._param_validator import ValidationRanges, _epl_deflection, _nfw_deflection, validate_parameters
 from dlens.tools._sandbox import LocalSandbox
 
@@ -1087,3 +1089,134 @@ def test_validator_source_margin_is_configurable():
     params = LensParameterSet.model_validate(_with_geometry(source=_at(3.0, 0.0)))
     wide = validate_parameters(params, ValidationRanges(source_margin_sizes=10.0))
     assert wide.checks["source_in_field"] is True
+
+
+def _notes(params, ranges=None) -> list[str]:
+    return validate_parameters(LensParameterSet.model_validate(params), ranges).notes
+
+
+def test_validator_strongly_lensed_set_has_no_note():
+    res = validate_parameters(LensParameterSet.model_validate(GOOD_PARAMS))
+    assert res.notes == []
+    # An empty list is left out, so results saved before the field existed look the same.
+    assert list(res.model_dump()) == ["passed", "checks", "messages", "snr_estimate"]
+    assert list(json.loads(res.model_dump_json())) == ["passed", "checks", "messages", "snr_estimate"]
+
+
+@pytest.mark.parametrize("center_x", [1.5, 2.0])
+def test_validator_notes_a_source_too_far_out_for_a_second_image(center_x):
+    # lenstronomy 1.14.2's lens equation solver finds one image for both.
+    good = validate_parameters(LensParameterSet.model_validate(GOOD_PARAMS))
+    res = validate_parameters(LensParameterSet.model_validate(_with_geometry(source=_at(center_x, 0.05))))
+    assert res.passed is True
+    assert res.checks == good.checks
+    assert res.messages == []
+    assert len(res.notes) == 1
+    assert f"{center_x:g} arcsec from the lens" in res.notes[0]
+    assert "theta_E = 1 arcsec" in res.notes[0] and "R_sersic = 0.3 arcsec" in res.notes[0]
+    assert "will probably show a single image" in res.notes[0]
+    assert json.loads(res.model_dump_json())["notes"] == res.notes
+
+
+def test_validator_single_image_note_needs_theta_e_plus_one_source_size():
+    # theta_E = 1 and R_sersic = 0.3, so the limit is 1.3 arcsec from the lens, wherever it is.
+    lens = _at(0.2, -0.1)
+    inside, outside = _at(1.49, -0.1), _at(1.51, -0.1)
+    assert _notes(_with_geometry(lens=lens, source=inside)) == []
+    assert len(_notes(_with_geometry(lens=lens, source=outside))) == 1
+    assert len(_notes(_with_geometry(lens=lens, source=inside),
+                      ValidationRanges(single_image_margin_sizes=0.5))) == 1
+    assert _notes(_with_geometry(lens=lens, source=outside), ValidationRanges(single_image_margin_sizes=2.0)) == []
+
+
+def test_validator_single_image_note_uses_a_gaussian_sources_sigma():
+    params = _with_geometry()
+    params["source_model_list"] = ["GAUSSIAN"]
+    for x, count in ((1.15, 0), (1.25, 1)):
+        params["kwargs_source"] = [{"amp": 10.0, "sigma": 0.2, **_at(x, 0.0)}]
+        assert len(_notes(params)) == count
+    assert "sigma = 0.2 arcsec" in _notes(params)[0]
+
+
+def test_validator_single_image_note_needs_every_source_far_out():
+    params = _with_geometry(source=_at(2.0, 0.05))
+    params["source_model_list"] = ["SERSIC_ELLIPSE", "SERSIC_ELLIPSE"]
+    params["kwargs_source"].append({**params["kwargs_source"][0], **_at(-1.8, 0.0)})
+    (note,) = _notes(params)
+    assert "kwargs_source[0] is 2 arcsec" in note and "kwargs_source[1] is 1.8 arcsec" in note
+    params["kwargs_source"][1].update(_at(0.05, 0.05))
+    assert _notes(params) == []
+
+
+_FAR_SOURCE = _at(2.0, 0.05)
+_SIE = {"theta_E": 1.0, "e1": 0.1, "e2": 0.0, **_at(0.0, 0.0)}
+_SIS = {"theta_E": 1.0, **_at(0.0, 0.0)}
+_SHEAR = {"gamma1": 0.05, "gamma2": 0.02}
+
+
+@pytest.mark.parametrize("names,lenses", [
+    (["SIS"], [_SIS]),
+    (["SIE", "SHEAR"], [_SIE, _SHEAR]),
+    (["SHEAR", "SIS"], [_SHEAR, _SIS]),
+])
+def test_validator_single_image_note_covers_one_lens_with_or_without_shear(names, lenses):
+    assert len(validate_parameters(_with_lenses(names, lenses, _FAR_SOURCE)).notes) == 1
+
+
+@pytest.mark.parametrize("names,lenses", [
+    (["EPL"], [{**_SIE, "gamma": 2.0}]),
+    (["NFW"], [{"Rs": 5.0, "alpha_Rs": 1.0, **_at(0.0, 0.0)}]),
+    (["SIE", "SIS"], [_SIE, {"theta_E": 0.3, **_at(-0.5, 0.0)}]),
+    (["SIE", "NFW"], [_SIE, {"Rs": 5.0, "alpha_Rs": 0.1, **_at(0.0, 0.0)}]),
+    (["SIE", "EPL", "SHEAR"], [_SIE, {**_SIE, "gamma": 2.0}, _SHEAR]),
+    (["SHEAR"], [_SHEAR]),
+])
+def test_validator_single_image_note_skips_other_lens_lists(names, lenses):
+    assert validate_parameters(_with_lenses(names, lenses, _FAR_SOURCE)).notes == []
+
+
+@pytest.mark.parametrize("changes", [
+    pytest.param({"lens": {"theta_E": 0.0}}, id="zero-theta_E"),
+    pytest.param({"lens": {"theta_E": -1.0}}, id="negative-theta_E"),
+    pytest.param({"source": {"R_sersic": 0.0}}, id="zero-size"),
+    pytest.param({"source": {"R_sersic": -0.3}}, id="negative-size"),
+    pytest.param({"source": {"amp": math.inf}}, id="infinite-amp"),
+    pytest.param({"lens": {"center_y": math.nan}}, id="nan-centre"),
+])
+def test_validator_single_image_note_is_skipped_for_unusable_values(changes):
+    source = {**_at(1.5, 0.05), **changes.get("source", {})}  # noted without the change
+    res = validate_parameters(LensParameterSet.model_validate(_with_geometry(lens=changes.get("lens"), source=source)))
+    assert res.passed is False
+    assert res.checks.get("source_in_field") is not False  # so that isn't why the note is skipped
+    assert res.notes == []
+
+
+@pytest.mark.parametrize("key", ["kwargs_lens", "kwargs_source"])
+def test_validator_single_image_note_is_skipped_for_unpaired_lists(key):
+    params = _with_geometry(source=_FAR_SOURCE)
+    assert len(_notes(params)) == 1
+    params[key] = params[key] * 2
+    assert _notes(params) == []
+
+
+def test_validator_single_image_note_is_skipped_when_the_light_misses_the_image():
+    # That render holds only noise, so it doesn't show a single image either.
+    res = validate_parameters(LensParameterSet.model_validate(_with_geometry(source=_at(3.0, 0.0))))
+    assert res.checks["source_in_field"] is False
+    assert res.notes == []
+
+
+@pytest.mark.parametrize("center_x,shown", [(0.05, False), (2.0, True)])
+def test_codegen_demo_prints_the_notes(center_x, shown, monkeypatch, capsys):
+    from scripts import simulation_codegen_demo as demo
+
+    validation = validate_parameters(LensParameterSet.model_validate(_with_geometry(source=_at(center_x, 0.05))))
+
+    async def fake_run(self, spec):
+        return TwoStageResult(reasoning="", spec=spec, param_validation=validation, extraction_attempts=1, ok=False)
+
+    monkeypatch.setattr(TwoStageSimulationAgent, "run", fake_run)
+    monkeypatch.setattr(sys, "argv", ["simulation_codegen_demo.py", "--two-stage"])
+    asyncio.run(demo.main())
+    out = capsys.readouterr().out
+    assert ("  note: Probably not strongly lensed" in out) is shown
