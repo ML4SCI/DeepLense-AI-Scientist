@@ -15,7 +15,9 @@ This rerun used the workflow from [#36](https://github.com/ML4SCI/DeepLense-AI-S
 
 Both winners used `l1_ssim`. ResNet led on PSNR and EDSR on SSIM. Their combined ranks tied, so EDSR won with fewer parameters (335,300 vs. 370,497). On test, EDSR beat the autoencoder on both metrics for 203 of 293 pairs.
 
-PSNR is in dB. EDSR improved on the earlier IMDN by 0.476 dB and 0.0061 SSIM on validation. The workflow and model proposals changed between campaigns. The earlier Kaggle run held out its test set.
+PSNR is in dB. EDSR improved on the earlier IMDN by 0.476 dB and 0.0061 SSIM on validation. The workflow and model proposals changed between campaigns. The earlier Kaggle run held out its test set. The [earlier campaign summary](earlier_campaign_summary.json) records the source archive and unrounded validation scores.
+
+A follow-up Kaggle GPU check evaluated the earlier epoch 33 and rerun epoch 49 autoencoder checkpoints on the same 292 validation pairs, with the `bb358f6` evaluator and the same per-pair inference seeds. It reproduced 32.204 dB / 0.7785 SSIM and 31.846 dB / 0.7650 SSIM, respectively. The 0.358 dB gap follows the saved weights. The cause of the difference between the training runs remains unconfirmed. This check used only the validation split.
 
 ![LR input, bicubic, EDSR, ResNet and HR reference](visualizations/round_winners.png)
 
@@ -71,10 +73,18 @@ Generate the report after both rounds finish.
   --out "$RESULTS/SR_EXPERIMENT_REPORT.md"
 ```
 
-The original CPU evaluation used a temporary local script to score the frozen EDSR and epoch 49 autoencoder checkpoints on the held-out split. The historical invocation was `SR_ai_scientist_integration/.venv/bin/python -u /tmp/evaluate_sr_heldout_20261223.py`.
+The [held-out evaluator](heldout_test/evaluate.py) reproduces the original CPU evaluation with the pinned source and frozen checkpoints. From the repository root, supply the original paired ZIP from the [HSC/HST Kaggle dataset](https://www.kaggle.com/datasets/shivambamba/hsc-hst) and the extracted rerun output containing `iterative_autoencoder_baseline/` and `sr_results/`. The evaluator checks the source, dataset and checkpoint hashes before scoring. The original run outputs are required to reproduce inference.
+
+```bash
+git fetch --depth=1 https://github.com/ML4SCI/DeepLense-AI-Scientist.git bb358f60928a08b6a5719feacf0a596818438f95
+uv run --locked python docs/sr_results/hsc_hst_bb358f6/heldout_test/evaluate.py \
+  --data-zip /path/to/hsc_hst_legacy_80_10_10.zip \
+  --run-dir /path/to/extracted_kaggle_run \
+  --out-dir /path/to/new_test_results
+```
 
 </details>
 
-The [test summary](heldout_test/test_summary.json) records the evaluated checkpoint hashes and metric settings.
+The [test summary](heldout_test/test_summary.json) records the evaluated checkpoint hashes and metric settings. The [per-image test CSV](heldout_test/test_per_image.csv) preserves the 293 original rows for bicubic, the iterative autoencoder and EDSR. Average each metric column to recompute the test means. EDSR scores strictly higher than the autoencoder on both metrics in 203 rows.
 
 The [manifest](rerun_manifest.json) records the data fingerprint and sessions. The [workflow summary](workflow_summary.json) and [campaign record](sr_results/sr_scientist_run.json) cover both rounds and all 34 stages. The published record omits the full training and validation ID lists and retains the four IDs in the figure.

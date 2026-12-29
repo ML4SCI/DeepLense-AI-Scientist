@@ -54,18 +54,7 @@ On a three-class dark matter substructure benchmark (no substructure, cold dark 
 
 Both models were scored once on a separate 1,800-image test set. The complete search and tuning pipeline ran in 21.0 minutes on a single workstation. [Protocol and per-class results](docs/PAPER_RUN_RESULTS.md)
 
-### HSC/HST 2× super-resolution
-
-The two-round rerun at `bb358f6` selected EDSR using 292 validation pairs. Both round winners, EDSR and ResNet, used the combined L1 and SSIM loss (`l1_ssim`).
-
-| Model | Test PSNR (dB) | Test SSIM |
-|---|---:|---:|
-| EDSR, 335,300 parameters | **34.694** | **0.8511** |
-| Iterative autoencoder baseline | 31.364 | 0.7503 |
-
-Both models were scored once on the 293 held-out test pairs after model selection. On validation, EDSR scored 34.926 dB PSNR and 0.8585 SSIM, compared with 34.450 dB and 0.8524 for the earlier IMDN.
-
-[Full results and training commands](docs/sr_results/hsc_hst_bb358f6/README.md)
+[HSC/HST 2× super-resolution results](docs/sr_results/hsc_hst_bb358f6/README.md)
 
 ## Quick start
 

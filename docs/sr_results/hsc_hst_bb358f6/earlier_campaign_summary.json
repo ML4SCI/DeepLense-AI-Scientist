@@ -1,0 +1,100 @@
+{
+  "source": {
+    "archive": "sr_workflow_full_results.zip",
+    "sha256": "01f4bb766830c3beca5d36f8410a5a27997493bf77dbbb607d95aefbf1554a4d",
+    "files": [
+      "workflow_summary.json",
+      "sr_results/sr_scientist_run.json",
+      "iterative_autoencoder_baseline/baseline_summary.json"
+    ]
+  },
+  "dataset": "hsc_hst_legacy_80_10_10",
+  "train_pairs": 2339,
+  "validation_pairs": 292,
+  "test_pairs_held_out": 293,
+  "baseline": {
+    "model": "Iterative Auto Encoder",
+    "epochs_planned": 50,
+    "epochs_completed": 50,
+    "optimizer_steps": 10000,
+    "steps_per_epoch": 200,
+    "train_pairs_available": 2339,
+    "checkpoint_val_pairs": 128,
+    "checkpoint_epoch": 33,
+    "validation_pairs": 292,
+    "inference_steps": 8,
+    "metric_policy": {
+      "data_range": 1.0,
+      "clamp": false,
+      "ssim_window": 11,
+      "ssim_sigma": 1.5
+    },
+    "normalization": "none",
+    "model_validation": {
+      "psnr_db": 32.204158966742305,
+      "ssim": 0.77850023837607
+    },
+    "bicubic_validation": {
+      "psnr_db": 22.662468774863786,
+      "ssim": 0.4021586386442235
+    },
+    "beats_bicubic_on_both": true
+  },
+  "scientist": {
+    "selected_id": "round_01_tune_round_01_screen_04_01",
+    "round_winners": [
+      {
+        "round": 1,
+        "selected_id": "round_01_tune_round_01_screen_04_01"
+      },
+      {
+        "round": 2,
+        "selected_id": "round_02_tune_round_02_screen_05_01"
+      }
+    ],
+    "round_winner_results": [
+      {
+        "id": "round_01_tune_round_01_screen_04_01",
+        "architecture": {
+          "family": "imdn",
+          "width": 48,
+          "depth": 6,
+          "patch": 5,
+          "image_size": 64
+        },
+        "parameters": 176068,
+        "validation": {
+          "psnr_db": {
+            "mean": 34.449804179093356,
+            "std": 5.882710474015824
+          },
+          "ssim": {
+            "mean": 0.8523616306451851,
+            "std": 0.15825957325043075
+          }
+        }
+      },
+      {
+        "id": "round_02_tune_round_02_screen_05_01",
+        "architecture": {
+          "family": "realesrgan",
+          "width": 64,
+          "depth": 5,
+          "patch": 5,
+          "image_size": 64
+        },
+        "parameters": 1440036,
+        "validation": {
+          "psnr_db": {
+            "mean": 34.62542164705973,
+            "std": 5.68665803107151
+          },
+          "ssim": {
+            "mean": 0.8512456258703087,
+            "std": 0.15065379762217726
+          }
+        }
+      }
+    ]
+  }
+}
