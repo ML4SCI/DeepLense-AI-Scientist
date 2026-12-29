@@ -387,3 +387,78 @@ def test_main_refuses_different_case_path_on_case_insensitive_fs(
     assert code == 2
     assert "refusing to overwrite the published artifact" in capsys.readouterr().err
     assert published.read_bytes() == b"published artifact"
+
+
+def _run_recording_specs(classes, image_shape, tmp_path, monkeypatch):
+    """Run ``e3b`` with stubs that record the ``ArchitectureSpec`` each candidate receives."""
+    import dlens.tools._torch_backends as torch_backends
+
+    recorded = []
+
+    class _RecordingTrain(_StubTrain):
+        def train(self, dataset, architecture, config):
+            recorded.append(architecture)
+            return super().train(dataset, architecture, config)
+
+    source = tmp_path / "search.json"
+    source.write_text(
+        json.dumps({
+            "proposed": [
+                {"name": "picked", "family": "cnn", "depths": [1, 1], "widths": [8, 16]},
+                {"name": "cnn_rej", "family": "cnn", "depths": [1, 1], "widths": [8, 16]},
+                {"name": "vit_rej", "family": "vit", "depths": [1, 1], "widths": [8, 16]},
+            ],
+            "judge_ranking": [0, 1, 2],
+            "rounds": [[{"name": "picked", "val_accuracy": 0.5}]],
+        }),
+        encoding="utf-8",
+    )
+    for split in ("train_small", "val"):
+        (tmp_path / split).mkdir(exist_ok=True)
+        for cls in classes:
+            for i in range(4):
+                np.save(tmp_path / split / f"{cls}_{i}.npy", np.zeros(image_shape, dtype="float32"))
+
+    monkeypatch.setattr(torch_backends, "TorchTrainBackend", _RecordingTrain)
+    monkeypatch.setattr(torch_backends, "TorchInferBackend", _StubInfer)
+    monkeypatch.setattr(script, "time", types.SimpleNamespace(monotonic=lambda: 0.0))
+    monkeypatch.chdir(REPO)
+    out = tmp_path / "e3b.json"
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "run_search_validity.py",
+            "--mode",
+            "e3b",
+            "--source",
+            str(source),
+            "--data-root",
+            str(tmp_path),
+            "--classes",
+            ",".join(classes),
+            "--epochs",
+            "1",
+            "--out",
+            str(out),
+        ],
+    )
+    code = script.main()
+    return code, recorded, json.loads(out.read_text(encoding="utf-8"))
+
+
+def test_e3b_uses_dataset_class_count_for_every_candidate(tmp_path, monkeypatch):
+    """A 2-class dataset passes num_classes=2 (not hardcoded 3) to every candidate."""
+    code, recorded, report = _run_recording_specs(("no_sub", "cdm"), (150, 150), tmp_path, monkeypatch)
+    assert code == 0
+    assert [spec.name for spec in recorded] == ["cnn_rej", "vit_rej"]
+    assert all(spec.num_classes == 2 for spec in recorded)
+    assert [row["name"] for row in report["results"]] == ["cnn_rej", "vit_rej"]
+
+
+def test_e3b_uses_dataset_image_shape_for_every_candidate(tmp_path, monkeypatch):
+    """Non-square 32x40 images pass input_shape=(32, 40) (catching H/W swaps) to every candidate."""
+    code, recorded, report = _run_recording_specs(CLASSES, (32, 40), tmp_path, monkeypatch)
+    assert code == 0
+    assert [spec.name for spec in recorded] == ["cnn_rej", "vit_rej"]
+    assert all(tuple(spec.input_shape) == (32, 40) for spec in recorded)
+    assert [row["name"] for row in report["results"]] == ["cnn_rej", "vit_rej"]

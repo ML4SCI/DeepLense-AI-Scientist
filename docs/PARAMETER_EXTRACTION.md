@@ -143,6 +143,7 @@ real-image statistics above; `1.9.2` = introspected lenstronomy;
 | — SIE + SHEAR, \|γ\| up to 0.3 | | **heuristic**; flags 372 of 467 invisible sets, wrongly rejects 0 of 133 visible ones |
 | — two lenses, SIE + SIS | | **heuristic**; flags 394 of 492 invisible sets, wrongly rejects 0 of 108 visible ones |
 | — NFW only | | **heuristic**; flags 418 of 477 invisible sets, wrongly rejects 0 of 123 visible ones |
+| probably not strongly lensed (a note; never changes `passed`) | every source further from the lens than theta_E + 1 × (R_sersic or sigma) (`single_image_margin_sizes`) | **heuristic**; only for exactly one SIE or SIS, with or without SHEAR. Measured on 400 random sets per setup from `GOOD_PARAMS`: a main SIE at the centre with theta_E 0.5–2.0", the source centre uniform over the image, amp 2–30, keeping the sets that passed. "Not strongly lensed" means that the source centre and 8 points one R_sersic around it each have one image in lenstronomy 1.14.2's lens equation solver. SIE, \|e\| up to 0.1: notes 193 of 193 such sets, and 0 of 64 strongly lensed ones. SIE, \|e\| up to 0.5: 182 of 187, and 1 of 74. SIE + SHEAR, \|e\| and \|γ\| up to 0.3: 180 of 183, and 2 of 68 |
 | numPix | 16–1024 | guard around recipe 150 (lens.py:231) and 64 (lens.py:295) |
 | deltaPix | 0.01–0.5" | spans recipe 0.05 (lens.py:232) + 1.9.2 configs: HST 0.08, Euclid 0.101, LSST 0.2, DES 0.263 (margins **heuristic**; no Roman config exists in 1.9.2) |
 | PSF | fwhm>0, pixel_size==deltaPix | 1.9.2 API; recipe fwhm=0.087 (lens.py:233) |

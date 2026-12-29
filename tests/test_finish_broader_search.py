@@ -93,9 +93,9 @@ def test_main_refuses_to_overwrite_input(stage, input_and_alias, tmp_path, monke
 @pytest.mark.parametrize(
     "decision, accuracy, best_family, changed",
     [
-        # A family-only switch keeps the name, so only the spec shows the change.
-        ({"architecture": {"family": "resnet"}}, {"cnn": 0.8, "resnet": 0.9}, "resnet", True),
-        ({"architecture": {"family": "resnet"}}, {"cnn": 0.9, "resnet": 0.8}, "cnn", False),
+        # Switching to a named preset clears the CNN's sizes and updates the name.
+        ({"architecture": {"family": "resnet", "name": "resnet18"}}, {"cnn": 0.8, "resnet": 0.9}, "resnet", True),
+        ({"architecture": {"family": "resnet", "name": "resnet18"}}, {"cnn": 0.9, "resnet": 0.8}, "cnn", False),
         ({"training": {"augment": True}}, {"cnn": 0.8, "resnet": 0.9}, "cnn", False),
     ],
     ids=["switch-wins", "switch-loses", "training-only"],
@@ -152,7 +152,7 @@ def test_tune_records_the_architecture_behind_the_test_numbers(
     assert trained[0] == "cnn" and len(trained) == 2
     assert out["winner"]["name"] == script.INCUMBENT[0]
     assert out["winner"]["family"] == "cnn"
-    assert out["best_architecture"] == script.INCUMBENT[0]
+    assert out["best_architecture"] == ("resnet18" if changed else script.INCUMBENT[0])
     assert out["best_architecture_spec"]["family"] == best_family
     assert out["architecture_changed"] is changed
     # The reported test numbers are those of the model named above.

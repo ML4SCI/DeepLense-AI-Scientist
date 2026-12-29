@@ -2196,6 +2196,61 @@ def test_augment_mode_sample_keeps_non_square_images_their_shape(tmp_path: Path,
     assert all(len(_bright_positions(b)) > 1 for b in batches)
 
 
+@pytest.mark.parametrize("rng_isolation", [False, True])
+@pytest.mark.parametrize("shape", [(8, 12), (12, 8)])
+def test_augment_mode_batch_keeps_non_square_images_their_shape(
+    tmp_path: Path, monkeypatch, shape, rng_isolation: bool
+):
+    h, w = shape
+    ds = _one_bright_pixel_dataset(tmp_path, shape=shape, n_per=128)
+    backend = TorchTrainBackend(
+        output_root=str(tmp_path / "out"), device="cpu", seed=0, rng_isolation=rng_isolation
+    )
+
+    _, batches = _train_recording_batches(
+        monkeypatch, backend, ds, _tiny_cnn(shape), _cfg(batch_size=32, epochs=4, augment=True)
+    )
+
+    # Flips and a 180-degree turn can only move the pixel at (0, 1) to these corners.
+    corners = {(0, 1), (0, w - 2), (h - 1, 1), (h - 1, w - 2)}
+    seen: set[tuple[int, int]] = set()
+    assert batches
+    for batch in batches:
+        assert tuple(batch.shape[-2:]) == shape
+        positions = _bright_positions(batch)
+        # One transform per batch, so every image in the batch has the same orientation.
+        assert len(positions) == 1
+        # An odd turn moves the pixel outside the four corners, e.g. to (1, 0).
+        assert positions <= corners
+        seen |= positions
+    # More than one orientation appears, so a fix that turns all augmentation off fails.
+    assert len(seen) > 1
+
+
+@pytest.mark.parametrize("rng_isolation", [False, True])
+def test_augment_mode_batch_still_draws_quarter_turns_on_square_images(
+    tmp_path: Path, monkeypatch, rng_isolation: bool
+):
+    ds = _one_bright_pixel_dataset(tmp_path, shape=(8, 8), n_per=128)
+    backend = TorchTrainBackend(
+        output_root=str(tmp_path / "out"), device="cpu", seed=0, rng_isolation=rng_isolation
+    )
+
+    _, batches = _train_recording_batches(
+        monkeypatch, backend, ds, _tiny_cnn((8, 8)), _cfg(batch_size=32, epochs=4, augment=True)
+    )
+
+    # The four corners come from flips alone; the other four positions need a 90 or 270 turn.
+    corners = {(0, 1), (0, 6), (7, 1), (7, 6)}
+    seen: set[tuple[int, int]] = set()
+    assert batches
+    for batch in batches:
+        positions = _bright_positions(batch)
+        assert len(positions) == 1
+        seen |= positions
+    assert any(position not in corners for position in seen)
+
+
 def test_augment_mode_sample_without_augment_leaves_images_unchanged(tmp_path: Path, monkeypatch):
     ds = _one_bright_pixel_dataset(tmp_path)
     backend = TorchTrainBackend(

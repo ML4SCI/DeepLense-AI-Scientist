@@ -18,6 +18,7 @@ from pydantic import (
     ConfigDict,
     Field,
     PrivateAttr,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -114,6 +115,16 @@ class DatasetClassSpec(BaseModel):
         description="Optional override for cosmological parameters.",
     )
 
+    @field_validator(
+        "num_images", "halo_mass", "z_halo", "z_source", "axion_mass", "vortex_mass",
+        mode="before",
+    )
+    @classmethod
+    def _reject_bool_numeric_fields(cls, value: object, info: ValidationInfo) -> object:
+        if isinstance(value, bool):
+            raise ValueError(f"{info.field_name} must not be a boolean.")
+        return value
+
     @model_validator(mode="after")
     def _check_class_name(self) -> "DatasetClassSpec":
         if self.class_name is not None:
@@ -197,6 +208,16 @@ class DatasetPlan(BaseModel):
     def _reject_bool_seed(cls, value: object) -> object:
         if isinstance(value, bool):
             raise ValueError("seed must be a non-negative integer, not bool.")
+        return value
+
+    @field_validator(
+        "halo_mass", "z_halo", "z_source", "axion_mass", "vortex_mass", "max_chunk_size",
+        mode="before",
+    )
+    @classmethod
+    def _reject_bool_numeric_fields(cls, value: object, info: ValidationInfo) -> object:
+        if isinstance(value, bool):
+            raise ValueError(f"{info.field_name} must not be a boolean.")
         return value
 
     def disk_name_for(self, spec: DatasetClassSpec) -> str:

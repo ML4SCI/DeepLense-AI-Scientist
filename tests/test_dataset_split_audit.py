@@ -117,6 +117,23 @@ def test_requires_two_splits(tmp_path):
         audit_dataset_splits({"train": train})
 
 
+@pytest.mark.parametrize("blank_name", ["", " "])
+def test_blank_split_name_raises_error(tmp_path, blank_name):
+    train = tmp_path / "train"
+    val = tmp_path / "val"
+
+    write_file(train / "a.npy", b"train")
+    write_file(val / "b.npy", b"validation")
+
+    with pytest.raises(ValueError, match="Split names must be nonempty"):
+        audit_dataset_splits(
+            {
+                blank_name: train,
+                "validation": val,
+            }
+        )
+
+
 def test_nested_files_use_relative_paths(tmp_path):
     train = tmp_path / "train"
     val = tmp_path / "val"
@@ -502,3 +519,26 @@ def test_uppercase_npy_extension_is_ignored(tmp_path):
         "train": 1,
         "validation": 1,
     }
+
+
+def test_same_non_npy_file_in_both_splits_is_ignored(tmp_path):
+    train = tmp_path / "train"
+    val = tmp_path / "val"
+
+    write_file(train / "a.npy", b"train")
+    write_file(val / "b.npy", b"validation")
+    write_file(train / "README.txt", b"same-notes")
+    write_file(val / "README.txt", b"same-notes")
+
+    report = audit_dataset_splits(
+        {
+            "train": train,
+            "validation": val,
+        }
+    )
+
+    assert report["scanned_files"] == {
+        "train": 1,
+        "validation": 1,
+    }
+    assert report["cross_split_duplicates"] == []
