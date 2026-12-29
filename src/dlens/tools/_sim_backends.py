@@ -135,9 +135,9 @@ def _validate_source_redshift(config: SimConfig) -> None:
     """Reject Model_II/III sources behind z=1.0 before rendering (#558, #740).
 
     simple_sim_2() fixes the lens model's source redshift at 1.0, and
-    lenstronomy rejects any source behind it. Shared by the in-process and
-    Docker backends so both fail the same way; keep the message in sync
-    with sandbox/render_deeplense.py.
+    lenstronomy rejects any source behind it. Shared by the in-process,
+    Docker, and mock backends so all three fail the same way; keep the message
+    in sync with sandbox/render_deeplense.py.
     """
     if (
         config.model_config_name in (SimModelConfig.MODEL_II, SimModelConfig.MODEL_III)
@@ -243,6 +243,7 @@ class MockBackend:
         self._seed = seed
 
     def generate(self, config: SimConfig, *, seed: int | None = None) -> list[np.ndarray]:
+        _validate_source_redshift(config)
         n = _SHAPE_BY_MODEL[config.model_config_name]
         if seed is None:
             # Unseeded: one stream from the constructor seed, as before #422.

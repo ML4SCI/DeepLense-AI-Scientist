@@ -15,6 +15,8 @@ import pytest
 from dlens.schemas import SimConfig, SimModelConfig, SubstructureType
 from dlens.tools._sim_backends import (
     DeepLensBackend,
+.
+    DeepLensDockerBackend,
     MockBackend,
     deeplense_available,
     get_backend,
@@ -435,6 +437,50 @@ def test_deeplens_still_renders_supported_source_redshifts(
     assert len(images) == 2
 
 
-def test_mock_backend_has_no_source_redshift_limit():
-    cfg = _cfg(model_config_name=SimModelConfig.MODEL_II, z_source=1.5)
-    assert [im.shape for im in MockBackend(seed=0).generate(cfg)] == [(64, 64)] * 3
+@pytest.mark.parametrize("seed", [None, 7])
+@pytest.mark.parametrize(
+    ("model", "z_source"),
+    [
+        (SimModelConfig.MODEL_II, 1.5),
+        (SimModelConfig.MODEL_II, 2.0),
+        (SimModelConfig.MODEL_II, math.nextafter(1.0, 2.0)),
+        (SimModelConfig.MODEL_III, 1.5),
+        (SimModelConfig.MODEL_III, 2.0),
+        (SimModelConfig.MODEL_III, math.nextafter(1.0, 2.0)),
+    ],
+)
+def test_mock_backend_rejects_z_source_above_1_for_model_ii_and_iii(
+    spy_deeplense, model, z_source, seed
+):
+    cfg = _cfg(model_config_name=model, z_source=z_source)
+    with pytest.raises(ValueError) as mock_exc:
+        MockBackend(seed=0).generate(cfg, seed=seed)
+    with pytest.raises(ValueError) as real_exc:
+        DeepLensBackend().generate(cfg, seed=seed)
+    with pytest.raises(ValueError) as docker_exc:
+        DeepLensDockerBackend().generate(cfg, seed=seed)
+
+    message = str(mock_exc.value)
+    assert model.value in message
+    assert f"z_source={z_source}" in message
+    assert "z_source <= 1.0" in message
+    assert message == str(real_exc.value) == str(docker_exc.value)
+    assert cfg.z_source == z_source  # not clamped
+
+
+@pytest.mark.parametrize(
+    ("model", "z_source", "expected_shape"),
+    [
+        (SimModelConfig.MODEL_I, 1.5, (150, 150)),
+        (SimModelConfig.MODEL_I, 2.0, (150, 150)),
+        (SimModelConfig.MODEL_II, 0.8, (64, 64)),
+        (SimModelConfig.MODEL_II, 1.0, (64, 64)),
+        (SimModelConfig.MODEL_III, 0.8, (64, 64)),
+        (SimModelConfig.MODEL_III, 1.0, (64, 64)),
+    ],
+)
+def test_mock_backend_still_renders_supported_source_redshifts(
+    model, z_source, expected_shape
+):
+    cfg = _cfg(model_config_name=model, z_source=z_source)
+    assert [im.shape for im in MockBackend(seed=0).generate(cfg)] == [expected_shape] * 3
