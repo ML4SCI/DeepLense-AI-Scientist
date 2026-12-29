@@ -1845,7 +1845,7 @@ def test_kwargs_data_pre_imagedata_alias_and_non_regressions():
         ("image = image_model.image(", "m.count(kwargs_lens[0])", "kwargs_lens[0]"),
         ("image = image_model.image(", "m.index(kwargs_lens[0])", "kwargs_lens[0]"),
         ("image = image_model.image(", "from custom_mod import *\nprint(kwargs_lens)", "kwargs_lens"),
-        ("image = image_model.image(", "from custom_mod import *\ngetattr(kwargs_lens[0], 'get')('theta_E')", "kwargs_lens[0]"),
+        ("image = image_model.image(", "from custom_mod import *\ngetattr(kwargs_lens[0], 'get')('theta_E')", "kwargs_lens"),
     ],
 )
 def test_indirect_calls_on_tracked_objects_are_unresolved(anchor, snippet, expected_field):
@@ -6529,3 +6529,610 @@ def test_class_body_saved_array_events_are_propagated(snippet: str, passes: bool
         + snippet
     )
     assert compare_code_to_params(code, _PARAMS).passed is passes
+
+
+def test_star_import_marks_existing_bindings_unresolved():
+    prog = _IMAGE_MODEL_PROGRAM.replace(
+        "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+        "e = 0.0\n"
+        "from math import *\n"
+        "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': e, 'center_x': 0.0, 'center_y': 0.0}]",
+    )
+    assert not compare_code_to_params(prog, _PARAMS).passed
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        # 4. recursion
+        (
+            "def f(n):\n"
+            "    global kwargs_lens\n"
+            "    if n == 0:\n"
+            f"        kwargs_lens = {_BAD_KL}\n"
+            "    else:\n"
+            "        f(n - 1)\n"
+            "f(1)"
+        ),
+        # 5. 23-call chain exceeding _MAX_CALL_DEPTH
+        (
+            "\n".join(f"def f{i}():\n    f{i + 1}()" for i in range(22))
+            + f"\ndef f22():\n    global kwargs_lens\n    kwargs_lens = {_BAD_KL}\nf0()"
+        ),
+        # 6. function defined under global inside another function
+        (
+            "def setup():\n"
+            "    global f\n"
+            "    def f():\n"
+            "        kwargs_lens[0]['theta_E'] = 9.9\n"
+            "setup()\n"
+            "f()"
+        ),
+    ],
+)
+def test_586_scoping_and_depth_gaps_report_unresolved(snippet):
+    assert not compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS).passed
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        # 2. nonlocal through an intermediate call
+        (
+            "def outer():\n"
+            f"    kl = {_GOOD_KL}\n"
+            "    def inner():\n"
+            "        nonlocal kl\n"
+            f"        kl = {_BAD_KL}\n"
+            "    def mid():\n"
+            "        inner()\n"
+            "    mid()\n"
+            "    global image\n"
+            "    image = image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)\n"
+            "outer()"
+        ),
+        # 3. nonlocal in a class body
+        (
+            "def go():\n"
+            f"    kl = {_GOOD_KL}\n"
+            "    class C:\n"
+            "        nonlocal kl\n"
+            f"        kl = {_BAD_KL}\n"
+            "    global image\n"
+            "    image = image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)\n"
+            "go()"
+        ),
+    ],
+)
+def test_586_nonlocal_render_gaps_report_unresolved(snippet):
+    assert not compare_code_to_params(_with_render(snippet), _PARAMS).passed
+
+
+def test_ordinary_helper_chain_and_nonlocal_counter_still_pass():
+    snippet = (
+        "def h2():\n"
+        "    return 1.0\n"
+        "def h1():\n"
+        "    return h2()\n"
+        "def outer():\n"
+        "    count = 0\n"
+        "    def inc():\n"
+        "        nonlocal count\n"
+        "        count += 1\n"
+        "    inc()\n"
+        "    return h1()\n"
+        "theta_check = outer()"
+    )
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+    assert comp.passed, comp.messages
+
+
+def test_586_star_import_shadowed_builders():
+    prog = _insert_before(_IMAGE_MODEL_PROGRAM, "numPix = 64", "from mylib import *")
+    assert not compare_code_to_params(prog, _PARAMS).passed
+
+    reimport = "\n".join([
+        "from mylib import *",
+        "import lenstronomy.Util.simulation_util as sim_util",
+        "from lenstronomy.Data.imaging_data import ImageData",
+        "from lenstronomy.Data.psf import PSF",
+        "from lenstronomy.ImSim.image_model import ImageModel",
+        "from lenstronomy.LensModel.lens_model import LensModel",
+        "from lenstronomy.LightModel.light_model import LightModel",
+    ])
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, "numPix = 64", reimport), _PARAMS)
+    assert comp.passed, comp.messages
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        # 2. cut function edits in place without global
+        (
+            "def f(n):\n"
+            "    if n == 0:\n"
+            "        kwargs_lens[0]['theta_E'] = 2.5\n"
+            "    else:\n"
+            "        f(n - 1)\n"
+            "f(1)"
+        ),
+        # 3. cut function rebinds global helper
+        (
+            "def helper():\n"
+            "    pass\n"
+            "def f(n):\n"
+            "    global helper\n"
+            "    if n == 0:\n"
+            "        def helper():\n"
+            "            kwargs_lens[0]['theta_E'] = 9.9\n"
+            "    else:\n"
+            "        f(n - 1)\n"
+            "f(1)\n"
+            "helper()"
+        ),
+        # item 1: nested scope binding does not hide free read in cut
+        (
+            "def f(n):\n"
+            "    def g():\n"
+            "        kwargs_lens = None\n"
+            "    if n == 0:\n"
+            "        kwargs_lens[0]['theta_E'] = 2.5\n"
+            "    else:\n"
+            "        f(n - 1)\n"
+            "f(1)"
+        ),
+        # item 2: indirect call / function passed as argument in cut
+        (
+            "def g():\n"
+            "    kwargs_lens[0]['theta_E'] = 2.5\n"
+            "def apply(fn):\n"
+            "    fn()\n"
+            "def f(n):\n"
+            "    if n == 0:\n"
+            "        apply(g)\n"
+            "    else:\n"
+            "        f(n - 1)\n"
+            "f(1)"
+        ),
+        # item 3: popped function does not come back when frame ends
+        (
+            "def helper(d):\n"
+            "    pass\n"
+            "def f(n):\n"
+            "    global helper\n"
+            "    if n == 0:\n"
+            "        def helper(d):\n"
+            "            d['theta_E'] = 9.9\n"
+            "    else:\n"
+            "        f(n - 1)\n"
+            "f(1)\n"
+            "helper(kwargs_lens[0])"
+        ),
+        # item 4: default captured at def time escapes at cut
+        (
+            "d0 = kwargs_lens[0]\n"
+            "def f(n, d=d0):\n"
+            "    if n == 0:\n"
+            "        d['theta_E'] = 2.5\n"
+            "    else:\n"
+            "        f(n - 1)\n"
+            "d0 = None\n"
+            "f(1)"
+        ),
+        # class body preserves redefined global function
+        (
+            "def helper(d):\n"
+            "    pass\n"
+            "def f():\n"
+            "    global helper\n"
+            "    def helper(d):\n"
+            "        d['theta_E'] = 9.9\n"
+            "class K:\n"
+            "    f()\n"
+            "helper(kwargs_lens[0])"
+        ),
+        # conditional global redef does not overwrite outer mutating helper
+        (
+            "def helper(d):\n"
+            "    d['theta_E'] = 9.9\n"
+            "def f():\n"
+            "    global helper\n"
+            "    def helper(d):\n"
+            "        pass\n"
+            "if len(sys.argv) > 5:\n"
+            "    f()\n"
+            "helper(kwargs_lens[0])"
+        ),
+        # class method with same name does not overwrite global helper
+        (
+            "def helper(d):\n"
+            "    d['theta_E'] = 9.9\n"
+            "def f():\n"
+            "    global helper\n"
+            "    def helper(d):\n"
+            "        d['theta_E'] = 9.9\n"
+            "class K:\n"
+            "    f()\n"
+            "    def helper(d):\n"
+            "        pass\n"
+            "helper(kwargs_lens[0])"
+        ),
+    ],
+)
+def test_586_review_followups_report_unresolved(snippet):
+    assert not compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS).passed
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        # nonlocal write from comprehension
+        (
+            "def outer():\n"
+            f"    kl = {_GOOD_KL}\n"
+            "    def inner():\n"
+            "        nonlocal kl\n"
+            f"        kl = {_BAD_KL}\n"
+            "    [inner() for _ in range(1)]\n"
+            "    global image\n"
+            "    image = image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)\n"
+            "outer()"
+        ),
+        # nonlocal write from lambda
+        (
+            "def outer():\n"
+            f"    kl = {_GOOD_KL}\n"
+            "    def inner():\n"
+            "        nonlocal kl\n"
+            f"        kl = {_BAD_KL}\n"
+            "    (lambda: inner())()\n"
+            "    global image\n"
+            "    image = image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)\n"
+            "outer()"
+        ),
+        # class attribute does not hide nonlocal write
+        (
+            "def go():\n"
+            f"    kl = {_GOOD_KL}\n"
+            "    def inner():\n"
+            "        nonlocal kl\n"
+            f"        kl = {_BAD_KL}\n"
+            "    class C:\n"
+            "        inner()\n"
+            f"        kl = {_GOOD_KL}\n"
+            "    global image\n"
+            "    image = image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)\n"
+            "go()"
+        ),
+    ],
+)
+def test_586_nonlocal_in_comp_lambda_and_class_report_unresolved(snippet):
+    assert not compare_code_to_params(_with_render(snippet), _PARAMS).passed
+
+
+def test_586_nonlocal_not_swallowed_by_unrelated_local():
+    snippet = (
+        "def outer():\n"
+        f"    kl = {_GOOD_KL}\n"
+        "    def inner():\n"
+        "        nonlocal kl\n"
+        f"        kl = {_BAD_KL}\n"
+        "    def mid():\n"
+        "        kl = 0\n"
+        "        inner()\n"
+        "    mid()\n"
+        "    global image\n"
+        "    image = image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)\n"
+        "outer()"
+    )
+    assert not compare_code_to_params(_with_render(snippet), _PARAMS).passed
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        # item 1: helper that may have been replaced is still walked
+        (
+            "def tweak():\n"
+            "    kwargs_lens[0]['theta_E'] = 9.9\n"
+            "def f():\n"
+            "    global tweak\n"
+            "    if len(sys.argv) > 5:\n"
+            "        def tweak():\n"
+            "            pass\n"
+            "f()\n"
+            "tweak()"
+        ),
+        # item 2: forgotten name keeps aliases to tracked objects
+        (
+            "kl = kwargs_lens\n"
+            "def r(n):\n"
+            "    global kl\n"
+            "    if n > 0:\n"
+            "        r(n - 1)\n"
+            "r(1)\n"
+            "kl[0]['theta_E'] = 9.9"
+        ),
+        # item 4: after a flag is forgotten, a dead branch does not drop old def
+        (
+            "mode = 1\n"
+            "def r(n):\n"
+            "    global mode\n"
+            "    if n > 0:\n"
+            "        r(n - 1)\n"
+            "r(1)\n"
+            "def tweak():\n"
+            "    kwargs_lens[0]['theta_E'] = 9.9\n"
+            "if mode == 2:\n"
+            "    def tweak():\n"
+            "        pass\n"
+            "tweak()"
+        ),
+    ],
+)
+def test_586_maybe_rebound_and_alias_preservation(snippet):
+    assert not compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS).passed
+
+
+def test_586_nonlocal_not_overwritten_by_later_mid_local():
+    snippet = (
+        "def outer():\n"
+        "    kl = kwargs_lens\n"
+        "    def inner():\n"
+        "        nonlocal kl\n"
+        "    def mid():\n"
+        "        inner()\n"
+        "        kl = [{}]\n"
+        "    mid()\n"
+        "    kl[0]['theta_E'] = 9.9\n"
+        "outer()"
+    )
+    assert not compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS).passed
+
+
+def test_586_nonlocal_not_swallowed_by_own_helper():
+    snippet = (
+        "def outer():\n"
+        f"    kl = {_GOOD_KL}\n"
+        "    def inner():\n"
+        "        nonlocal kl\n"
+        f"        kl = {_BAD_KL}\n"
+        "    def mid():\n"
+        "        kl = 0\n"
+        "        def own():\n"
+        "            nonlocal kl\n"
+        "            kl = 1\n"
+        "        inner()\n"
+        "    mid()\n"
+        "    global image\n"
+        "    image = image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)\n"
+        "outer()"
+    )
+    assert not compare_code_to_params(_with_render(snippet), _PARAMS).passed
+
+
+def test_ordinary_nested_nonlocal_still_passes():
+    snippet = (
+        "def mid():\n"
+        f"    kl = {_GOOD_KL}\n"
+        "    def inner():\n"
+        "        nonlocal kl\n"
+        f"        kl = {_GOOD_KL}\n"
+        "    inner()\n"
+        "    global image\n"
+        "    image = image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)\n"
+        "mid()"
+    )
+    comp = compare_code_to_params(_with_render(snippet), _PARAMS)
+    assert comp.passed, comp.messages
+
+
+_TWEAK_IF = (
+    "def tweak():\n"
+    "    kwargs_lens[0]['theta_E'] = 9.9\n"
+    "if {flag}:\n"
+    "    def tweak():\n"
+    "        pass\n"
+    "tweak()"
+)
+_RECURSION_READS_CFG = (
+    "cfg = {'debug': False}\n"
+    "def r(n):\n"
+    "    print(cfg['debug'])\n"
+    "    if n > 0:\n"
+    "        r(n - 1)\n"
+    "r(1)\n"
+)
+
+
+def test_586_flag_forgotten_by_star_import():
+    prog = _insert_before(_IMAGE_MODEL_PROGRAM, "import sys", "DEBUG = False\nfrom math import *")
+    prog = _insert_before(prog, _RENDER_LINE, _TWEAK_IF.format(flag="DEBUG"))
+    assert not compare_code_to_params(prog, _PARAMS).passed
+
+
+def test_586_star_import_may_replace_a_helper():
+    prog = _insert_before(_IMAGE_MODEL_PROGRAM, "import sys", "def show(lens):\n    pass\nfrom mylib import *")
+    prog = _insert_before(prog, _RENDER_LINE, "show(kwargs_lens)")
+    assert not compare_code_to_params(prog, _PARAMS).passed
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        # a recursion only reads the dict that holds the flag
+        _RECURSION_READS_CFG + _TWEAK_IF.format(flag="cfg['debug']"),
+        # a global def that is never called writes to the dict
+        (
+            "cfg = {'debug': False}\n"
+            "def setup():\n"
+            "    global show\n"
+            "    def show():\n"
+            "        cfg['debug'] = False\n"
+            "setup()\n"
+        )
+        + _TWEAK_IF.format(flag="cfg['debug']"),
+        # inner() sets the flag through nonlocal, called by mid()
+        (
+            "def outer():\n"
+            "    mode = 1\n"
+            "    def inner():\n"
+            "        nonlocal mode\n"
+            "        mode = len([1])\n"
+            "    def mid():\n"
+            "        inner()\n"
+            "    mid()\n"
+            "    def tweak():\n"
+            "        kwargs_lens[0]['theta_E'] = 9.9\n"
+            "    if mode == 2:\n"
+            "        def tweak():\n"
+            "            pass\n"
+            "    tweak()\n"
+            "outer()"
+        ),
+        # a class body with nonlocal, in a try
+        (
+            "def outer():\n"
+            "    mode = 1\n"
+            "    try:\n"
+            "        class C:\n"
+            "            nonlocal mode\n"
+            "            x = len([1])\n"
+            "    except ValueError:\n"
+            "        pass\n"
+            "    def tweak():\n"
+            "        kwargs_lens[0]['theta_E'] = 9.9\n"
+            "    if mode == 2:\n"
+            "        def tweak():\n"
+            "            pass\n"
+            "    tweak()\n"
+            "outer()"
+        ),
+    ],
+)
+def test_586_forgotten_flag_keeps_the_old_helper(snippet):
+    assert not compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS).passed
+
+
+def test_586_render_after_a_possible_raise_is_unresolved():
+    snippet = (
+        "def stop():\n"
+        "    raise ValueError\n"
+        "def r(n):\n"
+        "    global stop\n"
+        "    if n > 0:\n"
+        "        r(n - 1)\n"
+        "r(1)\n"
+        "try:\n"
+        f"    image = image_model.image(kwargs_lens={_BAD_KL}, kwargs_source=kwargs_source)\n"
+        "    stop()\n"
+        "    image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+        "finally:\n"
+        "    print(image)"
+    )
+    assert not compare_code_to_params(_with_render(snippet), _PARAMS).passed
+
+
+@pytest.mark.parametrize(
+    "before",
+    [
+        # a forgotten value, but no raise
+        _RECURSION_READS_CFG,
+        # a raise, but no forgotten value
+        "if numPix < 1:\n    raise ValueError\n",
+    ],
+)
+def test_586_ordinary_second_render_still_passes(before):
+    snippet = (
+        before
+        + f"first = image_model.image(kwargs_lens={_BAD_KL}, kwargs_source=kwargs_source)\n"
+        + "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    )
+    comp = compare_code_to_params(_with_render(snippet), _PARAMS)
+    assert comp.passed, comp.messages
+
+
+_DEAD_TWEAK = "if cfg['debug']:\n    def tweak(*args):\n        pass\n"
+_LAMBDA_TWEAK = "tweak = lambda lens: lens[0].update(theta_E=9.9)\n"
+
+
+@pytest.mark.parametrize(
+    "tweak",
+    [
+        _LAMBDA_TWEAK + _DEAD_TWEAK,
+        "class Tweak:\n    def __call__(self, lens):\n        lens[0]['theta_E'] = 9.9\ntweak = Tweak()\n" + _DEAD_TWEAK,
+        # the def is never reached: the raise comes first
+        _LAMBDA_TWEAK
+        + "try:\n"
+        + "    if not cfg['debug']:\n"
+        + "        raise ValueError\n"
+        + "    def tweak(lens):\n"
+        + "        pass\n"
+        + "except ValueError:\n"
+        + "    pass\n",
+    ],
+)
+def test_586_forgotten_flag_keeps_what_is_not_a_def(tweak):
+    snippet = _RECURSION_READS_CFG + tweak + "tweak(kwargs_lens)"
+    assert not compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS).passed
+
+
+@pytest.mark.parametrize("step", ["tweak()\n    yield 1", "yield from map(tweak, [1])"])
+def test_586_generator_may_run_the_replaced_helper(step):
+    snippet = (
+        _RECURSION_READS_CFG
+        + "def tweak(*args):\n    kwargs_lens[0]['theta_E'] = 9.9\n"
+        + _DEAD_TWEAK
+        + f"kwargs_lens = {_GOOD_KL}\n"
+        + f"def steps():\n    {step}\n"
+        + "for _ in steps():\n    pass"
+    )
+    assert not compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS).passed
+
+
+_BAD_IMAGE = f"image_model.image(kwargs_lens={_BAD_KL}, kwargs_source=kwargs_source)"
+_DEAD_DRAW = "if cfg['debug']:\n    def draw():\n        pass\n"
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (_RECURSION_READS_CFG + f"def draw():\n    return {_BAD_IMAGE}\n" + _DEAD_DRAW, "image = draw()"),
+        (_RECURSION_READS_CFG + f"def draw():\n    return {_BAD_IMAGE}\n" + _DEAD_DRAW, "again = draw\nimage = again()"),
+        (_RECURSION_READS_CFG + f"def draw():\n    yield {_BAD_IMAGE}\n" + _DEAD_DRAW, "image = next(draw())"),
+        # no flag: the second setup() is the first to use draw() by name
+        (
+            "kept = []\n"
+            "def setup(keep):\n"
+            "    global draw\n"
+            "    def draw():\n"
+            f"        return {_BAD_IMAGE}\n"
+            "    if keep:\n"
+            "        kept.append(draw)\n"
+            "setup(False)\n",
+            "setup(True)\nimage = kept[0]()",
+        ),
+    ],
+)
+def test_586_a_helper_may_render_last(before, after):
+    snippet = (
+        before
+        + "import os\nos.getcwd()\n"  # a call the check can't follow: it walks the helpers it knows
+        + "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+        + after
+    )
+    assert not compare_code_to_params(_with_render(snippet), _PARAMS).passed
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "if cfg['debug']:\n    def log(message):\n        print(message)\nelse:\n    def log(message):\n        pass\nlog('start')",
+        # log() is a local def that always runs
+        "if numPix:\n    def main():\n        def log(lens):\n            print(lens)\n        log(kwargs_lens)\n    main()",
+    ],
+)
+def test_586_ordinary_conditional_helper_still_passes(snippet):
+    snippet = _RECURSION_READS_CFG + snippet
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+    assert comp.passed, comp.messages
