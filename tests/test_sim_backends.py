@@ -12,14 +12,15 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from dlens.schemas import SimConfig, SimModelConfig, SubstructureType
+from dlens.schemas import SimConfig, SimModelConfig, SimOutput, SubstructureType
 from dlens.tools._sim_backends import (
     DeepLensBackend,
     MockBackend,
     deeplense_available,
     get_backend,
 )
-from dlens.tools._sim_runner import execute_simulation, validate_images
+from dlens.tools import _sim_runner
+from dlens.tools._sim_runner import _write_json_atomic, execute_simulation, validate_images
 
 
 def _cfg(**kw):
@@ -135,6 +136,63 @@ def test_runner_hashing_uses_the_shared_helper(tmp_path: Path):
         filename: sha256_file(Path(out.output_dir) / filename)
         for filename in out.filenames
     }
+
+
+@pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf])
+def test_write_json_atomic_rejects_non_finite_and_keeps_existing_file(tmp_path: Path, bad):
+    path = tmp_path / "metadata.json"
+    path.write_text('{"valid": true}')
+
+    with pytest.raises(ValueError):
+        _write_json_atomic(path, {"ok": 1, "bad": bad})
+
+    assert path.read_text() == '{"valid": true}'
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["metadata.json"]
+
+
+def test_write_json_atomic_cleans_up_temp_file_on_write_failure(tmp_path: Path, monkeypatch):
+    path = tmp_path / "metadata.json"
+    path.write_text('{"valid": true}')
+
+    def boom(src, dst):
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(_sim_runner.os, "replace", boom)
+
+    with pytest.raises(OSError, match="replace failed"):
+        _write_json_atomic(path, {"ok": 1})
+
+    assert path.read_text() == '{"valid": true}'
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["metadata.json"]
+
+
+def test_write_json_atomic_writes_strict_json(tmp_path: Path):
+    path = tmp_path / "metadata.json"
+    path.write_text("old")
+
+    _write_json_atomic(path, {"ok": 1, "nested": [1.5, "x"]})
+
+    assert json.loads(path.read_text()) == {"ok": 1, "nested": [1.5, "x"]}
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["metadata.json"]
+
+
+def test_runner_rejects_non_finite_metadata_and_removes_run_directory(
+    tmp_path: Path, monkeypatch
+):
+    original = SimOutput.model_dump
+
+    def nan_dump(self, *args, **kwargs):
+        data = original(self, *args, **kwargs)
+        data["pixel_value_range"] = [math.nan, 1.0]
+        return data
+
+    monkeypatch.setattr(SimOutput, "model_dump", nan_dump)
+
+    with pytest.raises(ValueError):
+        execute_simulation(_cfg(num_images=2), backend=MockBackend(seed=0),
+                           output_root=tmp_path, make_preview=False)
+
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_runner_removes_run_directory_when_backend_fails(tmp_path: Path):
