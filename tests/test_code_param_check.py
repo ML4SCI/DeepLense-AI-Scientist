@@ -6563,6 +6563,89 @@ def test_own_operator_or_late_annotation_is_not_passed(snippet):
     assert not compare_code_to_params(code, _PARAMS).passed
 
 
+_TABLE_CLASS = """\
+class Table:
+    def __init__(self, rows):
+        self.rows = rows
+    def __getitem__(self, i):
+        return self.rows[i]
+table = Table(['g', 'r'])
+"""
+_WRONG = "[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+
+
+@pytest.mark.parametrize("snippet", [
+    "keys = ['theta_E', 'e1']\nprint(keys)\n",
+    _TABLE_CLASS + "print(table[0], kwargs_data['image_data'].shape)\n",
+    _TABLE_CLASS + "for kw in kwargs_lens:\n    print(kw['theta_E'])\n",
+    _TABLE_CLASS + "first, second = table\nprint(first, [row for row in table], *table)\n",
+], ids=["variable-called-keys", "read-kwargs-data", "loop-over-kwargs", "iterate-own-object"])
+def test_ordinary_code_next_to_an_own_operator_still_passes(snippet):
+    code = _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER, snippet)
+    assert compare_code_to_params(code, _PARAMS).passed
+
+
+@pytest.mark.parametrize("use", [
+    "print(table[0])", "hooks: 'list[draw]' = []", "class Report:\n    if True:\n        def show(self):\n            return draw",
+], ids=["operator", "annotation", "def-under-if-in-class"])
+def test_render_after_an_own_operator_is_still_seen(use):
+    """What an operator or annotation may run must be walked again at a later call."""
+    helper = _TABLE_CLASS + f"""\
+def draw():
+    return image_model.image(kwargs_lens={_WRONG}, kwargs_source=kwargs_source)
+preview = draw
+"""
+    code = _insert_before(_IMAGE_MODEL_PROGRAM, "image_model = ImageModel(", helper)
+    code = _insert_before(code, _RENDER, use + "\n") + "\nimage = preview()\n"
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+@pytest.mark.parametrize("use", [
+    "class Mode:\n    def __eq__(self, other):\n        return False\nprint(Mode() == cfg)", "def note(p: 'cfg.clear()'):\n    pass", "x: (verbose := len(sys.argv) > 99) = 0",
+    "class Report:\n    if True:\n        def show(self):\n            cfg.clear()",
+], ids=["operator", "annotation", "walrus-in-annotation", "def-under-if-in-class"])
+def test_setting_made_unknown_by_an_own_operator_keeps_the_helper(use):
+    """A branch that never runs must not hide the helper that edits the lens."""
+    snippet = f"""\
+cfg = {{'debug': False}}
+verbose = False
+def tweak():
+    kwargs_lens[0]['theta_E'] = 2.5
+{use}
+if cfg['debug'] or verbose:
+    def tweak():
+        pass
+tweak()
+"""
+    code = _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER, snippet)
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+@pytest.mark.parametrize("use", [
+    "for row in lazy:\n    pass", "[row for row in lazy]", "a, b = lazy", "[*lazy]", "list(lazy)", "{**lazy}",
+], ids=["for", "comprehension", "unpack", "star", "list", "double-star"])
+def test_iterating_an_own_object_runs_its_getitem(use):
+    lazy = """\
+class Lazy(Base):
+    def __getitem__(self, i):
+        if i > 1:
+            raise IndexError
+        kwargs_lens[0]['theta_E'] = 2.5
+        return i
+lazy = Lazy()
+"""
+    base = "class Base:\n    " + ("keys = lambda self: [0]" if "**" in use else "pass") + "\n"
+    code = _insert_before(_IMAGE_MODEL_PROGRAM, "kwargs_lens = ", base + lazy)
+    code = _insert_before(code, _RENDER, use + "\n")
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+def test_walrus_in_an_annotation_rebinds_the_lens():
+    snippet = f"x: (kwargs_lens := {_WRONG}) = 0\n"
+    code = _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER, snippet)
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
 @pytest.mark.parametrize("snippet", [
     "from dataclasses import dataclass\n@dataclass\nclass Vec:\n    x: float\n    y: float\n    def __add__(self, other):\n        return Vec(self.x + other.x, self.y + other.y)\nshift = Vec(1.0, 2.0) + Vec(0.5, 0.5)\nprint(shift)\n",
     "import numpy as np\nclass ImageDataset:\n    def __init__(self, images):\n        self.images = images\n    def __len__(self):\n        return len(self.images)\n    def __getitem__(self, idx):\n        return np.asarray(self.images[idx], dtype=np.float32)\nds = ImageDataset([1.0, 2.0])\nprint(len(ds), ds[0])\n",

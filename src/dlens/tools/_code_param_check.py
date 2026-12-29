@@ -4131,7 +4131,28 @@ class _Walker:
                 no_args = ast.arguments(posonlyargs=[], args=[], kwonlyargs=[], kw_defaults=[], defaults=[])
                 wrapper = ast.fix_missing_locations(ast.Lambda(args=no_args, body=expr))
                 self._annotation_lambdas[key] = wrapper
-            self.escape_function(self.lambda_def(wrapper), state)
+            self._walk_extra(self.lambda_def(wrapper), set(), state)
+            if any(isinstance(sub, ast.NamedExpr) for sub in ast.walk(expr)):
+                after = state.copy()  # := binds in the enclosing scope, if the annotation runs
+                self.calls(expr, after)
+                state.take(_merge([state, after]))
+                self._forgot_value = True
+
+    def _walk_extra(self, fn: ast.FunctionDef | None, ids: set[int], state: _State) -> None:
+        """Something may run here that isn't a call: note what ``fn``, or any escaped function, can change.
+
+        The functions don't count as walked: one may render again after the next render, so a later
+        call has to walk it again. And once a known value is unknown, a branch that never runs may be
+        walked (see _replace_def).
+        """
+        walked, mutated = dict(state.walked), set(state.mutated)
+        self.invalidate(ids, state)
+        if fn is None:
+            self.run_escaped(state)
+        else:
+            self.escape_function(fn, state)
+        state.walked = walked
+        self._forgot_value |= state.mutated != mutated
 
     def statement(self, node: ast.stmt, state: _State) -> bool:
         self._walk_annotations(node, state)
@@ -4464,9 +4485,12 @@ class _Walker:
         while pending:
             stmt = pending.pop(0)
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                self.escape_function(stmt, state)
+                if stmt in node.body:
+                    self.escape_function(stmt, state)
+                else:  # a def under if, try, with, ...
+                    self._walk_extra(stmt, set(), state)
             elif not isinstance(stmt, (ast.ClassDef, ast.expr)):
-                pending.extend(ast.iter_child_nodes(stmt))  # a def under if, try, with, ...
+                pending.extend(ast.iter_child_nodes(stmt))
         self._replace_def(node.name, None, state)
         state.symbols[node.name] = UNRESOLVED
         state.aliases.pop(node.name, None)
@@ -5379,17 +5403,19 @@ class _Walker:
             _resolve(o, state.symbols, built=built, mutated=state.mutated, bound=self.bound_names)
             for o in operands
         ]
-        # Numbers, strings, lists and dicts keep their built-in operators.
-        if all(v != UNRESOLVED and not isinstance(v, _Built) for v in values):
+        # Numbers, strings, lists, dicts and what lenstronomy returns keep their own operators.
+        if all(v != UNRESOLVED for v in values):
             return
-        arguments = list(operands)
-        if isinstance(node, ast.Subscript):
-            arguments.append(node.slice)  # only the base decides, but the method gets the index too
+        # The method gets the other operand, the index of a subscript, and nothing tracked when the
+        # object is iterated. What the object itself holds escaped when it was stored there.
+        if isinstance(node, _ITERATING_NODES):
+            operands = []
+        elif isinstance(node, ast.Subscript):
+            operands = [node.slice]
         ids: set[int] = set()
-        for operand in arguments:
+        for operand in operands:
             ids.update(self._expr_tracked_ids(operand, state, built))
-        self.invalidate(ids, state)
-        self.run_escaped(state)
+        self._walk_extra(None, ids, state)
 
     def _follow_calls(
         self,
@@ -5515,6 +5541,7 @@ class _Walker:
                         self.invalidate(comp.mutated, state)
                         state.found = _merge([state, comp]).found
                         return True
+                    self._run_own_operator(gen, comp, built)
                     self._bind_loop_target(gen.target, gen.iter, comp)
                     for cond in gen.ifs:
                         if self.calls(cond, comp, built, walrus_state=enclosing):
@@ -6558,16 +6585,24 @@ def _operator_use(node: ast.AST) -> tuple[set[str], list[ast.expr]]:
     if isinstance(node, ast.Compare):
         methods = {m for op in node.ops for m in _COMPARE_METHODS.get(type(op), ())}
         return methods, [node.left, *node.comparators]
-    # A for loop or ** over an own object runs __getitem__ without brackets.
-    # ** needs keys() first, so only a class that defines it can be spread.
+    # A loop, an unpacking, * and ** over an own object run __getitem__ without brackets.
     if isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
         return {"__getitem__"}, [node.iter]
+    if isinstance(node, ast.Starred):
+        return {"__getitem__"}, [node.value] if isinstance(node.ctx, ast.Load) else []
+    if isinstance(node, ast.Assign):
+        unpacks = any(isinstance(t, (ast.Tuple, ast.List)) for t in node.targets)
+        return {"__getitem__"}, [node.value] if unpacks else []
     if isinstance(node, ast.Dict):
-        spread = [v for k, v in zip(node.keys, node.values) if k is None]
-        return {"keys"}, spread
-    if isinstance(node, ast.Call):
-        return {"keys"}, [k.value for k in node.keywords if k.arg is None]
+        return {"__getitem__", "keys"}, [v for k, v in zip(node.keys, node.values) if k is None]
+    if isinstance(node, ast.Call):  # list(k), tuple(k), f(**k), ...
+        return {"__getitem__", "keys"}, [*node.args, *(k.value for k in node.keywords if k.arg is None)]
     return set(), []
+
+
+_ITERATING_NODES = (
+    ast.For, ast.AsyncFor, ast.comprehension, ast.Starred, ast.Assign, ast.Dict, ast.Call,
+)
 
 
 _DISPATCHED_METHODS = frozenset(
