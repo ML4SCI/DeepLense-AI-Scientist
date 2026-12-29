@@ -7245,3 +7245,58 @@ def test_a_script_class_named_nullcontext_does_not_hand_its_argument_over() -> N
     code = _IMAGE_MODEL_PROGRAM.replace(render, "\n".join([*block, render]), 1)
     assert code != _IMAGE_MODEL_PROGRAM
     assert not compare_code_to_params(code, _PARAMS).passed
+
+
+_EDIT_LENS = "kwargs_lens[0]['theta_E'] = 1.7"
+_LENS_LIST = "[{'theta_E': %s, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        [
+            "def tune(callback=None):", "    if callback is None:", "        def callback():",
+            f"            {_EDIT_LENS}", "    callback()", "tune()",
+        ],
+        [
+            "def tune(callback=None):", "    class Hooks:", "        def callback(self):", "            pass",
+            "    callback()", "def callback():", "    pass", "def edit():", f"    {_EDIT_LENS}", "tune(edit)",
+        ],
+        [
+            "slots = {}", "def edit():", f"    {_EDIT_LENS}", "try:", "    slots[{'b': edit()}['a']] = 1",
+            "except KeyError:", "    pass",
+        ],
+        ["try:", "    try:", "        a, b = 5", "    finally:", f"        {_EDIT_LENS}", "except TypeError:", "    pass"],
+        [f"with nullcontext({_LENS_LIST % 1.0}) as kwargs_lens:", "    pass"],
+    ],
+    ids=[
+        "default-callback-def", "method-named-like-a-parameter", "dict-lookup-value-runs", "unpack-number-finally",
+        "nullcontext-not-imported",
+    ],
+)
+def test_an_edit_next_to_a_shadowed_or_raising_name_still_counts(lines: list[str]) -> None:
+    assert not compare_code_to_params(_insert_before_render("\n".join(lines)), _PARAMS).passed
+
+
+def test_a_chained_assignment_can_reuse_the_name_it_reads() -> None:
+    lines = [f"params = {{'lens': {_LENS_LIST % 1.0}}}", "params = kwargs_lens = params['lens']"]
+    comp = compare_code_to_params(_insert_before_render("\n".join(lines)), _PARAMS)
+    assert comp.passed, comp.messages
+
+
+@pytest.mark.parametrize(
+    ("lines", "passes"),
+    [
+        (["def post(arr):", "    return arr"], True),
+        (["def post(arr):", "    return np.zeros_like(arr)"], False),
+    ],
+    ids=["same-array", "zeros"],
+)
+def test_a_default_def_named_like_its_parameter_is_the_one_that_runs(lines: list[str], passes: bool) -> None:
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    block = [
+        render, "import os, numpy as np", "def save(arr, post=None):", "    if post is None:",
+        *(f"        {line}" for line in lines), '    np.save(os.environ["DLENS_OUTPUT"], post(arr))', "save(image)",
+    ]
+    code = _IMAGE_MODEL_PROGRAM.replace(render, "\n".join(block), 1)
+    assert compare_code_to_params(code, _PARAMS).passed is passes

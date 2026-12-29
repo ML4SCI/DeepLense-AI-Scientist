@@ -2192,29 +2192,6 @@ def _safe_plain_dict_owners(tree: ast.Module) -> set[str]:
     return safe_owners
 
 
-def _type_expr_is_static(
-    node: ast.AST, imported: frozenset[str], rebound: frozenset[str]
-) -> bool:
-    """True when a type expression is a name, constant or union that cannot run code."""
-    if isinstance(node, ast.Constant):
-        return True
-    if isinstance(node, ast.Name):
-        return node.id in _BUILTIN_NAMES or (node.id in imported and node.id not in rebound)
-    if isinstance(node, ast.Tuple):
-        return all(_type_expr_is_static(el, imported, rebound) for el in node.elts)
-    if isinstance(node, ast.Attribute):
-        return _type_expr_is_static(node.value, imported, rebound)
-    if isinstance(node, ast.Subscript):
-        return _type_expr_is_static(node.value, imported, rebound) and _type_expr_is_static(
-            node.slice, imported, rebound
-        )
-    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
-        return _type_expr_is_static(node.left, imported, rebound) and _type_expr_is_static(
-            node.right, imported, rebound
-        )
-    return False
-
-
 def _lazy_type_expr_runs_code(tree: ast.Module) -> bool:
     """True when a type-parameter bound or default, or the value of a ``type`` statement, could run code.
 
@@ -3136,9 +3113,11 @@ class _Walker:
         self._walrus_iso_depth = 0
         self._global_writes: list[set[str]] = []
         self._class_names: set[str] = set()  # classes the script defines itself
-        # Parameter names of the functions being walked: a parameter shadows a def of the
-        # same name inside its own body only, not in the functions that body calls.
-        self._param_shadowed_stack: list[frozenset[str]] = []
+        # Per function being walked: its parameters, each with the def of the same name that it
+        # hides. That holds inside its own body only, not in the functions that body calls.
+        self._param_shadowed_stack: list[
+            dict[str, ast.FunctionDef | ast.AsyncFunctionDef | None]
+        ] = []
 
     def _alloc(self) -> int:
         self._next_obj_id += 1
@@ -4249,21 +4228,12 @@ class _Walker:
             alias_ids = self._expr_aliases(node.value, state) if value == UNRESOLVED else set()
             value_alias_ids = self._expr_value_aliases(node.value, state) - _all_tracked_ids(value)
             render_provenance = self._render_provenance(node.value, state, built_now)
-            read_value = isinstance(node.value, (ast.Name, ast.Attribute, ast.Subscript))
             for index, target in enumerate(node.targets):
                 # Python evaluates the right-hand side once, before the first target, so every
-                # target of a chained assignment shares that one value. A literal or an
-                # expression is rebuilt by resolving it again, which would make two objects
-                # where the script has one; a value read from a name is re-read because an
-                # earlier target's index can have changed what that name holds
-                # (``slots[bag.reverse() or 0] = out = bag``).
-                if index and read_value:
-                    value = _resolve(
-                        node.value, state.symbols, self._alloc, built_now, state.mutated, self.bound_names
-                    )
-                    alias_ids = self._expr_aliases(node.value, state) if value == UNRESOLVED else set()
-                    value_alias_ids = self._expr_value_aliases(node.value, state) - _all_tracked_ids(value)
-                    render_provenance = self._render_provenance(node.value, state, built_now)
+                # target of a chained assignment gets the same object. An earlier target's
+                # index can still change what it holds (``slots[bag.reverse() or 0] = out = bag``).
+                if index and self._render_provenance(node.value, state, built_now) != render_provenance:
+                    render_provenance = UNRESOLVED
                 # The origin is set together with each name as it binds, so a call in a
                 # later element (or its index) that invalidates an earlier name is not
                 # undone by a stamp for the whole target.
@@ -4277,15 +4247,6 @@ class _Walker:
                 ):
                     return True
         elif isinstance(node, ast.AnnAssign):
-            if node.value is None:
-                # A bare annotation stores nothing, but its target is evaluated, so a call
-                # in its base or index runs and can end the block before the next statement.
-                target = node.target
-                # The target is evaluated once, and the expression walk already walks it
-                # (see the bare-annotation branch there). Walking it again here would run
-                # its side effects twice: a helper that swaps two names would cancel out.
-                return False
-                return self.calls(target, state)
             if node.value is not None:  # a bare annotation binds nothing
                 value = _resolve(node.value, state.symbols, self._alloc, built_now, state.mutated, self.bound_names)
                 alias_ids = self._expr_aliases(node.value, state) if value == UNRESOLVED else set()
@@ -4409,8 +4370,11 @@ class _Walker:
             return False
         if self._dict_read_raises(node):
             # Reading a key a dict literal does not have raises KeyError here, so the
-            # store never lands and nothing after it in the statement runs. It counts as a
-            # raise, so an enclosing try still runs its finally body and handlers.
+            # store never lands and nothing after it in the statement runs. The values of the
+            # literal run first. It counts as a raise, so an enclosing try still runs its
+            # finally body and handlers.
+            if self.calls(node, state):
+                return True
             self._raises += 1
             self._record_exc_point(state)
             return True
@@ -4445,9 +4409,11 @@ class _Walker:
         """True when a parameter of the function being walked has this name.
 
         Only the innermost body counts: a call into another function sees that function's
-        own parameters (or none), never the caller's.
+        own parameters (or none), never the caller's. A def in the body takes the name over
+        (``if callback is None: def callback(): ...``), so from there on it is that def.
         """
-        return bool(self._param_shadowed_stack) and name in self._param_shadowed_stack[-1]
+        hidden = self._param_shadowed_stack[-1] if self._param_shadowed_stack else {}
+        return name in hidden and self.functions.get(name) is hidden[name]
 
     def _context_value(self, node: ast.AST, state: _State) -> Any:
         """The value a with-target receives: ``nullcontext(x)`` hands over ``x`` itself."""
@@ -4498,7 +4464,12 @@ class _Walker:
             # walked even when a call in the target never returns: the call may be a parameter
             # or an unresolved name, and the manager may still run the body.
             if item.optional_vars is not None:
-                self.bind(item.optional_vars, self._context_value(item.context_expr, state), state)
+                value = UNRESOLVED
+                if isinstance(item.optional_vars, (ast.Tuple, ast.List)):
+                    value = self._context_value(item.context_expr, state)
+                    if value is not None and not isinstance(value, (int, float, complex)):
+                        value = UNRESOLVED  # only a value that cannot be unpacked matters here
+                self.bind(item.optional_vars, value, state)
             ended = self.block(node.body, state)
         finally:
             self._exc_scopes.pop()
@@ -6442,14 +6413,15 @@ class _Walker:
         # that was passed, not the function defined outside. The shadow stays inside this
         # body: a function this one calls still sees the module-level def.
         self._param_shadowed_stack.append(
-            frozenset(
-                (
+            {
+                name: self.functions.get(name)
+                for name in (
                     *positional,
                     *(k.arg for k in a.kwonlyargs),
                     *([a.vararg.arg] if a.vararg is not None else []),
                     *([a.kwarg.arg] if a.kwarg is not None else []),
                 )
-            )
+            }
         )
         self.active.append(fn.name)
         self._call_frames.append((fn_globals, fn_nonlocals, fn_locals, self._isolated_scope_depth))
