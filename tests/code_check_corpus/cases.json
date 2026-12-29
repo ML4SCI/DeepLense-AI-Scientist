@@ -9127,7 +9127,7 @@
   },
   {
    "id": "c2234",
-   "label": "969 a plot class renders its own values after the right render; an own __add__ runs in between",
+   "label": "969 a plot class renders its own values after the right render; an own __add__ runs before the right render",
    "kind": "replace",
    "expect": "fail",
    "old": [
@@ -9159,7 +9159,7 @@
   },
   {
    "id": "c2235",
-   "label": "969 a plot class renders its own values after the right render; an own table is read in between",
+   "label": "969 a plot class renders its own values after the right render; an own table is read before the right render",
    "kind": "replace",
    "expect": "fail",
    "old": [
@@ -9254,7 +9254,7 @@
   },
   {
    "id": "c2238",
-   "label": "969 a callback chosen in a branch renders wrong values after the right render; an own operator runs in between",
+   "label": "969 a callback chosen in a branch renders wrong values after the right render; an own operator runs before the right render",
    "kind": "replace",
    "expect": "fail",
    "old": [
@@ -9278,7 +9278,7 @@
   },
   {
    "id": "c2239",
-   "label": "969 an old def of a helper renders wrong values after the right render; an own operator runs in between",
+   "label": "969 an old def of a helper renders wrong values after the right render; an own operator runs before the right render",
    "kind": "replace",
    "expect": "fail",
    "old": [
@@ -9461,7 +9461,7 @@
   },
   {
    "id": "c2247",
-   "label": "969 a string annotation edits the settings dict; a branch that never runs redefines the helper that edits the lens",
+   "label": "969 a string annotation that never runs names an edit of the settings dict; a branch that never runs redefines the helper that edits the lens",
    "kind": "insert",
    "expect": "fail",
    "code": [
@@ -9562,54 +9562,9 @@
    "kind": "replace",
    "expect": "fail",
    "old": [
-    "import sys",
-    "import lenstronomy.Util.simulation_util as sim_util",
-    "from lenstronomy.Data.imaging_data import ImageData",
-    "from lenstronomy.Data.psf import PSF",
-    "from lenstronomy.ImSim.image_model import ImageModel",
-    "from lenstronomy.LensModel.lens_model import LensModel",
-    "from lenstronomy.LightModel.light_model import LightModel",
-    "",
-    "numPix = 64",
-    "deltaPix = 0.08",
-    "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, exposure_time=5400.0, background_rms=0.01)",
-    "data_class = ImageData(**kwargs_data)",
-    "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)",
-    "lens_model_list = ['SIE']",
-    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
-    "source_model_list = ['SERSIC_ELLIPSE']",
-    "kwargs_source = [{'amp': 12.0, 'R_sersic': 0.3, 'n_sersic': 1.5, 'e1': 0.1, 'e2': 0.0,",
-    "                  'center_x': 0.05, 'center_y': 0.05}]",
-    "image_model = ImageModel(data_class, psf_class,",
-    "                         lens_model_class=LensModel(lens_model_list=lens_model_list),",
-    "                         source_model_class=LightModel(light_model_list=source_model_list),",
-    "                         kwargs_numerics={'supersampling_factor': 1})",
     "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
    ],
    "new": [
-    "import os",
-    "import sys",
-    "import lenstronomy.Util.simulation_util as sim_util",
-    "from lenstronomy.Data.imaging_data import ImageData",
-    "from lenstronomy.Data.psf import PSF",
-    "from lenstronomy.ImSim.image_model import ImageModel",
-    "from lenstronomy.LensModel.lens_model import LensModel",
-    "from lenstronomy.LightModel.light_model import LightModel",
-    "",
-    "numPix = 64",
-    "deltaPix = 0.08",
-    "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, exposure_time=5400.0, background_rms=0.01)",
-    "data_class = ImageData(**kwargs_data)",
-    "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)",
-    "lens_model_list = ['SIE']",
-    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
-    "source_model_list = ['SERSIC_ELLIPSE']",
-    "kwargs_source = [{'amp': 12.0, 'R_sersic': 0.3, 'n_sersic': 1.5, 'e1': 0.1, 'e2': 0.0,",
-    "                  'center_x': 0.05, 'center_y': 0.05}]",
-    "image_model = ImageModel(data_class, psf_class,",
-    "                         lens_model_class=LensModel(lens_model_list=lens_model_list),",
-    "                         source_model_class=LightModel(light_model_list=source_model_list),",
-    "                         kwargs_numerics={'supersampling_factor': 1})",
     "image = image_model.image(kwargs_lens=[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)",
     "cfg = {'stop': True}",
     "class Vec:",
@@ -9626,7 +9581,7 @@
   },
   {
    "id": "c2253",
-   "label": "969 a method under an if in a class body edits the settings dict; a branch that never runs redefines the helper",
+   "label": "969 a method that is never called, under an if in a class body, edits the settings dict; a branch that never runs redefines the helper",
    "kind": "insert",
    "expect": "fail",
    "code": [
@@ -9649,7 +9604,6 @@
    "kind": "insert",
    "expect": "fail",
    "code": [
-    "import json",
     "cfg = {'debug': False}",
     "def tweak():",
     "    kwargs_lens[0]['theta_E'] = 2.5",
