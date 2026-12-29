@@ -72,3 +72,34 @@ def test_simulate_and_assemble_passes_source_redshift_check(tmp_path):
     dataset = script.simulate_and_assemble(CheckingMockBackend(), tmp_path, n_images=2)
     assert dataset.num_samples == 6
     assert dataset.class_names == ["no_sub", "cdm", "vortex"]
+
+@pytest.mark.parametrize("extra_args", [[], ["--max-iterations", "1"]])
+def test_live_model_api_error_returns_one_with_settings(
+    monkeypatch, capsys, extra_args
+):
+    """Unreachable live backend returns 1 with settings and no traceback."""
+    from pydantic_ai.exceptions import ModelAPIError
+    from pydantic_ai.models.function import FunctionModel
+
+    from dlens.config import ModelSettings
+
+    def fail_model(messages, info):
+        raise ModelAPIError("fake-model", "secret-api-key-should-not-leak")
+
+    monkeypatch.setattr(
+        script, "build_model_from_env", lambda: FunctionModel(fail_model)
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["run_pipeline.py", "--live", *extra_args],
+    )
+
+    rc = asyncio.run(script.main())
+    err = capsys.readouterr().err
+
+    assert rc == 1
+    assert ModelSettings.from_env().describe() in err
+    assert "secret-api-key-should-not-leak" not in err
+    assert "DLENS_MODEL_" in err
+    assert "--live" in err
