@@ -6,13 +6,13 @@ Covers ``best_accuracy`` and ``final_architecture`` only; the report's free text
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 from typing import Optional
 
 from dlens.agents._experiment_loop import best_run_by_val_accuracy
 from dlens.schemas._experiment import ExperimentState
 from dlens.schemas._report import ReportDocument
+from dlens.tools._calibration_verifier import _is_finite_real
 
 
 @dataclass(frozen=True)
@@ -61,7 +61,7 @@ def verify_report_document(
     (the default accepts rounding to four decimals). Architecture names must be
     equal after ``strip()``.
     """
-    if not (math.isfinite(accuracy_tolerance) and accuracy_tolerance >= 0):
+    if not _is_finite_real(accuracy_tolerance) or accuracy_tolerance < 0:
         raise ValueError(
             f"accuracy_tolerance must be finite and >= 0, got {accuracy_tolerance}"
         )
@@ -73,11 +73,12 @@ def verify_report_document(
     empty = "the report left this field empty"
 
     expected, reported = evidence.best_accuracy, report.best_accuracy
-    if expected is None or not math.isfinite(expected):
+    expected_usable = _is_finite_real(expected)
+    if not expected_usable:
         unverifiable["best_accuracy"] = no_run
     elif reported is None:
         unverifiable["best_accuracy"] = empty
-    elif not math.isfinite(reported):
+    elif not _is_finite_real(reported):
         unverifiable["best_accuracy"] = "the reported accuracy is not finite"
     # 1e-12 absorbs float noise, e.g. 1/32 rounded to 4 places is 5e-5 + 1e-18 off.
     elif abs(reported - expected) <= accuracy_tolerance + 1e-12:
@@ -87,7 +88,7 @@ def verify_report_document(
 
     name, claimed = evidence.final_architecture, report.final_architecture
     if name is None or not name.strip():
-        no_accuracy = evidence.best_accuracy is None
+        no_accuracy = not expected_usable
         unverifiable["final_architecture"] = (
             no_run if no_accuracy else "the best run records no architecture name"
         )

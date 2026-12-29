@@ -140,7 +140,17 @@ def test_default_tolerance_boundary(reported, verified):
     assert ("best_accuracy" in result.mismatches) is not verified
 
 
-@pytest.mark.parametrize("tolerance", [-1e-6, math.nan, math.inf])
+@pytest.mark.parametrize(
+    "tolerance",
+    [
+        -1e-6,
+        math.nan,
+        math.inf,
+        True,
+        False,
+        pytest.param(10**400, id="10**400"),
+    ],
+)
 def test_unusable_tolerance_is_rejected(tolerance):
     with pytest.raises(ValueError, match="accuracy_tolerance"):
         _verify(0.99, "resnet18", accuracy_tolerance=tolerance)
@@ -161,7 +171,37 @@ def test_unusable_reported_accuracy_is_unverifiable(reported, reason):
     assert result.mismatches == {}
 
 
-@pytest.mark.parametrize("expected", [None, math.nan, math.inf])
+@pytest.mark.parametrize(
+    "reported",
+    [True, pytest.param(10**400, id="10**400")],
+)
+def test_unvalidated_reported_accuracy_is_unverifiable(reported):
+    report = ReportDocument.model_construct(
+        reasoning="r",
+        title="t",
+        hypothesis="h",
+        summary="s",
+        conclusion="c",
+        best_accuracy=reported,
+        final_architecture="resnet18",
+    )
+    evidence = ReportEvidence(best_accuracy=1.0, final_architecture="resnet18")
+    result = verify_report_document(report, evidence)
+    assert result.unverifiable == {"best_accuracy": "the reported accuracy is not finite"}
+    assert result.verified == ("final_architecture",)
+    assert result.mismatches == {}
+
+
+@pytest.mark.parametrize(
+    "expected",
+    [
+        None,
+        math.nan,
+        math.inf,
+        True,
+        pytest.param(10**400, id="10**400"),
+    ],
+)
 def test_unusable_expected_accuracy_is_unverifiable(expected):
     evidence = ReportEvidence(best_accuracy=expected, final_architecture="resnet18")
     result = _verify(0.7, "resnet18", evidence)
@@ -202,6 +242,16 @@ def test_empty_reported_architecture_is_unverifiable(reported):
 
 def test_missing_evidence_is_reported_before_an_empty_report_field():
     result = _verify(None, None, build_report_evidence(_state()))
+    assert result.unverifiable == {
+        "best_accuracy": NO_RUN,
+        "final_architecture": NO_RUN,
+    }
+    assert result.verified == ()
+    assert result.mismatches == {}
+
+
+def test_non_finite_expected_accuracy_gives_no_run_reason_for_both_fields():
+    result = _verify(0.9, "resnet18", ReportEvidence(math.nan, None))
     assert result.unverifiable == {
         "best_accuracy": NO_RUN,
         "final_architecture": NO_RUN,
