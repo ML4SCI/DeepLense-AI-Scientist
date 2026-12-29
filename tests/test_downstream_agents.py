@@ -551,14 +551,60 @@ def test_build_dataset_ref_requires_exact_class_prefix(case_insensitive_dataset:
 def test_loader_requires_exact_class_prefix(case_insensitive_dataset: Path, loader):
     ref = DatasetRef(root=str(case_insensitive_dataset), class_names=["no_sub", "CDM"],
                      image_shape=(2, 2))
-    images, labels = loader(ref)
-    assert labels.tolist() == [0]
-    np.testing.assert_array_equal(images.reshape(-1, 2, 2), np.zeros((1, 2, 2)))
+    # CDM has no file under its exact-case prefix, so the load must refuse
+    # before reading anything (#1086), naming the empty class.
+    with pytest.raises(RuntimeError, match=r"No samples found.*for class\(es\) \['CDM'\]"):
+        loader(ref)
 
     ref = build_dataset_ref(ref.root, ["no_sub", "cdm"])
     images, labels = loader(ref)
     assert labels.tolist() == [0, 1]
     np.testing.assert_array_equal(images.reshape(-1, 2, 2), [np.zeros((2, 2)), np.ones((2, 2))])
+
+
+@pytest.mark.parametrize("loader", [load_dataset, _load_images])
+def test_loader_rejects_empty_class_and_names_it(tmp_path: Path, loader):
+    np.save(tmp_path / "a_0.npy", np.zeros((2, 2)))
+    ref = DatasetRef(root=str(tmp_path), class_names=["a", "absent"], image_shape=(2, 2))
+
+    with pytest.raises(RuntimeError, match=r"No samples found.*for class\(es\) \['absent'\]"):
+        loader(ref)
+
+
+@pytest.mark.parametrize("loader", [load_dataset, _load_images])
+@pytest.mark.parametrize(
+    ("declared", "should_pass"),
+    [(None, True), (2, True), (99, False), (1, False)],
+    ids=["unset", "exact", "too-high", "too-low"],
+)
+def test_loader_checks_declared_num_samples(tmp_path: Path, loader, declared, should_pass):
+    np.save(tmp_path / "a_0.npy", np.zeros((2, 2)))
+    np.save(tmp_path / "b_0.npy", np.ones((2, 2)))
+    ref = DatasetRef(
+        root=str(tmp_path), class_names=["a", "b"], image_shape=(2, 2), num_samples=declared
+    )
+
+    if should_pass:
+        images, labels = loader(ref)
+        assert labels.tolist() == [0, 1]
+    else:
+        with pytest.raises(ValueError, match=rf"num_samples={declared}.*loaded 2"):
+            loader(ref)
+
+
+def test_inference_backends_stop_when_a_class_has_no_files(tmp_path: Path):
+    dataset = _make_dataset(tmp_path, n_per=2)
+    train = CentroidTrainBackend(output_root=str(tmp_path / "out"))
+    result = train.train(dataset, _arch(), _cfg())
+    # Score a folder that lacks class b entirely: inference must refuse
+    # instead of returning an accuracy over the remaining class.
+    scored_root = tmp_path / "scored"
+    scored_root.mkdir()
+    np.save(scored_root / "a_0.npy", np.zeros((4, 4)))
+    scored = DatasetRef(root=str(scored_root), class_names=["a", "b"], image_shape=(4, 4))
+
+    with pytest.raises(RuntimeError, match=r"No samples found.*for class\(es\) \['b'\]"):
+        CentroidInferBackend().infer(result.weights_path, scored)
 
 
 @pytest.mark.parametrize("loader", [load_dataset, _load_images])
