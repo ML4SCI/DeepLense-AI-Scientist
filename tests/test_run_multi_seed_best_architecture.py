@@ -26,11 +26,11 @@ N = 30
 # Validation accuracy of each trained model, by the (name, family) it was built from.
 ACCURACY = {
     ("resnet34", "resnet"): 0.8,
+    ("resnet34", "cnn"): 0.9,
     ("resnet18", "resnet"): 0.9,
     ("cnn_medium_s4", "cnn"): 0.7,
     # A searched spec (explicit depths/widths), as Experiment B's search returns.
     ("searched", "resnet"): 0.6,
-    ("searched", "cnn"): 0.9,
     ("relabelled", "resnet"): 0.9,
 }
 
@@ -148,19 +148,28 @@ def _tune_searched_spec(mod, tmp_path, run_id, decisions):
 
 
 def test_family_only_switch_is_reported_as_a_changed_architecture(module, tmp_path):
-    # Same name, same depths/widths, but a plain convnet instead of a ResNet.
+    # Same preset name, same no-depths state, but a plain convnet instead of a ResNet.
+    ref = _ref()
+    start = ArchitectureSpec(
+        name="resnet34", family=ArchFamily.RESNET, input_shape=(64, 64), channels=1,
+        num_classes=3,
+    )
     switch = [{"action": "design_model", "rationale": "try a plain convnet",
                "updated_params": {"architecture": {"family": "cnn"}}}]
-    res = _tune_searched_spec(module, tmp_path, "family_only_switch", switch)
+    res = asyncio.run(module.tune_and_test(
+        run_id="family_only_switch", run_dir=str(tmp_path), arch=start, train_ref=ref,
+        val_ref=ref, test_root="test", classes=CLASSES,
+        llm=make_scripted_planner_model(switch), seed=0, tune_epochs=1, tune_iterations=3,
+    ))
 
     assert res["best_iteration"] == 1
     assert res["val_accuracy"] == pytest.approx(0.9)
     # The name alone cannot show the switch ...
-    assert res["best_architecture"] == "searched"
+    assert res["best_architecture"] == "resnet34"
     # ... the built model can.
     assert res["architecture_changed"] is True
     assert res["best_architecture_spec"]["family"] == "cnn"
-    assert res["best_architecture_spec"]["depths"] == [1, 1]
+    assert res["best_architecture_spec"]["depths"] is None
 
 
 def test_new_name_on_the_same_model_is_not_a_changed_architecture(module, tmp_path):

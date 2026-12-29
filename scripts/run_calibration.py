@@ -65,11 +65,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--probabilities-json",
+        type=os.path.expanduser,
         required=True,
         help="Path to the *_probabilities.json artifact produced by run_classification.py.",
     )
     p.add_argument(
         "--out",
+        type=os.path.expanduser,
         default=None,
         help="Output path for the calibration report JSON (defaults to sibling *_calibration.json).",
     )

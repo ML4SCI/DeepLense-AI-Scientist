@@ -239,13 +239,13 @@ def test_main_rejects_colliding_output_paths(
 @pytest.mark.parametrize(
     ("extra_args", "expected_msg"),
     [
-        (["--n-candidates", "0"], "num_candidates must be >= 1"),
-        (["--top-k", "0"], "top_k must be >= 1"),
+        (["--n-candidates", "0"], "num_candidates must be an integer >= 1"),
+        (["--top-k", "0"], "top_k must be an integer >= 1"),
         (["--recheck-epochs", "1001"], "recheck_epochs must be <= 1000"),
         (["--halving-rungs", "2,1001"], "halving_rungs entries must be <= 1000"),
         (["--halving-rungs", "4,2"], "halving_rungs must be strictly increasing"),
         (["--halving-eta", "1"], "halving_eta must be an integer >= 2"),
-        (["--explore-k", "-1"], "explore_k must be >= 0"),
+        (["--explore-k", "-1"], "explore_k must be an integer >= 0"),
         (["--time-cap-s", "0"], "time_cap_s must be a positive finite number"),
         (["--recheck-top-n", "-1"], "recheck_top_n must be >= 0"),
         (
@@ -285,8 +285,8 @@ def test_main_rejects_invalid_search_args_before_data_or_models(
 @pytest.mark.parametrize(
     ("extra_args", "expected_msg"),
     [
-        (["--n-candidates", "0"], "num_candidates must be >= 1"),
-        (["--top-k", "0"], "top_k must be >= 1"),
+        (["--n-candidates", "0"], "num_candidates must be an integer >= 1"),
+        (["--top-k", "0"], "top_k must be an integer >= 1"),
     ],
 )
 def test_live_llm_rejects_invalid_search_args_without_constructing_models(
@@ -338,3 +338,59 @@ def test_main_accepts_max_epochs_1000_boundary(tmp_path: Path) -> None:
                 "1000",
             )
         )
+
+
+@pytest.mark.parametrize(
+    ("out_flag", "in_flag"),
+    [
+        ("--out", "--source"),
+        ("--out", "--e4-json"),
+        ("--out", "--e3b-json"),
+        ("--md-out", "--source"),
+        ("--md-out", "--resummarize"),
+        ("--md-out", "--e4-json"),
+        ("--md-out", "--e3b-json"),
+    ],
+)
+def test_main_refuses_to_overwrite_input(
+    out_flag: str,
+    in_flag: str,
+    input_and_alias,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    source, out = input_and_alias
+    before = source.read_bytes()
+    other_out = tmp_path / ("other_report.md" if out_flag == "--out" else "other_report.json")
+    argv = [
+        "--out",
+        str(out if out_flag == "--out" else other_out),
+        "--overwrite",
+        in_flag,
+        str(source),
+    ]
+    if out_flag == "--md-out":
+        argv.extend(["--md-out", str(out)])
+    if in_flag in ("--e4-json", "--e3b-json"):
+        argv.extend(["--resummarize", str(REPO / "docs" / "recovery_search_comparison.json")])
+
+    with pytest.raises(SystemExit) as exc:
+        script.main(argv)
+
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert f"{out_flag} and {in_flag} must be different files" in err
+    assert source.read_bytes() == before
+
+
+def test_main_allows_resummarize_in_place_with_overwrite(tmp_path: Path) -> None:
+    saved = tmp_path / "report.json"
+    saved.write_bytes((REPO / "docs" / "recovery_search_comparison.json").read_bytes())
+    before = json.loads(saved.read_text(encoding="utf-8"))
+
+    rc = script.main(["--resummarize", str(saved), "--out", str(saved), "--overwrite"])
+
+    assert rc == 0
+    after = json.loads(saved.read_text(encoding="utf-8"))
+    for key in ("baseline", "recovery", "winner_eval_details"):
+        assert after[key] == before[key]

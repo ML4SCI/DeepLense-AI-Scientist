@@ -4,7 +4,7 @@ from copy import deepcopy
 import pytest
 from pydantic import ValidationError
 
-from dlens.schemas import DatasetPlan, SimConfig
+from dlens.schemas import DatasetClassSpec, DatasetPlan, SimConfig
 
 
 GOOD_SIM = {
@@ -142,3 +142,68 @@ def test_dataset_plan_accepts_valid_boundaries(max_chunk_size):
     }
 
     DatasetPlan.model_validate(plan)
+
+
+BOOLEAN_FIELDS = [
+    (DatasetClassSpec, "num_images"),
+    (DatasetClassSpec, "halo_mass"),
+    (DatasetClassSpec, "z_halo"),
+    (DatasetClassSpec, "z_source"),
+    (DatasetClassSpec, "axion_mass"),
+    (DatasetClassSpec, "vortex_mass"),
+    (DatasetPlan, "halo_mass"),
+    (DatasetPlan, "z_halo"),
+    (DatasetPlan, "z_source"),
+    (DatasetPlan, "axion_mass"),
+    (DatasetPlan, "vortex_mass"),
+    (DatasetPlan, "max_chunk_size"),
+]
+
+
+def _schema_data(schema, field, value):
+    if schema is DatasetClassSpec:
+        return {"substructure_type": "cdm", "num_images": 1, field: value}
+    return {
+        "classes": [{"substructure_type": "cdm", "num_images": 1}],
+        "z_source": 2.0,
+        field: value,
+    }
+
+
+@pytest.mark.parametrize(("schema", "field"), BOOLEAN_FIELDS)
+@pytest.mark.parametrize("value", [True, False], ids=["true", "false"])
+def test_dataset_plan_schemas_reject_boolean_numeric_fields(schema, field, value):
+    with pytest.raises(ValidationError) as exc_info:
+        schema.model_validate(_schema_data(schema, field, value))
+
+    assert any(
+        field in error["loc"] and field in error["msg"]
+        for error in exc_info.value.errors()
+    )
+
+
+@pytest.mark.parametrize(
+    ("schema", "field", "value"),
+    [
+        (DatasetClassSpec, "num_images", 1),
+        (DatasetClassSpec, "halo_mass", 1),
+        (DatasetClassSpec, "halo_mass", None),
+        (DatasetClassSpec, "z_halo", 1.0),
+        (DatasetClassSpec, "z_halo", None),
+        (DatasetClassSpec, "z_source", 2),
+        (DatasetClassSpec, "z_source", None),
+        (DatasetClassSpec, "axion_mass", None),
+        (DatasetClassSpec, "vortex_mass", 1.0),
+        (DatasetClassSpec, "vortex_mass", None),
+        (DatasetPlan, "halo_mass", 1),
+        (DatasetPlan, "z_halo", 1.0),
+        (DatasetPlan, "z_source", 2),
+        (DatasetPlan, "axion_mass", None),
+        (DatasetPlan, "vortex_mass", 1.0),
+        (DatasetPlan, "max_chunk_size", 3),
+    ],
+)
+def test_dataset_plan_schemas_keep_valid_numeric_fields(schema, field, value):
+    model = schema.model_validate(_schema_data(schema, field, value))
+
+    assert getattr(model, field) == value

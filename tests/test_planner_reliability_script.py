@@ -89,3 +89,43 @@ def test_main_refuses_different_case_path_on_case_insensitive_fs(
     assert exc.value.code == 2
     assert "refusing to overwrite the published E1 artifact" in capsys.readouterr().err
     assert published.read_bytes() == b"published artifact"
+
+
+@pytest.mark.parametrize(
+    ("flag", "value", "message"),
+    [
+        ("--trials", "0", "must be at least 1 (got 0)"),
+        ("--trials", "-1", "must be at least 1 (got -1)"),
+        (
+            "--states",
+            "overfit,typo",
+            "unknown state(s) typo; valid states: overfit, healthy, underfit, collapsed",
+        ),
+        (
+            "--states",
+            ",",
+            "must name at least one state; valid states: overfit, healthy, underfit, collapsed",
+        ),
+        (
+            "--states",
+            "overfit,healthy,overfit,healthy",
+            "repeated state(s) overfit, healthy; name each state once",
+        ),
+    ],
+    ids=["zero-trials", "negative-trials", "unknown-state", "empty-states", "repeated-states"],
+)
+def test_main_rejects_invalid_trials_and_states(
+    tmp_path, monkeypatch, capsys, flag, value, message
+):
+    out = tmp_path / "e1.json"
+    monkeypatch.setattr(models_module, "OpenAIModel", lambda **kwargs: pytest.fail("built"))
+    monkeypatch.setattr(
+        "sys.argv", ["run_planner_reliability.py", "--out", str(out), flag, value]
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        asyncio.run(script.main())
+
+    assert exc.value.code == 2
+    assert f"argument {flag}: {message}" in capsys.readouterr().err
+    assert not out.exists()

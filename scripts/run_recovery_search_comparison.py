@@ -1358,7 +1358,32 @@ def main(argv: Optional[list[str]] = None) -> int:
             and os.path.samefile(out_resolved, md_resolved)
         ):
             p.error("--out and --md-out must point to different files")
-
+    output_paths = [
+        (flag, Path(raw).expanduser().resolve())
+        for flag, raw in (("--out", args.out), ("--md-out", args.md_out))
+        if raw
+    ]
+    input_paths = [
+        (flag, Path(raw).expanduser().resolve())
+        for flag, raw in (
+            ("--source", args.source),
+            ("--resummarize", args.resummarize),
+            ("--e4-json", args.e4_json),
+            ("--e3b-json", args.e3b_json),
+        )
+        if raw
+    ]
+    for out_flag, out_resolved in output_paths:
+        for in_flag, in_resolved in input_paths:
+            if (out_flag, in_flag) == ("--out", "--resummarize"):
+                continue  # refreshes a saved report in place; its runs are kept
+            if out_resolved == in_resolved or (
+                out_resolved.exists()
+                and in_resolved.exists()
+                and os.path.samefile(out_resolved, in_resolved)
+            ):
+                p.error(f"{out_flag} and {in_flag} must be different files")
+                
     if args.resummarize:
         return _run_resummarize(p, args, argv)
     if not args.data_root:

@@ -139,6 +139,9 @@ class ValidationRanges:
     # this factor times |e| times the lens's deflection. 1.0 rejects no visible render in
     # the calibration (docs/PARAMETER_EXTRACTION.md).
     source_margin_ellipticity: float = 1.0
+    # heuristic: a source further from a single SIE or SIS than theta_E plus this many source
+    # sizes (R_sersic or sigma) gets a note that it is probably not strongly lensed.
+    single_image_margin_sizes: float = 1.0
     profile_params: dict[str, list[str]] = field(default_factory=lambda: PROFILE_PARAMS)
     required_params: dict[str, list[str]] = field(default_factory=lambda: REQUIRED_PARAMS)
     component_profiles: dict[str, list[str]] = field(default_factory=lambda: COMPONENT_PROFILES)
@@ -377,6 +380,37 @@ def _source_in_field(params: LensParameterSet, src: dict[str, float], half: floa
     return False
 
 
+def _single_image_note(params: LensParameterSet, margin_sizes: float) -> str | None:
+    """A note when no source is close enough to the lens for a second image, else None.
+
+    Covers exactly one SIE or SIS, with or without SHEAR. Other lens lists get no note:
+    the rule is unreliable for two lenses, an NFW has no theta_E, and an EPL steeper than
+    slope 2 always has a second, very faint image.
+    """
+    if (len(params.lens_model_list) != len(params.kwargs_lens)
+            or len(params.source_model_list) != len(params.kwargs_source)):
+        return None
+    lenses = [(name, kw) for name, kw in zip(params.lens_model_list, params.kwargs_lens) if name != "SHEAR"]
+    if len(lenses) != 1 or lenses[0][0] not in ("SIE", "SIS"):
+        return None
+    lens = lenses[0][1]
+    theta_e = lens.get("theta_E", 0.0)
+    if not params.kwargs_source or not theta_e > 0:
+        return None
+    sources = []
+    for i, (name, kw) in enumerate(zip(params.source_model_list, params.kwargs_source)):
+        size_key = "sigma" if name == "GAUSSIAN" else "R_sersic"
+        size = kw.get(size_key, 0.0)
+        dist = math.hypot(kw.get("center_x", 0.0) - lens.get("center_x", 0.0),
+                          kw.get("center_y", 0.0) - lens.get("center_y", 0.0))
+        if not size > 0 or not dist > theta_e + margin_sizes * size:
+            return None
+        sources.append(f"kwargs_source[{i}] is {dist:.3g} arcsec from the lens ({size_key} = {size:.3g} arcsec)")
+    return (f"Probably not strongly lensed: {', '.join(sources)}, further than theta_E = {theta_e:.3g} arcsec "
+            f"plus {margin_sizes:g} x the source size. The image will probably show a single image of "
+            f"{'the' if len(sources) == 1 else 'each'} source, without an arc or a counter-image.")
+
+
 def _non_finite_fields(params: LensParameterSet) -> list[str]:
     """The numeric fields holding inf or NaN, which pydantic accepts for floats."""
     values = [("z_lens", params.z_lens), ("z_source", params.z_source)]
@@ -396,6 +430,7 @@ def validate_parameters(
     r = ranges or ValidationRanges()
     checks: dict[str, bool] = {}
     messages: list[str] = []
+    notes: list[str] = []
 
     def fail(name: str, msg: str) -> None:
         checks[name] = False
@@ -583,6 +618,13 @@ def validate_parameters(
                  "render would hold only noise. Keep the lens and source centres (arcsec) and "
                  "theta_E within that half-width, or enlarge the field.")
 
+    # --- strong lensing (a note, not a check) ----------------------------------
+    # Skipped when the light misses the image: that render holds no image at all.
+    if not non_finite and checks.get("source_in_field") is not False:
+        note = _single_image_note(params, r.single_image_margin_sizes)
+        if note is not None:
+            notes.append(note)
+
     # --- Sersic index / radius ----------------------------------------------
     for kw in params.kwargs_source:
         if "n_sersic" in kw:
@@ -712,4 +754,5 @@ def validate_parameters(
         checks=checks,
         messages=messages,
         snr_estimate=snr,
+        notes=notes,
     )

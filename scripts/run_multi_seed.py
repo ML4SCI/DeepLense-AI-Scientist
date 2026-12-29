@@ -597,7 +597,10 @@ def seed_summary(manifest: dict) -> dict:
     Experiment A is grouped by architecture and has one observation per unique seed.
     ``experiment_a_paired`` reports same-seed differences for
     ``cnn_medium_s4 - resnet34`` across every metric, including only seeds with finite
-    values in both arms and recording the seeds used and dropped.
+    values in both arms and recording the seeds used and dropped. The difference
+    compares the architectures the runs started from; when a run's best model was a
+    different architecture, that run is listed in
+    ``experiment_a_architecture_changed`` (present only when such a run exists).
     Experiment B pools pipeline runs, including repeated training seeds; its per-metric
     ``unit`` and run/seed counts make that unit explicit. Existing statistics are
     calculated from every finite pipeline-run result, since fresh LLM sampling is part
@@ -613,7 +616,7 @@ def seed_summary(manifest: dict) -> dict:
             n_runs=len(finite_runs),
             n_distinct_seeds=len({seed for seed, _ in finite_runs if seed is not None}),
         )
-    return {
+    summary = {
         "method": "student_t",
         "confidence": 0.95,
         "min_n_for_interval": MIN_N_FOR_INTERVAL,
@@ -625,6 +628,19 @@ def seed_summary(manifest: dict) -> dict:
         "experiment_a_paired": _experiment_a_paired_summary(manifest["experiment_a"]),
         "experiment_b": experiment_b,
     }
+    changed = [
+        {
+            "run_id": row.get("run_id"),
+            "architecture": row.get("architecture"),
+            "seed": row.get("seed"),
+            "best_architecture": row.get("best_architecture"),
+        }
+        for row in manifest["experiment_a"]
+        if row.get("architecture_changed")
+    ]
+    if changed:
+        summary["experiment_a_architecture_changed"] = changed
+    return summary
 
 
 def _note_repeated_experiment_b_seeds(rows: list[dict]) -> None:
@@ -673,7 +689,9 @@ architecture. Experiment B reports one observation per pipeline run, with `unit`
 pipeline runs because fresh LLM sampling is part of that experiment.
 `experiment_a_paired` gives the same-seed difference cnn_medium_s4 - resnet34 for
 each metric, over the seeds where both arms have a finite value, with the seeds used
-and dropped.
+and dropped. That difference compares the architectures the runs started from; when a
+run's best model was a different architecture, `experiment_a_architecture_changed`
+lists the run (present only when such a run exists).
 
 ## Reading a trajectory
 

@@ -246,3 +246,37 @@ def test_main_refuses_different_case_path_on_case_insensitive_fs(
     assert exc.value.code == 2
     assert "refusing to overwrite the published E2 artifact" in capsys.readouterr().err
     assert published.read_bytes() == b"published artifact"
+
+
+@pytest.mark.parametrize(
+    ("flag", "value", "message"),
+    [
+        ("--trials", "0", "must be at least 1 (got 0)"),
+        ("--trials", "-1", "must be at least 1 (got -1)"),
+        ("--top-k", "-1", "must be between 1 and 10, the number of candidates (got -1)"),
+        ("--top-k", "0", "must be between 1 and 10, the number of candidates (got 0)"),
+        ("--top-k", "11", "must be between 1 and 10, the number of candidates (got 11)"),
+    ],
+    ids=["zero-trials", "negative-trials", "negative-top-k", "zero-top-k", "top-k-above-count"],
+)
+def test_main_rejects_invalid_trials_and_top_k(
+    tmp_path, monkeypatch, capsys, flag, value, message
+):
+    source = tmp_path / "metrics.json"
+    source.write_text(json.dumps({
+        "candidates": [{"name": f"cnn_{i}", "family": "cnn", "depths": [1, 1],
+                        "widths": [8, 8 + i]} for i in range(10)],
+        "judge_ranking": [],
+    }))
+    out = tmp_path / "e2.json"
+    monkeypatch.setattr(models_module, "OpenAIModel", lambda **kwargs: pytest.fail("built"))
+    monkeypatch.setattr("sys.argv", [
+        "run_judge_reliability.py", "--out", str(out), "--source", str(source), flag, value,
+    ])
+
+    with pytest.raises(SystemExit) as exc:
+        asyncio.run(script.main())
+
+    assert exc.value.code == 2
+    assert f"argument {flag}: {message}" in capsys.readouterr().err
+    assert not out.exists()

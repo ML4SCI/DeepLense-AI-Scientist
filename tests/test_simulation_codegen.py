@@ -368,11 +368,13 @@ def test_agent_fails_after_max_retries():
     assert res.reasoning  # reasoning is carried even when validation fails
 
 
-@pytest.mark.parametrize("bad", [0, -1, True])
+@pytest.mark.parametrize(
+    "bad", [0, -1, True, 1.5, 2.0, float("nan"), float("inf"), "2", None]
+)
 def test_agent_rejects_max_retries_below_one(bad):
     # A misconfigured retry budget must fail loudly at construction, not later
     # as a "no attempt made" generation failure.
-    with pytest.raises(ValueError, match=r"max_retries must be >= 1, got"):
+    with pytest.raises(ValueError, match=r"max_retries must be an integer >= 1, got"):
         SimulationCodegenAgent(
             model=make_scripted_codegen_model(), sandbox=LocalSandbox(), max_retries=bad
         )
@@ -381,7 +383,7 @@ def test_agent_rejects_max_retries_below_one(bad):
 def test_agent_rejects_max_retries_before_building_the_default_model():
     # The check runs first: with no model or sandbox injected, a bad value must
     # raise ValueError rather than touching OpenAI or Docker setup.
-    with pytest.raises(ValueError, match="max_retries must be >= 1"):
+    with pytest.raises(ValueError, match="max_retries must be an integer >= 1"):
         SimulationCodegenAgent(max_retries=0)
 
 

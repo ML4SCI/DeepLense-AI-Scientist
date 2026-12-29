@@ -137,6 +137,12 @@ class ParamValidationResult(BaseModel):
         description="Aperture-integrated SNR estimate, when computable from "
         "amp/R_sersic/exposure/noise.",
     )
+    notes: list[str] = Field(
+        default_factory=list,
+        exclude_if=lambda v: not v,
+        description="What to expect from a set, whether or not it passes; notes never "
+        "change ``passed``. Left out of the saved result when empty.",
+    )
 
 
 class FieldComparison(BaseModel):

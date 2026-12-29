@@ -113,6 +113,13 @@ async def main() -> int:
                    help="Training seed; the pilot protocol uses 0 and 1.")
     p.add_argument("--out", type=os.path.expanduser, required=True)
     args = p.parse_args()
+
+    if os.path.isdir(args.out):
+        p.error(
+            f"argument --out: {args.out} is a directory; "
+            f"pass a file path such as {os.path.join(args.out, 'results.json')}"
+        )
+
     if args.round3_json is not None:
         out_path = Path(args.out).expanduser().resolve()
         round3_path = Path(args.round3_json).expanduser().resolve()

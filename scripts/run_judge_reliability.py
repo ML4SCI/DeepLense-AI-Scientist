@@ -79,6 +79,9 @@ async def main() -> int:
     p.add_argument("--source", default=PILOT)
     args = p.parse_args()
 
+    if args.trials < 1:
+        p.error(f"argument --trials: must be at least 1 (got {args.trials})")
+
     out_path = Path(args.out).expanduser().resolve()
     published_path = PUBLISHED_E2_ARTIFACT.resolve()
     
@@ -102,6 +105,12 @@ async def main() -> int:
     from dlens.schemas._model_design import ArchitectureSpec
 
     rec = json.load(open(args.source))
+    n_candidates = len(rec["candidates"])
+    if not 1 <= args.top_k <= n_candidates:
+        p.error(
+            f"argument --top-k: must be between 1 and {n_candidates}, "
+            f"the number of candidates (got {args.top_k})"
+        )
     # The recorded candidate dicts carry name/family/depths/widths/params_m; rebuild
     # specs so the listing is byte-identical in shape to production.
     specs = []

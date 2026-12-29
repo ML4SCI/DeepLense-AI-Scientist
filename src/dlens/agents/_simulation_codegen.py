@@ -205,8 +205,12 @@ class SimulationCodegenAgent(DLensBaseAgent):
         debug: bool = False,
         retries: int = 2,
     ) -> None:
-        if isinstance(max_retries, bool) or max_retries < 1:
-            raise ValueError(f"max_retries must be >= 1, got {max_retries!r}")
+        if (
+            isinstance(max_retries, bool)
+            or not isinstance(max_retries, int)
+            or max_retries < 1
+        ):
+            raise ValueError(f"max_retries must be an integer >= 1, got {max_retries!r}")
         # Fail before any model call is paid for, not when the sandbox first runs.
         _validate_timeout(timeout)
         if config is None:
