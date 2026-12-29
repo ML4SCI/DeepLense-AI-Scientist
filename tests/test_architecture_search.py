@@ -501,7 +501,7 @@ def test_search_keeps_global_winner_across_rounds(monkeypatch):
     assert result.winner_eval.val_accuracy == 0.25
 
 
-@pytest.mark.parametrize("bad_top_k", [0, -1, -5, False, True])
+@pytest.mark.parametrize("bad_top_k", [0, -1, -5, False, True, 2.5, 3.0, float("nan"), "2", None])
 def test_search_rejects_non_positive_top_k(bad_top_k):
     with pytest.raises(ValueError, match="top_k"):
         ArchitectureSearch(
@@ -514,7 +514,7 @@ def test_search_rejects_non_positive_top_k(bad_top_k):
 
 
 @pytest.mark.parametrize("param", ["num_candidates", "candidate_epochs"])
-@pytest.mark.parametrize("bad_value", [0, -1, False, True])
+@pytest.mark.parametrize("bad_value", [0, -1, False, True, 2.5, 3.0, float("nan"), "2", None])
 def test_search_rejects_non_positive_search_params(param, bad_value):
     generator = Mock()
     judge = Mock()
@@ -558,9 +558,9 @@ def test_search_accepts_candidate_epochs_at_the_training_config_limit():
     assert search.candidate_epochs == 1000
 
 
-@pytest.mark.parametrize("bad_rounds", [0, -1, -3, False, True])
+@pytest.mark.parametrize("bad_rounds", [0, -1, -3, False, True, 2.5, 3.0, float("nan"), "2", None])
 def test_search_rejects_invalid_rounds(bad_rounds):
-    with pytest.raises(ValueError, match=f"^rounds must be >= 1, got {bad_rounds!r}$"):
+    with pytest.raises(ValueError, match=f"^rounds must be an integer >= 1, got {bad_rounds!r}$"):
         ArchitectureSearch(
             generator=object(),
             judge=object(),
@@ -1229,7 +1229,7 @@ def test_search_exploration_records_history_and_deduplicates_across_rounds(monke
     assert result.winner.name == "explored_cand"
 
 
-@pytest.mark.parametrize("bad_explore_k", [-1, -3, False, True])
+@pytest.mark.parametrize("bad_explore_k", [-1, -3, False, True, 2.5, 3.0, float("nan"), "2", None])
 def test_search_rejects_invalid_explore_k(bad_explore_k):
     with pytest.raises(ValueError, match="explore_k"):
         ArchitectureSearch(
