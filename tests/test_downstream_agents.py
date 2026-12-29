@@ -187,6 +187,51 @@ def test_centroid_train_rejects_single_class_before_loading_or_writing(tmp_path:
     assert not output_root.exists()
 
 
+def _make_extreme_dataset(tmp_path: Path, values: np.ndarray) -> DatasetRef:
+    classes = ["a", "b"]
+    shape = (2, 2)
+    for idx, cls in enumerate(classes):
+        np.save(tmp_path / f"{cls}_0000.npy", values[idx].reshape(shape))
+    return DatasetRef(
+        root=str(tmp_path), class_names=classes, image_shape=shape, num_samples=len(classes)
+    )
+
+
+def test_centroid_train_rejects_std_overflow_without_saving_artifacts(tmp_path: Path):
+    extreme = np.array(
+        [[1.5e154, -1.5e154, 1.5e154, -1.5e154], [-1.5e154, 1.5e154, -1.5e154, 1.5e154]],
+        dtype=np.float64,
+    )
+    with pytest.raises(ValueError, match=r"non-finite"):
+        _standardize(extreme)
+
+    ds = _make_extreme_dataset(tmp_path, extreme)
+    output_root = tmp_path / "models"
+    with pytest.raises(ValueError, match=r"non-finite"):
+        CentroidTrainBackend(output_root=str(output_root)).train(ds, _arch(), _cfg())
+    assert not output_root.exists()
+
+
+def test_centroid_train_rejects_mean_overflow_without_saving_artifacts(tmp_path: Path):
+    extreme = np.full((2, 4), 1e308, dtype=np.float64)
+    with pytest.raises(ValueError, match=r"non-finite"):
+        _standardize(extreme)
+
+    ds = _make_extreme_dataset(tmp_path, extreme)
+    output_root = tmp_path / "models"
+    with pytest.raises(ValueError, match=r"non-finite"):
+        CentroidTrainBackend(output_root=str(output_root)).train(ds, _arch(), _cfg())
+    assert not output_root.exists()
+
+
+def test_standardize_normal_finite_inputs_unchanged():
+    data = np.array([[1.0, 5.0], [3.0, 5.0]], dtype=np.float64)
+    xn, mu, sd = _standardize(data)
+    np.testing.assert_allclose(mu, [2.0, 5.0])
+    np.testing.assert_allclose(sd, [1.0, 1.0])
+    np.testing.assert_allclose(xn, [[-1.0, 0.0], [1.0, 0.0]])
+
+
 @pytest.mark.parametrize("dirname", ["runs[seed=0]", "data [v2]"])
 def test_load_dataset_root_with_glob_metacharacters(tmp_path: Path, dirname: str):
     # A dataset folder name is a literal path, not a glob pattern: brackets in it
