@@ -8,6 +8,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import stat
 import sys
 import warnings
@@ -177,6 +178,28 @@ def test_gradcam_layer_picks_the_last_feature_map():
 def test_gradcam_is_not_offered_for_other_families(family):
     with pytest.raises(ValueError, match="only offered"):
         gradcam_layer(_model(ArchFamily(family)), family)
+
+
+@pytest.mark.parametrize(
+    ("family", "model", "message"),
+    [
+        pytest.param(
+            "cnn",
+            torch.nn.Sequential(torch.nn.Conv2d(1, 1, 3)),
+            "no ReLU layer found in a cnn model",
+            id="cnn_without_relu",
+        ),
+        pytest.param(
+            "resnet",
+            torch.nn.Sequential(torch.nn.Linear(2, 2)),
+            "no Sequential layer found in a resnet model",
+            id="resnet_without_sequential_stage",
+        ),
+    ],
+)
+def test_gradcam_layer_rejects_a_model_without_the_layer(family, model, message):
+    with pytest.raises(ValueError, match=rf"^{re.escape(message)}$"):
+        gradcam_layer(model, family)
 
 
 # --------------------------------------------------------------------------- #
