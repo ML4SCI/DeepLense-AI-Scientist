@@ -143,7 +143,7 @@ def test_run_paper_experiment_records_resolved_llm_id(tmp_path, monkeypatch, env
                 train_result=SimpleNamespace(weights_path="w.pt", metrics={"train_accuracy": 0.9}),
                 infer_result=SimpleNamespace(accuracy=0.8),
                 analysis_result=SimpleNamespace(
-                    macro_auc=0.85, per_class={}, confusion_matrix=[]
+                    accuracy=0.8, macro_auc=0.85, per_class={}, confusion_matrix=[]
                 ),
                 architecture=winner,
                 training_config=TrainingConfig(loss="cross_entropy", epochs=1, batch_size=8),

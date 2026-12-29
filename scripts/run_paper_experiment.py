@@ -26,7 +26,7 @@ import os
 import time
 
 from dlens.agents._architecture_search import ArchitectureGenerator, ArchitectureJudge, ArchitectureSearch
-from dlens.agents._experiment_loop import ExperimentLoop
+from dlens.agents._experiment_loop import ExperimentLoop, best_run_by_val_accuracy
 from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStrategy
 from dlens.config import _llm_model_id, build_llm
 from dlens.schemas._experiment import ExperimentState
@@ -40,18 +40,18 @@ RULE = "=" * 78
 _ARMS_COMPLETE = {"done": False}  # set only after both tuning arms finish
 
 
-def _best_val_run(state: ExperimentState):
-    """Select the iteration with the best VAL accuracy (selection happens on val only)."""
-    return max(state.runs, key=lambda r: r.infer_result.accuracy)
-
-
 def _print_state(tag: str, state: ExperimentState) -> None:
     for r in state.runs:
         tr = r.train_result.metrics.get("train_accuracy", float("nan"))
-        va = r.infer_result.accuracy
+        d = r.planner_decision
+        if r.infer_result is None or r.analysis_result is None:
+            print(f"    [{tag}] it{r.iteration}: train={tr:.4f} val=n/a (incomplete) "
+                  f"-> {d.action.value if d else '-'} "
+                  f"{d.updated_params if d else ''}", flush=True)
+            continue
+        va = r.analysis_result.accuracy
         if va is None:
             raise ValueError(f"Missing validation accuracy for {tag} iteration {r.iteration}.")
-        d = r.planner_decision
         auc_str = (
             f"{r.analysis_result.macro_auc:.4f}"
             if r.analysis_result.macro_auc is not None
@@ -206,10 +206,16 @@ async def main() -> int:
         )
         timings[f"phase_b_{arm}_s"] = round(time.monotonic() - t0, 1)
         arm_states[arm] = state
-        best = _best_val_run(state)
+        best = best_run_by_val_accuracy(state)
+        if best is None:
+            raise RuntimeError(
+                f"No run produced a usable validation accuracy for arm '{arm}'; "
+                "cannot select a best run or evaluate on the test set."
+            )
+        best_val = best.analysis_result.accuracy
         arms_final[arm] = {
             "weights_path": best.train_result.weights_path,
-            "val_accuracy": best.infer_result.accuracy,
+            "val_accuracy": best_val,
             "val_macro_auc": best.analysis_result.macro_auc,
             "val_per_class": best.analysis_result.per_class,
             "val_confusion": best.analysis_result.confusion_matrix,
@@ -218,7 +224,7 @@ async def main() -> int:
             "training_config": best.training_config.model_dump(mode="json"),
         }
         print(f"  arm '{arm}': selected iteration {best.iteration} by val "
-              f"(val={best.infer_result.accuracy:.4f})", flush=True)
+              f"(val={best_val:.4f})", flush=True)
 
     _ARMS_COMPLETE["done"] = True
 
