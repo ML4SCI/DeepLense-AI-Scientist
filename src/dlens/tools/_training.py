@@ -93,11 +93,25 @@ def load_dataset(ref: DatasetRef) -> tuple[np.ndarray, np.ndarray]:
 
 
 def _standardize(x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    mu = x.mean(axis=0)
-    sd = x.std(axis=0)
+    with np.errstate(over="ignore", invalid="ignore"):
+        mu = x.mean(axis=0)
+        sd = x.std(axis=0)
+    # Validate before masking constant pixels so mean overflow on constant arrays still fails.
+    if not np.isfinite(mu).all() or not np.isfinite(sd).all():
+        raise ValueError(
+            "Standardization statistics overflowed to non-finite values; "
+            "rescale extreme input values before training."
+        )
     # Rounding can give a constant pixel a tiny non-zero std, so also compare its values.
     sd[(sd == 0) | (x.max(axis=0) == x.min(axis=0))] = 1.0
-    return (x - mu) / sd, mu, sd
+    with np.errstate(over="ignore", invalid="ignore"):
+        standardized = (x - mu) / sd
+    if not np.isfinite(standardized).all():
+        raise ValueError(
+            "Standardization produced non-finite values due to numeric overflow; "
+            "rescale extreme input values before training."
+        )
+    return standardized, mu, sd
 
 
 # Bound the broadcast temporary while keeping the same Euclidean calculation.
