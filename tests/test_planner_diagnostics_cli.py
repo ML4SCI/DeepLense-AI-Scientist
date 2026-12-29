@@ -741,7 +741,7 @@ def test_run_experiment_loop_digest_matches_hashed_dataset_manifest(
             DatasetClassSpec(substructure_type=SubstructureType.VORTEX, num_images=2),
         ],
         axion_mass=1e-23,
-        z_source=1.5,
+        z_source=1.0,
         model_config_name=SimModelConfig.MODEL_II,
     )
     dataset_manifest = execute_dataset_plan(
@@ -807,7 +807,7 @@ def _plan_split(data_root: Path, plan_id: str, per_class: int, seed: int) -> Pat
             )
         ],
         axion_mass=1e-23,
-        z_source=1.5,
+        z_source=1.0,
         model_config_name=SimModelConfig.MODEL_II,
         seed=seed,
     )

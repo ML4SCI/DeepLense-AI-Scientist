@@ -1602,7 +1602,7 @@ def _dataset_plan_payload(
         ],
         "model_config_name": model_config_name,
         "axion_mass": 1e-23,
-        "z_source": 1.5,
+        "z_source": 1.0,
         "max_chunk_size": 100,
         "seed": seed,
     }

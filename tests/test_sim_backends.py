@@ -15,7 +15,6 @@ import pytest
 from dlens.schemas import SimConfig, SimModelConfig, SubstructureType
 from dlens.tools._sim_backends import (
     DeepLensBackend,
-.
     DeepLensDockerBackend,
     MockBackend,
     deeplense_available,

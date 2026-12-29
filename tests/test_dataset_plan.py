@@ -50,7 +50,7 @@ def _three_class_plan(*, count: int = 5, max_chunk_size: int = 100, **kw) -> Dat
             DatasetClassSpec(substructure_type=SubstructureType.VORTEX, num_images=count),
         ],
         axion_mass=1e-23,
-        z_source=1.5,
+        z_source=1.0,
         max_chunk_size=max_chunk_size,
         **kw,
     )
@@ -167,7 +167,7 @@ def test_execute_dataset_plan_chunks_exceeding_100_and_writes_manifest(tmp_path:
         ],
         model_config_name=SimModelConfig.MODEL_II,
         axion_mass=1e-23,
-        z_source=1.5,
+        z_source=1.0,
         seed=10,
     )
     manifest = execute_dataset_plan(
@@ -1167,7 +1167,7 @@ def test_loaders_read_custom_class_name_override_and_train_backends_roundtrip(tm
         ],
         model_config_name=SimModelConfig.MODEL_II,
         axion_mass=1e-23,
-        z_source=1.5,
+        z_source=1.0,
         max_chunk_size=4,
         seed=9,
     )
