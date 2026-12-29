@@ -71,6 +71,14 @@ def test_creates_missing_output_dir(gen, tmp_path):
     ]
 
 
+@pytest.mark.parametrize("count", [0, -5])
+def test_rejects_non_positive_count_before_creating_output_dir(gen, tmp_path, count):
+    outdir = tmp_path / "raw"
+    with pytest.raises(SystemExit, match=f"count must be at least 1, got {count}"):
+        gen("no_sub", count, outdir, 0)
+    assert not outdir.exists()
+
+
 def test_zero_elapsed_time_omits_rate(gen, tmp_path, monkeypatch, capsys):
     def frozen_clock():
         return 100.0
