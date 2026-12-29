@@ -422,6 +422,23 @@ def _binding_sites(tree: ast.Module) -> Counter[str]:
     return sites
 
 
+def _skippable_defs(tree: ast.Module) -> frozenset[int]:
+    """Ids of the defs inside an if, loop, try, with or match: they may not run."""
+    blocks = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.Try, ast.With, ast.AsyncWith, ast.Match)
+    found: set[int] = set()
+    todo: list[tuple[ast.AST, bool]] = [(tree, False)]
+    while todo:
+        node, inside = todo.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if inside:
+                found.add(id(node))
+            inside = False  # the body of a def is a scope of its own
+        elif isinstance(node, blocks) or type(node).__name__ == "TryStar":
+            inside = True
+        todo.extend((child, inside) for child in ast.iter_child_nodes(node))
+    return frozenset(found)
+
+
 def _numpy_aliases(tree: ast.Module) -> frozenset[str]:
     """Return NumPy module aliases that are not rebound or mutated."""
     aliases: set[str] = set()
@@ -2983,6 +3000,7 @@ class _Walker:
         shadowed_exits: frozenset[str] = frozenset(),
         numpy_aliases: frozenset[str] = frozenset(),
         binding_sites: Counter[str] | None = None,
+        skippable_defs: frozenset[int] = frozenset(),
     ) -> None:
         self.bound_names = bound_names
         self.binding_sites = binding_sites or Counter()
@@ -2992,8 +3010,13 @@ class _Walker:
         self._shadowed_builders: set[str] = set()
         # Names that may hold another function than the def in ``functions``.
         self._maybe_rebound: set[str] = set()
+        # The defs those names held before, by name and id: a call may still run one of them.
+        self._other_defs: dict[str, dict[int, ast.FunctionDef | ast.AsyncFunctionDef]] = {}
+        # Defs escaped before the script used them, by id (see _walked_before).
+        self._escaped_early: set[int] = set()
         # Set once a known value became unknown: a branch may then be walked that never runs.
         self._forgot_value = False
+        self._skippable_defs = skippable_defs
         self.active: list[str] = []
         self.returns: list[list[_State]] = []  # one list per running function
         self.loop_breaks: list[list[_State]] = []  # break exits per running loop
@@ -4377,13 +4400,7 @@ class _Walker:
         """
         self._escaped[id(fn)] = fn
 
-        names = tuple(sorted(self.read_names(fn) - self.safe_rebound_names(fn)))
-        before = state.walked.get(id(fn))
-        if (
-            before is not None
-            and before[0] == names
-            and _same_snapshot(before[1], _snapshot(state, names))
-        ):
+        if self._walked_before(fn, state):
             return
 
         if not self._escaping:
@@ -4501,10 +4518,10 @@ class _Walker:
                     if node.id in own:
                         continue
                     names.add(node.id)
-                    other = self.functions.get(node.id)
-                    if other is not None and id(other) not in seen:
-                        seen.add(id(other))
-                        todo.append(other)
+                    for other in self._possible_defs(node.id):
+                        if id(other) not in seen:
+                            seen.add(id(other))
+                            todo.append(other)
                 elif isinstance(node, (ast.Global, ast.Nonlocal)):
                     names.update(node.names)
             names.update(declared)
@@ -4641,9 +4658,7 @@ class _Walker:
                 if node.id in own:
                     continue
 
-                other = self.functions.get(node.id)
-                if other is not None:
-                    functions.append(other)
+                functions.extend(self._possible_defs(node.id))
 
                 allowed, returned = safe_use(node, frozenset())
                 if allowed and returned:
@@ -4655,6 +4670,17 @@ class _Walker:
         self._safe_reads[id(fn)] = (self._defs, out)
         return out
 
+    def _walked_before(self, fn: ast.FunctionDef | ast.AsyncFunctionDef, state: _State) -> bool:
+        """Would a walk of ``fn`` find what the last one on this path found?
+
+        Never assumed for a def in ``_escaped_early``: the script may use it only from here on.
+        """
+        before = state.walked.get(id(fn))
+        if before is None or id(fn) in self._escaped_early:
+            return False
+        names = tuple(sorted(self.read_names(fn) - self.safe_rebound_names(fn)))
+        return before[0] == names and _same_snapshot(before[1], _snapshot(state, names))
+
     def run_escaped(self, state: _State) -> None:
         """A call the check cannot follow may run any function that escaped earlier.
 
@@ -4664,10 +4690,6 @@ class _Walker:
         if self._escaping:
             return
         for fn in list(self._escaped.values()):
-            before = state.walked.get(id(fn))
-            names = tuple(sorted(self.read_names(fn) - self.safe_rebound_names(fn)))
-            if before is not None and before[0] == names and _same_snapshot(before[1], _snapshot(state, names)):
-                continue
             self.escape_function(fn, state)
 
     def branches(self, paths: list[tuple[list[ast.stmt], _State]], state: _State) -> bool:
@@ -5256,7 +5278,8 @@ class _Walker:
             self.escape_function(self.lambda_def(node), state)
             return False
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in self.functions:
-            self.escape_function(self.functions[node.id], state)  # used other than as a direct call
+            for fn in self._possible_defs(node.id):
+                self.escape_function(fn, state)  # used other than as a direct call
             return False
         if isinstance(node, ast.NamedExpr):
             if self.calls(node.value, state, built, walrus_state=walrus_state):
@@ -5635,17 +5658,20 @@ class _Walker:
         state: _State,
         built: dict[int, Any] | None,
     ) -> bool:
-        """The name may still hold ``fn``, or a function the check can't see: join both."""
-        self._forgot_value = True  # either may change what is known, or never return
-        known = state.copy()
-        if _runs_later(fn):
-            self._escape_call_args(call, known, built)
-            self.escape_function(fn, known)
-        else:
-            self.run(fn, call, known, built)
+        """The name may hold ``fn``, a def that ``fn`` replaced, or a function the check can't see: join all."""
+        self._forgot_value = True  # each may change what is known, or never return
+        paths = []
+        for d in self._possible_defs(fn.name):
+            path = state.copy()
+            if _runs_later(d):
+                self._escape_call_args(call, path, built)
+                self.escape_function(d, path)
+            else:
+                self.run(d, call, path, built)
+            paths.append(path)
         self._escape_call_args(call, state, built, include_receiver=True)
         self.run_escaped(state)
-        state.take(_merge([known, state]))
+        state.take(_merge([*paths, state]))
         return False
 
     def _model_builder_call(self, call: ast.Call, name: str, state: _State, built: dict[int, Any] | None) -> None:
@@ -5899,6 +5925,11 @@ class _Walker:
         self._maybe_rebound = saved_maybe | changed
         return changed
 
+    def _possible_defs(self, name: str) -> list[ast.FunctionDef | ast.AsyncFunctionDef]:
+        """The def that ``name`` holds, and those it may still hold (see _replace_def)."""
+        fn = self.functions.get(name)
+        return [] if fn is None else list({id(fn): fn, **self._other_defs.get(name, {})}.values())
+
     def _replace_def(
         self, name: str, new: ast.FunctionDef | ast.AsyncFunctionDef | None, state: _State
     ) -> None:
@@ -5907,9 +5938,12 @@ class _Walker:
         After a value was forgotten, this may be a branch that doesn't run: the old def stays possible.
         """
         old = self.functions.get(name)
-        if old is not None and self._forgot_value:
+        if self._forgot_value and (old is not None or id(new) in self._skippable_defs):
             if old is not new:  # a loop body is walked more than once: the same def again changes nothing
-                self.escape_function(old, state)
+                if old is not None:  # else the name may still hold a lambda, an import, an object, ...
+                    self.escape_function(old, state)
+                    self._escaped_early.add(id(old))
+                    self._other_defs.setdefault(name, {})[id(old)] = old
                 self._maybe_rebound.add(name)
                 self.functions[name] = new or old
             return
@@ -5936,6 +5970,7 @@ class _Walker:
         for d in defs:
             if d.name in names:
                 self.escape_function(d, state)
+                self._escaped_early.add(id(d))
         self._forgot_value |= state.mutated != mutated
 
     def _may_rebind(self, names: set[str], state: _State) -> None:
@@ -6368,6 +6403,7 @@ def extract_lenstronomy_inputs(code: str) -> _Extracted:
         _shadowed_exit_names(tree),
         _numpy_aliases(tree),
         _binding_sites(tree),
+        _skippable_defs(tree),
     )
     (
         walker.numpy_save_modules,

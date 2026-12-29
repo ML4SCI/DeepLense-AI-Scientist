@@ -6821,3 +6821,89 @@ def test_586_ordinary_second_render_still_passes(before):
     )
     comp = compare_code_to_params(_with_render(snippet), _PARAMS)
     assert comp.passed, comp.messages
+
+
+_DEAD_TWEAK = "if cfg['debug']:\n    def tweak(*args):\n        pass\n"
+_LAMBDA_TWEAK = "tweak = lambda lens: lens[0].update(theta_E=9.9)\n"
+
+
+@pytest.mark.parametrize(
+    "tweak",
+    [
+        _LAMBDA_TWEAK + _DEAD_TWEAK,
+        "class Tweak:\n    def __call__(self, lens):\n        lens[0]['theta_E'] = 9.9\ntweak = Tweak()\n" + _DEAD_TWEAK,
+        # the def is never reached: the raise comes first
+        _LAMBDA_TWEAK
+        + "try:\n"
+        + "    if not cfg['debug']:\n"
+        + "        raise ValueError\n"
+        + "    def tweak(lens):\n"
+        + "        pass\n"
+        + "except ValueError:\n"
+        + "    pass\n",
+    ],
+)
+def test_586_forgotten_flag_keeps_what_is_not_a_def(tweak):
+    snippet = _RECURSION_READS_CFG + tweak + "tweak(kwargs_lens)"
+    assert not compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS).passed
+
+
+@pytest.mark.parametrize("step", ["tweak()\n    yield 1", "yield from map(tweak, [1])"])
+def test_586_generator_may_run_the_replaced_helper(step):
+    snippet = (
+        _RECURSION_READS_CFG
+        + "def tweak(*args):\n    kwargs_lens[0]['theta_E'] = 9.9\n"
+        + _DEAD_TWEAK
+        + f"kwargs_lens = {_GOOD_KL}\n"
+        + f"def steps():\n    {step}\n"
+        + "for _ in steps():\n    pass"
+    )
+    assert not compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS).passed
+
+
+_BAD_IMAGE = f"image_model.image(kwargs_lens={_BAD_KL}, kwargs_source=kwargs_source)"
+_DEAD_DRAW = "if cfg['debug']:\n    def draw():\n        pass\n"
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (_RECURSION_READS_CFG + f"def draw():\n    return {_BAD_IMAGE}\n" + _DEAD_DRAW, "image = draw()"),
+        (_RECURSION_READS_CFG + f"def draw():\n    return {_BAD_IMAGE}\n" + _DEAD_DRAW, "again = draw\nimage = again()"),
+        (_RECURSION_READS_CFG + f"def draw():\n    yield {_BAD_IMAGE}\n" + _DEAD_DRAW, "image = next(draw())"),
+        # no flag: the second setup() is the first to use draw() by name
+        (
+            "kept = []\n"
+            "def setup(keep):\n"
+            "    global draw\n"
+            "    def draw():\n"
+            f"        return {_BAD_IMAGE}\n"
+            "    if keep:\n"
+            "        kept.append(draw)\n"
+            "setup(False)\n",
+            "setup(True)\nimage = kept[0]()",
+        ),
+    ],
+)
+def test_586_a_helper_may_render_last(before, after):
+    snippet = (
+        before
+        + "import os\nos.getcwd()\n"  # a call the check can't follow: it walks the helpers it knows
+        + "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+        + after
+    )
+    assert not compare_code_to_params(_with_render(snippet), _PARAMS).passed
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "if cfg['debug']:\n    def log(message):\n        print(message)\nelse:\n    def log(message):\n        pass\nlog('start')",
+        # log() is a local def that always runs
+        "if numPix:\n    def main():\n        def log(lens):\n            print(lens)\n        log(kwargs_lens)\n    main()",
+    ],
+)
+def test_586_ordinary_conditional_helper_still_passes(snippet):
+    snippet = _RECURSION_READS_CFG + snippet
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+    assert comp.passed, comp.messages

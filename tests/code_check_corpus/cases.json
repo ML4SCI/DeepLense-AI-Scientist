@@ -22567,6 +22567,96 @@
     "x = show(kwargs_lens[0])",
     "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
    ]
+  },
+  {
+   "id": "c1807",
+   "label": "586 a global flag set under an unknown condition, then a dead if: the name still holds a lambda",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "mode = 1",
+    "def s():",
+    "    global mode",
+    "    if len(sys.argv) > 5:",
+    "        mode = 2",
+    "s()",
+    "tweak = lambda lens: lens[0].update(theta_E=9.9)",
+    "if mode == 2:",
+    "    def tweak(lens):",
+    "        pass",
+    "tweak(kwargs_lens)"
+   ]
+  },
+  {
+   "id": "c1808",
+   "label": "586 a global flag set under an unknown condition, then a dead if: a generator calls the replaced helper",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "mode = 1",
+    "def s():",
+    "    global mode",
+    "    if len(sys.argv) > 5:",
+    "        mode = 2",
+    "s()",
+    "def tweak():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "if mode == 2:",
+    "    def tweak():",
+    "        pass",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def steps():",
+    "    tweak()",
+    "    yield 1",
+    "for _ in steps():",
+    "    pass"
+   ]
+  },
+  {
+   "id": "c1809",
+   "label": "586 a global flag set under an unknown condition, then a dead if: the replaced helper renders wrong values after the right render",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "mode = 1",
+    "def s():",
+    "    global mode",
+    "    if len(sys.argv) > 5:",
+    "        mode = 2",
+    "s()",
+    "def draw():",
+    "    return image_model.image(kwargs_lens=[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)",
+    "if mode == 2:",
+    "    def draw():",
+    "        pass",
+    "import os",
+    "os.getcwd()",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = draw()"
+   ]
+  },
+  {
+   "id": "c1810",
+   "label": "586 a function installs a helper under global that renders wrong values after the right render",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def setup():",
+    "    global draw",
+    "    def draw():",
+    "        return image_model.image(kwargs_lens=[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)",
+    "setup()",
+    "import os",
+    "os.getcwd()",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = draw()"
+   ]
   }
  ]
 }
