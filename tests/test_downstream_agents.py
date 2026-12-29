@@ -592,6 +592,35 @@ def test_loader_checks_declared_num_samples(tmp_path: Path, loader, declared, sh
             loader(ref)
 
 
+@pytest.mark.parametrize("loader", [load_dataset, _load_images])
+def test_loaders_keep_all_empty_message_when_no_class_has_files(tmp_path: Path, loader):
+    ref = DatasetRef(root=str(tmp_path), class_names=["a", "b"], image_shape=(2, 2))
+
+    with pytest.raises(RuntimeError, match=r"No \.npy samples"):
+        loader(ref)
+
+
+def test_torch_inference_backend_stops_when_a_class_has_no_files(tmp_path: Path):
+    pytest.importorskip("torch")
+    from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
+
+    dataset = _make_dataset(tmp_path, n_per=2)
+    arch = ArchitectureSpec(
+        name="resnet18", family=ArchFamily.RESNET, input_shape=(4, 4), channels=1, num_classes=2
+    )
+    cfg = TrainingConfig(loss="cross_entropy", epochs=1)
+    trained = TorchTrainBackend(output_root=str(tmp_path / "torch-out"), device="cpu").train(
+        dataset, arch, cfg
+    )
+    scored_root = tmp_path / "scored"
+    scored_root.mkdir()
+    np.save(scored_root / "a_0.npy", np.zeros((4, 4)))
+    scored = DatasetRef(root=str(scored_root), class_names=["a", "b"], image_shape=(4, 4))
+
+    with pytest.raises(RuntimeError, match=r"No samples found.*for class\(es\) \['b'\]"):
+        TorchInferBackend(device="cpu").infer(trained.weights_path, scored)
+
+
 def test_inference_backends_stop_when_a_class_has_no_files(tmp_path: Path):
     dataset = _make_dataset(tmp_path, n_per=2)
     train = CentroidTrainBackend(output_root=str(tmp_path / "out"))

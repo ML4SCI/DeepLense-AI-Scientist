@@ -79,6 +79,8 @@ def _check_class_coverage(ref: DatasetRef, counts: list[int]) -> None:
     ``num_samples`` must also match the files actually found.
     """
     missing = [name for name, count in zip(ref.class_names, counts) if count == 0]
+    if len(missing) == len(counts):
+        return  # every class is empty: the loader raises its own message
     if missing:
         raise RuntimeError(f"No samples found under {ref.root!r} for class(es) {missing}.")
     loaded = sum(counts)
