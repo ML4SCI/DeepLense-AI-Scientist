@@ -105,7 +105,7 @@ async def main() -> int:
     p.add_argument("--model", default="gpt-5.2")
     p.add_argument("--max-retries", type=int, default=3)
     p.add_argument("--timeout", type=float, default=240.0)
-    p.add_argument("--out", required=True)
+    p.add_argument("--out", type=os.path.expanduser, required=True)
     args = p.parse_args()
 
     if args.repeats < 1:
