@@ -583,6 +583,7 @@ class ArchitectureSearch:
         # Everything measured so far, in proposal order, so round r>1 can be told
         # what has already been tried and how it scored.
         history: list[tuple[ArchitectureSpec, CandidateEval]] = []
+        failed_later_rung: set[tuple] = set()
         evaluated: set[tuple] = set()
         all_proposed: list[ArchitectureSpec] = []
         all_dropped: list[str] = []
@@ -616,6 +617,8 @@ class ArchitectureSearch:
                             line += f" [epochs={ev.epochs_completed}/{max_ep}]"
                         if ev.over_budget:
                             line += f" [OVER BUDGET: {ev.train_seconds}s]"
+                    if self.strategy == "halving" and _structure_key(sp) in failed_later_rung:
+                        line += " [FAILED when trained for more epochs]"
                     lines.append(line)
                 table = "\n".join(lines)
                 prompt = f"{task_description}" + ARCH_GENERATOR_ITERATIVE_SUFFIX.format(
@@ -798,6 +801,11 @@ class ArchitectureSearch:
             if eval_failures:
                 round_failures.extend(f.record for f in eval_failures)
                 last_error = eval_failures[-1].error
+                if self.strategy == "halving":
+                    eval_index_set = set(eval_indices)
+                    for failure in eval_failures:
+                        if failure.index in eval_index_set:
+                            failed_later_rung.add(_structure_key(pool[failure.index]))
             rounds_evals.append(evals)
             history.extend(zip((pool[i] for i in eval_indices), evals, strict=True))
             evaluated.update(_structure_key(c) for c in pool)
@@ -858,7 +866,13 @@ class ArchitectureSearch:
         recheck_failed: list[CandidateFailure] = []
         if self.recheck_top_n > 0:
             recheck_evals, best_spec, best_eval, recheck_failed = await self._recheck_top(
-                history, train_ref, val_ref, timings, best_spec, best_eval
+                history,
+                train_ref,
+                val_ref,
+                timings,
+                best_spec,
+                best_eval,
+                failed_later_rung=failed_later_rung,
             )
 
         timings["search_total_s"] = round(
@@ -888,6 +902,7 @@ class ArchitectureSearch:
         timings: dict[str, float],
         fallback_spec: ArchitectureSpec,
         fallback_eval: CandidateEval,
+        failed_later_rung: set[tuple] | frozenset[tuple] = frozenset(),
     ) -> tuple[list[CandidateEval], ArchitectureSpec, CandidateEval, list[CandidateFailure]]:
         """Retrain top uncapped candidates from ``history`` at full recheck budget."""
         eligible = [
@@ -904,7 +919,11 @@ class ArchitectureSearch:
                 best_by_key[key] = (sp, ev)
         ranked = sorted(
             best_by_key.values(),
-            key=lambda item: (item[1].epochs_completed or 0, item[1].val_accuracy),
+            key=lambda item: (
+                _structure_key(item[0]) not in failed_later_rung,
+                item[1].epochs_completed or 0,
+                item[1].val_accuracy,
+            ),
             reverse=True,
         )[: self.recheck_top_n]
         recheck_specs = [sp for sp, _ in ranked]
