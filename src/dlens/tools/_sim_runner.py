@@ -62,6 +62,12 @@ def execute_simulation(
 
     Returns:
         A :class:`SimOutput` (also serialized to ``metadata.json``).
+
+    Raises:
+        ValueError: If the metadata contains a non-finite float (``NaN`` or
+            ``±Infinity``); ``metadata.json`` is written as strict JSON and
+            atomically (see :func:`_write_json_atomic`), and the run directory
+            is removed.
     """
     # Before anything is rendered: an unusable seed used to surface only when
     # seed.json was written, and the cleanup below then deleted the whole run.
