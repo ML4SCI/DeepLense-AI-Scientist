@@ -542,6 +542,71 @@ def test_loop_drop_exactly_at_regression_limit_allows_convergence():
     assert "gap closed" in state.runs[1].planner_decision.rationale
 
 
+@pytest.mark.parametrize(
+    "train_acc, val_acc",
+    [(0.81, 0.75), (0.70, 0.76), (0.6667, 1092 / 1800)],
+)
+def test_loop_gap_at_threshold_allows_convergence(train_acc, val_acc):
+    state = _run_scripted(
+        train_accs=[train_acc],
+        val_accs=[val_acc],
+        decisions=_DECISIONS,
+        val_ref=_ref3(n=1800),
+    )
+
+    assert len(state.runs) == 1
+    assert state.runs[0].planner_decision.source == "loop_guard"
+    assert "gap closed" in state.runs[0].planner_decision.rationale
+
+
+def test_loop_gap_one_image_above_threshold_calls_planner():
+    state = _run_scripted(
+        train_accs=[0.6672, 0.8],
+        val_accs=[1092 / 1800, 0.8],
+        decisions=_DECISIONS,
+        val_ref=_ref3(n=1800),
+    )
+
+    assert len(state.runs) == 2
+    assert state.runs[0].planner_decision.action == PlannerAction.TRAIN
+    assert state.runs[0].planner_decision.source == "planner"
+
+
+def test_loop_gap_at_chance_still_calls_planner():
+    binary_ref = _ref().model_copy(update={"num_samples": 1800})
+
+    state = _run_scripted(
+        train_accs=[0.56, 0.8],
+        val_accs=[0.5, 0.8],
+        decisions=_DECISIONS,
+        train_ref=binary_ref,
+        val_ref=binary_ref,
+    )
+
+    assert len(state.runs) == 2
+    assert state.runs[0].planner_decision.action == PlannerAction.TRAIN
+    assert state.runs[0].planner_decision.source == "planner"
+
+
+@pytest.mark.parametrize("train_acc, expected_runs", [(0.8, 1), (0.8002, 2)])
+def test_loop_zero_gap_threshold(train_acc, expected_runs):
+    state = _run_scripted(
+        train_accs=[train_acc, 0.8],
+        val_accs=[0.8, 0.8],
+        decisions=_DECISIONS,
+        val_ref=_ref3(n=1800),
+        gap_threshold=0,
+    )
+
+    assert len(state.runs) == expected_runs
+    decision = state.runs[0].planner_decision
+
+    if expected_runs == 1:
+        assert "gap closed" in decision.rationale
+    else:
+        assert decision.action == PlannerAction.TRAIN
+
+
 def test_loop_genuine_gap_closure_still_terminates_immediately():
     class _Raising:
         name = "should-not-run"
@@ -1399,6 +1464,77 @@ def test_unknown_name_is_only_a_label_on_a_searched_spec(family):
     assert state.runs[1].architecture.depths == [1, 2]
 
 
+def _sized_cnn() -> ArchitectureSpec:
+    return ArchitectureSpec(
+        name="cnn_medium_s4",
+        family=ArchFamily.CNN,
+        input_shape=(8, 8),
+        channels=1,
+        num_classes=2,
+        depths=[2, 3, 3, 4],
+        widths=[32, 64, 128, 256],
+    )
+
+
+def test_family_switch_to_preset_clears_sizes_and_matches_preset_structure():
+    from dlens.agents._architecture_search import _structure_key
+
+    # A family switch drops the old CNN's depths/widths so resnet34 builds its real preset.
+    state, train = _run_design_change(_sized_cnn(), {"family": "resnet", "name": "resnet34"})
+    assert len(train.calls) >= 2
+    switched = train.calls[1]
+    assert switched.family == ArchFamily.RESNET
+    assert switched.name == "resnet34"
+    assert switched.depths is None
+    assert switched.widths is None
+    assert _structure_key(switched) == _structure_key(_arch("resnet34"))
+    assert len(state.runs) >= 2
+
+
+@pytest.mark.parametrize(
+    ("params", "expected_fragment"),
+    [
+        ({"family": "resnet", "name": "resnet50"}, "unknown preset 'resnet50'"),
+        (
+            {"family": "vit", "name": "vit_large"},
+            "vit architecture 'vit_large' without depths and widths",
+        ),
+        ({"family": "resnet"}, "unknown preset 'cnn_medium_s4'"),
+        (
+            {"family": "vit"},
+            "vit architecture 'cnn_medium_s4' without depths and widths",
+        ),
+    ],
+)
+def test_family_switch_from_sized_cnn_stops_on_unresolvable_targets(params, expected_fragment):
+    state, train = _run_design_change(_sized_cnn(), params)
+    assert len(train.calls) == 1
+    assert len(state.runs) == 1
+    last = state.runs[-1].planner_decision
+    assert last.action == PlannerAction.REPORT
+    assert last.source == "loop_guard"
+    assert "[loop guard]" in last.rationale
+    assert expected_fragment in last.rationale
+    assert last.planner_decision is not None
+    assert last.planner_decision.updated_params == params
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"name": "cnn_renamed", "learning_rate": 5e-4},
+        {"family": "cnn", "name": "cnn_renamed", "learning_rate": 5e-4},
+    ],
+)
+def test_same_family_rename_with_learning_rate_keeps_explicit_sizes(params):
+    state, train = _run_design_change(_sized_cnn(), params)
+    assert len(train.calls) >= 2
+    assert train.calls[1].name == "cnn_renamed"
+    assert train.calls[1].depths == [2, 3, 3, 4]
+    assert train.calls[1].widths == [32, 64, 128, 256]
+    assert state.runs[1].training_config.learning_rate == 5e-4
+
+
 @pytest.mark.parametrize(
     "bad_params",
     [
@@ -1496,7 +1632,7 @@ class _DivergingAfterTrain:
 def test_loop_keeps_earlier_runs_when_training_diverges():
     decisions = [
         {"action": "train", "rationale": "Gap is wide -> push the learning rate up.",
-         "updated_params": {"learning_rate": 1e9}},
+         "updated_params": {"learning_rate": 1.0}},
     ]
     loop = ExperimentLoop(
         strategy=_scripted_strategy(decisions),
@@ -1517,7 +1653,7 @@ def test_loop_keeps_earlier_runs_when_training_diverges():
     assert guard.source == "loop_guard"
     assert "training diverged" in guard.rationale
     assert guard.planner_decision is not None
-    assert guard.planner_decision.updated_params == {"learning_rate": 1e9}
+    assert guard.planner_decision.updated_params == {"learning_rate": 1.0}
 
 
 def test_loop_propagates_divergence_on_the_first_iteration():

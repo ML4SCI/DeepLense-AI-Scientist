@@ -155,7 +155,7 @@ async def main() -> int:
     p = argparse.ArgumentParser(description="V2 code-gen model comparison")
     p.add_argument("--models", required=True, help="Comma-separated OpenAI model ids.")
     p.add_argument("--sandbox", default="docker", choices=["docker"])
-    p.add_argument("--out", required=True)
+    p.add_argument("--out", type=os.path.expanduser, required=True)
     p.add_argument("--max-retries", type=int, default=3)
     p.add_argument("--timeout", type=float, default=240.0)
     args = p.parse_args()
@@ -167,6 +167,12 @@ async def main() -> int:
             f"argument --timeout: must be a finite positive number (got {args.timeout})"
         )
         
+    if os.path.isdir(args.out):
+        p.error(
+            f"argument --out: {args.out} is a directory; "
+            f"pass a file path such as {os.path.join(args.out, 'results.json')}"
+        )
+
     published_out = os.path.realpath(PUBLISHED_MODEL_COMPARISON_RESULTS)
 
     if os.path.realpath(args.out) == published_out or (

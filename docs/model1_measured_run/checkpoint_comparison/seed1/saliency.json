@@ -1,0 +1,3653 @@
+{
+  "checkpoint": "thatkj-run/seed1/model.pt",
+  "checkpoint_sha256": "3a593700dabb45f6675037ce45ff6fff787984bcc12231562c8286380afb04e8",
+  "architecture": {
+    "name": "cnn_medium_s4",
+    "family": "cnn",
+    "input_shape": [
+      150,
+      150
+    ],
+    "channels": 1,
+    "num_classes": 3,
+    "depths": [
+      2,
+      3,
+      3,
+      4
+    ],
+    "widths": [
+      32,
+      64,
+      128,
+      256
+    ],
+    "physics_informed": false,
+    "rationale": ""
+  },
+  "class_names": [
+    "no_sub",
+    "cdm",
+    "axion"
+  ],
+  "image_set": {
+    "manifest": "model1-benchmark/manifest.json",
+    "manifest_sha256": "d4fc6b19b17fc5a10a2ab50a68749c7d5391a3ffdb755c67b1da08aad7911cfd",
+    "groups": [
+      0,
+      50,
+      99
+    ],
+    "conditions": null
+  },
+  "settings": {
+    "ig_steps": 256,
+    "ig_baseline": "blank image (zero counts), normalised",
+    "ig_target": "true-class logit",
+    "pixel_scale_arcsec": 0.05,
+    "annulus_halfwidths_arcsec": [
+      0.25,
+      0.5
+    ],
+    "annulus_center_px": [
+      74.5,
+      74.5
+    ],
+    "annulus_null": "input_share: share of |x - baseline| in the annulus",
+    "gradcam": true,
+    "sanity_seed": 262778262746018911,
+    "sanity_seed_source": "checkpoint SHA-256"
+  },
+  "seconds": 1316.0,
+  "per_class": {
+    "0.25": {
+      "no_sub": {
+        "n": 21,
+        "mean_input_share": 0.34927717017206594,
+        "mean_ig_share": 0.4018890718560632,
+        "mean_ig_over_input": 1.2299025208606598,
+        "mean_gradcam_share": 0.20741421181496836,
+        "mean_random_ig_share": 0.3818903152819371,
+        "mean_random_ig_over_input": 1.0860240364167748
+      },
+      "cdm": {
+        "n": 21,
+        "mean_input_share": 0.34105877302176574,
+        "mean_ig_share": 0.30420619458268755,
+        "mean_ig_over_input": 0.9858219770750518,
+        "mean_gradcam_share": 0.24164972545094718,
+        "mean_random_ig_share": 0.36579217520083507,
+        "mean_random_ig_over_input": 1.0775756244080046
+      },
+      "axion": {
+        "n": 21,
+        "mean_input_share": 0.3482765085752776,
+        "mean_ig_share": 0.4313292342190951,
+        "mean_ig_over_input": 1.3547133497107393,
+        "mean_gradcam_share": 0.27126415773218815,
+        "mean_random_ig_share": 0.37440384380495845,
+        "mean_random_ig_over_input": 1.0772162679880009
+      }
+    },
+    "0.5": {
+      "no_sub": {
+        "n": 21,
+        "mean_input_share": 0.5886657109847039,
+        "mean_ig_share": 0.6916054526529699,
+        "mean_ig_over_input": 1.1828357840073884,
+        "mean_gradcam_share": 0.4048379492499636,
+        "mean_random_ig_share": 0.6590074585088301,
+        "mean_random_ig_over_input": 1.1243903780431574
+      },
+      "cdm": {
+        "n": 21,
+        "mean_input_share": 0.584484335889989,
+        "mean_ig_share": 0.5502500288174167,
+        "mean_ig_over_input": 0.9541204461208385,
+        "mean_gradcam_share": 0.46395618410681944,
+        "mean_random_ig_share": 0.6389042960652258,
+        "mean_random_ig_over_input": 1.0993392181373156
+      },
+      "axion": {
+        "n": 21,
+        "mean_input_share": 0.5866259858654771,
+        "mean_ig_share": 0.7306091101304949,
+        "mean_ig_over_input": 1.2594835143544523,
+        "mean_gradcam_share": 0.5266257101457262,
+        "mean_random_ig_share": 0.6403844209564986,
+        "mean_random_ig_over_input": 1.096570515383702
+      }
+    }
+  },
+  "per_condition": {
+    "nominal": {
+      "0.25": {
+        "no_sub": {
+          "n": 3,
+          "mean_input_share": 0.35012123428684827,
+          "mean_ig_share": 0.41231502409502113,
+          "mean_ig_over_input": 1.2603653762508247,
+          "mean_gradcam_share": 0.24428647306094872,
+          "mean_random_ig_share": 0.38498518572927337,
+          "mean_random_ig_over_input": 1.086835009727849
+        },
+        "cdm": {
+          "n": 3,
+          "mean_input_share": 0.34121353783871805,
+          "mean_ig_share": 0.29421064849314066,
+          "mean_ig_over_input": 0.9587952737373587,
+          "mean_gradcam_share": 0.2518468333963805,
+          "mean_random_ig_share": 0.36752379125810286,
+          "mean_random_ig_over_input": 1.0832981395230066
+        },
+        "axion": {
+          "n": 3,
+          "mean_input_share": 0.3484949822493988,
+          "mean_ig_share": 0.4263537721374959,
+          "mean_ig_over_input": 1.3405054589707373,
+          "mean_gradcam_share": 0.30518830006663933,
+          "mean_random_ig_share": 0.3777533330338773,
+          "mean_random_ig_over_input": 1.0855002358627786
+        }
+      },
+      "0.5": {
+        "no_sub": {
+          "n": 3,
+          "mean_input_share": 0.5898796424424738,
+          "mean_ig_share": 0.7091381664741041,
+          "mean_ig_over_input": 1.2112704575793478,
+          "mean_gradcam_share": 0.47068398305469533,
+          "mean_random_ig_share": 0.6607439546399101,
+          "mean_random_ig_over_input": 1.1245659849209193
+        },
+        "cdm": {
+          "n": 3,
+          "mean_input_share": 0.5855587003860315,
+          "mean_ig_share": 0.5378328556995587,
+          "mean_ig_over_input": 0.9310033359040761,
+          "mean_gradcam_share": 0.4858673739490101,
+          "mean_random_ig_share": 0.6409999679280963,
+          "mean_random_ig_over_input": 1.1008201134983078
+        },
+        "axion": {
+          "n": 3,
+          "mean_input_share": 0.5878418769086693,
+          "mean_ig_share": 0.724286953683448,
+          "mean_ig_over_input": 1.2467567863963733,
+          "mean_gradcam_share": 0.586732158907671,
+          "mean_random_ig_share": 0.6457732627973799,
+          "mean_random_ig_over_input": 1.1042524564042182
+        }
+      }
+    },
+    "noise_redraw": {
+      "0.25": {
+        "no_sub": {
+          "n": 3,
+          "mean_input_share": 0.3470217490383971,
+          "mean_ig_share": 0.4120037531256205,
+          "mean_ig_over_input": 1.278861576964686,
+          "mean_gradcam_share": 0.23657112480881318,
+          "mean_random_ig_share": 0.37943322920680517,
+          "mean_random_ig_over_input": 1.0914165391252084
+        },
+        "cdm": {
+          "n": 3,
+          "mean_input_share": 0.3380163091902642,
+          "mean_ig_share": 0.2901623719367156,
+          "mean_ig_over_input": 0.9636186183865737,
+          "mean_gradcam_share": 0.2484806984400448,
+          "mean_random_ig_share": 0.3653997647337044,
+          "mean_random_ig_over_input": 1.0828969130018515
+        },
+        "axion": {
+          "n": 3,
+          "mean_input_share": 0.34592870005553517,
+          "mean_ig_share": 0.41962136036357434,
+          "mean_ig_over_input": 1.3382607110354208,
+          "mean_gradcam_share": 0.30744466541245147,
+          "mean_random_ig_share": 0.3739763381765784,
+          "mean_random_ig_over_input": 1.0800787932058136
+        }
+      },
+      "0.5": {
+        "no_sub": {
+          "n": 3,
+          "mean_input_share": 0.5842280704128736,
+          "mean_ig_share": 0.7028162795677337,
+          "mean_ig_over_input": 1.2126273745715885,
+          "mean_gradcam_share": 0.4385143814706838,
+          "mean_random_ig_share": 0.653876969165304,
+          "mean_random_ig_over_input": 1.1252171689612662
+        },
+        "cdm": {
+          "n": 3,
+          "mean_input_share": 0.5797169301578652,
+          "mean_ig_share": 0.5308441192309225,
+          "mean_ig_over_input": 0.9312615325886792,
+          "mean_gradcam_share": 0.4786343234796251,
+          "mean_random_ig_share": 0.6290979031741751,
+          "mean_random_ig_over_input": 1.090666279648029
+        },
+        "axion": {
+          "n": 3,
+          "mean_input_share": 0.5820659218630654,
+          "mean_ig_share": 0.712031825558423,
+          "mean_ig_over_input": 1.2387758890809384,
+          "mean_gradcam_share": 0.5905514771687499,
+          "mean_random_ig_share": 0.6387112500672459,
+          "mean_random_ig_over_input": 1.1026195652395072
+        }
+      }
+    },
+    "mass_095": {
+      "0.25": {
+        "no_sub": {
+          "n": 3,
+          "mean_input_share": 0.3525620669089953,
+          "mean_ig_share": 0.3714296668727415,
+          "mean_ig_over_input": 1.1313088366199102,
+          "mean_gradcam_share": 0.27700923560558294,
+          "mean_random_ig_share": 0.38437177224906255,
+          "mean_random_ig_over_input": 1.0827860048897135
+        },
+        "cdm": {
+          "n": 3,
+          "mean_input_share": 0.34651519190820285,
+          "mean_ig_share": 0.3241326607556327,
+          "mean_ig_over_input": 1.0240692368209743,
+          "mean_gradcam_share": 0.208511300710877,
+          "mean_random_ig_share": 0.3719856029517065,
+          "mean_random_ig_over_input": 1.0777364250580765
+        },
+        "axion": {
+          "n": 3,
+          "mean_input_share": 0.35276158489834514,
+          "mean_ig_share": 0.44980770914604157,
+          "mean_ig_over_input": 1.39198712458065,
+          "mean_gradcam_share": 0.19145435961078275,
+          "mean_random_ig_share": 0.377922036853644,
+          "mean_random_ig_over_input": 1.071545541910479
+        }
+      },
+      "0.5": {
+        "no_sub": {
+          "n": 3,
+          "mean_input_share": 0.5897917168005081,
+          "mean_ig_share": 0.6568291484449887,
+          "mean_ig_over_input": 1.122051224014556,
+          "mean_gradcam_share": 0.5393370150302387,
+          "mean_random_ig_share": 0.6610264404405529,
+          "mean_random_ig_over_input": 1.1256660406450096
+        },
+        "cdm": {
+          "n": 3,
+          "mean_input_share": 0.5875651392335123,
+          "mean_ig_share": 0.5725371121431656,
+          "mean_ig_over_input": 0.985111305364094,
+          "mean_gradcam_share": 0.39419683604367944,
+          "mean_random_ig_share": 0.6454186127000728,
+          "mean_random_ig_over_input": 1.105180821732391
+        },
+        "axion": {
+          "n": 3,
+          "mean_input_share": 0.5898867399480688,
+          "mean_ig_share": 0.7561386085148111,
+          "mean_ig_over_input": 1.294015748903283,
+          "mean_gradcam_share": 0.39542542299774425,
+          "mean_random_ig_share": 0.6428768272244069,
+          "mean_random_ig_over_input": 1.0940086722769609
+        }
+      }
+    },
+    "mass_0975": {
+      "0.25": {
+        "no_sub": {
+          "n": 3,
+          "mean_input_share": 0.35204452990517904,
+          "mean_ig_share": 0.3899040556085612,
+          "mean_ig_over_input": 1.1911023074398226,
+          "mean_gradcam_share": 0.27571149686080915,
+          "mean_random_ig_share": 0.39155113962454363,
+          "mean_random_ig_over_input": 1.1086472598731694
+        },
+        "cdm": {
+          "n": 3,
+          "mean_input_share": 0.34415530548819584,
+          "mean_ig_share": 0.31774952176760823,
+          "mean_ig_over_input": 1.010227029196129,
+          "mean_gradcam_share": 0.24327313593400382,
+          "mean_random_ig_share": 0.36866306858344505,
+          "mean_random_ig_over_input": 1.0810377113302065
+        },
+        "axion": {
+          "n": 3,
+          "mean_input_share": 0.35046016709146244,
+          "mean_ig_share": 0.44155405942003395,
+          "mean_ig_over_input": 1.3783200473178525,
+          "mean_gradcam_share": 0.30410653655697617,
+          "mean_random_ig_share": 0.37814386420475454,
+          "mean_random_ig_over_input": 1.0867969129021313
+        }
+      },
+      "0.5": {
+        "no_sub": {
+          "n": 3,
+          "mean_input_share": 0.5905598289485354,
+          "mean_ig_share": 0.6792758256240591,
+          "mean_ig_over_input": 1.158995631829378,
+          "mean_gradcam_share": 0.5338688135514682,
+          "mean_random_ig_share": 0.657462438077217,
+          "mean_random_ig_over_input": 1.1159926958556203
+        },
+        "cdm": {
+          "n": 3,
+          "mean_input_share": 0.5868762033291696,
+          "mean_ig_share": 0.5715380753584781,
+          "mean_ig_over_input": 0.9846448087259478,
+          "mean_gradcam_share": 0.47196993216441047,
+          "mean_random_ig_share": 0.6393775365383525,
+          "mean_random_ig_over_input": 1.095545366082798
+        },
+        "axion": {
+          "n": 3,
+          "mean_input_share": 0.588362516789409,
+          "mean_ig_share": 0.7431951787374093,
+          "mean_ig_over_input": 1.2763794577369332,
+          "mean_gradcam_share": 0.5809095095391523,
+          "mean_random_ig_share": 0.6425286989069375,
+          "mean_random_ig_over_input": 1.0972560325430376
+        }
+      }
+    },
+    "mass_1025": {
+      "0.25": {
+        "no_sub": {
+          "n": 3,
+          "mean_input_share": 0.3476492393704671,
+          "mean_ig_share": 0.4155605560809463,
+          "mean_ig_over_input": 1.2681467324102034,
+          "mean_gradcam_share": 0.12800782074755046,
+          "mean_random_ig_share": 0.3712948283370023,
+          "mean_random_ig_over_input": 1.059394132324904
+        },
+        "cdm": {
+          "n": 3,
+          "mean_input_share": 0.33833634487325054,
+          "mean_ig_share": 0.28922202250967327,
+          "mean_ig_over_input": 0.956446068699849,
+          "mean_gradcam_share": 0.2503004431995639,
+          "mean_random_ig_share": 0.36162264226127117,
+          "mean_random_ig_over_input": 1.0703924314603612
+        },
+        "axion": {
+          "n": 3,
+          "mean_input_share": 0.34509981355358316,
+          "mean_ig_share": 0.418387267774974,
+          "mean_ig_over_input": 1.3235511203652954,
+          "mean_gradcam_share": 0.3093209729437419,
+          "mean_random_ig_share": 0.37654151621228,
+          "mean_random_ig_over_input": 1.0883225312563038
+        }
+      },
+      "0.5": {
+        "no_sub": {
+          "n": 3,
+          "mean_input_share": 0.5889271720976876,
+          "mean_ig_share": 0.7075386090619887,
+          "mean_ig_over_input": 1.2070415890272115,
+          "mean_gradcam_share": 0.24737203588944845,
+          "mean_random_ig_share": 0.6577840755458478,
+          "mean_random_ig_over_input": 1.1234207981555462
+        },
+        "cdm": {
+          "n": 3,
+          "mean_input_share": 0.5839887810575218,
+          "mean_ig_share": 0.5293583419294162,
+          "mean_ig_over_input": 0.9206081369474249,
+          "mean_gradcam_share": 0.48205561508730344,
+          "mean_random_ig_share": 0.6385819062776026,
+          "mean_random_ig_over_input": 1.0999709364225712
+        },
+        "axion": {
+          "n": 3,
+          "mean_input_share": 0.5857035652270466,
+          "mean_ig_share": 0.7143037533071745,
+          "mean_ig_over_input": 1.2340578782793574,
+          "mean_gradcam_share": 0.5926312232917258,
+          "mean_random_ig_share": 0.6414664595396421,
+          "mean_random_ig_over_input": 1.0984492614581394
+        }
+      }
+    },
+    "mass_105": {
+      "0.25": {
+        "no_sub": {
+          "n": 3,
+          "mean_input_share": 0.3454201374077266,
+          "mean_ig_share": 0.3996954231145309,
+          "mean_ig_over_input": 1.2191674400883474,
+          "mean_gradcam_share": 0.046026858560125276,
+          "mean_random_ig_share": 0.3766108660975996,
+          "mean_random_ig_over_input": 1.0862542992487307
+        },
+        "cdm": {
+          "n": 3,
+          "mean_input_share": 0.3338500203425399,
+          "mean_ig_share": 0.2804511947366417,
+          "mean_ig_over_input": 0.9350999159972183,
+          "mean_gradcam_share": 0.2489164442151489,
+          "mean_random_ig_share": 0.35463449682761544,
+          "mean_random_ig_over_input": 1.065891727962768
+        },
+        "axion": {
+          "n": 3,
+          "mean_input_share": 0.3413141569457014,
+          "mean_ig_share": 0.4136498837440872,
+          "mean_ig_over_input": 1.324102382800467,
+          "mean_gradcam_share": 0.313151332500703,
+          "mean_random_ig_share": 0.3629407754932119,
+          "mean_random_ig_over_input": 1.068308012555897
+        }
+      },
+      "0.5": {
+        "no_sub": {
+          "n": 3,
+          "mean_input_share": 0.5873939037483749,
+          "mean_ig_share": 0.6765019729238108,
+          "mean_ig_over_input": 1.15659375345029,
+          "mean_gradcam_share": 0.13340543269851557,
+          "mean_random_ig_share": 0.6614143770530688,
+          "mean_random_ig_over_input": 1.1313039728428205
+        },
+        "cdm": {
+          "n": 3,
+          "mean_input_share": 0.5801713298945638,
+          "mean_ig_share": 0.5213522982322678,
+          "mean_ig_over_input": 0.9144377892978394,
+          "mean_gradcam_share": 0.4796119941537013,
+          "mean_random_ig_share": 0.6341172672605251,
+          "mean_random_ig_over_input": 1.0995326855575909
+        },
+        "axion": {
+          "n": 3,
+          "mean_input_share": 0.5827094756038068,
+          "mean_ig_share": 0.707522746694556,
+          "mean_ig_over_input": 1.2314870689715143,
+          "mean_gradcam_share": 0.5971964697133648,
+          "mean_random_ig_share": 0.6333088776582213,
+          "mean_random_ig_over_input": 1.0925466500603356
+        }
+      }
+    },
+    "ring_matched": {
+      "0.25": {
+        "no_sub": {
+          "n": 3,
+          "mean_input_share": 0.35012123428684827,
+          "mean_ig_share": 0.41231502409502113,
+          "mean_ig_over_input": 1.2603653762508247,
+          "mean_gradcam_share": 0.24428647306094872,
+          "mean_random_ig_share": 0.38498518572927337,
+          "mean_random_ig_over_input": 1.086835009727849
+        },
+        "cdm": {
+          "n": 3,
+          "mean_input_share": 0.3453247015111889,
+          "mean_ig_share": 0.3335149418794004,
+          "mean_ig_over_input": 1.0524976966872586,
+          "mean_gradcam_share": 0.24021922226061135,
+          "mean_random_ig_share": 0.37071585979000005,
+          "mean_random_ig_over_input": 1.0817760225197623
+        },
+        "axion": {
+          "n": 3,
+          "mean_input_share": 0.3538761552329169,
+          "mean_ig_share": 0.4499305869474586,
+          "mean_ig_over_input": 1.3862666029047512,
+          "mean_gradcam_share": 0.16818293703402232,
+          "mean_random_ig_share": 0.37354904266036276,
+          "mean_random_ig_over_input": 1.0599618482226023
+        }
+      },
+      "0.5": {
+        "no_sub": {
+          "n": 3,
+          "mean_input_share": 0.5898796424424738,
+          "mean_ig_share": 0.7091381664741041,
+          "mean_ig_over_input": 1.2112704575793478,
+          "mean_gradcam_share": 0.47068398305469533,
+          "mean_random_ig_share": 0.6607439546399101,
+          "mean_random_ig_over_input": 1.1245659849209193
+        },
+        "cdm": {
+          "n": 3,
+          "mean_input_share": 0.5875132671712593,
+          "mean_ig_share": 0.5882873991281073,
+          "mean_ig_over_input": 1.0117762140178073,
+          "mean_gradcam_share": 0.45535721387000644,
+          "mean_random_ig_share": 0.6447368785777563,
+          "mean_random_ig_over_input": 1.103658324019522
+        },
+        "axion": {
+          "n": 3,
+          "mean_input_share": 0.589811804718274,
+          "mean_ig_share": 0.7567847044176421,
+          "mean_ig_over_input": 1.2949117711127662,
+          "mean_gradcam_share": 0.34293370940167583,
+          "mean_random_ig_share": 0.638025570501657,
+          "mean_random_ig_over_input": 1.0868609697037157
+        }
+      }
+    }
+  },
+  "images": [
+    {
+      "sample_id": "000_no_sub_nominal",
+      "path": "000_no_sub_nominal.npy",
+      "group": 0,
+      "condition": "nominal",
+      "label": "no_sub",
+      "predicted": "cdm",
+      "probabilities": [
+        0.26726076006889343,
+        0.7170265316963196,
+        0.01571272499859333
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5548444444444445,
+      "ig": {
+        "score": 0.667377233505249,
+        "baseline_score": -15.861960411071777,
+        "completeness_gap": 0.020504062725500205
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.44943910089703526
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5699863583379807,
+        "spearman_all_pixels": 0.9194430839559931,
+        "gradcam_spearman_all_pixels": 0.003865236221271097
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.35205305186309566,
+          "ig_share": 0.45380741017664855,
+          "ig_over_input": 1.2890313200668475,
+          "gradcam_share": 0.28366324177030683,
+          "random_ig_share": 0.3800900354888593,
+          "random_ig_over_input": 1.0796385189033
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.5940972609982496,
+          "ig_share": 0.7242997471955318,
+          "ig_over_input": 1.21916021962213,
+          "gradcam_share": 0.5344671420218732,
+          "random_ig_share": 0.6420494417274938,
+          "random_ig_over_input": 1.0807143608921395
+        }
+      }
+    },
+    {
+      "sample_id": "000_no_sub_noise_redraw",
+      "path": "000_no_sub_noise_redraw.npy",
+      "group": 0,
+      "condition": "noise_redraw",
+      "label": "no_sub",
+      "predicted": "cdm",
+      "probabilities": [
+        0.22096198797225952,
+        0.7709335088729858,
+        0.00810446310788393
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5519555555555555,
+      "ig": {
+        "score": 0.7486228942871094,
+        "baseline_score": -15.861960411071777,
+        "completeness_gap": -0.017358543721250896
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.46999553137231903
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.571011243555515,
+        "spearman_all_pixels": 0.9207335813599861,
+        "gradcam_spearman_all_pixels": -0.009410460385024912
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.35101679451512524,
+          "ig_share": 0.45471307386264626,
+          "ig_over_input": 1.2954168602979843,
+          "gradcam_share": 0.33247302985177446,
+          "random_ig_share": 0.36955967404027285,
+          "random_ig_over_input": 1.0528261889883692
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.5913548606296288,
+          "ig_share": 0.7196664055086076,
+          "ig_over_input": 1.2169789299480225,
+          "gradcam_share": 0.6047052699648803,
+          "random_ig_share": 0.6553194953113004,
+          "random_ig_over_input": 1.108166244906767
+        }
+      }
+    },
+    {
+      "sample_id": "000_no_sub_mass_095",
+      "path": "000_no_sub_mass_095.npy",
+      "group": 0,
+      "condition": "mass_095",
+      "label": "no_sub",
+      "predicted": "no_sub",
+      "probabilities": [
+        0.9984424710273743,
+        0.001548643340356648,
+        8.872460966813378e-06
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5537333333333333,
+      "ig": {
+        "score": 6.0284199714660645,
+        "baseline_score": -15.861960411071777,
+        "completeness_gap": -0.00968604210930124
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.48792119401914114
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5550487502547102,
+        "spearman_all_pixels": 0.9170842883202232,
+        "gradcam_spearman_all_pixels": 0.017065269338531888
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.35411673700955737,
+          "ig_share": 0.40224138794360925,
+          "ig_over_input": 1.1359005263079476,
+          "gradcam_share": 0.2961490636640233,
+          "random_ig_share": 0.356358685143094,
+          "random_ig_over_input": 1.0063310990394563
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.5913151763799095,
+          "ig_share": 0.6570722882957833,
+          "ig_over_input": 1.1112048439521636,
+          "gradcam_share": 0.5702809976678074,
+          "random_ig_share": 0.6411871035512511,
+          "random_ig_over_input": 1.084340685244479
+        }
+      }
+    },
+    {
+      "sample_id": "000_no_sub_mass_0975",
+      "path": "000_no_sub_mass_0975.npy",
+      "group": 0,
+      "condition": "mass_0975",
+      "label": "no_sub",
+      "predicted": "no_sub",
+      "probabilities": [
+        0.9377084970474243,
+        0.0614447146654129,
+        0.0008467365987598896
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5532444444444444,
+      "ig": {
+        "score": 3.2636382579803467,
+        "baseline_score": -15.861960411071777,
+        "completeness_gap": 0.009479330440591127
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.4829033967008385
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5604066398152606,
+        "spearman_all_pixels": 0.9182732722938588,
+        "gradcam_spearman_all_pixels": 0.008866353125078703
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.3531589528432825,
+          "ig_share": 0.4308187814233921,
+          "ig_over_input": 1.2199004951024752,
+          "gradcam_share": 0.2981806132013436,
+          "random_ig_share": 0.3749806285182172,
+          "random_ig_over_input": 1.0617899546344454
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.5925330013250589,
+          "ig_share": 0.6946702228106256,
+          "ig_over_input": 1.1723738952212976,
+          "gradcam_share": 0.5690925293729407,
+          "random_ig_share": 0.6357880831756543,
+          "random_ig_over_input": 1.0730002915514674
+        }
+      }
+    },
+    {
+      "sample_id": "000_no_sub_mass_1025",
+      "path": "000_no_sub_mass_1025.npy",
+      "group": 0,
+      "condition": "mass_1025",
+      "label": "no_sub",
+      "predicted": "cdm",
+      "probabilities": [
+        0.007024338003247976,
+        0.9316636323928833,
+        0.06131211295723915
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5563555555555556,
+      "ig": {
+        "score": -2.3285412788391113,
+        "baseline_score": -15.861960411071777,
+        "completeness_gap": 0.003842222638866133
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.02356497295824756
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5681801354182294,
+        "spearman_all_pixels": 0.9185219649480454,
+        "gradcam_spearman_all_pixels": -0.16269957390217535
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.34851611035316565,
+          "ig_share": 0.46108663216638324,
+          "ig_over_input": 1.3229994782713066,
+          "gradcam_share": 0.12958088775861212,
+          "random_ig_share": 0.3641586915933759,
+          "random_ig_over_input": 1.0448833806401632
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.5923563323020247,
+          "ig_share": 0.7393516367337881,
+          "ig_over_input": 1.2481535123639314,
+          "gradcam_share": 0.2824929373023086,
+          "random_ig_share": 0.6419622205012724,
+          "random_ig_over_input": 1.0837433238984187
+        }
+      }
+    },
+    {
+      "sample_id": "000_no_sub_mass_105",
+      "path": "000_no_sub_mass_105.npy",
+      "group": 0,
+      "condition": "mass_105",
+      "label": "no_sub",
+      "predicted": "cdm",
+      "probabilities": [
+        0.0006141421617940068,
+        0.792527437210083,
+        0.20685850083827972
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5560888888888889,
+      "ig": {
+        "score": -4.41515588760376,
+        "baseline_score": -15.861960411071777,
+        "completeness_gap": -0.0029470734899064155
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": -0.058376296812883914
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5608940115165626,
+        "spearman_all_pixels": 0.9172519760021008,
+        "gradcam_spearman_all_pixels": -0.1812460922292475
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.34797131732558856,
+          "ig_share": 0.4519995831443761,
+          "ig_over_input": 1.2989564387614476,
+          "gradcam_share": 0.06994453793106528,
+          "random_ig_share": 0.3741684830916306,
+          "random_ig_over_input": 1.0752854171067494
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.5927391178262896,
+          "ig_share": 0.7160508115417773,
+          "ig_over_input": 1.208037043628401,
+          "gradcam_share": 0.172836847786155,
+          "random_ig_share": 0.6543578987636145,
+          "random_ig_over_input": 1.1039559885355552
+        }
+      }
+    },
+    {
+      "sample_id": "000_no_sub_ring_matched",
+      "path": "000_no_sub_ring_matched.npy",
+      "group": 0,
+      "condition": "ring_matched",
+      "label": "no_sub",
+      "predicted": "cdm",
+      "probabilities": [
+        0.26726076006889343,
+        0.7170265316963196,
+        0.01571272499859333
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5548444444444445,
+      "ig": {
+        "score": 0.667377233505249,
+        "baseline_score": -15.861960411071777,
+        "completeness_gap": 0.020504062725500205
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.44943910089703526
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5699863583379807,
+        "spearman_all_pixels": 0.9194430839559931,
+        "gradcam_spearman_all_pixels": 0.003865236221271097
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.35205305186309566,
+          "ig_share": 0.45380741017664855,
+          "ig_over_input": 1.2890313200668475,
+          "gradcam_share": 0.28366324177030683,
+          "random_ig_share": 0.3800900354888593,
+          "random_ig_over_input": 1.0796385189033
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.5940972609982496,
+          "ig_share": 0.7242997471955318,
+          "ig_over_input": 1.21916021962213,
+          "gradcam_share": 0.5344671420218732,
+          "random_ig_share": 0.6420494417274938,
+          "random_ig_over_input": 1.0807143608921395
+        }
+      }
+    },
+    {
+      "sample_id": "000_cdm_nominal",
+      "path": "000_cdm_nominal.npy",
+      "group": 0,
+      "condition": "nominal",
+      "label": "cdm",
+      "predicted": "cdm",
+      "probabilities": [
+        0.0013011127011850476,
+        0.9023764729499817,
+        0.09632241725921631
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5561777777777778,
+      "ig": {
+        "score": 2.904857873916626,
+        "baseline_score": 15.35765266418457,
+        "completeness_gap": 0.0007609799824379593
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.35561136817346806
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.564117219381317,
+        "spearman_all_pixels": 0.9178247137290172,
+        "gradcam_spearman_all_pixels": 0.3809299887426212
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.3416068058019909,
+          "ig_share": 0.32143715336424583,
+          "ig_over_input": 0.9409565263479083,
+          "gradcam_share": 0.23604517024514163,
+          "random_ig_share": 0.349264021925581,
+          "random_ig_over_input": 1.0224152914799611
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.5899902625537544,
+          "ig_share": 0.5429623505801885,
+          "ig_over_input": 0.9202903590815091,
+          "gradcam_share": 0.4557197308121898,
+          "random_ig_share": 0.6218587435849667,
+          "random_ig_over_input": 1.054015266105021
+        }
+      }
+    },
+    {
+      "sample_id": "000_cdm_noise_redraw",
+      "path": "000_cdm_noise_redraw.npy",
+      "group": 0,
+      "condition": "noise_redraw",
+      "label": "cdm",
+      "predicted": "cdm",
+      "probabilities": [
+        0.001008031191304326,
+        0.9485372304916382,
+        0.05045472830533981
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5531111111111111,
+      "ig": {
+        "score": 3.263871908187866,
+        "baseline_score": 15.35765266418457,
+        "completeness_gap": -0.008231083491111235
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.367343167635798
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5531989987483668,
+        "spearman_all_pixels": 0.9169860330674344,
+        "gradcam_spearman_all_pixels": 0.43134011156892327
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.34230929908189067,
+          "ig_share": 0.30195798890632114,
+          "ig_over_input": 0.8821203213474014,
+          "gradcam_share": 0.2321774300509629,
+          "random_ig_share": 0.35152458868248093,
+          "random_ig_over_input": 1.0269209443778087
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.5881443721697381,
+          "ig_share": 0.5187673212136753,
+          "ig_over_input": 0.8820407807353112,
+          "gradcam_share": 0.4517076792566734,
+          "random_ig_share": 0.5986431965194876,
+          "random_ig_over_input": 1.0178507605386378
+        }
+      }
+    },
+    {
+      "sample_id": "000_cdm_mass_095",
+      "path": "000_cdm_mass_095.npy",
+      "group": 0,
+      "condition": "mass_095",
+      "label": "cdm",
+      "predicted": "no_sub",
+      "probabilities": [
+        0.8669884204864502,
+        0.13120137155056,
+        0.0018102567410096526
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.554,
+      "ig": {
+        "score": 0.8249819278717041,
+        "baseline_score": 15.35765266418457,
+        "completeness_gap": -0.005178341812779763
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.18319413751907704
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5639312147974717,
+        "spearman_all_pixels": 0.918636278948048,
+        "gradcam_spearman_all_pixels": 0.17179021974502398
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.34725161165617485,
+          "ig_share": 0.31939470614569154,
+          "ig_over_input": 0.9197789021694582,
+          "gradcam_share": 0.1347413768708948,
+          "random_ig_share": 0.3632985029731918,
+          "random_ig_over_input": 1.0462111356099493
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.5898984876105041,
+          "ig_share": 0.539292375336661,
+          "ig_over_input": 0.9142121681328039,
+          "gradcam_share": 0.27126774551628885,
+          "random_ig_share": 0.6125024302924029,
+          "random_ig_over_input": 1.0383183601189763
+        }
+      }
+    },
+    {
+      "sample_id": "000_cdm_mass_0975",
+      "path": "000_cdm_mass_0975.npy",
+      "group": 0,
+      "condition": "mass_0975",
+      "label": "cdm",
+      "predicted": "cdm",
+      "probabilities": [
+        0.0639193207025528,
+        0.9137982726097107,
+        0.022282423451542854
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5564888888888889,
+      "ig": {
+        "score": 2.183809995651245,
+        "baseline_score": 15.35765266418457,
+        "completeness_gap": 0.014805403194614541
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.29572037028028886
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.565098231780459,
+        "spearman_all_pixels": 0.9178885239910598,
+        "gradcam_spearman_all_pixels": 0.34585037918719636
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.34519707100075814,
+          "ig_share": 0.3508384209589963,
+          "ig_over_input": 1.0163424038966593,
+          "gradcam_share": 0.22186884723257277,
+          "random_ig_share": 0.34923231370666813,
+          "random_ig_over_input": 1.0116896782878588
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.5898519953134032,
+          "ig_share": 0.585962420167053,
+          "ig_over_input": 0.9934058455726957,
+          "gradcam_share": 0.4313560267095644,
+          "random_ig_share": 0.6089627055076815,
+          "random_ig_over_input": 1.0323991617322992
+        }
+      }
+    },
+    {
+      "sample_id": "000_cdm_mass_1025",
+      "path": "000_cdm_mass_1025.npy",
+      "group": 0,
+      "condition": "mass_1025",
+      "label": "cdm",
+      "predicted": "cdm",
+      "probabilities": [
+        0.00018298704526387155,
+        0.8124285340309143,
+        0.18738853931427002
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5564,
+      "ig": {
+        "score": 3.1782801151275635,
+        "baseline_score": 15.35765266418457,
+        "completeness_gap": 0.010758027371256418
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.3786465780146134
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5344168169221277,
+        "spearman_all_pixels": 0.9121327962555607,
+        "gradcam_spearman_all_pixels": 0.390134327028938
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.33960211076891345,
+          "ig_share": 0.3090482311522439,
+          "ig_over_input": 0.9100303600955522,
+          "gradcam_share": 0.23273611608062356,
+          "random_ig_share": 0.344458352911218,
+          "random_ig_over_input": 1.0142997996429093
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.5903066513841587,
+          "ig_share": 0.5348652848763974,
+          "ig_over_input": 0.9060803967264104,
+          "gradcam_share": 0.45007117945332925,
+          "random_ig_share": 0.6119899043293144,
+          "random_ig_over_input": 1.0367321846947049
+        }
+      }
+    },
+    {
+      "sample_id": "000_cdm_mass_105",
+      "path": "000_cdm_mass_105.npy",
+      "group": 0,
+      "condition": "mass_105",
+      "label": "cdm",
+      "predicted": "cdm",
+      "probabilities": [
+        4.739138967124745e-05,
+        0.7076796293258667,
+        0.2922728955745697
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5576,
+      "ig": {
+        "score": 3.3300766944885254,
+        "baseline_score": 15.35765266418457,
+        "completeness_gap": 0.0010297768592550938
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.37072451463429773
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5365292443282125,
+        "spearman_all_pixels": 0.912032399650627,
+        "gradcam_spearman_all_pixels": 0.3931504372644563
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.3368103271869149,
+          "ig_share": 0.30416149784824414,
+          "ig_over_input": 0.9030646429064152,
+          "gradcam_share": 0.23339889880338424,
+          "random_ig_share": 0.35292030526073837,
+          "random_ig_over_input": 1.0478310098397996
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.5873416156572888,
+          "ig_share": 0.5227840251056546,
+          "ig_over_input": 0.8900851074899768,
+          "gradcam_share": 0.45163673178540814,
+          "random_ig_share": 0.6147758434907253,
+          "random_ig_over_input": 1.0467091503515125
+        }
+      }
+    },
+    {
+      "sample_id": "000_cdm_ring_matched",
+      "path": "000_cdm_ring_matched.npy",
+      "group": 0,
+      "condition": "ring_matched",
+      "label": "cdm",
+      "predicted": "cdm",
+      "probabilities": [
+        0.11494100093841553,
+        0.8636992573738098,
+        0.021359795704483986
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5553777777777777,
+      "ig": {
+        "score": 1.961506724357605,
+        "baseline_score": 15.35765266418457,
+        "completeness_gap": -0.008468263041947921
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.2886991507136061
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5799158318718686,
+        "spearman_all_pixels": 0.9211034760158037,
+        "gradcam_spearman_all_pixels": 0.33396779913903724
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.3454679652773426,
+          "ig_share": 0.34939508082603404,
+          "ig_over_input": 1.0113675244694216,
+          "gradcam_share": 0.21670196369640626,
+          "random_ig_share": 0.36295414720538866,
+          "random_ig_over_input": 1.0506159287852004
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.5908252282564559,
+          "ig_share": 0.583070240162868,
+          "ig_over_input": 0.9868743111791738,
+          "gradcam_share": 0.4179635991970212,
+          "random_ig_share": 0.6258920539229896,
+          "random_ig_over_input": 1.0593522821799892
+        }
+      }
+    },
+    {
+      "sample_id": "000_axion_nominal",
+      "path": "000_axion_nominal.npy",
+      "group": 0,
+      "condition": "nominal",
+      "label": "axion",
+      "predicted": "axion",
+      "probabilities": [
+        0.0002246567455586046,
+        0.27043262124061584,
+        0.7293426990509033
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5541333333333334,
+      "ig": {
+        "score": 2.818506956100464,
+        "baseline_score": 1.3911267518997192,
+        "completeness_gap": 0.0035398357290450377
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.6672548020427592
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5497694546419669,
+        "spearman_all_pixels": 0.9159405809816356,
+        "gradcam_spearman_all_pixels": 0.22444432134751557
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.3514663859929235,
+          "ig_share": 0.4780219222222465,
+          "ig_over_input": 1.3600786341823057,
+          "gradcam_share": 0.319589338118979,
+          "random_ig_share": 0.3662316783943121,
+          "random_ig_over_input": 1.0420105392431067
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.5925816152633455,
+          "ig_share": 0.7549261870367295,
+          "ig_over_input": 1.27396153979775,
+          "gradcam_share": 0.6081455817561108,
+          "random_ig_share": 0.6287824034196916,
+          "random_ig_over_input": 1.061089961659135
+        }
+      }
+    },
+    {
+      "sample_id": "000_axion_noise_redraw",
+      "path": "000_axion_noise_redraw.npy",
+      "group": 0,
+      "condition": "noise_redraw",
+      "label": "axion",
+      "predicted": "axion",
+      "probabilities": [
+        0.00019924590014852583,
+        0.42231684923171997,
+        0.5774839520454407
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5530222222222222,
+      "ig": {
+        "score": 2.578747272491455,
+        "baseline_score": 1.3911267518997192,
+        "completeness_gap": 0.011899923466936357
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.6449290182177401
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5417482414343889,
+        "spearman_all_pixels": 0.9148945893035829,
+        "gradcam_spearman_all_pixels": 0.18596173860830967
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.35139510298887694,
+          "ig_share": 0.46931009207859614,
+          "ig_over_input": 1.3355624141792655,
+          "gradcam_share": 0.31713791236263883,
+          "random_ig_share": 0.35473044782335333,
+          "random_ig_over_input": 1.009491722582662
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.5905218342286374,
+          "ig_share": 0.73207325284079,
+          "ig_over_input": 1.2397056474584933,
+          "gradcam_share": 0.6031856228850142,
+          "random_ig_share": 0.6145465368528976,
+          "random_ig_over_input": 1.0406838515220056
+        }
+      }
+    },
+    {
+      "sample_id": "000_axion_mass_095",
+      "path": "000_axion_mass_095.npy",
+      "group": 0,
+      "condition": "mass_095",
+      "label": "axion",
+      "predicted": "cdm",
+      "probabilities": [
+        0.038720082491636276,
+        0.7288190722465515,
+        0.23246076703071594
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5544444444444444,
+      "ig": {
+        "score": 0.1896151304244995,
+        "baseline_score": 1.3911267518997192,
+        "completeness_gap": 0.0015975022307408437
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.4276471166103833
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5494841431286165,
+        "spearman_all_pixels": 0.9157626987665098,
+        "gradcam_spearman_all_pixels": 0.07829005517699068
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.35436733205048293,
+          "ig_share": 0.5035829900161081,
+          "ig_over_input": 1.4210762236524894,
+          "gradcam_share": 0.29077685827239147,
+          "random_ig_share": 0.35912195738200925,
+          "random_ig_over_input": 1.0134172224736815
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.5915385905132695,
+          "ig_share": 0.7790244616326893,
+          "ig_over_input": 1.3169461369489708,
+          "gradcam_share": 0.5697753858512484,
+          "random_ig_share": 0.611328413696171,
+          "random_ig_over_input": 1.033454830336141
+        }
+      }
+    },
+    {
+      "sample_id": "000_axion_mass_0975",
+      "path": "000_axion_mass_0975.npy",
+      "group": 0,
+      "condition": "mass_0975",
+      "label": "axion",
+      "predicted": "axion",
+      "probabilities": [
+        0.0018343384144827724,
+        0.3578011095523834,
+        0.6403645873069763
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5539555555555555,
+      "ig": {
+        "score": 2.005676031112671,
+        "baseline_score": 1.3911267518997192,
+        "completeness_gap": 0.014421107471561001
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.6585814783653173
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5512101715256379,
+        "spearman_all_pixels": 0.9162804430710175,
+        "gradcam_spearman_all_pixels": 0.1808714181847014
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.353101047562255,
+          "ig_share": 0.49985518679448404,
+          "ig_over_input": 1.4156151340965786,
+          "gradcam_share": 0.3130089352085398,
+          "random_ig_share": 0.3622170373976999,
+          "random_ig_over_input": 1.025816943615376
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.59212663739455,
+          "ig_share": 0.7752092809143565,
+          "ig_over_input": 1.3091950808452038,
+          "gradcam_share": 0.6001404509327951,
+          "random_ig_share": 0.6170625616802669,
+          "random_ig_over_input": 1.0421124852538959
+        }
+      }
+    },
+    {
+      "sample_id": "000_axion_mass_1025",
+      "path": "000_axion_mass_1025.npy",
+      "group": 0,
+      "condition": "mass_1025",
+      "label": "axion",
+      "predicted": "axion",
+      "probabilities": [
+        3.3084055758081377e-05,
+        0.26760801672935486,
+        0.7323588132858276
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5557777777777778,
+      "ig": {
+        "score": 3.4195752143859863,
+        "baseline_score": 1.3911267518997192,
+        "completeness_gap": -0.009735649023557613
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.6673838721806925
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5384054713293479,
+        "spearman_all_pixels": 0.9131424834446319,
+        "gradcam_spearman_all_pixels": 0.22796361712601296
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.3479557534743101,
+          "ig_share": 0.4622175242396215,
+          "ig_over_input": 1.3283801736985716,
+          "gradcam_share": 0.32220997576046245,
+          "random_ig_share": 0.3665531348372884,
+          "random_ig_over_input": 1.0534475466414477
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.5923005947116337,
+          "ig_share": 0.739966087086987,
+          "ig_over_input": 1.2493083641883653,
+          "gradcam_share": 0.6114774606472045,
+          "random_ig_share": 0.6302863933159022,
+          "random_ig_over_input": 1.0641326362718955
+        }
+      }
+    },
+    {
+      "sample_id": "000_axion_mass_105",
+      "path": "000_axion_mass_105.npy",
+      "group": 0,
+      "condition": "mass_105",
+      "label": "axion",
+      "predicted": "axion",
+      "probabilities": [
+        1.0486863175174221e-05,
+        0.2011079043149948,
+        0.7988816499710083
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.556,
+      "ig": {
+        "score": 3.919137477874756,
+        "baseline_score": 1.3911267518997192,
+        "completeness_gap": 0.019236728958427207
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.673344185850099
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5392800530666406,
+        "spearman_all_pixels": 0.913215528282619,
+        "gradcam_spearman_all_pixels": 0.24338984905763295
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.3440682581529578,
+          "ig_share": 0.45338080001738457,
+          "ig_over_input": 1.317705976282855,
+          "gradcam_share": 0.32319015222063036,
+          "random_ig_share": 0.35618166899296577,
+          "random_ig_over_input": 1.0352064177760416
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.5900196192266476,
+          "ig_share": 0.7326128693712816,
+          "ig_over_input": 1.2416754384058182,
+          "gradcam_share": 0.6123100995955072,
+          "random_ig_share": 0.6203063482343735,
+          "random_ig_over_input": 1.051331732065831
+        }
+      }
+    },
+    {
+      "sample_id": "000_axion_ring_matched",
+      "path": "000_axion_ring_matched.npy",
+      "group": 0,
+      "condition": "ring_matched",
+      "label": "axion",
+      "predicted": "cdm",
+      "probabilities": [
+        0.08384229987859726,
+        0.7573304176330566,
+        0.15882736444473267
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5531111111111111,
+      "ig": {
+        "score": -0.31420809030532837,
+        "baseline_score": 1.3911267518997192,
+        "completeness_gap": -0.010137087544312529
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.31605141267458503
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5412914313898893,
+        "spearman_all_pixels": 0.9147736512682187,
+        "gradcam_spearman_all_pixels": 0.08815179038134101
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.3575958948942977,
+          "ig_share": 0.49786642216258814,
+          "ig_over_input": 1.3922598924401892,
+          "gradcam_share": 0.2735863283209008,
+          "random_ig_share": 0.3603118108371961,
+          "random_ig_over_input": 1.0075949304275464
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.5923551539062744,
+          "ig_share": 0.7780370568167176,
+          "ig_over_input": 1.313463809145523,
+          "gradcam_share": 0.5341489299074539,
+          "random_ig_share": 0.6101446593728871,
+          "random_ig_over_input": 1.030031823559397
+        }
+      }
+    },
+    {
+      "sample_id": "050_no_sub_nominal",
+      "path": "050_no_sub_nominal.npy",
+      "group": 50,
+      "condition": "nominal",
+      "label": "no_sub",
+      "predicted": "no_sub",
+      "probabilities": [
+        0.5314131379127502,
+        0.4358665943145752,
+        0.032720278948545456
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5549333333333333,
+      "ig": {
+        "score": 1.02870512008667,
+        "baseline_score": -15.861960411071777,
+        "completeness_gap": 0.0008988685552004938
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.2591490363723161
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5568532737825456,
+        "spearman_all_pixels": 0.9169476947806453,
+        "gradcam_spearman_all_pixels": 0.1593764935142531
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.19795223381801266,
+          "ig_share": 0.30359120945536316,
+          "ig_over_input": 1.5336589216490968,
+          "gradcam_share": 0.13820947669798872,
+          "random_ig_share": 0.20707932756926714,
+          "random_ig_over_input": 1.046107556228163
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.4952012253947675,
+          "ig_share": 0.6410576817213917,
+          "ig_over_input": 1.2945397726153633,
+          "gradcam_share": 0.3028750303555195,
+          "random_ig_share": 0.5879825232594948,
+          "random_ig_over_input": 1.187360800229772
+        }
+      }
+    },
+    {
+      "sample_id": "050_no_sub_noise_redraw",
+      "path": "050_no_sub_noise_redraw.npy",
+      "group": 50,
+      "condition": "noise_redraw",
+      "label": "no_sub",
+      "predicted": "cdm",
+      "probabilities": [
+        0.0595804788172245,
+        0.6185448169708252,
+        0.3218746781349182
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5619555555555555,
+      "ig": {
+        "score": -1.375267744064331,
+        "baseline_score": -15.861960411071777,
+        "completeness_gap": 0.022309880158225326
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": -0.030718243405619298
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5528820690707265,
+        "spearman_all_pixels": 0.913372103765779,
+        "gradcam_spearman_all_pixels": 0.12517484136304585
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.19345408785697835,
+          "ig_share": 0.3067230835507357,
+          "ig_over_input": 1.585508411574625,
+          "gradcam_share": 0.0692643261313669,
+          "random_ig_share": 0.21340705583044986,
+          "random_ig_over_input": 1.1031405859369736
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.4851290793635021,
+          "ig_share": 0.6302626139773418,
+          "ig_over_input": 1.2991647806481885,
+          "gradcam_share": 0.13490357012025334,
+          "random_ig_share": 0.5762575853046444,
+          "random_ig_over_input": 1.1878438333581334
+        }
+      }
+    },
+    {
+      "sample_id": "050_no_sub_mass_095",
+      "path": "050_no_sub_mass_095.npy",
+      "group": 50,
+      "condition": "mass_095",
+      "label": "no_sub",
+      "predicted": "no_sub",
+      "probabilities": [
+        0.9989560842514038,
+        0.0010181841207668185,
+        2.569904609117657e-05
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5540444444444445,
+      "ig": {
+        "score": 5.835962295532227,
+        "baseline_score": -15.861960411071777,
+        "completeness_gap": -0.04030312962143512
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.4955612884790812
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5651763805930862,
+        "spearman_all_pixels": 0.918851441463832,
+        "gradcam_spearman_all_pixels": 0.19960018324909437
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.20462252109455406,
+          "ig_share": 0.2882327904793214,
+          "ig_over_input": 1.4086073660783986,
+          "gradcam_share": 0.23594720430288327,
+          "random_ig_share": 0.22379094004177552,
+          "random_ig_over_input": 1.0936769757536313
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.4999143511486937,
+          "ig_share": 0.6052012023328488,
+          "ig_over_input": 1.2106097793396589,
+          "gradcam_share": 0.47311978891547146,
+          "random_ig_share": 0.597052701807469,
+          "random_ig_over_input": 1.1943099861717765
+        }
+      }
+    },
+    {
+      "sample_id": "050_no_sub_mass_0975",
+      "path": "050_no_sub_mass_0975.npy",
+      "group": 50,
+      "condition": "mass_0975",
+      "label": "no_sub",
+      "predicted": "no_sub",
+      "probabilities": [
+        0.9927054047584534,
+        0.006974004674702883,
+        0.00032056900090537965
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.554,
+      "ig": {
+        "score": 4.365033149719238,
+        "baseline_score": -15.861960411071777,
+        "completeness_gap": 0.012882702474684038
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.48980130268888417
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5547421229675955,
+        "spearman_all_pixels": 0.9169217358993745,
+        "gradcam_spearman_all_pixels": 0.15862659482544467
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.20196787691737267,
+          "ig_share": 0.2972926001596142,
+          "ig_over_input": 1.4719796271425873,
+          "gradcam_share": 0.22678564156631995,
+          "random_ig_share": 0.22604127376865202,
+          "random_ig_over_input": 1.1191941868118367
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.5000534178581945,
+          "ig_share": 0.6197318974488137,
+          "ig_over_input": 1.2393313900407292,
+          "gradcam_share": 0.4559509095967194,
+          "random_ig_share": 0.5818394858531002,
+          "random_ig_over_input": 1.1635546625102735
+        }
+      }
+    },
+    {
+      "sample_id": "050_no_sub_mass_1025",
+      "path": "050_no_sub_mass_1025.npy",
+      "group": 50,
+      "condition": "mass_1025",
+      "label": "no_sub",
+      "predicted": "cdm",
+      "probabilities": [
+        0.01590532809495926,
+        0.8011858463287354,
+        0.18290884792804718
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5564444444444444,
+      "ig": {
+        "score": -2.146726608276367,
+        "baseline_score": -15.861960411071777,
+        "completeness_gap": -0.007092791707133728
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": -0.1558125899481392
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5483681567788524,
+        "spearman_all_pixels": 0.9147477870785785,
+        "gradcam_spearman_all_pixels": 0.1832220041843129
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.19698334625475983,
+          "ig_share": 0.29422674174427416,
+          "ig_over_input": 1.4936630295829618,
+          "gradcam_share": 0.03975437494425532,
+          "random_ig_share": 0.20420484389508148,
+          "random_ig_over_input": 1.0366604475841428
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.49253702614419426,
+          "ig_share": 0.6108536111399204,
+          "ig_over_input": 1.2402186611673902,
+          "gradcam_share": 0.07950296317405584,
+          "random_ig_share": 0.5924462422414388,
+          "random_ig_over_input": 1.202846102514119
+        }
+      }
+    },
+    {
+      "sample_id": "050_no_sub_mass_105",
+      "path": "050_no_sub_mass_105.npy",
+      "group": 50,
+      "condition": "mass_105",
+      "label": "no_sub",
+      "predicted": "cdm",
+      "probabilities": [
+        0.0026098517701029778,
+        0.6385923624038696,
+        0.35879775881767273
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5567111111111112,
+      "ig": {
+        "score": -3.5777804851531982,
+        "baseline_score": -15.861960411071777,
+        "completeness_gap": 0.004061810066133376
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": -0.1869757020576165
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5426328473819195,
+        "spearman_all_pixels": 0.9135558768424262,
+        "gradcam_spearman_all_pixels": 0.21000085518916806
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.19501044666989595,
+          "ig_share": 0.27220269639325034,
+          "ig_over_input": 1.3958364848731495,
+          "gradcam_share": 0.025034326776248606,
+          "random_ig_share": 0.21013337885588176,
+          "random_ig_over_input": 1.0775493438645631
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.4875261186100969,
+          "ig_share": 0.5739890013608061,
+          "ig_over_input": 1.177350257658418,
+          "gradcam_share": 0.05420562836844477,
+          "random_ig_share": 0.581031161152451,
+          "random_ig_over_input": 1.191794939743804
+        }
+      }
+    },
+    {
+      "sample_id": "050_no_sub_ring_matched",
+      "path": "050_no_sub_ring_matched.npy",
+      "group": 50,
+      "condition": "ring_matched",
+      "label": "no_sub",
+      "predicted": "no_sub",
+      "probabilities": [
+        0.5314131379127502,
+        0.4358665943145752,
+        0.032720278948545456
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5549333333333333,
+      "ig": {
+        "score": 1.02870512008667,
+        "baseline_score": -15.861960411071777,
+        "completeness_gap": 0.0008988685552004938
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.2591490363723161
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5568532737825456,
+        "spearman_all_pixels": 0.9169476947806453,
+        "gradcam_spearman_all_pixels": 0.1593764935142531
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.19795223381801266,
+          "ig_share": 0.30359120945536316,
+          "ig_over_input": 1.5336589216490968,
+          "gradcam_share": 0.13820947669798872,
+          "random_ig_share": 0.20707932756926714,
+          "random_ig_over_input": 1.046107556228163
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.4952012253947675,
+          "ig_share": 0.6410576817213917,
+          "ig_over_input": 1.2945397726153633,
+          "gradcam_share": 0.3028750303555195,
+          "random_ig_share": 0.5879825232594948,
+          "random_ig_over_input": 1.187360800229772
+        }
+      }
+    },
+    {
+      "sample_id": "050_cdm_nominal",
+      "path": "050_cdm_nominal.npy",
+      "group": 50,
+      "condition": "nominal",
+      "label": "cdm",
+      "predicted": "cdm",
+      "probabilities": [
+        0.010199587792158127,
+        0.8167654871940613,
+        0.1730348914861679
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5549333333333333,
+      "ig": {
+        "score": 1.9527138471603394,
+        "baseline_score": 15.35765266418457,
+        "completeness_gap": 0.01054017750854186
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.4775056320673009
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5474748663732614,
+        "spearman_all_pixels": 0.9151900413699636,
+        "gradcam_spearman_all_pixels": -0.044093082929534705
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.1973891574457142,
+          "ig_share": 0.25892060197014133,
+          "ig_over_input": 1.311726567561592,
+          "gradcam_share": 0.2660016978749498,
+          "random_ig_share": 0.22416966261381313,
+          "random_ig_over_input": 1.1356736383834258
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.490676178667611,
+          "ig_share": 0.5174344459217352,
+          "ig_over_input": 1.0545334548882808,
+          "gradcam_share": 0.5104247579338484,
+          "random_ig_share": 0.5793577486406561,
+          "random_ig_over_input": 1.1807333916511953
+        }
+      }
+    },
+    {
+      "sample_id": "050_cdm_noise_redraw",
+      "path": "050_cdm_noise_redraw.npy",
+      "group": 50,
+      "condition": "noise_redraw",
+      "label": "cdm",
+      "predicted": "axion",
+      "probabilities": [
+        0.002268526703119278,
+        0.2570071220397949,
+        0.7407243251800537
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5625333333333333,
+      "ig": {
+        "score": 1.064609408378601,
+        "baseline_score": 15.35765266418457,
+        "completeness_gap": -0.015641115083738555
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.30876622180378244
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5417395664642054,
+        "spearman_all_pixels": 0.9109714177651687,
+        "gradcam_spearman_all_pixels": -0.07874704908046799
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.1918753524852236,
+          "ig_share": 0.2634332019003701,
+          "ig_over_input": 1.3729392466948416,
+          "gradcam_share": 0.24051121785045856,
+          "random_ig_share": 0.2141846016261667,
+          "random_ig_over_input": 1.1162694887695965
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.4801568389326701,
+          "ig_share": 0.5255676535330533,
+          "ig_over_input": 1.0945749615923954,
+          "gradcam_share": 0.4592940084146996,
+          "random_ig_share": 0.5628744607356209,
+          "random_ig_over_input": 1.1722720892340552
+        }
+      }
+    },
+    {
+      "sample_id": "050_cdm_mass_095",
+      "path": "050_cdm_mass_095.npy",
+      "group": 50,
+      "condition": "mass_095",
+      "label": "cdm",
+      "predicted": "no_sub",
+      "probabilities": [
+        0.909175455570221,
+        0.08637512475252151,
+        0.004449427127838135
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5546222222222222,
+      "ig": {
+        "score": 0.24780164659023285,
+        "baseline_score": 15.35765266418457,
+        "completeness_gap": 0.017676221138216874
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.3135502239918679
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5612687584583761,
+        "spearman_all_pixels": 0.9178967790911517,
+        "gradcam_spearman_all_pixels": -0.06964134911385009
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.1996342270177146,
+          "ig_share": 0.2775639796830927,
+          "ig_over_input": 1.3903626839422831,
+          "gradcam_share": 0.2814714461090588,
+          "random_ig_share": 0.22127331491601315,
+          "random_ig_over_input": 1.108393676883766
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.49738422121548154,
+          "ig_share": 0.5595532235573961,
+          "ig_over_input": 1.124991907041179,
+          "gradcam_share": 0.49854558389646353,
+          "random_ig_share": 0.5987567139557595,
+          "random_ig_over_input": 1.203811235693302
+        }
+      }
+    },
+    {
+      "sample_id": "050_cdm_mass_0975",
+      "path": "050_cdm_mass_0975.npy",
+      "group": 50,
+      "condition": "mass_0975",
+      "label": "cdm",
+      "predicted": "cdm",
+      "probabilities": [
+        0.0814921036362648,
+        0.8177860975265503,
+        0.10072175413370132
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5557777777777778,
+      "ig": {
+        "score": 1.485692024230957,
+        "baseline_score": 15.35765266418457,
+        "completeness_gap": 0.0015199981246709626
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.4525221796298462
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5546988974907525,
+        "spearman_all_pixels": 0.9162083918222407,
+        "gradcam_spearman_all_pixels": -0.02585074932572882
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.19776314337529877,
+          "ig_share": 0.2600440695513877,
+          "ig_over_input": 1.314926862069022,
+          "gradcam_share": 0.26284585259042315,
+          "random_ig_share": 0.2274504392465807,
+          "random_ig_over_input": 1.1501154126324935
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.49459206007404694,
+          "ig_share": 0.5366309759380063,
+          "ig_over_input": 1.0849971506976186,
+          "gradcam_share": 0.5029390005866451,
+          "random_ig_share": 0.5858823852438999,
+          "random_ig_over_input": 1.1845770131372217
+        }
+      }
+    },
+    {
+      "sample_id": "050_cdm_mass_1025",
+      "path": "050_cdm_mass_1025.npy",
+      "group": 50,
+      "condition": "mass_1025",
+      "label": "cdm",
+      "predicted": "cdm",
+      "probabilities": [
+        0.0011508628958836198,
+        0.5303912162780762,
+        0.4684579074382782
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5571555555555555,
+      "ig": {
+        "score": 1.9486057758331299,
+        "baseline_score": 15.35765266418457,
+        "completeness_gap": 0.038810997304977946
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.480342291409078
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5431798538470534,
+        "spearman_all_pixels": 0.9134771181812816,
+        "gradcam_spearman_all_pixels": -0.06326621221687222
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.19683308011395312,
+          "ig_share": 0.2648203627787819,
+          "ig_over_input": 1.34540577541879,
+          "gradcam_share": 0.26838305660711065,
+          "random_ig_share": 0.21724554534350038,
+          "random_ig_over_input": 1.103704444485296
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.48548280280703165,
+          "ig_share": 0.5132516181842022,
+          "ig_over_input": 1.0571983502126396,
+          "gradcam_share": 0.510166855881035,
+          "random_ig_share": 0.5767791431450173,
+          "random_ig_over_input": 1.1880526762433516
+        }
+      }
+    },
+    {
+      "sample_id": "050_cdm_mass_105",
+      "path": "050_cdm_mass_105.npy",
+      "group": 50,
+      "condition": "mass_105",
+      "label": "cdm",
+      "predicted": "axion",
+      "probabilities": [
+        0.0001922327501233667,
+        0.4364909827709198,
+        0.563316822052002
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5569777777777778,
+      "ig": {
+        "score": 2.3006720542907715,
+        "baseline_score": 15.35765266418457,
+        "completeness_gap": 0.02106866381438266
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.4922186131589674
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5451008685304686,
+        "spearman_all_pixels": 0.9139135477083619,
+        "gradcam_spearman_all_pixels": -0.025591762480300935
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.19668611974249545,
+          "ig_share": 0.2559660639905336,
+          "ig_over_input": 1.301393633295773,
+          "gradcam_share": 0.27038210192102036,
+          "random_ig_share": 0.21400270031262972,
+          "random_ig_over_input": 1.0880417011266754
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.4788337991631829,
+          "ig_share": 0.5104915540803996,
+          "ig_over_input": 1.0661142863610342,
+          "gradcam_share": 0.51451266948458,
+          "random_ig_share": 0.5656703840158251,
+          "random_ig_over_input": 1.1813501574124448
+        }
+      }
+    },
+    {
+      "sample_id": "050_cdm_ring_matched",
+      "path": "050_cdm_ring_matched.npy",
+      "group": 50,
+      "condition": "ring_matched",
+      "label": "cdm",
+      "predicted": "no_sub",
+      "probabilities": [
+        0.8192959427833557,
+        0.17188763618469238,
+        0.008816484361886978
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5539555555555555,
+      "ig": {
+        "score": 0.5139929056167603,
+        "baseline_score": 15.35765266418457,
+        "completeness_gap": 0.019387361973823403
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.3715781342358197
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5637484927625281,
+        "spearman_all_pixels": 0.9186194058370724,
+        "gradcam_spearman_all_pixels": 0.010314411479001718
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.19861104211149935,
+          "ig_share": 0.2739389293678126,
+          "ig_over_input": 1.3792734102569408,
+          "gradcam_share": 0.28470552423569967,
+          "random_ig_share": 0.2237287163240101,
+          "random_ig_over_input": 1.1264666553554952
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.4965101953652974,
+          "ig_share": 0.5594142567487982,
+          "ig_over_input": 1.1266923861195246,
+          "gradcam_share": 0.5148249119623226,
+          "random_ig_share": 0.5890156213760858,
+          "random_ig_over_input": 1.1863112316207916
+        }
+      }
+    },
+    {
+      "sample_id": "050_axion_nominal",
+      "path": "050_axion_nominal.npy",
+      "group": 50,
+      "condition": "nominal",
+      "label": "axion",
+      "predicted": "cdm",
+      "probabilities": [
+        0.003310423344373703,
+        0.6445435285568237,
+        0.3521459400653839
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5552888888888889,
+      "ig": {
+        "score": 1.2568873167037964,
+        "baseline_score": 1.3911267518997192,
+        "completeness_gap": 0.03240707808901799
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.5476156048292187
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5244140372912777,
+        "spearman_all_pixels": 0.9107173350742618,
+        "gradcam_spearman_all_pixels": 0.08582602724917561
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.1993698024132514,
+          "ig_share": 0.3480189380630977,
+          "ig_over_input": 1.7455950392212765,
+          "gradcam_share": 0.28821934738257643,
+          "random_ig_share": 0.22171022079331473,
+          "random_ig_over_input": 1.1120551764090951
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.49126940105940076,
+          "ig_share": 0.6736588323529445,
+          "ig_over_input": 1.3712615336925709,
+          "gradcam_share": 0.5558351946912982,
+          "random_ig_share": 0.5785131434974586,
+          "random_ig_over_input": 1.1775883909112201
+        }
+      }
+    },
+    {
+      "sample_id": "050_axion_noise_redraw",
+      "path": "050_axion_noise_redraw.npy",
+      "group": 50,
+      "condition": "noise_redraw",
+      "label": "axion",
+      "predicted": "axion",
+      "probabilities": [
+        0.001184980385005474,
+        0.2603338956832886,
+        0.7384811043739319
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5631111111111111,
+      "ig": {
+        "score": 2.312364101409912,
+        "baseline_score": 1.3911267518997192,
+        "completeness_gap": 0.004569049824249216
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.6275764480808643
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5246191361148616,
+        "spearman_all_pixels": 0.9073939619998462,
+        "gradcam_spearman_all_pixels": -0.03887073840268232
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.19503878713278827,
+          "ig_share": 0.34680613155696804,
+          "ig_over_input": 1.7781392955486952,
+          "gradcam_share": 0.29710292316977044,
+          "random_ig_share": 0.2164765002893141,
+          "random_ig_over_input": 1.1099151275070758
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.4803032508163611,
+          "ig_share": 0.6614022567176847,
+          "ig_over_input": 1.3770513849188268,
+          "gradcam_share": 0.5684018253227661,
+          "random_ig_share": 0.565326823458327,
+          "random_ig_over_input": 1.1770206062471014
+        }
+      }
+    },
+    {
+      "sample_id": "050_axion_mass_095",
+      "path": "050_axion_mass_095.npy",
+      "group": 50,
+      "condition": "mass_095",
+      "label": "axion",
+      "predicted": "no_sub",
+      "probabilities": [
+        0.5254184007644653,
+        0.44587433338165283,
+        0.028707347810268402
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5548888888888889,
+      "ig": {
+        "score": -1.8431991338729858,
+        "baseline_score": 1.3911267518997192,
+        "completeness_gap": 0.016274819752428726
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": -0.06553834385155513
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5450021753350167,
+        "spearman_all_pixels": 0.914744639459102,
+        "gradcam_spearman_all_pixels": -0.08511468293641421
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.2005085406791059,
+          "ig_share": 0.35811719437114914,
+          "ig_over_input": 1.7860445902116475,
+          "gradcam_share": 0.029100582371597537,
+          "random_ig_share": 0.22074399621933827,
+          "random_ig_over_input": 1.1009206663800781
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.49898813358846,
+          "ig_share": 0.6998332097729693,
+          "ig_over_input": 1.4025047143709355,
+          "gradcam_share": 0.11047111628468924,
+          "random_ig_share": 0.5810679923208,
+          "random_ig_over_input": 1.1644926065517127
+        }
+      }
+    },
+    {
+      "sample_id": "050_axion_mass_0975",
+      "path": "050_axion_mass_0975.npy",
+      "group": 50,
+      "condition": "mass_0975",
+      "label": "axion",
+      "predicted": "cdm",
+      "probabilities": [
+        0.02183598093688488,
+        0.6926400065422058,
+        0.28552404046058655
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5556444444444445,
+      "ig": {
+        "score": 0.5228204727172852,
+        "baseline_score": 1.3911267518997192,
+        "completeness_gap": 0.02158669647911715
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.5111003885544637
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5413374884973471,
+        "spearman_all_pixels": 0.9137488324639528,
+        "gradcam_spearman_all_pixels": 0.09014310594372243
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.1992814916562483,
+          "ig_share": 0.35382032056977814,
+          "ig_over_input": 1.775480089139951,
+          "gradcam_share": 0.294870241830381,
+          "random_ig_share": 0.22794981638201964,
+          "random_ig_over_input": 1.143858441080032
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.49458205868044414,
+          "ig_share": 0.686453085010764,
+          "ig_over_input": 1.3879457876863466,
+          "gradcam_share": 0.5486627029584084,
+          "random_ig_share": 0.5801491156879633,
+          "random_ig_over_input": 1.173008817254338
+        }
+      }
+    },
+    {
+      "sample_id": "050_axion_mass_1025",
+      "path": "050_axion_mass_1025.npy",
+      "group": 50,
+      "condition": "mass_1025",
+      "label": "axion",
+      "predicted": "axion",
+      "probabilities": [
+        0.00046528931125067174,
+        0.43629157543182373,
+        0.5632431507110596
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5567111111111112,
+      "ig": {
+        "score": 2.2751834392547607,
+        "baseline_score": 1.3911267518997192,
+        "completeness_gap": 0.05540990898756348
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.5989724095733933
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5347828494038109,
+        "spearman_all_pixels": 0.9120721975093737,
+        "gradcam_spearman_all_pixels": 0.04861447068957464
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.19912519241640905,
+          "ig_share": 0.3423726427427122,
+          "ig_over_input": 1.7193838639299097,
+          "gradcam_share": 0.294937768133451,
+          "random_ig_share": 0.21809471539748174,
+          "random_ig_over_input": 1.0952643045858494
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.48528867593296565,
+          "ig_share": 0.6591750744905461,
+          "ig_over_input": 1.3583153845971876,
+          "gradcam_share": 0.5674866232729321,
+          "random_ig_share": 0.554778598698963,
+          "random_ig_over_input": 1.143192961658137
+        }
+      }
+    },
+    {
+      "sample_id": "050_axion_mass_105",
+      "path": "050_axion_mass_105.npy",
+      "group": 50,
+      "condition": "mass_105",
+      "label": "axion",
+      "predicted": "axion",
+      "probabilities": [
+        7.401310722343624e-05,
+        0.26612159609794617,
+        0.7338044047355652
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5574222222222223,
+      "ig": {
+        "score": 3.1598427295684814,
+        "baseline_score": 1.3911267518997192,
+        "completeness_gap": 0.01665823384173848
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.6127190311663484
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5455646830683611,
+        "spearman_all_pixels": 0.9138199627625752,
+        "gradcam_spearman_all_pixels": 0.07583162041345327
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.1997415652023534,
+          "ig_share": 0.34691728098041225,
+          "ig_over_input": 1.7368306923446737,
+          "gradcam_share": 0.3031093266860413,
+          "random_ig_share": 0.22020114131396268,
+          "random_ig_over_input": 1.1024302382475184
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.478656900595081,
+          "ig_share": 0.6593486310474027,
+          "ig_over_input": 1.3774973895240625,
+          "gradcam_share": 0.5780807171544287,
+          "random_ig_share": 0.5555444437248015,
+          "random_ig_over_input": 1.1606318493144705
+        }
+      }
+    },
+    {
+      "sample_id": "050_axion_ring_matched",
+      "path": "050_axion_ring_matched.npy",
+      "group": 50,
+      "condition": "ring_matched",
+      "label": "axion",
+      "predicted": "no_sub",
+      "probabilities": [
+        0.5260255932807922,
+        0.44533538818359375,
+        0.02863900735974312
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5549333333333333,
+      "ig": {
+        "score": -1.8447442054748535,
+        "baseline_score": 1.3911267518997192,
+        "completeness_gap": 0.015219288160640332
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": -0.06542375854305962
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5454616931794243,
+        "spearman_all_pixels": 0.9148127426904127,
+        "gradcam_spearman_all_pixels": -0.08508387918390758
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.2005046387389181,
+          "ig_share": 0.35803854585772643,
+          "ig_over_input": 1.7856870948703436,
+          "gradcam_share": 0.02906841310067556,
+          "random_ig_share": 0.22065307172642332,
+          "random_ig_over_input": 1.1004886127035742
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.4989837775707036,
+          "ig_share": 0.6999571815188868,
+          "ig_over_input": 1.4027654063757737,
+          "gradcam_share": 0.11034924739194779,
+          "random_ig_share": 0.5811224608801157,
+          "random_ig_over_input": 1.164611931292242
+        }
+      }
+    },
+    {
+      "sample_id": "099_no_sub_nominal",
+      "path": "099_no_sub_nominal.npy",
+      "group": 99,
+      "condition": "nominal",
+      "label": "no_sub",
+      "predicted": "no_sub",
+      "probabilities": [
+        0.638521134853363,
+        0.348990797996521,
+        0.012488111853599548
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5592444444444444,
+      "ig": {
+        "score": 1.5485801696777344,
+        "baseline_score": -15.861960411071777,
+        "completeness_gap": -0.031278259842608236
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.40831586177454554
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.6241355078199945,
+        "spearman_all_pixels": 0.9281029095478376,
+        "gradcam_spearman_all_pixels": -0.15902657343676035
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.5003584171794365,
+          "ig_share": 0.4795464526530518,
+          "ig_over_input": 0.9584058870365296,
+          "gradcam_share": 0.31098670071455053,
+          "random_ig_share": 0.5677861941296937,
+          "random_ig_over_input": 1.134758954052084
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.6803404409344045,
+          "ig_share": 0.7620570705053886,
+          "ig_over_input": 1.1201113805005498,
+          "gradcam_share": 0.5747097767866933,
+          "random_ig_share": 0.7521998989327416,
+          "random_ig_over_input": 1.1056227936408465
+        }
+      }
+    },
+    {
+      "sample_id": "099_no_sub_noise_redraw",
+      "path": "099_no_sub_noise_redraw.npy",
+      "group": 99,
+      "condition": "noise_redraw",
+      "label": "no_sub",
+      "predicted": "no_sub",
+      "probabilities": [
+        0.632762610912323,
+        0.36514097452163696,
+        0.002096493262797594
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5705333333333333,
+      "ig": {
+        "score": 2.1449339389801025,
+        "baseline_score": -15.861960411071777,
+        "completeness_gap": -0.06493139116253133
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.44456898630824015
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.6087323398598499,
+        "spearman_all_pixels": 0.9210854387321201,
+        "gradcam_spearman_all_pixels": -0.14260852054361428
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.4965943647430877,
+          "ig_share": 0.4745751019634795,
+          "ig_over_input": 0.9556594590214493,
+          "gradcam_share": 0.3079760184432982,
+          "random_ig_share": 0.5553329577496927,
+          "random_ig_over_input": 1.1182828424502829
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.67620027124549,
+          "ig_share": 0.758519819217252,
+          "ig_over_input": 1.1217384131185544,
+          "gradcam_share": 0.5759343043269177,
+          "random_ig_share": 0.7300538268799672,
+          "random_ig_over_input": 1.0796414286188982
+        }
+      }
+    },
+    {
+      "sample_id": "099_no_sub_mass_095",
+      "path": "099_no_sub_mass_095.npy",
+      "group": 99,
+      "condition": "mass_095",
+      "label": "no_sub",
+      "predicted": "no_sub",
+      "probabilities": [
+        0.9997748732566833,
+        0.00022428890224546194,
+        7.978115945661557e-07
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5577777777777778,
+      "ig": {
+        "score": 7.477275848388672,
+        "baseline_score": -15.861960411071777,
+        "completeness_gap": -0.08950724015345202
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.48374778460929796
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.6087082764627154,
+        "spearman_all_pixels": 0.9256695449499988,
+        "gradcam_spearman_all_pixels": -0.16917367557348673
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.49894694262287437,
+          "ig_share": 0.4238148221952939,
+          "ig_over_input": 0.8494186174733842,
+          "gradcam_share": 0.2989314388498422,
+          "random_ig_share": 0.5729656915623182,
+          "random_ig_over_input": 1.148349939876053
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.678145622872921,
+          "ig_share": 0.7082139547063341,
+          "ig_over_input": 1.0443390487518456,
+          "gradcam_share": 0.5746102585074371,
+          "random_ig_share": 0.7448395159629384,
+          "random_ig_over_input": 1.0983474505187734
+        }
+      }
+    },
+    {
+      "sample_id": "099_no_sub_mass_0975",
+      "path": "099_no_sub_mass_0975.npy",
+      "group": 99,
+      "condition": "mass_0975",
+      "label": "no_sub",
+      "predicted": "no_sub",
+      "probabilities": [
+        0.9923471212387085,
+        0.007573275826871395,
+        7.965630356920883e-05
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5588,
+      "ig": {
+        "score": 4.789156436920166,
+        "baseline_score": -15.861960411071777,
+        "completeness_gap": -0.07878448337879718
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.4512809302138538
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.6127982106058562,
+        "spearman_all_pixels": 0.9260897459987734,
+        "gradcam_spearman_all_pixels": -0.16781035578361655
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.5010067599548819,
+          "ig_share": 0.4416007852426774,
+          "ig_over_input": 0.8814268000744055,
+          "gradcam_share": 0.302168235814764,
+          "random_ig_share": 0.5736315165867617,
+          "random_ig_over_input": 1.1449576381732256
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.6790930676623528,
+          "ig_share": 0.7234253566127379,
+          "ig_over_input": 1.0652816102261071,
+          "gradcam_share": 0.5765630016847445,
+          "random_ig_share": 0.7547597452028969,
+          "random_ig_over_input": 1.1114231335051203
+        }
+      }
+    },
+    {
+      "sample_id": "099_no_sub_mass_1025",
+      "path": "099_no_sub_mass_1025.npy",
+      "group": 99,
+      "condition": "mass_1025",
+      "label": "no_sub",
+      "predicted": "cdm",
+      "probabilities": [
+        0.018857911229133606,
+        0.8710611462593079,
+        0.11008094251155853
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5604,
+      "ig": {
+        "score": -1.8788039684295654,
+        "baseline_score": -15.861960411071777,
+        "completeness_gap": -0.017169789368381316
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.042210751066731125
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.6184083000485077,
+        "spearman_all_pixels": 0.9266078906980248,
+        "gradcam_spearman_all_pixels": -0.23542390790704693
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.4974482615034757,
+          "ig_share": 0.49136829433218143,
+          "ig_over_input": 0.9877776893763417,
+          "gradcam_share": 0.21468819953978396,
+          "random_ig_share": 0.5455209495225494,
+          "random_ig_over_input": 1.096638568750406
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.6818881578468439,
+          "ig_share": 0.7724105793122575,
+          "ig_over_input": 1.1327525935503129,
+          "gradcam_share": 0.3801202071919809,
+          "random_ig_share": 0.7389437638948323,
+          "random_ig_over_input": 1.0836729680541006
+        }
+      }
+    },
+    {
+      "sample_id": "099_no_sub_mass_105",
+      "path": "099_no_sub_mass_105.npy",
+      "group": 99,
+      "condition": "mass_105",
+      "label": "no_sub",
+      "predicted": "cdm",
+      "probabilities": [
+        0.0006435096147470176,
+        0.70836341381073,
+        0.29099300503730774
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5623555555555556,
+      "ig": {
+        "score": -4.486372947692871,
+        "baseline_score": -15.861960411071777,
+        "completeness_gap": 0.01691518260808067
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": -0.08995018162045108
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.6229453338552892,
+        "spearman_all_pixels": 0.9268089463474097,
+        "gradcam_spearman_all_pixels": -0.2860241387881972
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.4932786482276953,
+          "ig_share": 0.4748839898059661,
+          "ig_over_input": 0.9627093966304451,
+          "gradcam_share": 0.043101710973061924,
+          "random_ig_share": 0.5455307363452864,
+          "random_ig_over_input": 1.1059281367748797
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.6819164748087381,
+          "ig_share": 0.7394661058688489,
+          "ig_over_input": 1.0843939590640512,
+          "gradcam_share": 0.17317382194094696,
+          "random_ig_share": 0.7488540712431409,
+          "random_ig_over_input": 1.0981609902491023
+        }
+      }
+    },
+    {
+      "sample_id": "099_no_sub_ring_matched",
+      "path": "099_no_sub_ring_matched.npy",
+      "group": 99,
+      "condition": "ring_matched",
+      "label": "no_sub",
+      "predicted": "no_sub",
+      "probabilities": [
+        0.638521134853363,
+        0.348990797996521,
+        0.012488111853599548
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5592444444444444,
+      "ig": {
+        "score": 1.5485801696777344,
+        "baseline_score": -15.861960411071777,
+        "completeness_gap": -0.031278259842608236
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.40831586177454554
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.6241355078199945,
+        "spearman_all_pixels": 0.9281029095478376,
+        "gradcam_spearman_all_pixels": -0.15902657343676035
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.5003584171794365,
+          "ig_share": 0.4795464526530518,
+          "ig_over_input": 0.9584058870365296,
+          "gradcam_share": 0.31098670071455053,
+          "random_ig_share": 0.5677861941296937,
+          "random_ig_over_input": 1.134758954052084
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.6803404409344045,
+          "ig_share": 0.7620570705053886,
+          "ig_over_input": 1.1201113805005498,
+          "gradcam_share": 0.5747097767866933,
+          "random_ig_share": 0.7521998989327416,
+          "random_ig_over_input": 1.1056227936408465
+        }
+      }
+    },
+    {
+      "sample_id": "099_cdm_nominal",
+      "path": "099_cdm_nominal.npy",
+      "group": 99,
+      "condition": "nominal",
+      "label": "cdm",
+      "predicted": "cdm",
+      "probabilities": [
+        0.0005605631740763783,
+        0.6892136335372925,
+        0.31022578477859497
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.562,
+      "ig": {
+        "score": 2.5238630771636963,
+        "baseline_score": 15.35765266418457,
+        "completeness_gap": 0.022043396289877393
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.47080389439690334
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5892915557150338,
+        "spearman_all_pixels": 0.9204096850848761,
+        "gradcam_spearman_all_pixels": 0.3433908476059776
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.48464465026844916,
+          "ig_share": 0.3022741901450349,
+          "ig_over_input": 0.6237027273025761,
+          "gradcam_share": 0.25349363206904996,
+          "random_ig_share": 0.5291376892349146,
+          "random_ig_over_input": 1.0918054887056325
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.6760096599367293,
+          "ig_share": 0.5531017705967528,
+          "ig_over_input": 0.8181861937424385,
+          "gradcam_share": 0.49145763310099216,
+          "random_ig_share": 0.7217834115586663,
+          "random_ig_over_input": 1.067711682738707
+        }
+      }
+    },
+    {
+      "sample_id": "099_cdm_noise_redraw",
+      "path": "099_cdm_noise_redraw.npy",
+      "group": 99,
+      "condition": "noise_redraw",
+      "label": "cdm",
+      "predicted": "cdm",
+      "probabilities": [
+        0.0003027982311323285,
+        0.9827767610549927,
+        0.016920335590839386
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5730666666666666,
+      "ig": {
+        "score": 4.086953639984131,
+        "baseline_score": 15.35765266418457,
+        "completeness_gap": 0.03342044834487723
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.5179544599360473
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5747080777638612,
+        "spearman_all_pixels": 0.9132067511864106,
+        "gradcam_spearman_all_pixels": 0.3774643429207862
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.4798642760036783,
+          "ig_share": 0.3050959250034555,
+          "ig_over_input": 0.6357962871174783,
+          "gradcam_share": 0.2727534474187129,
+          "random_ig_share": 0.5304901038924655,
+          "random_ig_over_input": 1.105500305858149
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.6708495793711872,
+          "ig_share": 0.5481973829460387,
+          "ig_over_input": 0.8171688554383308,
+          "gradcam_share": 0.5249012827675023,
+          "random_ig_share": 0.7257760522674167,
+          "random_ig_over_input": 1.081875989171394
+        }
+      }
+    },
+    {
+      "sample_id": "099_cdm_mass_095",
+      "path": "099_cdm_mass_095.npy",
+      "group": 99,
+      "condition": "mass_095",
+      "label": "cdm",
+      "predicted": "no_sub",
+      "probabilities": [
+        0.6061927080154419,
+        0.3815670311450958,
+        0.01224022451788187
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5602666666666667,
+      "ig": {
+        "score": 1.0366989374160767,
+        "baseline_score": 15.35765266418457,
+        "completeness_gap": 0.023919177879420772
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.31659699330514557
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.6082183261694166,
+        "spearman_all_pixels": 0.9246954458848935,
+        "gradcam_spearman_all_pixels": 0.2630017624245098
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.4926597370507192,
+          "ig_share": 0.3754392964381138,
+          "ig_over_input": 0.7620661243511816,
+          "gradcam_share": 0.2093210791526775,
+          "random_ig_share": 0.5313849909659145,
+          "random_ig_over_input": 1.0786044626805145
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.6754127088745511,
+          "ig_share": 0.61876573753544,
+          "ig_over_input": 0.9161298409182991,
+          "gradcam_share": 0.4127771787182859,
+          "random_ig_share": 0.7249966938520562,
+          "random_ig_over_input": 1.0734128693848946
+        }
+      }
+    },
+    {
+      "sample_id": "099_cdm_mass_0975",
+      "path": "099_cdm_mass_0975.npy",
+      "group": 99,
+      "condition": "mass_0975",
+      "label": "cdm",
+      "predicted": "cdm",
+      "probabilities": [
+        0.009838690981268883,
+        0.9140832424163818,
+        0.07607809454202652
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5608,
+      "ig": {
+        "score": 2.3467094898223877,
+        "baseline_score": 15.35765266418457,
+        "completeness_gap": 0.005795480553388188
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.4425756511439712
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5932362250114143,
+        "spearman_all_pixels": 0.9216187101162108,
+        "gradcam_spearman_all_pixels": 0.3199995690178413
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.48950570208853067,
+          "ig_share": 0.34236607479244074,
+          "ig_over_input": 0.6994118216227058,
+          "gradcam_share": 0.24510470797901557,
+          "random_ig_share": 0.5293064527970863,
+          "random_ig_over_input": 1.0813080430702673
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.6761845546000584,
+          "ig_share": 0.5920208299703749,
+          "ig_over_input": 0.8755314299075291,
+          "gradcam_share": 0.4816147691970219,
+          "random_ig_share": 0.7232875188634761,
+          "random_ig_over_input": 1.0696599233788733
+        }
+      }
+    },
+    {
+      "sample_id": "099_cdm_mass_1025",
+      "path": "099_cdm_mass_1025.npy",
+      "group": 99,
+      "condition": "mass_1025",
+      "label": "cdm",
+      "predicted": "cdm",
+      "probabilities": [
+        6.032137753209099e-05,
+        0.6043257117271423,
+        0.39561399817466736
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5634666666666667,
+      "ig": {
+        "score": 3.026353597640991,
+        "baseline_score": 15.35765266418457,
+        "completeness_gap": 0.02169750002905424
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.48480237405681237
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5804013038298563,
+        "spearman_all_pixels": 0.9181237845345508,
+        "gradcam_spearman_all_pixels": 0.32900841411666815
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.4785738437368851,
+          "ig_share": 0.2937974735979941,
+          "ig_over_input": 0.613902070585205,
+          "gradcam_share": 0.24978215691095748,
+          "random_ig_share": 0.5231640285290952,
+          "random_ig_over_input": 1.0931730502528785
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.6761768889813751,
+          "ig_share": 0.5399581227276491,
+          "ig_over_input": 0.7985456639032246,
+          "gradcam_share": 0.48592880992754595,
+          "random_ig_share": 0.7269766713584759,
+          "random_ig_over_input": 1.0751279483296567
+        }
+      }
+    },
+    {
+      "sample_id": "099_cdm_mass_105",
+      "path": "099_cdm_mass_105.npy",
+      "group": 99,
+      "condition": "mass_105",
+      "label": "cdm",
+      "predicted": "axion",
+      "probabilities": [
+        6.851598300272599e-06,
+        0.22195202112197876,
+        0.7780411839485168
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5636888888888889,
+      "ig": {
+        "score": 2.749469518661499,
+        "baseline_score": 15.35765266418457,
+        "completeness_gap": -0.01725471719006677
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.45987047090663574
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5677284884364668,
+        "spearman_all_pixels": 0.9155627976380804,
+        "gradcam_spearman_all_pixels": 0.3233014009612759
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.4680536140982095,
+          "ig_share": 0.2812260223711474,
+          "ig_over_input": 0.600841471789467,
+          "gradcam_share": 0.2429683319210421,
+          "random_ig_share": 0.4969804849094784,
+          "random_ig_over_input": 1.0618024729218292
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.6743385748632195,
+          "ig_share": 0.5307813155107493,
+          "ig_over_input": 0.7871139740425069,
+          "gradcam_share": 0.47268658119111573,
+          "random_ig_share": 0.7219055742750247,
+          "random_ig_over_input": 1.0705387489088156
+        }
+      }
+    },
+    {
+      "sample_id": "099_cdm_ring_matched",
+      "path": "099_cdm_ring_matched.npy",
+      "group": 99,
+      "condition": "ring_matched",
+      "label": "cdm",
+      "predicted": "no_sub",
+      "probabilities": [
+        0.5499833822250366,
+        0.4424225389957428,
+        0.007594110444188118
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5610666666666667,
+      "ig": {
+        "score": 1.3374303579330444,
+        "baseline_score": 15.35765266418457,
+        "completeness_gap": -0.006944510364320422
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.36113585259956266
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.6084637279969108,
+        "spearman_all_pixels": 0.9244580215552368,
+        "gradcam_spearman_all_pixels": 0.2833037871070761
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.4918950971447248,
+          "ig_share": 0.37721081544435453,
+          "ig_over_input": 0.766852155335413,
+          "gradcam_share": 0.2192501788497281,
+          "random_ig_share": 0.5254647158406014,
+          "random_ig_over_input": 1.068245483418591
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.6752043778920246,
+          "ig_share": 0.6223777004726558,
+          "ig_over_input": 0.9217619447547235,
+          "gradcam_share": 0.4332831304506756,
+          "random_ig_share": 0.7193029604341934,
+          "random_ig_over_input": 1.0653114582577852
+        }
+      }
+    },
+    {
+      "sample_id": "099_axion_nominal",
+      "path": "099_axion_nominal.npy",
+      "group": 99,
+      "condition": "nominal",
+      "label": "axion",
+      "predicted": "axion",
+      "probabilities": [
+        0.0001774896663846448,
+        0.11658844351768494,
+        0.8832340240478516
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5610666666666667,
+      "ig": {
+        "score": 3.2723193168640137,
+        "baseline_score": 1.3911267518997192,
+        "completeness_gap": -0.09478560474603981
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.6741636001331449
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5917451691308045,
+        "spearman_all_pixels": 0.9212323867837583,
+        "gradcam_spearman_all_pixels": 0.13917337001220803
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.4946487583420215,
+          "ig_share": 0.4530204561271437,
+          "ig_over_input": 0.9158427035086295,
+          "gradcam_share": 0.30775621469836256,
+          "random_ig_share": 0.545318099914005,
+          "random_ig_over_input": 1.1024349919361338
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.6796746144032615,
+          "ig_share": 0.7442758416606696,
+          "ig_over_input": 1.0950472856987994,
+          "gradcam_share": 0.5962157002756042,
+          "random_ig_share": 0.7300242414749893,
+          "random_ig_over_input": 1.0740790166422998
+        }
+      }
+    },
+    {
+      "sample_id": "099_axion_noise_redraw",
+      "path": "099_axion_noise_redraw.npy",
+      "group": 99,
+      "condition": "noise_redraw",
+      "label": "axion",
+      "predicted": "cdm",
+      "probabilities": [
+        0.00027315245824865997,
+        0.7354913353919983,
+        0.2642355263233185
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5700888888888889,
+      "ig": {
+        "score": 1.8137356042861938,
+        "baseline_score": 1.3911267518997192,
+        "completeness_gap": 0.0059635189746085615
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.5351384187568807
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5804832470972845,
+        "spearman_all_pixels": 0.915562904018149,
+        "gradcam_spearman_all_pixels": 0.1411007508185748
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.49135221004494034,
+          "ig_share": 0.44274785745515893,
+          "ig_over_input": 0.9010804233783014,
+          "gradcam_share": 0.3080931607049452,
+          "random_ig_share": 0.5507220664170678,
+          "random_ig_over_input": 1.1208295295277033
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.6753726805441975,
+          "ig_share": 0.7426199671167946,
+          "ig_over_input": 1.0995706348654952,
+          "gradcam_share": 0.6000669832984695,
+          "random_ig_share": 0.7362603898905133,
+          "random_ig_over_input": 1.090154237949415
+        }
+      }
+    },
+    {
+      "sample_id": "099_axion_mass_095",
+      "path": "099_axion_mass_095.npy",
+      "group": 99,
+      "condition": "mass_095",
+      "label": "axion",
+      "predicted": "cdm",
+      "probabilities": [
+        0.13006751239299774,
+        0.5255165100097656,
+        0.3444160223007202
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5587555555555556,
+      "ig": {
+        "score": 0.12058398872613907,
+        "baseline_score": 1.3911267518997192,
+        "completeness_gap": 0.006458731484947577
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.480312192854957
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5852384158829943,
+        "spearman_all_pixels": 0.920845690213749,
+        "gradcam_spearman_all_pixels": 0.004830124602497282
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.5034088819654466,
+          "ig_share": 0.4877229430508675,
+          "ig_over_input": 0.9688405598778136,
+          "gradcam_share": 0.2544856381883593,
+          "random_ig_share": 0.5539001569595846,
+          "random_ig_over_input": 1.100298736877677
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.679133495742477,
+          "ig_share": 0.7895581541387747,
+          "ig_over_input": 1.1625963953899427,
+          "gradcam_share": 0.506029766857295,
+          "random_ig_share": 0.7362340756562494,
+          "random_ig_over_input": 1.0840785799430288
+        }
+      }
+    },
+    {
+      "sample_id": "099_axion_mass_0975",
+      "path": "099_axion_mass_0975.npy",
+      "group": 99,
+      "condition": "mass_0975",
+      "label": "axion",
+      "predicted": "axion",
+      "probabilities": [
+        0.001962473150342703,
+        0.193883016705513,
+        0.8041544556617737
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5576444444444445,
+      "ig": {
+        "score": 2.3097119331359863,
+        "baseline_score": 1.3911267518997192,
+        "completeness_gap": -0.025645793658057414
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.6893618528031326
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5943447051893118,
+        "spearman_all_pixels": 0.922989667883244,
+        "gradcam_spearman_all_pixels": 0.13471845992955106
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.4989979620558841,
+          "ig_share": 0.4709866708958396,
+          "ig_over_input": 0.9438649187170279,
+          "gradcam_share": 0.3044404326320077,
+          "random_ig_share": 0.5442647388345442,
+          "random_ig_over_input": 1.090715354010986
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.6783788542932327,
+          "ig_share": 0.7679231702871073,
+          "ig_over_input": 1.131997504679249,
+          "gradcam_share": 0.5939253747262536,
+          "random_ig_share": 0.7303744193525825,
+          "random_ig_over_input": 1.0766467951208787
+        }
+      }
+    },
+    {
+      "sample_id": "099_axion_mass_1025",
+      "path": "099_axion_mass_1025.npy",
+      "group": 99,
+      "condition": "mass_1025",
+      "label": "axion",
+      "predicted": "axion",
+      "probabilities": [
+        1.580889875185676e-05,
+        0.07060252130031586,
+        0.9293816685676575
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5608888888888889,
+      "ig": {
+        "score": 4.212347030639648,
+        "baseline_score": 1.3911267518997192,
+        "completeness_gap": -0.04606752364650646
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.6745147770528032
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5934197811486337,
+        "spearman_all_pixels": 0.9216212242031343,
+        "gradcam_spearman_all_pixels": 0.19412800194525628
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.4882184947700303,
+          "ig_share": 0.45057163634258823,
+          "ig_over_input": 0.9228893234674053,
+          "gradcam_share": 0.31081517493731214,
+          "random_ig_share": 0.5449766984020697,
+          "random_ig_over_input": 1.1162557425416149
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.6795214250365403,
+          "ig_share": 0.7437700983439904,
+          "ig_over_input": 1.094549886052519,
+          "gradcam_share": 0.5989295859550406,
+          "random_ig_share": 0.739334386604061,
+          "random_ig_over_input": 1.0880221864443853
+        }
+      }
+    },
+    {
+      "sample_id": "099_axion_mass_105",
+      "path": "099_axion_mass_105.npy",
+      "group": 99,
+      "condition": "mass_105",
+      "label": "axion",
+      "predicted": "axion",
+      "probabilities": [
+        2.9542597985710017e-06,
+        0.057336002588272095,
+        0.9426610469818115
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5629333333333333,
+      "ig": {
+        "score": 4.808055400848389,
+        "baseline_score": 1.3911267518997192,
+        "completeness_gap": 0.009433976778401743
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.6738741224405013
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.603246153235751,
+        "spearman_all_pixels": 0.922775409157535,
+        "gradcam_spearman_all_pixels": 0.1391736369843978
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.4801326474817929,
+          "ig_share": 0.44065157023446466,
+          "ig_over_input": 0.9177704797738725,
+          "gradcam_share": 0.31315451859543725,
+          "random_ig_share": 0.5124395161727072,
+          "random_ig_over_input": 1.0672873816441308
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.6794519069896918,
+          "ig_share": 0.7306067396649834,
+          "ig_over_input": 1.0752883789846623,
+          "gradcam_share": 0.6011985923901587,
+          "random_ig_share": 0.724075841015489,
+          "random_ig_over_input": 1.065676368800705
+        }
+      }
+    },
+    {
+      "sample_id": "099_axion_ring_matched",
+      "path": "099_axion_ring_matched.npy",
+      "group": 99,
+      "condition": "ring_matched",
+      "label": "axion",
+      "predicted": "no_sub",
+      "probabilities": [
+        0.637908399105072,
+        0.2724914252758026,
+        0.08960013091564178
+      ],
+      "ring_radius_arcsec": 1.2782727390698647,
+      "ring_radius_px": 25.565454781397293,
+      "signal_pixel_fraction": 0.5575111111111111,
+      "ig": {
+        "score": -1.0635128021240234,
+        "baseline_score": 1.3911267518997192,
+        "completeness_gap": -0.025780631062597426
+      },
+      "gradcam": {
+        "spearman_with_ig_signal_pixels": 0.17705291250584804
+      },
+      "sanity": {
+        "spearman_signal_pixels": 0.5957663543041338,
+        "spearman_all_pixels": 0.9233080156946121,
+        "gradcam_spearman_all_pixels": 0.05633059360604336
+      },
+      "annuli": {
+        "0.25": {
+          "area_fraction": 0.07093333333333333,
+          "input_share": 0.5035279320655349,
+          "ig_share": 0.49388679282206116,
+          "ig_over_input": 0.9808528214037211,
+          "gradcam_share": 0.20189406968049062,
+          "random_ig_share": 0.5396822454174689,
+          "random_ig_over_input": 1.0718020015366863
+        },
+        "0.5": {
+          "area_fraction": 0.14328888888888888,
+          "input_share": 0.678096482677844,
+          "ig_share": 0.7923598749173217,
+          "ig_over_input": 1.168506097817002,
+          "gradcam_share": 0.38430295090562583,
+          "random_ig_share": 0.7228095912519681,
+          "random_ig_over_input": 1.065939154259508
+        }
+      }
+    }
+  ],
+  "per_class_sanity": {
+    "no_sub": {
+      "n": 21,
+      "mean_spearman_signal_pixels": 0.5787088141936056,
+      "mean_spearman_all_pixels": 0.9202172843461659,
+      "mean_gradcam_spearman_all_pixels": -0.021114776725724066
+    },
+    "cdm": {
+      "n": 21,
+      "mean_spearman_signal_pixels": 0.5655460269847348,
+      "mean_spearman_all_pixels": 0.9171883866396691,
+      "mean_gradcam_spearman_all_pixels": 0.20903607586488468
+    },
+    "axion": {
+      "n": 21,
+      "mean_spearman_signal_pixels": 0.5579340407331191,
+      "mean_spearman_all_pixels": 0.9161740450015201,
+      "mean_gradcam_spearman_all_pixels": 0.10142255483590261
+    }
+  }
+}

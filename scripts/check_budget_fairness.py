@@ -1,4 +1,4 @@
-"""Verify the published Kendall tau, gain ratio, hybrid deficits, and training costs offline.
+"""Verify the published Kendall tau, mean gains, hybrid deficits, and training costs offline.
 
     uv run python scripts/check_budget_fairness.py [--docs docs]
 
@@ -19,7 +19,12 @@ from statistics import mean
 SHORTLIST = {25: "e4_budget_validity.json", 50: "e4_shortlist_50ep.json"}
 BUDGETS = (10, 25, 50)
 KENDALL = "Shortlist Kendall tau (10 to 50 epochs)"
-GAIN_RATIO = "Attention-based / convolutional mean gain (10 to 25 epochs)"
+GAINS = {
+    group: f"Mean gain from 10 to 25 epochs, {group} (percentage points)"
+    for group in (
+        "convolutional (cnn + resnet)", "attention-based (hybrid + vit)", "all non-convolutional",
+    )
+}
 DEFICITS = {epochs: f"Hybrid deficit at {epochs} epochs (percentage points)" for epochs in BUDGETS}
 
 # Training costs. The search log times the 10-epoch runs of rounds 1 and 2.
@@ -167,12 +172,10 @@ def calculate_figures(data_dir: Path) -> dict[str, float]:
     if not conv or not attention or len(hybrids) != 1:
         raise ValueError("E4 reports need convolutional and attention-based candidates and one hybrid")
     hybrid = hybrids[0]
-    conv_gain = mean(scores[25][name] - scores[10][name] for name in conv)
-    attention_gain = mean(scores[25][name] - scores[10][name] for name in attention)
-    if conv_gain == 0:
-        raise ValueError("The convolutional mean gain is zero, so the gain ratio is undefined")
-
-    figures = {KENDALL: tau, GAIN_RATIO: attention_gain / conv_gain}
+    non_conv = [name for name in families if name not in conv]
+    figures = {KENDALL: tau}
+    for label, names in zip(GAINS.values(), (conv, attention, non_conv), strict=True):
+        figures[label] = 100 * mean(scores[25][name] - scores[10][name] for name in names)
     for epochs, label in DEFICITS.items():
         accuracy = scores[epochs]
         figures[label] = 100 * (max(accuracy[name] for name in conv) - accuracy[hybrid])
@@ -198,10 +201,10 @@ def _published_figures(path: Path) -> dict[str, str]:
         rf"\s*{number} between 10 and 50",
         "10-to-50-epoch Kendall tau",
     )
-    (ratio,) = extract(
-        rf"^\|\s*attention-based \(hybrid \+ vit\)\s*\|[^|\n]+\|[^|\n]+\|\s*{number}\s*[x×]\s*\|",
-        "attention-based mean-gain ratio",
-    )
+    gains = {
+        label: extract(rf"^\|\s*{re.escape(group)}\s*\|[^|\n]+\|\s*{number}\s*\|$", f"mean gain, {group}")[0]
+        for group, label in GAINS.items()
+    }
     deficits = extract(
         rf"deficit against the leading convolutional model narrows monotonically:\s*"
         rf"{number}\s+points at 10 epochs,\s*{number}\s+at 25,\s*{number}\s+at 50",
@@ -232,7 +235,7 @@ def _published_figures(path: Path) -> dict[str, str]:
                 seconds[_seconds_label(name, epochs)] = cell
     return {
         KENDALL: tau,
-        GAIN_RATIO: ratio,
+        **gains,
         **dict(zip(DEFICITS.values(), deficits, strict=True)),
         **seconds,
         **dict(zip((LOWEST, HIGHEST, FACTOR), cost_range, strict=True)),

@@ -275,10 +275,10 @@ def _require_result(
 
 async def main() -> int:
     p = argparse.ArgumentParser(description="Real DeepLense classification pipeline")
-    p.add_argument("--data-root", required=True, help="Dir containing train/ and val/.")
+    p.add_argument("--data-root", type=os.path.expanduser, required=True, help="Dir containing train/ and val/.")
     p.add_argument("--classes", default="no_sub,cdm,axion")
     p.add_argument("--model", default="gpt-5.2", help="OpenAI model for the agents' reasoning.")
-    p.add_argument("--out-json", default=None, help="Where to write the results JSON.")
+    p.add_argument("--out-json", type=os.path.expanduser, default=None, help="Where to write the results JSON.")
     p.add_argument(
         "--save-probabilities",
         action="store_true",

@@ -9,6 +9,7 @@ workflow agreed on 2026-07-11; the validated code is what gets handed to Michael
 
 from __future__ import annotations
 
+import asyncio
 import io
 import re
 from dataclasses import asdict
@@ -204,8 +205,12 @@ class SimulationCodegenAgent(DLensBaseAgent):
         debug: bool = False,
         retries: int = 2,
     ) -> None:
-        if isinstance(max_retries, bool) or max_retries < 1:
-            raise ValueError(f"max_retries must be >= 1, got {max_retries!r}")
+        if (
+            isinstance(max_retries, bool)
+            or not isinstance(max_retries, int)
+            or max_retries < 1
+        ):
+            raise ValueError(f"max_retries must be an integer >= 1, got {max_retries!r}")
         # Fail before any model call is paid for, not when the sandbox first runs.
         _validate_timeout(timeout)
         if config is None:
@@ -245,6 +250,10 @@ class SimulationCodegenAgent(DLensBaseAgent):
 
         ``expected_shape`` (when the request pins an image size) is enforced by the
         validation harness and included in the retry feedback.
+
+        The sandbox runs in a worker thread, which can't be stopped from outside: if
+        the caller cancels, the script still runs until it ends or reaches the sandbox
+        timeout, and ``asyncio.run()`` waits for it.
         """
         last_error: str | None = None
         code = ""
@@ -253,7 +262,9 @@ class SimulationCodegenAgent(DLensBaseAgent):
         for attempt in range(1, self.max_retries + 1):
             program = (await self.generate(spec, last_error=last_error)).output
             code, reasoning = program.code, program.reasoning
-            exec_result = self.sandbox.run(code, timeout=self.timeout)
+            exec_result = await asyncio.to_thread(
+                self.sandbox.run, code, timeout=self.timeout
+            )
             validation = validate_output(exec_result, expected_shape=expected_shape)
             if validation.passed:
                 return CodegenResult(

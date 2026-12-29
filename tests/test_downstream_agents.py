@@ -36,6 +36,7 @@ from dlens.tools._torch_backends import _load_images
 from dlens.tools._training import (
     CentroidTrainBackend,
     MockTrainBackend,
+    _standardize,
     build_dataset_ref,
     get_train_backend,
     load_dataset,
@@ -666,6 +667,58 @@ def test_real_backends_chain(tmp_path: Path):
     assert len(ar.confusion_matrix) == 2 and len(ar.confusion_matrix[0]) == 2
     assert set(ar.per_class) == {"a", "b"}
     assert ar.macro_auc is not None and 0.0 <= ar.macro_auc <= 1.0
+
+
+def _make_split_with_pixel(
+    root: Path, pixel: float, *, jitter: float, seed: int, n_per: int = 30
+) -> DatasetRef:
+    """Two separable float64 classes whose first pixel is ``pixel`` plus normal noise."""
+    root.mkdir()
+    rng = np.random.default_rng(seed)
+    for label, name in enumerate(["a", "b"]):
+        for i in range(n_per):
+            image = label + rng.normal(0, 0.05, size=(8, 8))
+            image[0, 0] = pixel + jitter * rng.normal()
+            np.save(root / f"{name}_{i:04d}.npy", image)
+    return DatasetRef(
+        root=str(root), class_names=["a", "b"], image_shape=(8, 8), num_samples=2 * n_per
+    )
+
+
+@pytest.mark.parametrize("pixel", [0.1, 0.7])
+def test_centroid_train_saves_unit_std_for_constant_pixel(tmp_path: Path, pixel: float):
+    # The mean of these constants is rounded, so their computed std is tiny but not zero.
+    dataset = _make_split_with_pixel(tmp_path / "train", pixel, jitter=0.0, seed=0)
+    trained = CentroidTrainBackend(output_root=str(tmp_path / "models")).train(
+        dataset, _arch(), _cfg()
+    )
+    x, _ = load_dataset(dataset)
+    with np.load(trained.weights_path) as checkpoint:
+        assert checkpoint["std"][0] == 1.0
+        np.testing.assert_array_equal(checkpoint["std"][1:], x[:, 1:].std(axis=0))
+
+
+def test_centroid_val_accuracy_does_not_depend_on_constant_pixel_value(tmp_path: Path):
+    accuracy = {}
+    for pixel in (0.5, 0.1):
+        root = tmp_path / str(pixel)
+        root.mkdir()
+        train = _make_split_with_pixel(root / "train", pixel, jitter=0.0, seed=0)
+        val = _make_split_with_pixel(root / "val", pixel, jitter=0.01, seed=1)
+        trained = CentroidTrainBackend(output_root=str(root / "models")).train(
+            train, _arch(), _cfg()
+        )
+        accuracy[pixel] = CentroidInferBackend().infer(trained.weights_path, val).accuracy
+    assert accuracy[0.5] == 1.0
+    assert accuracy[0.1] == accuracy[0.5]
+
+
+@pytest.mark.parametrize("scale", [1.0, 1e-20])
+def test_standardize_keeps_exact_std_of_varying_pixels(scale: float):
+    # Real variation in very small values must not be mistaken for rounding error.
+    x = scale * np.random.default_rng(0).normal(size=(30, 4))
+    _, _, sd = _standardize(x)
+    np.testing.assert_array_equal(sd, x.std(axis=0))
 
 
 def test_mock_backends_are_deterministic():

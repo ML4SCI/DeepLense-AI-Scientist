@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import warnings
 
 import numpy as np
@@ -367,11 +368,13 @@ def test_agent_fails_after_max_retries():
     assert res.reasoning  # reasoning is carried even when validation fails
 
 
-@pytest.mark.parametrize("bad", [0, -1, True])
+@pytest.mark.parametrize(
+    "bad", [0, -1, True, 1.5, 2.0, float("nan"), float("inf"), "2", None]
+)
 def test_agent_rejects_max_retries_below_one(bad):
     # A misconfigured retry budget must fail loudly at construction, not later
     # as a "no attempt made" generation failure.
-    with pytest.raises(ValueError, match=r"max_retries must be >= 1, got"):
+    with pytest.raises(ValueError, match=r"max_retries must be an integer >= 1, got"):
         SimulationCodegenAgent(
             model=make_scripted_codegen_model(), sandbox=LocalSandbox(), max_retries=bad
         )
@@ -380,7 +383,7 @@ def test_agent_rejects_max_retries_below_one(bad):
 def test_agent_rejects_max_retries_before_building_the_default_model():
     # The check runs first: with no model or sandbox injected, a bad value must
     # raise ValueError rather than touching OpenAI or Docker setup.
-    with pytest.raises(ValueError, match="max_retries must be >= 1"):
+    with pytest.raises(ValueError, match="max_retries must be an integer >= 1"):
         SimulationCodegenAgent(max_retries=0)
 
 
@@ -1491,3 +1494,38 @@ def test_local_sandbox_seeded_stack_round_trip():
     a2 = np.load(io.BytesIO(r2.output), allow_pickle=False)
     assert np.array_equal(a1, a2)
     assert not np.array_equal(a1[0], a1[1])
+
+
+def test_event_loop_keeps_running_while_the_sandbox_runs():
+    started, other_task_ran = threading.Event(), threading.Event()
+    timeouts = []
+
+    class WaitingSandbox:
+        name = "waiting"
+
+        def run(self, code, *, timeout=120.0):
+            timeouts.append(timeout)
+            started.set()
+            # Set in time only if another task gets a turn while the script runs.
+            if other_task_ran.wait(timeout=2):
+                return ExecResult(ok=False, error="script failed")
+            return ExecResult(ok=False, error="event loop was blocked")
+
+    async def other_task():
+        while not started.is_set():
+            await asyncio.sleep(0.01)
+        other_task_ran.set()
+
+    async def scenario():
+        agent = SimulationCodegenAgent(
+            model=_capturing_codegen_model([]), sandbox=WaitingSandbox(),
+            max_retries=1, timeout=45.0,
+        )
+        result, _ = await asyncio.gather(
+            agent.generate_and_validate(SimSpec(description="x")), other_task()
+        )
+        return result
+
+    res = asyncio.run(scenario())
+    assert res.validation.message == "script failed"
+    assert timeouts == [45.0]

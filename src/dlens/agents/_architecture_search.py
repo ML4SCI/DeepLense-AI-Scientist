@@ -398,8 +398,8 @@ class ArchitectureSearch:
             ("candidate_epochs", candidate_epochs),
             ("rounds", rounds),
         ):
-            if isinstance(value, bool) or value < 1:
-                raise ValueError(f"{name} must be >= 1, got {value!r}")
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"{name} must be an integer >= 1, got {value!r}")
         # Otherwise TrainingConfig rejects it only in _evaluate, after the
         # generator and judge calls.
         if candidate_epochs > MAX_EPOCHS:
@@ -407,8 +407,8 @@ class ArchitectureSearch:
                 f"candidate_epochs must be <= {MAX_EPOCHS} (the TrainingConfig limit), "
                 f"got {candidate_epochs!r}"
             )
-        if isinstance(explore_k, bool) or explore_k < 0:
-            raise ValueError(f"explore_k must be >= 0, got {explore_k!r}")
+        if isinstance(explore_k, bool) or not isinstance(explore_k, int) or explore_k < 0:
+            raise ValueError(f"explore_k must be an integer >= 0, got {explore_k!r}")
         if explore_seed is not None and isinstance(explore_seed, bool):
             raise ValueError(f"explore_seed must be an int or None, got {explore_seed!r}")
         if time_cap_s is not None and (
@@ -440,6 +440,11 @@ class ArchitectureSearch:
                     raise ValueError(
                         f"halving_rungs entries must be integers >= 1, got {r!r}"
                     )
+                if r > MAX_EPOCHS:
+                    raise ValueError(
+                        f"halving_rungs entries must be <= {MAX_EPOCHS} (the TrainingConfig limit), "
+                        f"got {r!r}"
+                    )
             for a, b in zip(rungs_list, rungs_list[1:]):
                 if a >= b:
                     raise ValueError(
@@ -456,6 +461,11 @@ class ArchitectureSearch:
             or recheck_epochs < 1
         ):
             raise ValueError(f"recheck_epochs must be >= 1 or None, got {recheck_epochs!r}")
+        if recheck_epochs is not None and recheck_epochs > MAX_EPOCHS:
+            raise ValueError(
+                f"recheck_epochs must be <= {MAX_EPOCHS} (the TrainingConfig limit), "
+                f"got {recheck_epochs!r}"
+            )
         if recheck_top_n == 0 and recheck_epochs is not None:
             raise ValueError("recheck_epochs requires recheck_top_n > 0")
         if recheck_top_n > 0 and recheck_epochs is None:
@@ -532,6 +542,7 @@ class ArchitectureSearch:
     ) -> list[float]:
         probe_cfg = TrainingConfig(loss="cross_entropy", epochs=1, batch_size=32)
         probe_times: list[float] = []
+        round_probe_times: list[float] = []
         has_output_root = hasattr(self.train_backend, "_output_root")
         orig_root = getattr(self.train_backend, "_output_root", None)
         with tempfile.TemporaryDirectory(prefix="dlens_probe_") as tmp_dir:
@@ -546,14 +557,17 @@ class ArchitectureSearch:
                     except Exception as err:
                         if failures is None:
                             raise
+                        round_probe_times.append(round(time.monotonic() - p0, 3))
                         failures.append(_failure(i, spec.name, "probe", err))
                         _print_failure(f"round{rnd} probe", spec.name, err)
                         continue
-                    probe_times.append(round(time.monotonic() - p0, 3))
+                    elapsed = round(time.monotonic() - p0, 3)
+                    probe_times.append(elapsed)
+                    round_probe_times.append(elapsed)
             finally:
                 if has_output_root:
                     self.train_backend._output_root = orig_root
-        timings[f"round{rnd}_probe_s"] = round(sum(probe_times), 1)
+        timings[f"round{rnd}_probe_s"] = round(sum(round_probe_times), 1)
         return probe_times
 
     async def search(
@@ -569,6 +583,7 @@ class ArchitectureSearch:
         # Everything measured so far, in proposal order, so round r>1 can be told
         # what has already been tried and how it scored.
         history: list[tuple[ArchitectureSpec, CandidateEval]] = []
+        failed_later_rung: set[tuple] = set()
         evaluated: set[tuple] = set()
         all_proposed: list[ArchitectureSpec] = []
         all_dropped: list[str] = []
@@ -602,6 +617,8 @@ class ArchitectureSearch:
                             line += f" [epochs={ev.epochs_completed}/{max_ep}]"
                         if ev.over_budget:
                             line += f" [OVER BUDGET: {ev.train_seconds}s]"
+                    if self.strategy == "halving" and _structure_key(sp) in failed_later_rung:
+                        line += " [FAILED when trained for more epochs]"
                     lines.append(line)
                 table = "\n".join(lines)
                 prompt = f"{task_description}" + ARCH_GENERATOR_ITERATIVE_SUFFIX.format(
@@ -784,6 +801,11 @@ class ArchitectureSearch:
             if eval_failures:
                 round_failures.extend(f.record for f in eval_failures)
                 last_error = eval_failures[-1].error
+                if self.strategy == "halving":
+                    eval_index_set = set(eval_indices)
+                    for failure in eval_failures:
+                        if failure.index in eval_index_set:
+                            failed_later_rung.add(_structure_key(pool[failure.index]))
             rounds_evals.append(evals)
             history.extend(zip((pool[i] for i in eval_indices), evals, strict=True))
             evaluated.update(_structure_key(c) for c in pool)
@@ -844,7 +866,13 @@ class ArchitectureSearch:
         recheck_failed: list[CandidateFailure] = []
         if self.recheck_top_n > 0:
             recheck_evals, best_spec, best_eval, recheck_failed = await self._recheck_top(
-                history, train_ref, val_ref, timings, best_spec, best_eval
+                history,
+                train_ref,
+                val_ref,
+                timings,
+                best_spec,
+                best_eval,
+                failed_later_rung=failed_later_rung,
             )
 
         timings["search_total_s"] = round(
@@ -874,6 +902,7 @@ class ArchitectureSearch:
         timings: dict[str, float],
         fallback_spec: ArchitectureSpec,
         fallback_eval: CandidateEval,
+        failed_later_rung: set[tuple] | frozenset[tuple] = frozenset(),
     ) -> tuple[list[CandidateEval], ArchitectureSpec, CandidateEval, list[CandidateFailure]]:
         """Retrain top uncapped candidates from ``history`` at full recheck budget."""
         eligible = [
@@ -890,7 +919,11 @@ class ArchitectureSearch:
                 best_by_key[key] = (sp, ev)
         ranked = sorted(
             best_by_key.values(),
-            key=lambda item: (item[1].epochs_completed or 0, item[1].val_accuracy),
+            key=lambda item: (
+                _structure_key(item[0]) not in failed_later_rung,
+                item[1].epochs_completed or 0,
+                item[1].val_accuracy,
+            ),
             reverse=True,
         )[: self.recheck_top_n]
         recheck_specs = [sp for sp, _ in ranked]
@@ -1048,6 +1081,7 @@ class ArchitectureSearch:
             except Exception as err:
                 if failures is None:
                     raise
+                timings[f"{tag}_c{idx}_{spec.name}_s"] = round(time.monotonic() - t0, 1)
                 failures.append(_failure(idx, spec.name, "evaluate", err))
                 _print_failure(tag, spec.name, err)
                 continue

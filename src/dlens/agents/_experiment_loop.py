@@ -280,16 +280,18 @@ class ExperimentLoop:
             collapsed = val_acc < val_floor
             # Allow subtraction roundoff when the drop is exactly at the limit.
             regressed = peak_val >= 0.0 and (peak_val - val_acc) > max_val_regression + 1e-9
+            # Allow for four-decimal training accuracy and subtraction roundoff.
+            gap_closed = abs(gap) <= gap_threshold + 5e-5 + 1e-9
 
             guard: Optional[str] = None
             guard_kind: Optional[Literal["gap_closed", "patience", "iteration_budget"]] = None
-            if abs(gap) <= gap_threshold and not (collapsed or regressed):
+            if gap_closed and not (collapsed or regressed):
                 guard = (
                     f"absolute train/val gap {abs(gap):.3f} <= threshold "
                     f"{gap_threshold} — gap closed."
                 )
                 guard_kind = "gap_closed"
-            elif abs(gap) <= gap_threshold:
+            elif gap_closed:
                 why = (
                     f"val {val_acc:.4f} below floor {val_floor:.3f} (chance {chance:.3f})"
                     if collapsed
@@ -521,7 +523,17 @@ def _apply(
     """
     arch_updates, cfg_updates, _ = _split_params(params)
     if arch_updates:
-        arch = ArchitectureSpec(**{**arch.model_dump(), **arch_updates})
+        data = arch.model_dump()
+        if "family" in arch_updates:
+            try:
+                next_family = ArchFamily(arch_updates["family"])
+            except ValueError:
+                next_family = arch_updates["family"]
+            # Stale depths/widths from another family bypass presets and guards.
+            if next_family != arch.family:
+                data["depths"] = None
+                data["widths"] = None
+        arch = ArchitectureSpec(**{**data, **arch_updates})
     if cfg_updates:
         cfg = TrainingConfig(**{**cfg.model_dump(), **cfg_updates})
         # The schema allows "mse" for other callers, but the loop only trains

@@ -76,6 +76,12 @@ def main() -> int:
     p.add_argument("--out", required=True)
     args = p.parse_args()
 
+    if os.path.isdir(args.out):
+        p.error(
+            f"argument --out: {args.out} is a directory; "
+            f"pass a file path such as {os.path.join(args.out, 'results.json')}"
+        )
+
     out_resolved = Path(args.out).expanduser().resolve()
     for published in PUBLISHED_ARTIFACTS:
         published_resolved = published.resolve()
@@ -163,8 +169,8 @@ def main() -> int:
 
     for c in pick:
         spec = ArchitectureSpec.model_validate({
-            "name": c["name"], "family": c["family"], "input_shape": [150, 150],
-            "channels": 1, "num_classes": 3, "depths": c["depths"], "widths": c["widths"],
+            "name": c["name"], "family": c["family"], "input_shape": list(train_ref.image_shape),
+            "channels": 1, "num_classes": len(classes), "depths": c["depths"], "widths": c["widths"],
             "physics_informed": False, "rationale": "",
         })
         rank = ranks[spec.name]

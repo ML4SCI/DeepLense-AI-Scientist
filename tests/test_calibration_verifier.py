@@ -466,6 +466,74 @@ def test_missing_split_is_not_a_conflict(tmp_path, report_split, evidence_split)
     assert [r.status for r in verify_calibration_claims(claims, evidence)] == ["verified"] * 2
 
 
+SAMPLE_FILENAMES = ["a_0.npy", "b_1.npy", "b_2.npy", "a_3.npy", "a_4.npy"]
+OTHER_FILENAMES = ["a_5.npy", "b_6.npy", "b_7.npy", "a_8.npy", "a_9.npy"]
+
+
+@pytest.mark.parametrize("probabilities", [PROBS, OTHER_PROBS], ids=["same", "other"])
+@pytest.mark.parametrize("filenames", [OTHER_FILENAMES, [*SAMPLE_FILENAMES[:-1], "a_9.npy"]])
+def test_different_sample_filenames_are_unverifiable(tmp_path, probabilities, filenames):
+    claims = _report_claims(
+        tmp_path, run_metadata=RUN, schema_version=2, sample_filenames=SAMPLE_FILENAMES
+    )
+    evidence = _run_artifact_evidence(
+        tmp_path, RUN, schema_version=2, probabilities=probabilities, sample_filenames=filenames
+    )
+    count = len(set(SAMPLE_FILENAMES) - set(filenames))
+    for result in verify_calibration_claims(claims, evidence):
+        _assert_unverifiable(result, "different sample_filenames")
+        assert f"{count} only in the report" in result.reason
+        assert f"{count} only in the evidence" in result.reason
+        example = min(set(SAMPLE_FILENAMES) - set(filenames))
+        assert example in result.reason
+        assert all(name not in result.reason for name in set(SAMPLE_FILENAMES + filenames) - {example})
+
+
+def test_sample_filenames_are_compared_without_order(tmp_path):
+    claims = _report_claims(
+        tmp_path, run_metadata=RUN, schema_version=2, sample_filenames=SAMPLE_FILENAMES
+    )
+    # Reorder complete rows, preserving each filename's label and probabilities.
+    order = [4, 3, 2, 1, 0]
+    filenames = [SAMPLE_FILENAMES[i] for i in order]
+    evidence = _run_artifact_evidence(
+        tmp_path, RUN, schema_version=2, sample_filenames=filenames,
+        probabilities=[PROBS[i] for i in order], true_labels=[LABELS[i] for i in order],
+    )
+    assert all(claim.sample_filenames == SAMPLE_FILENAMES for claim in claims)
+    assert evidence.sample_filenames == filenames
+    assert [r.status for r in verify_calibration_claims(claims, evidence)] == ["verified"] * 2
+
+
+@pytest.mark.parametrize(
+    "report_names, evidence_names",
+    [(None, SAMPLE_FILENAMES), (SAMPLE_FILENAMES, None), (None, None)],
+)
+def test_missing_sample_filenames_are_not_a_conflict(tmp_path, report_names, evidence_names):
+    claims = _report_claims(tmp_path, run_metadata=RUN, sample_filenames=report_names)
+    evidence = _run_artifact_evidence(tmp_path, RUN, sample_filenames=evidence_names)
+    assert [r.status for r in verify_calibration_claims(claims, evidence)] == ["verified"] * 2
+
+
+def test_live_evidence_without_sample_filenames_is_unchanged(tmp_path):
+    claims = _report_claims(tmp_path, run_metadata=RUN, sample_filenames=SAMPLE_FILENAMES)
+    evidence = _run_state_evidence(tmp_path, RUN)
+    assert evidence.sample_filenames is None
+    assert [r.status for r in verify_calibration_claims(claims, evidence)] == ["verified"] * 2
+
+
+@pytest.mark.parametrize("malformed", ["a_0.npy", 123, {"a_0.npy": True}, [["a_0.npy"]], [1]])
+@pytest.mark.parametrize("filenames", [SAMPLE_FILENAMES, None], ids=["named", "legacy"])
+def test_malformed_report_sample_filenames_are_unverifiable(tmp_path, malformed, filenames):
+    artifact = load_probabilities_artifact(_write_artifact(tmp_path, run_metadata=RUN))
+    report = build_calibration_report(artifact, bootstrap_replicates=0)
+    report["provenance"]["sample_filenames"] = malformed
+    claims = claims_from_calibration_report(report)
+    evidence = _run_artifact_evidence(tmp_path, RUN, sample_filenames=filenames)
+    for result in verify_calibration_claims(claims, evidence):
+        _assert_unverifiable(result, "sample_filenames must be a list of strings")
+
+
 @pytest.mark.parametrize("report_id, evidence_id", [(None, "new"), ("old", None)])
 def test_missing_inference_run_id_is_not_a_conflict(tmp_path, report_id, evidence_id):
     claims = _report_claims(tmp_path, run_metadata={**RUN, "inference_run_id": report_id})

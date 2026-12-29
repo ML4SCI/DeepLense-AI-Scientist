@@ -95,6 +95,19 @@ def test_build_manifest_training_run_has_only_iteration_key(tmp_path):
     assert data["training_runs"] == [{"iteration": 1}]
 
 
+def test_build_manifest_skips_run_without_train_result(tmp_path):
+    manifest = build_run_manifest(
+        manifest_path=tmp_path / "manifest.json",
+        state=ExperimentState(
+            hypothesis="Test experiment",
+            runs=[ExperimentRun(iteration=1)],
+        ),
+    )
+
+    assert manifest.training_runs == []
+    assert manifest.artifacts == []
+
+
 def test_build_manifest_prefers_recorded_checkpoint_hash(tmp_path):
     missing_weights = tmp_path / "missing" / "model.pt"
     recorded_hash = "ab" * 32

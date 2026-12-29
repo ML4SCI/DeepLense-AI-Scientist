@@ -53,3 +53,22 @@ def test_minimum_max_iterations_pass_validation(monkeypatch):
 
     with pytest.raises(PipelineReached, match="AI-Scientist pipeline"):
         asyncio.run(script.main())
+
+
+def test_simulate_and_assemble_passes_source_redshift_check(tmp_path):
+    """Demo configs satisfy the real DeepLenseSim source-redshift check (#1038)."""
+    from dlens.tools._sim_backends import MockBackend, _validate_source_redshift
+
+    class CheckingMockBackend:
+        name = "mock"
+
+        def __init__(self):
+            self._inner = MockBackend(seed=7)
+
+        def generate(self, config, *, seed=None):
+            _validate_source_redshift(config)
+            return self._inner.generate(config, seed=seed)
+
+    dataset = script.simulate_and_assemble(CheckingMockBackend(), tmp_path, n_images=2)
+    assert dataset.num_samples == 6
+    assert dataset.class_names == ["no_sub", "cdm", "vortex"]

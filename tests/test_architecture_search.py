@@ -501,7 +501,7 @@ def test_search_keeps_global_winner_across_rounds(monkeypatch):
     assert result.winner_eval.val_accuracy == 0.25
 
 
-@pytest.mark.parametrize("bad_top_k", [0, -1, -5, False, True])
+@pytest.mark.parametrize("bad_top_k", [0, -1, -5, False, True, 2.5, 3.0, float("nan"), "2", None])
 def test_search_rejects_non_positive_top_k(bad_top_k):
     with pytest.raises(ValueError, match="top_k"):
         ArchitectureSearch(
@@ -514,7 +514,7 @@ def test_search_rejects_non_positive_top_k(bad_top_k):
 
 
 @pytest.mark.parametrize("param", ["num_candidates", "candidate_epochs"])
-@pytest.mark.parametrize("bad_value", [0, -1, False, True])
+@pytest.mark.parametrize("bad_value", [0, -1, False, True, 2.5, 3.0, float("nan"), "2", None])
 def test_search_rejects_non_positive_search_params(param, bad_value):
     generator = Mock()
     judge = Mock()
@@ -558,9 +558,9 @@ def test_search_accepts_candidate_epochs_at_the_training_config_limit():
     assert search.candidate_epochs == 1000
 
 
-@pytest.mark.parametrize("bad_rounds", [0, -1, -3, False, True])
+@pytest.mark.parametrize("bad_rounds", [0, -1, -3, False, True, 2.5, 3.0, float("nan"), "2", None])
 def test_search_rejects_invalid_rounds(bad_rounds):
-    with pytest.raises(ValueError, match=f"^rounds must be >= 1, got {bad_rounds!r}$"):
+    with pytest.raises(ValueError, match=f"^rounds must be an integer >= 1, got {bad_rounds!r}$"):
         ArchitectureSearch(
             generator=object(),
             judge=object(),
@@ -1229,7 +1229,7 @@ def test_search_exploration_records_history_and_deduplicates_across_rounds(monke
     assert result.winner.name == "explored_cand"
 
 
-@pytest.mark.parametrize("bad_explore_k", [-1, -3, False, True])
+@pytest.mark.parametrize("bad_explore_k", [-1, -3, False, True, 2.5, 3.0, float("nan"), "2", None])
 def test_search_rejects_invalid_explore_k(bad_explore_k):
     with pytest.raises(ValueError, match="explore_k"):
         ArchitectureSearch(
@@ -1782,6 +1782,7 @@ def test_search_probe_handles_duplicate_candidate_names(monkeypatch):
         ({"strategy": "halving", "halving_rungs": []}, "halving_rungs must not be empty"),
         ({"strategy": "halving", "halving_rungs": "1,2"}, "halving_rungs must be a sequence"),
         ({"strategy": "halving", "halving_rungs": [0, 2]}, "entries must be integers >= 1"),
+        ({"strategy": "halving", "halving_rungs": [1, 1001]}, "entries must be <= 1000"),
         ({"strategy": "halving", "halving_rungs": [True, 2]}, "entries must be integers >= 1"),
         ({"halving_rungs": [4, 2]}, "strictly increasing"),
         ({"halving_rungs": [2, 2]}, "strictly increasing"),
@@ -2214,6 +2215,7 @@ def test_search_halving_breaks_ties_in_pool_order(monkeypatch):
         ({"recheck_top_n": -1, "recheck_epochs": 4}, "recheck_top_n"),
         ({"recheck_top_n": True, "recheck_epochs": 4}, "recheck_top_n"),
         ({"recheck_epochs": 0, "recheck_top_n": 1}, "recheck_epochs"),
+        ({"recheck_epochs": 1001, "recheck_top_n": 1}, "recheck_epochs must be <= 1000"),
         ({"recheck_epochs": True, "recheck_top_n": 1}, "recheck_epochs"),
         ({"recheck_epochs": 8}, "recheck_top_n > 0"),
         ({"recheck_top_n": 1}, "recheck_epochs is required"),
@@ -2241,6 +2243,25 @@ def test_search_rejects_invalid_recheck_options(kwargs, match):
             infer_backend=infer,
             **kwargs,
         )
+
+
+def test_search_accepts_max_epochs_boundary_for_halving_and_recheck():
+    backend = _TimedMockTrainBackend({}, [0.0])
+    infer = _NamedValInferBackend({})
+    search = ArchitectureSearch(
+        generator=ArchitectureGenerator(model=make_scripted_generator([])),
+        judge=ArchitectureJudge(model=make_scripted_judge([])),
+        train_backend=backend,
+        infer_backend=infer,
+        strategy="halving",
+        candidate_epochs=1000,
+        halving_rungs=[1, 1000],
+        recheck_top_n=1,
+        recheck_epochs=1000,
+    )
+    assert search.candidate_epochs == 1000
+    assert search.halving_rungs == (1, 1000)
+    assert search.recheck_epochs == 1000
 
 
 def test_search_recheck_flips_winner_at_full_budget(monkeypatch):
@@ -2746,11 +2767,21 @@ class _FailingTrainBackend:
 
     name = "failing-test"
 
-    def __init__(self, errors: dict[str, Exception]) -> None:
+    def __init__(
+        self,
+        errors: dict[str, Exception],
+        *,
+        clock: list[float] | None = None,
+        durations: dict[str, float] | None = None,
+    ) -> None:
         self._errors = errors
+        self._clock = clock
+        self._durations = durations or {}
         self.trained: list[str] = []
 
     def train(self, dataset, architecture, config):
+        if self._clock is not None:
+            self._clock[0] += self._durations.get(architecture.name, 0.0)
         err = self._errors.get(architecture.name)
         if err is not None:
             raise err
@@ -2765,8 +2796,10 @@ class _FailingTrainBackend:
         )
 
 
-def _failing_search(batches, errors, accuracies, *, ranking=None, rounds=1, **kwargs):
-    backend = _FailingTrainBackend(errors)
+def _failing_search(
+    batches, errors, accuracies, *, ranking=None, rounds=1, clock=None, durations=None, **kwargs
+):
+    backend = _FailingTrainBackend(errors, clock=clock, durations=durations)
     search = ArchitectureSearch(
         generator=ArchitectureGenerator(model=make_scripted_generator(batches)),
         judge=ArchitectureJudge(model=make_scripted_judge(ranking or [0, 1])),
@@ -3036,6 +3069,96 @@ def test_probe_drops_a_candidate_that_raises_and_keeps_the_listing_aligned(monke
     assert result.winner.name == "probe_ok"
 
 
+def test_failed_probe_time_is_included_in_round_probe_total(monkeypatch):
+    from types import SimpleNamespace
+
+    clock = [0.0]
+    monkeypatch.setattr(
+        "dlens.agents._architecture_search.time", SimpleNamespace(monotonic=lambda: clock[0])
+    )
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+    search, _ = _failing_search(
+        [[_cand("probe_bad"), _cand("probe_ok", "cnn")]],
+        {"probe_bad": RuntimeError("probe training failed")},
+        {"probe_ok": 1.0},
+        clock=clock,
+        durations={"probe_bad": 7.0, "probe_ok": 10.0},
+        probe_cost=True,
+    )
+
+    result = _run(search)
+
+    record = result.round_records[0]
+    assert result.timings["round1_probe_s"] == 17.0
+    assert record.probe_times_s == [10.0]
+    assert [(f.name, f.stage) for f in record.failed] == [("probe_bad", "probe")]
+    assert result.timings["search_total_s"] == 27.0
+
+
+def test_all_failed_probes_still_count_toward_round_probe_total(monkeypatch):
+    from types import SimpleNamespace
+
+    clock = [0.0]
+    monkeypatch.setattr(
+        "dlens.agents._architecture_search.time", SimpleNamespace(monotonic=lambda: clock[0])
+    )
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+    search, _ = _failing_search(
+        [
+            [_cand("r1_a"), _cand("r1_b", "cnn")],
+            [
+                _cand("r2_a", "resnet", [1, 2], [16, 32]),
+                _cand("r2_b", "cnn", [2, 2], [8, 16]),
+            ],
+        ],
+        {
+            "r1_a": RuntimeError("first probe training failed"),
+            "r1_b": ValueError("second probe training failed"),
+        },
+        {"r2_a": 1.0, "r2_b": 0.5},
+        clock=clock,
+        durations={"r1_a": 7.0, "r1_b": 3.0, "r2_a": 1.0, "r2_b": 1.0},
+        rounds=2,
+        probe_cost=True,
+    )
+
+    result = _run(search)
+
+    first = result.round_records[0]
+    assert result.timings["round1_probe_s"] == 10.0
+    assert first.probe_times_s == []
+    assert [(f.name, f.stage) for f in first.failed] == [
+        ("r1_a", "probe"),
+        ("r1_b", "probe"),
+    ]
+    assert result.winner.name == "r2_a"
+
+
+def test_failed_evaluation_time_is_included_in_search_total(monkeypatch):
+    from types import SimpleNamespace
+
+    clock = [0.0]
+    monkeypatch.setattr(
+        "dlens.agents._architecture_search.time", SimpleNamespace(monotonic=lambda: clock[0])
+    )
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+    search, _ = _failing_search(
+        [[_cand("eval_bad"), _cand("eval_ok", "cnn")]],
+        {"eval_bad": RuntimeError("evaluation failed")},
+        {"eval_ok": 1.0},
+        clock=clock,
+        durations={"eval_bad": 7.0, "eval_ok": 10.0},
+    )
+
+    result = _run(search)
+
+    assert result.timings["round1_c0_eval_bad_s"] == 7.0
+    assert result.timings["round1_c1_eval_ok_s"] == 10.0
+    assert result.timings["search_total_s"] == 17.0
+    record = result.round_records[0]
+    assert [(f.name, f.stage) for f in record.failed] == [("eval_bad", "evaluate")]
+
+
 def test_halving_drops_a_candidate_that_raises_at_a_rung(monkeypatch):
     monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
     backend = _FailingTrainBackend({"h_boom": RuntimeError("rung blew up")})
@@ -3058,6 +3181,172 @@ def test_halving_drops_a_candidate_that_raises_at_a_rung(monkeypatch):
     assert [(f.name, f.stage) for f in record.failed] == [("h_boom", "evaluate")]
     assert [ev.name for ev in record.evals] == ["h_ok"]
     assert [[ev.name for ev in rung] for rung in record.rung_evals or []] == [["h_ok"], ["h_ok"]]
+
+
+class _RecordingPromptGenerator:
+    """Wraps a generator agent and captures the prompts passed to each round."""
+
+    def __init__(self, inner) -> None:
+        self.inner = inner
+        self.prompts: list[str] = []
+
+    async def arun(self, prompt: str):
+        self.prompts.append(prompt)
+        return await self.inner.arun(prompt)
+
+
+class _RungFailureTrainBackend:
+    """Records (name, epochs) and raises on configured (name, epochs) pairs."""
+
+    def __init__(self, fail_on: dict[tuple[str, int], Exception] | None = None) -> None:
+        self.fail_on = fail_on or {}
+        self.calls: list[tuple[str, int]] = []
+
+    def train(self, train_ref, arch, cfg, **kwargs):
+        self.calls.append((arch.name, cfg.epochs))
+        if (arch.name, cfg.epochs) in self.fail_on:
+            raise self.fail_on[(arch.name, cfg.epochs)]
+        return TrainResult(
+            run_id=f"{arch.name}-{cfg.epochs}",
+            backend="mock",
+            weights_path=f"{arch.name}/model.pt",
+            num_classes=train_ref.num_classes,
+            epochs_run=cfg.epochs,
+            metrics={"train_accuracy": 0.9},
+        )
+
+
+class _ScoreMapInferBackend:
+    """Returns exact accuracies from ``scores`` on 10 binary samples."""
+
+    name = "score-map"
+
+    def __init__(self, scores: dict[str, float]) -> None:
+        self._scores = scores
+
+    def infer(self, weights_path, dataset):
+        name = Path(weights_path).parent.name
+        acc = self._scores[name]
+        n_pos = int(round(acc * 10))
+        return InferResult(
+            run_id="infer",
+            num_samples=10,
+            num_classes=2,
+            predictions=[0] * 10,
+            true_labels=[0] * n_pos + [1] * (10 - n_pos),
+            accuracy=acc,
+            backend=self.name,
+        )
+
+
+def _halving_later_rung_failure_search(
+    monkeypatch,
+    *,
+    fail_on: dict[tuple[str, int], Exception],
+    recheck_top_n: int = 0,
+    recheck_epochs: int | None = None,
+    rounds: int = 1,
+):
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+    cands = [
+        _cand("cand_a", "cnn", [1, 1], [16, 32]),
+        _cand("cand_b", "cnn", [1, 1], [24, 48]),
+        _cand("cand_c", "cnn", [1, 1], [32, 64]),
+        _cand("cand_d", "cnn", [1, 1], [40, 80]),
+    ]
+    batches = [cands] if rounds == 1 else [cands, []]
+    gen = _RecordingPromptGenerator(ArchitectureGenerator(model=make_scripted_generator(batches)))
+    backend = _RungFailureTrainBackend(fail_on)
+    search = ArchitectureSearch(
+        generator=gen,
+        judge=ArchitectureJudge(model=make_scripted_judge([0, 1, 2, 3])),
+        train_backend=backend,
+        infer_backend=_ScoreMapInferBackend(
+            {"cand_a": 0.9, "cand_b": 0.7, "cand_c": 0.6, "cand_d": 0.5}
+        ),
+        num_candidates=4,
+        top_k=4,
+        rounds=rounds,
+        candidate_epochs=4,
+        strategy="halving",
+        halving_rungs=[2, 4],
+        halving_eta=2,
+        recheck_top_n=recheck_top_n,
+        recheck_epochs=recheck_epochs,
+    )
+    return search, backend, gen
+
+
+def test_halving_later_rung_failure_is_noted_in_round2_prompt(monkeypatch):
+    search, _backend, gen = _halving_later_rung_failure_search(
+        monkeypatch,
+        fail_on={("cand_a", 4): RuntimeError("boom at rung 1")},
+        rounds=2,
+    )
+
+    result = _run(search)
+
+    assert result.round_records[0].round_winner == "cand_b"
+    history_lines = [line for line in gen.prompts[1].splitlines() if line.startswith("- cand_")]
+    assert len(history_lines) == 4
+    by_name = {line.split()[1]: line for line in history_lines}
+    assert "[FAILED when trained for more epochs]" in by_name["cand_a"]
+    for name in ("cand_b", "cand_c", "cand_d"):
+        assert "[FAILED when trained for more epochs]" not in by_name[name]
+
+
+def test_halving_later_rung_failure_does_not_take_recheck_slot_from_healthy(monkeypatch):
+    search, backend, _gen = _halving_later_rung_failure_search(
+        monkeypatch,
+        fail_on={
+            ("cand_a", 4): RuntimeError("boom at rung 1"),
+            ("cand_a", 6): RuntimeError("boom at recheck"),
+        },
+        recheck_top_n=2,
+        recheck_epochs=6,
+    )
+
+    result = _run(search)
+
+    recheck_calls = [name for name, ep in backend.calls if ep == 6]
+    assert recheck_calls == ["cand_b", "cand_c"]
+    assert result.recheck_failed == []
+    assert [ev.name for ev in result.recheck_evals or []] == ["cand_b", "cand_c"]
+
+
+def test_halving_later_rung_failure_is_rechecked_last_with_enough_slots(monkeypatch):
+    search, backend, _gen = _halving_later_rung_failure_search(
+        monkeypatch,
+        fail_on={("cand_a", 4): RuntimeError("transient rung-1 error")},
+        recheck_top_n=4,
+        recheck_epochs=6,
+    )
+
+    result = _run(search)
+
+    recheck_calls = [name for name, ep in backend.calls if ep == 6]
+    assert recheck_calls == ["cand_b", "cand_c", "cand_d", "cand_a"]
+    assert [ev.name for ev in result.recheck_evals or []] == ["cand_b", "cand_c", "cand_d", "cand_a"]
+    assert result.winner.name == "cand_a"
+
+
+def test_halving_without_later_rung_failure_keeps_prompt_and_recheck_order(monkeypatch):
+    search, backend, gen = _halving_later_rung_failure_search(
+        monkeypatch,
+        fail_on={},
+        recheck_top_n=2,
+        recheck_epochs=6,
+        rounds=2,
+    )
+
+    result = _run(search)
+
+    history_lines = [line for line in gen.prompts[1].splitlines() if line.startswith("- cand_")]
+    assert len(history_lines) == 4
+    assert all("FAILED" not in line for line in history_lines)
+    recheck_calls = [name for name, ep in backend.calls if ep == 6]
+    assert recheck_calls == ["cand_a", "cand_b"]
+    assert result.winner.name == "cand_a"
 
 
 def test_explore_labels_stay_correct_when_a_judge_candidate_fails(monkeypatch):
