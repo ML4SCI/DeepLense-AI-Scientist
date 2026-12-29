@@ -311,6 +311,20 @@ def test_finalize_records_baseline_when_no_decision_was_needed():
     assert len(strategy.trace()) == 1
 
 
+@pytest.mark.parametrize(
+    "last_run",
+    [
+        run(0, None, 0.5),
+        ExperimentRun(iteration=0, training_config=base_config()),
+    ],
+    ids=["no_training_config", "no_analysis_result"],
+)
+def test_finalize_records_nothing_when_the_last_run_is_incomplete(last_run):
+    strategy = TreeSearchPlannerStrategy(seed=1)
+    strategy.finalize(ExperimentState(hypothesis="incomplete", runs=[last_run]))
+    assert strategy.trace() == []
+
+
 def test_finalize_leaves_the_node_unevaluated_if_the_proposed_config_was_never_trained():
     strategy = TreeSearchPlannerStrategy(seed=4)
     walk = Walk(strategy, [0.5])
