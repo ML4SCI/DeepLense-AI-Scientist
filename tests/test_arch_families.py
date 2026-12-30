@@ -101,6 +101,30 @@ def test_family_parameter_range(family: ArchFamily):
     assert n_large > n_small
 
 
+@pytest.mark.parametrize(
+    ("depths", "widths", "blank"),
+    [
+        ([1, 1], [16, 64], 0),
+        ([1, 1, 1], [16, 16, 64], 0),
+        ([1, 1, 1, 1], [16, 16, 16, 64], 28),
+    ],
+    ids=["one_stage", "two_stages", "three_stages"],
+)
+def test_hybrid_blank_token_count(depths, widths, blank: int):
+    """Pins the blank-token counts that the module docstring gives for 150x150.
+
+    Published hybrid checkpoints depend on this padding, so a change here means
+    they would predict something else (#1179).
+    """
+    model = build_model(_spec(ArchFamily.HYBRID, depths, widths)).eval()
+    with torch.no_grad():
+        fmap = model.stem(torch.zeros(1, 1, H, W))
+        # Pooling a map of ones gives each token's image share; 0 is all padding.
+        share = model._to_grid(torch.ones_like(fmap[:, :1]))
+    assert share.numel() == 64
+    assert (share == 0).sum().item() == blank
+
+
 def test_equivariant_is_actually_rotation_invariant():
     """The equivariant family must earn its name.
 

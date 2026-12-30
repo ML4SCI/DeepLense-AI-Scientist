@@ -14,10 +14,12 @@ This retrains those same candidates to the full tuning budget and asks whether
 the short-run winner is the full-run winner.
 
 Only round 1 is used: its judge ranking (mapped onto the candidates it actually
-judged by dlens.tools._rank_validity.judge_ranks) and its shortlist. Candidates
-dropped before judging and candidates from later rounds are left out and listed
-under "left_out". A candidate the judge left out of its ranking is still trained,
-labelled "unranked", with judge_rank null.
+judged by dlens.tools._rank_validity.judge_ranks) and its shortlist, read from the
+round record when the source has one. Candidates dropped before judging and
+candidates from later rounds are left out and listed under "left_out", and so are
+shortlisted candidates that failed in training and candidates trained only by
+exploration: neither is retrained or compared. A candidate the judge left out of
+its ranking is still trained, labelled "unranked", with judge_rank null.
 
 Protocol is copied from ArchitectureSearch._evaluate so the numbers are
 comparable to the recorded ones: TrainingConfig(cross_entropy, batch_size=32),
@@ -64,6 +66,9 @@ def load_search(path: str) -> dict:
 
 
 def main() -> int:
+    from dlens.tools._console import escape_unencodable_stdout
+
+    escape_unencodable_stdout()
     p = argparse.ArgumentParser()
     p.add_argument("--mode", choices=["e3b", "e4"], required=True)
     p.add_argument("--source", required=True)
@@ -73,7 +78,7 @@ def main() -> int:
     p.add_argument("--epochs", type=int, required=True)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--classes", default="no_sub,cdm,axion")
-    p.add_argument("--out", required=True)
+    p.add_argument("--out", type=os.path.expanduser, required=True)
     args = p.parse_args()
 
     if os.path.isdir(args.out):
@@ -122,17 +127,30 @@ def main() -> int:
     proposed = sec.get("proposed") or sec.get("candidates")
     ranking = sec["judge_ranking"]
     rounds = sec.get("rounds") or sec.get("shortlist_rounds")
-    shortlist = {e["name"]: e for e in rounds[0]}
+    finished = {e["name"]: e for e in rounds[0]}
     ranks = judge_ranks(sec)
     records = sec.get("round_records")
     round1 = {c["name"]: c for c in (records[0]["proposed"] if records else proposed)}
+    # The judge's picks come from the round record: round 1's results also hold the
+    # explored candidates and lack the picks that failed in training.
+    picked = records[0]["shortlist"] if records else list(finished)
+    explored = (records[0].get("explored") or []) if records else []
+    shortlist = {n: finished[n] for n in picked if n in finished}
     left_out = {
         "dropped_before_judging": [n for n in round1 if n not in ranks],
         "later_rounds": [c["name"] for c in proposed if c["name"] not in round1],
     }
+    # Listed only when present, so a run without them reports as before.
+    for why, names in (("shortlisted_but_failed", [n for n in picked if n not in finished]),
+                       ("explored", list(explored))):
+        if names:
+            left_out[why] = names
+    if not shortlist:
+        p.error(f"no shortlisted candidate finished round 1 (failed: {', '.join(picked)}), "
+                "so there is nothing to compare against")
 
     if args.mode == "e3b":
-        pick = [round1[n] for n in ranks if n not in shortlist]
+        pick = [round1[n] for n in ranks if n not in picked and n not in explored]
         label = "REJECTED by the judge (never trained in the recorded run)"
     else:
         pick = [round1[n] for n in ranks if n in shortlist]
@@ -162,7 +180,7 @@ def main() -> int:
     out = {"mode": args.mode, "source": args.source, "epochs": args.epochs, "seed": args.seed,
            "train_dir": args.train_dir, "val_dir": args.val_dir,
            "n_train": train_ref.num_samples, "n_val": val_ref.num_samples,
-           "judge_ranking": ranking, "shortlist_recorded": rounds[0], "results": []}
+           "judge_ranking": ranking, "shortlist_recorded": list(shortlist.values()), "results": []}
     if any(left_out.values()):
         out["left_out"] = left_out
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
@@ -197,11 +215,11 @@ def main() -> int:
 
     print("\n=== comparison ===")
     if args.mode == "e3b":
-        best_short = max(rounds[0], key=lambda e: e["val_accuracy"])
+        best_short = max(shortlist.values(), key=lambda e: e["val_accuracy"])
         print(f"  best SHORTLISTED (recorded): {best_short['name']} val "
               f"{best_short['val_accuracy']:.4f}")
         beat = [r for r in out["results"] if r["val_accuracy"] > best_short["val_accuracy"]]
-        allshort = sorted(rounds[0], key=lambda e: -e["val_accuracy"])
+        allshort = sorted(shortlist.values(), key=lambda e: -e["val_accuracy"])
         worst_short = allshort[-1]
         beat_any = [r for r in out["results"] if r["val_accuracy"] > worst_short["val_accuracy"]]
         out["comparison"] = {
@@ -217,9 +235,9 @@ def main() -> int:
               f"({worst_short['name']} {worst_short['val_accuracy']:.4f}): "
               f"{[r['name'] for r in beat_any] or 'none'}")
     else:
-        short_acc = {e["name"]: e["val_accuracy"] for e in rounds[0]}
+        short_acc = {n: e["val_accuracy"] for n, e in shortlist.items()}
         full_acc = {r["name"]: r["val_accuracy"] for r in out["results"]}
-        short_rank = [e["name"] for e in sorted(rounds[0], key=lambda e: -e["val_accuracy"])]
+        short_rank = [e["name"] for e in sorted(shortlist.values(), key=lambda e: -e["val_accuracy"])]
         full_rank = [r["name"] for r in sorted(out["results"], key=lambda r: -r["val_accuracy"])]
         # Tau-b on the paired accuracies, not on the two name orderings: sorting breaks a
         # tie by list order, so the orderings no longer show it (#372).

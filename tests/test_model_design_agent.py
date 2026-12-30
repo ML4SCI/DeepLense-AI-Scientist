@@ -197,6 +197,22 @@ def _fake_llm_saying(*names, **arch_fields):
     return ch, FunctionModel(respond), calls
 
 
+def _fake_llm_answering(*arch_updates):
+    """A fake LLM whose answers update the baseline architecture in turn."""
+    ch = DatasetCharacteristics(image_shape=(150, 150), num_classes=3, num_samples=30)
+    calls = []
+
+    def respond(messages, info):
+        base = recommend_baseline(ch)
+        update = arch_updates[min(len(calls), len(arch_updates) - 1)]
+        calls.append(update["name"])
+        base["architecture"].update(update)
+        out = {"message": "m", "reasoning": "r", **base}
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, out)])
+
+    return ch, FunctionModel(respond), calls
+
+
 def test_unknown_preset_name_gets_a_retry():
     ch, model, calls = _fake_llm_saying("resnet50", "resnet34")
     result = asyncio.run(ModelDesignAgent(model=model).design(ch))
@@ -211,6 +227,50 @@ def test_unknown_preset_name_fails_after_retries():
         asyncio.run(ModelDesignAgent(model=model).design(ch))
 
     assert len(calls) == 3
+
+
+@pytest.mark.parametrize(
+    "family", [ArchFamily.VIT, ArchFamily.EQUIVARIANT, ArchFamily.MLPMIXER, ArchFamily.HYBRID]
+)
+def test_unsized_non_preset_family_gets_a_retry(family):
+    # Without depths/widths the default size would train under this name;
+    # the same name with explicit sizes is then accepted.
+    name = f"{family.value}_large"
+    ch, model, calls = _fake_llm_answering(
+        {"name": name, "family": family.value, "depths": None, "widths": None},
+        {"name": name, "family": family.value, "depths": [2, 2], "widths": [64, 128]},
+    )
+    result = asyncio.run(ModelDesignAgent(model=model).design(ch))
+    assert result.output.architecture.name == name
+    assert result.output.architecture.depths == [2, 2]
+    assert calls == [name, name]
+
+
+def test_unsized_family_only_change_gets_a_retry():
+    # name stays a preset, family switches to vit with no sizes.
+    ch, model, calls = _fake_llm_answering(
+        {"name": "resnet34", "family": "vit", "depths": None, "widths": None},
+        {"name": "vit_large", "family": "vit", "depths": [2, 2], "widths": [64, 128]},
+    )
+    result = asyncio.run(ModelDesignAgent(model=model).design(ch))
+    assert result.output.architecture.name == "vit_large"
+    assert calls == ["resnet34", "vit_large"]
+
+
+def test_baseline_preset_is_accepted_on_first_call():
+    ch, model, calls = _fake_llm_saying("resnet34")
+    result = asyncio.run(ModelDesignAgent(model=model).design(ch))
+    assert result.output.architecture.name == "resnet34"
+    assert calls == ["resnet34"]
+
+
+def test_sized_vit_is_accepted_on_first_call():
+    ch, model, calls = _fake_llm_saying(
+        "vit_large", family="vit", depths=[2, 2], widths=[64, 128]
+    )
+    result = asyncio.run(ModelDesignAgent(model=model).design(ch))
+    assert result.output.architecture.name == "vit_large"
+    assert calls == ["vit_large"]
 
 
 def test_custom_name_with_explicit_depths_is_accepted():

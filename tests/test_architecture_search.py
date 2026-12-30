@@ -2582,6 +2582,9 @@ def test_search_recheck_scales_time_cap_by_epoch_budget(monkeypatch):
         ).search(task_description="scaled cap halving", train_ref=dataset, val_ref=dataset)
     )
     assert res_halving.winner.name == "fast_cnn"
+    for _name, ep, dl, t_start in b_halving.deadlines[:-1]:
+        assert ep in (4, 8, 16)
+        assert dl == pytest.approx(t_start + 4.0)
     _name, ep, dl, t_start = b_halving.deadlines[-1]
     assert ep == 32 and dl == pytest.approx(t_start + 8.0)
 

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-import json
 import hashlib
+import json
 import math
+import os
+import stat
 import sys
 import types
 from pathlib import Path
@@ -12,14 +14,15 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from dlens.schemas import SimConfig, SimModelConfig, SubstructureType
+from dlens.schemas import SimConfig, SimModelConfig, SimOutput, SubstructureType
 from dlens.tools._sim_backends import (
     DeepLensBackend,
     MockBackend,
     deeplense_available,
     get_backend,
 )
-from dlens.tools._sim_runner import execute_simulation, validate_images
+from dlens.tools import _sim_runner
+from dlens.tools._sim_runner import _write_json_atomic, execute_simulation, validate_images
 
 
 def _cfg(**kw):
@@ -93,7 +96,9 @@ def test_runner_writes_expected_layout(tmp_path: Path):
     for name in out.filenames:
         assert (run_dir / name).exists()
 
-    meta = json.loads((run_dir / "metadata.json").read_text())
+    raw_meta = (run_dir / "metadata.json").read_text(encoding="utf-8")
+    assert raw_meta == json.dumps(out.model_dump(mode="json"), indent=2, default=str)
+    meta = json.loads(raw_meta)
     assert meta["run_id"] == out.run_id
     assert meta["image_shape"] == [150, 150]
     assert meta["config"]["substructure_type"] == "vortex"
@@ -134,6 +139,89 @@ def test_runner_hashing_uses_the_shared_helper(tmp_path: Path):
     assert out.file_sha256s == {
         filename: sha256_file(Path(out.output_dir) / filename)
         for filename in out.filenames
+    }
+
+
+@pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf])
+def test_write_json_atomic_rejects_non_finite_and_keeps_existing_file(tmp_path: Path, bad):
+    path = tmp_path / "metadata.json"
+    path.write_text('{"valid": true}')
+
+    with pytest.raises(ValueError):
+        _write_json_atomic(path, {"ok": 1, "bad": bad})
+
+    assert path.read_text() == '{"valid": true}'
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["metadata.json"]
+
+
+def test_write_json_atomic_cleans_up_temp_file_on_write_failure(tmp_path: Path, monkeypatch):
+    path = tmp_path / "metadata.json"
+    path.write_text('{"valid": true}')
+
+    def boom(src, dst):
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(_sim_runner.os, "replace", boom)
+
+    with pytest.raises(OSError, match="replace failed"):
+        _write_json_atomic(path, {"ok": 1})
+
+    assert path.read_text() == '{"valid": true}'
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["metadata.json"]
+
+
+def test_write_json_atomic_writes_strict_json(tmp_path: Path):
+    path = tmp_path / "metadata.json"
+    path.write_text("old")
+
+    _write_json_atomic(path, {"ok": 1, "nested": [1.5, "x"]})
+
+    assert json.loads(path.read_text()) == {"ok": 1, "nested": [1.5, "x"]}
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["metadata.json"]
+
+
+def test_runner_rejects_non_finite_metadata_and_removes_run_directory(
+    tmp_path: Path, monkeypatch
+):
+    original = SimOutput.model_dump
+
+    def nan_dump(self, *args, **kwargs):
+        data = original(self, *args, **kwargs)
+        data["pixel_value_range"] = [math.nan, 1.0]
+        return data
+
+    monkeypatch.setattr(SimOutput, "model_dump", nan_dump)
+
+    with pytest.raises(ValueError):
+        execute_simulation(_cfg(num_images=2), backend=MockBackend(seed=0),
+                           output_root=tmp_path, make_preview=False)
+
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
+@pytest.mark.parametrize(
+    ("umask", "expected"), [(0o022, 0o644), (0o002, 0o664), (0o077, 0o600)]
+)
+def test_runner_files_follow_the_umask(tmp_path: Path, umask: int, expected: int):
+    previous = os.umask(umask)
+    try:
+        out = execute_simulation(
+            _cfg(num_images=1),
+            backend=MockBackend(),
+            output_root=tmp_path,
+            make_preview=False,
+            seed=1,
+        )
+    finally:
+        os.umask(previous)
+
+    run_dir = Path(out.output_dir)
+    modes = {p.name: stat.S_IMODE(p.stat().st_mode) for p in run_dir.iterdir()}
+    assert modes == {
+        "cdm_0000.npy": expected,
+        "metadata.json": expected,
+        "seed.json": expected,
     }
 
 
