@@ -25,13 +25,14 @@ Hand-written on top of torch autograd, with no saliency library.
   between the trained and randomised maps means the map reflects the input or the
   architecture more than what the model learned.
 
-An attribution's sign is relative to the baseline: positive pixels raise the target
-logit above the baseline's score, negative ones lower it. A blank baseline is not
-neutral. A classifier without a "nothing" class puts the blank image in one of its
-classes too, often with high confidence. When an image scores below the baseline, its
-map adds up to a negative number, so on balance it shows what lowers the score. Read
-the sign together with ``score - baseline_score`` and the class the model gives the
-baseline.
+An attribution's sign is relative to the baseline: along the path from the baseline to
+the image, positive pixels add to the target logit and negative ones subtract from it.
+That is not the effect of masking or isolating those pixels, which the map does not
+measure. A blank baseline is not neutral. A classifier without a "nothing" class puts
+the blank image in one of its classes too, often with high confidence. When an image
+scores below the baseline, its map adds up to a negative number, so on balance it shows
+what lowers the score. Read the sign together with ``score - baseline_score`` and the
+class the model gives the baseline.
 
 The null for the annulus share is the input, not a uniform map. IG multiplies the
 path gradient by ``x - baseline``, so with a blank baseline every zero-count pixel

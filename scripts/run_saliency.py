@@ -16,14 +16,15 @@ Model I images). Two annulus widths are reported (±0.25″ and ±0.5″ by defa
 the narrow one sits on the ring, the wide one also holds the arc light of sources
 offset from the caustic centre.
 
-Reading the sign. The shares use absolute values, so they say how much attribution
-sits in the annulus, not which way it points. ``ig_signed_sum`` is the plain sum of
-the IG map there, in logits: above zero, the annulus raises the true class's score
-relative to the blank image; below zero, it lowers it. The blank image is not
-neutral: the classifier puts it in one of the classes too, often with high
-confidence, and ``blank_image`` in the report shows which. A whole map adds up to
-``score - baseline_score`` (plus the ``completeness_gap``), so a map of an image that
-scores below the blank one adds up to a drop.
+Reading the sign. The shares use absolute values, so they say how much attribution sits
+in the annulus, not which way it points. ``ig_signed_sum`` is the plain sum of the IG
+map there, in logits: above zero, the annulus gets positive attribution for the true
+class's score along the path from the blank image to this one; below zero, it gets
+negative attribution. It does not measure what masking or isolating the annulus would do
+to the score. The blank image is not neutral: the classifier puts it in one of the
+classes too, often with high confidence, and ``blank_image`` in the report shows which.
+A whole map adds up to ``score - baseline_score`` (plus the ``completeness_gap``), so a
+map of an image that scores below the blank one adds up to a drop.
 
 Image sets:
 
