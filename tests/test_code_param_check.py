@@ -7290,6 +7290,12 @@ def test_747_callee_free_name_resolution_catches_leakage(label, snippet):
             "image = main()",
         ),
         (
+            "same-name default passes when global is unchanged",
+            "def render(kwargs_lens=kwargs_lens):\n"
+            "    return image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+            "image = render()",
+        ),
+        (
             "legitimate helper reading unchanged module constants and local params passes",
             "SCALE = 1.0\n"
             "def render(kl):\n"
