@@ -27,11 +27,14 @@ from dlens.schemas._dataset_plan import (
     DatasetPlan,
     DatasetPlanStatus,
 )
+from dlens.schemas._simulation import SubstructureType
 from dlens.tools._sim_backends import (
     _SHAPE_BY_MODEL,
+    AXION_MASS_SEED_RULE,
     IMAGE_SEED_RULE,
     MockBackend,
     SimBackend,
+    axion_masses_for,
     deeplense_available,
     get_backend,
 )
@@ -49,6 +52,10 @@ CHUNK_SEED_RULE = (
     "w = numpy.random.SeedSequence([seed, chunk_index]).generate_state(2); "
     "image k of a chunk (k = file index - start_index) uses "
     f"{IMAGE_SEED_RULE} with seed=chunk_seed, index=k"
+)
+# Per-image axion masses of a range-mode vortex chunk (#1109).
+CHUNK_AXION_MASS_SEED_RULE = (
+    f"image k of a chunk uses {AXION_MASS_SEED_RULE} with seed=chunk_seed, index=k"
 )
 _TRACKED_PACKAGES = (
     "dlens",
@@ -298,6 +305,14 @@ def _allocate_output_dir(
     )
 
 
+def _uses_axion_mass_range(plan: DatasetPlan, spec: DatasetClassSpec) -> bool:
+    """True when ``spec`` is a vortex class drawing one mass per image (#1109)."""
+    return (
+        spec.substructure_type == SubstructureType.VORTEX
+        and plan.resolve_axion_mass(spec)[1] is not None
+    )
+
+
 def _index_width(plan: DatasetPlan) -> int:
     return max(5, max(len(str(spec.num_images - 1)) for spec in plan.classes))
 
@@ -333,12 +348,18 @@ def _run_pending_chunks(
         chunk_rec.generated_count = 0
         chunk_rec.filenames = []
         chunk_rec.file_sha256s = None
+        chunk_rec.axion_masses = None
 
         try:
+            axion_masses = axion_masses_for(chunk_cfg, chunk_rec.seed)
+            # Passed only in range mode, so backends without the keyword still work.
+            mass_kwargs = {} if axion_masses is None else {"axion_masses": axion_masses}
             if chunk_rec.seed is None:
-                images = _backend_for_chunk(backend, task.chunk_index).generate(chunk_cfg)
+                images = _backend_for_chunk(backend, task.chunk_index).generate(
+                    chunk_cfg, **mass_kwargs
+                )
             else:
-                images = backend.generate(chunk_cfg, seed=chunk_rec.seed)
+                images = backend.generate(chunk_cfg, seed=chunk_rec.seed, **mass_kwargs)
             dataset_shape = validate_images(
                 images,
                 expected_shape=dataset_shape,
@@ -362,6 +383,9 @@ def _run_pending_chunks(
             chunk_rec.status = ChunkStatus.COMPLETED
             chunk_rec.filenames = filenames
             chunk_rec.file_sha256s = file_sha256s
+            chunk_rec.axion_masses = (
+                None if axion_masses is None else dict(zip(filenames, axion_masses, strict=True))
+            )
             chunk_rec.pixel_value_range = (
                 float(all_pixels.min()),
                 float(all_pixels.max()),
@@ -449,6 +473,12 @@ def execute_dataset_plan(
         hash_files=hash_files,
         seed=resolved_seed,
         seed_rule=CHUNK_SEED_RULE if resolved_seed is not None else None,
+        axion_mass_seed_rule=(
+            CHUNK_AXION_MASS_SEED_RULE
+            if resolved_seed is not None
+            and any(_uses_axion_mass_range(plan, spec) for spec in plan.classes)
+            else None
+        ),
         software_versions=_collect_software_versions(),
         chunks=[
             ChunkRecord(
@@ -604,6 +634,11 @@ def resume_dataset_plan(
             chunk_rec.status == ChunkStatus.COMPLETED
             and chunk_rec.generated_count == task.count
             and chunk_rec.filenames == expected_names
+            # A range-mode chunk must say which mass each image was rendered with.
+            and (
+                not _uses_axion_mass_range(manifest.plan, task.spec)
+                or set(chunk_rec.axion_masses or {}) == set(expected_names)
+            )
         )
         if not metadata_valid:
             to_reset.append((chunk_rec, expected_names))
@@ -634,6 +669,7 @@ def resume_dataset_plan(
         chunk_rec.generated_count = 0
         chunk_rec.filenames = []
         chunk_rec.file_sha256s = None
+        chunk_rec.axion_masses = None
         chunk_rec.pixel_value_range = None
         chunk_rec.timestamp = None
         chunk_rec.error = None
