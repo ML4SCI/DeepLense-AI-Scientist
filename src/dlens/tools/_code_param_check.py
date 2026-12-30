@@ -2715,6 +2715,9 @@ class _State:
         self.value_aliases: dict[str, set[int]] = {
             k: set(v) for k, v in (value_aliases or {}).items()
         }
+        # A helper may write a shared name that this frame also binds locally.
+        # Keep just the direct and nested IDs until we know which writes escape.
+        self.propagated: dict[str, tuple[frozenset[int], frozenset[int]]] = {}
         # Data-flow metadata for connecting a verified render to every saved array.
         self.render_values: dict[str, Any] = dict(render_values or {})
         self.render_expr_values: dict[int, Any] = dict(render_expr_values or {})
@@ -2726,7 +2729,7 @@ class _State:
         # (see run_escaped).
         self.walked: dict[int, tuple[tuple[str, ...], tuple[Any, ...]]] = {}
 
-    def copy(self) -> _State:
+    def copy(self, *, new_scope: bool = False) -> _State:
         out = _State(
             self.symbols,
             self.found,
@@ -2740,18 +2743,30 @@ class _State:
             return_render_ids=self.return_render_ids,
         )
         out.walked = dict(self.walked)
+        if not new_scope:
+            out.propagated = self.propagated.copy()
         return out
 
     def take(self, other: _State) -> None:
         self.symbols, self.found = other.symbols, other.found
         self.mutated, self.aliases = other.mutated, other.aliases
         self.value_aliases = other.value_aliases
+        self.propagated = other.propagated
         self.render_values = other.render_values
         self.render_expr_values = other.render_expr_values
         self.last_render_ids = other.last_render_ids
         self.save_events = other.save_events
         self.return_render_ids = other.return_render_ids
         self.walked = other.walked
+
+    def merge_propagated(self, other: _State, names: set[str] | None = None) -> None:
+        for name, (ids, nested) in other.propagated.items():
+            if names is not None and name not in names:
+                continue
+            if name in self.propagated:
+                old_ids, old_nested = self.propagated[name]
+                ids, nested = ids | old_ids, nested | old_nested
+            self.propagated[name] = ids, nested
 
 
 def _merge_render_value(values: list[Any]) -> Any:
@@ -2827,6 +2842,7 @@ def _merge(paths: list[_State]) -> _State:
     )
 
     for path in paths:
+        merged.merge_propagated(path)
         for event in path.save_events:
             if event not in merged.save_events:
                 merged.save_events.append(event)
@@ -2862,6 +2878,7 @@ def _merge(paths: list[_State]) -> _State:
 
 def _merge_into(dst: _State, src: _State) -> None:
     """Fold ``src`` into ``dst`` in place (equivalent to ``dst = _merge([dst, src])``)."""
+    dst.merge_propagated(src)
     kept_walked: list[tuple[int, tuple[str, ...]]] = []
     if dst.walked:
         for key, (names, d_snap) in dst.walked.items():
@@ -4406,7 +4423,7 @@ class _Walker:
             if self.calls(expr, state):
                 return True
         saved, saved_maybe = dict(self.functions), set(self._maybe_rebound)
-        body = state.copy()
+        body = state.copy(new_scope=True)
         class_globals = _direct_globals(node.body)
         class_nonlocals = {(name, id(node)) for name in _direct_nonlocals(node.body)}
         self._isolated_scope_depth += 1
@@ -4471,10 +4488,10 @@ class _Walker:
                 for stmt in node.body
             )
             if self._exc_scopes and not safe_literal_globals:
-                self._may_rebind(class_shared, state)
+                self._may_rebind(class_shared, state, body)
             else:
                 self._copy_shared(class_shared - overwritten_shared, body, state)
-                self._may_rebind(overwritten_shared, state)
+                self._may_rebind(overwritten_shared, state, body)
                 for name in overwritten_shared:
                     if name in _CONVENTIONAL:
                         state.found[f"assigned:{_CONVENTIONAL[name]}"] = UNRESOLVED
@@ -4523,7 +4540,7 @@ class _Walker:
         if fn.name in self.active or id(fn) in self._escape_seen:
             return
         self._escape_seen.add(id(fn))
-        trial = state.copy()
+        trial = state.copy(new_scope=True)
         was, self._escaping = self._escaping, True
         self._global_writes.append(set())
         self._nonlocal_writes.append(set())
@@ -4552,7 +4569,7 @@ class _Walker:
         shared |= {name for name, _ in _propagated_nonlocals(fn) | escaped_nonlocals} | escaped_globals
         # Escaping only means the function could run later. Its trial walk is not
         # evidence that its global assignments have already happened.
-        self._may_rebind(shared, state)
+        self._may_rebind(shared, state, trial)
         names = tuple(sorted(self.read_names(fn) - self.safe_rebound_names(fn)))
         state.walked[id(fn)] = (names, _snapshot(state, names))
         self._record_exc_point(state)
@@ -4867,6 +4884,7 @@ class _Walker:
                 and joined.mutated == entry.mutated
                 and joined.aliases == entry.aliases
                 and joined.value_aliases == entry.value_aliases
+                and joined.propagated == entry.propagated
                 and joined.render_values == entry.render_values
                 and joined.render_expr_values == entry.render_expr_values
                 and joined.last_render_ids == entry.last_render_ids
@@ -5531,7 +5549,7 @@ class _Walker:
             prev_walrus_iso = self._walrus_iso_depth
             if walrus_state is None:
                 self._walrus_iso_depth = self._isolated_scope_depth
-            comp = state.copy()
+            comp = state.copy(new_scope=True)
             self._isolated_scope_depth += 1
             self._global_writes.append(set())
             self._nonlocal_writes.append(set())
@@ -5571,7 +5589,7 @@ class _Walker:
             for event in comp.save_events:
                 if event not in state.save_events:
                     state.save_events.append(event)
-            self._may_rebind(comp_globals | {n for n, _ in comp_nonlocals}, state)
+            self._may_rebind(comp_globals | {n for n, _ in comp_nonlocals}, state, comp)
             return False
         if isinstance(node, ast.Call):
             if isinstance(node.func, ast.Attribute):
@@ -6120,6 +6138,15 @@ class _Walker:
         ):
             self._forgot_value = True
         _copy_shared_bindings(names, src, dst)
+        if not self._global_writes:
+            return  # Already back at module scope. No enclosing frame needs a snapshot.
+        for name in names:
+            # A definite shared write replaces an earlier one. Local assignments
+            # only change the visible binding, leaving this snapshot intact.
+            value = dst.symbols.get(name)
+            ids = _obj_ids(value).union(dst.aliases.get(name, ()))
+            nested = _all_tracked_ids(value).union(dst.value_aliases.get(name, ()))
+            dst.propagated[name] = ids, frozenset(nested)
 
     def _escape_changed(
         self, defs: list[ast.FunctionDef | ast.AsyncFunctionDef], names: set[str], state: _State
@@ -6132,14 +6159,20 @@ class _Walker:
                 self._escaped_early.add(id(d))
         self._forgot_value |= state.mutated != mutated
 
-    def _may_rebind(self, names: set[str], state: _State) -> None:
-        """The value of each name is unknown now, but it may still hold the objects it held."""
+    def _may_rebind(self, names: set[str], state: _State, source: _State | None = None) -> None:
+        """Keep both the old objects and any that a shared write may have introduced."""
+        if source is not None and self._global_writes:
+            state.merge_propagated(source, names)
         for name in names:
             old = state.symbols.get(name)
             if old is not None and old != UNRESOLVED:
                 self._forgot_value = True
             ids = state.aliases.get(name, set()) | _obj_ids(old)
             value_ids = state.value_aliases.get(name, set()) | _all_tracked_ids(old)
+            if source is not None and name in source.propagated:
+                new_ids, new_nested = source.propagated[name]
+                ids.update(new_ids)
+                value_ids.update(new_nested)
             state.symbols[name] = UNRESOLVED
             state.render_values[name] = UNRESOLVED
             state.aliases.pop(name, None)
@@ -6446,7 +6479,7 @@ class _Walker:
         overwritten_nonlocals = {name for name, _ in propagated_nonlocals} & fn_locals
         overwritten_shared = overwritten_globals | overwritten_nonlocals
         self._copy_shared(shared - overwritten_shared, final, state)
-        self._may_rebind(overwritten_shared, state)
+        self._may_rebind(overwritten_shared, state, final)
         for name in overwritten_shared:
             if name in _CONVENTIONAL:
                 state.found[f"assigned:{_CONVENTIONAL[name]}"] = UNRESOLVED

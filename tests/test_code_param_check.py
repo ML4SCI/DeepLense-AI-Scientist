@@ -7261,3 +7261,32 @@ def test_586_ordinary_conditional_helper_still_passes(snippet):
     snippet = _RECURSION_READS_CFG + snippet
     comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
     assert comp.passed, comp.messages
+
+
+@pytest.mark.parametrize(
+    ("setup", "edit", "should_pass"),
+    [
+        ("list(map(link, [1]))", True, False),
+        ("[link(1) for _ in range(1)]", True, False),
+        ("def f():\n    link(1)\n    kl = 0\n    kl = 1\nf()", True, False),
+        ("class C:\n    link(1)\n    kl = 0", True, False),
+        # The callback never runs, but the checker cannot prove this.
+        ("list(map(link, []))", True, False),
+        ("list(map(link, [1]))", False, True),
+        ("list(map(link, [1]))\nkl = [{}]", True, True),
+        # A later global write supersedes the saved alias before the local shadows it.
+        (
+            "def reset():\n    global kl\n    kl = [{}]\n"
+            "def f():\n    link(1)\n    reset()\n    kl = 0\nf()",
+            True, True,
+        ),
+    ],
+)
+def test_969_shared_alias(setup, edit, should_pass):
+    snippet = "kl = [{}]\ndef link(_):\n    global kl\n    kl = kwargs_lens\n" + setup
+    if edit:
+        snippet += "\nkl[0]['theta_E'] = 9.9"
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+    assert comp.passed is should_pass, comp.messages
+    if not should_pass:
+        assert any(field.startswith("kwargs_lens") for field in comp.unresolved), comp.messages
