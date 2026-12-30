@@ -38,6 +38,17 @@ def _tiny_dataset(
         root=str(tmp_path), class_names=list(classes), image_shape=shape, num_samples=n_per * len(classes)
     )
 
+def _noise_dataset(
+    tmp_path: Path, n_per: int = 8, shape=(16, 16), classes: tuple[str, ...] = ("a", "b")
+) -> DatasetRef:
+    rng = np.random.default_rng(0)
+    for label, c in enumerate(classes):
+        for i in range(n_per):
+            image = rng.normal(0, 1.0, shape)
+            np.save(tmp_path / f"{c}_{i:04d}.npy", image.astype(np.float32))
+    return DatasetRef(
+        root=str(tmp_path), class_names=list(classes), image_shape=shape, num_samples=n_per * len(classes)
+    )
 
 def test_torch_train_and_infer_roundtrip(tmp_path: Path):
     ds = _tiny_dataset(tmp_path)
@@ -313,7 +324,7 @@ def test_train_accuracy_reflects_restored_checkpoint_with_early_stopping(tmp_pat
 def test_final_loss_reflects_restored_checkpoint_with_early_stopping(tmp_path: Path, capsys):
     import re
 
-    ds = _tiny_dataset(tmp_path, n_per=20)
+    ds = _noise_dataset(tmp_path, n_per=20)
     arch = ArchitectureSpec(
         name="resnet18", family=ArchFamily.RESNET, input_shape=(16, 16), channels=1, num_classes=2
     )
@@ -333,6 +344,7 @@ def test_final_loss_reflects_restored_checkpoint_with_early_stopping(tmp_path: P
         if hold > best_hold + 1e-4:
             best_epoch, best_loss, best_hold = epoch, loss, hold
 
+    assert best_loss != pytest.approx(epochs[-1][1], abs=1e-4), "data too easy: restored and last losses match"
     assert tr.epochs_run == len(epochs)
     assert best_epoch < tr.epochs_run, "early stopping should restore an earlier epoch"
     assert tr.metrics["final_loss"] == pytest.approx(best_loss, abs=1e-4)
