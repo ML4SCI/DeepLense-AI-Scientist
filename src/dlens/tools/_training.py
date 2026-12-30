@@ -114,12 +114,19 @@ def load_dataset(ref: DatasetRef) -> tuple[np.ndarray, np.ndarray]:
     return np.asarray(xs), np.asarray(ys)
 
 
+# Reuse the centered buffer so normalization allocates only one output matrix.
+def _normalize_centroid_images(x: np.ndarray, mu: np.ndarray, sd: np.ndarray) -> np.ndarray:
+    xn = x - mu
+    xn /= sd
+    return xn
+
+
 def _standardize(x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     mu = x.mean(axis=0)
     sd = x.std(axis=0)
     # Rounding can give a constant pixel a tiny non-zero std, so also compare its values.
     sd[(sd == 0) | (x.max(axis=0) == x.min(axis=0))] = 1.0
-    return (x - mu) / sd, mu, sd
+    return _normalize_centroid_images(x, mu, sd), mu, sd
 
 
 # Bound the broadcast temporary while keeping the same Euclidean calculation.
