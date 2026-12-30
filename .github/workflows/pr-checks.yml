@@ -145,7 +145,8 @@ jobs:
 
           failed = []
           for line in lines("pytest.log", keep=5000):
-              match = re.match(r"(FAILED|ERROR) (\S+)", line)
+              # Parametrized names can contain spaces: "test_x[must be finite] - message".
+              match = re.match(r"(FAILED|ERROR) (\S+?\[.*?\]|\S+)(?= - |$)", line)
               if match and match.group(2) not in failed:
                   failed.append(match.group(2))
 

@@ -359,12 +359,16 @@ class ArchitectureSearch:
         """Configure iterative architecture search.
 
         Args:
-            time_cap_s: Optional soft per-candidate training time cap in
-                seconds. Compatible backends check the deadline at epoch
-                boundaries, so an epoch already in progress finishes before
-                stopping early (`timed_out=True`). Completed runs whose training
-                time still exceeds `time_cap_s` are flagged as `over_budget=True`
-                without being marked `timed_out`.
+            time_cap_s: Optional soft time cap in seconds for each individual
+                training run. Compatible backends check the deadline at epoch
+                boundaries, so an epoch already in progress may finish before
+                stopping (`timed_out=True`). With `strategy="halving"`, every
+                rung starts a new training run and receives its own full cap; a
+                candidate reaching all three rungs can therefore consume up to
+                three times the configured cap. The cost probe
+                (`probe_cost=True`) also has its own independent cap. Completed
+                runs whose training time still exceeds `time_cap_s` are flagged
+                as `over_budget=True` without being marked `timed_out`.
             probe_cost: If True, run an untuned 1-epoch training call per novel
                 candidate into a temporary directory before judge ranking so the
                 judge sees measured `probe_call_s` timings.
@@ -398,8 +402,8 @@ class ArchitectureSearch:
             ("candidate_epochs", candidate_epochs),
             ("rounds", rounds),
         ):
-            if isinstance(value, bool) or value < 1:
-                raise ValueError(f"{name} must be >= 1, got {value!r}")
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"{name} must be an integer >= 1, got {value!r}")
         # Otherwise TrainingConfig rejects it only in _evaluate, after the
         # generator and judge calls.
         if candidate_epochs > MAX_EPOCHS:
@@ -407,8 +411,8 @@ class ArchitectureSearch:
                 f"candidate_epochs must be <= {MAX_EPOCHS} (the TrainingConfig limit), "
                 f"got {candidate_epochs!r}"
             )
-        if isinstance(explore_k, bool) or explore_k < 0:
-            raise ValueError(f"explore_k must be >= 0, got {explore_k!r}")
+        if isinstance(explore_k, bool) or not isinstance(explore_k, int) or explore_k < 0:
+            raise ValueError(f"explore_k must be an integer >= 0, got {explore_k!r}")
         if explore_seed is not None and isinstance(explore_seed, bool):
             raise ValueError(f"explore_seed must be an int or None, got {explore_seed!r}")
         if time_cap_s is not None and (
@@ -583,6 +587,7 @@ class ArchitectureSearch:
         # Everything measured so far, in proposal order, so round r>1 can be told
         # what has already been tried and how it scored.
         history: list[tuple[ArchitectureSpec, CandidateEval]] = []
+        failed_later_rung: set[tuple] = set()
         evaluated: set[tuple] = set()
         all_proposed: list[ArchitectureSpec] = []
         all_dropped: list[str] = []
@@ -616,6 +621,8 @@ class ArchitectureSearch:
                             line += f" [epochs={ev.epochs_completed}/{max_ep}]"
                         if ev.over_budget:
                             line += f" [OVER BUDGET: {ev.train_seconds}s]"
+                    if self.strategy == "halving" and _structure_key(sp) in failed_later_rung:
+                        line += " [FAILED when trained for more epochs]"
                     lines.append(line)
                 table = "\n".join(lines)
                 prompt = f"{task_description}" + ARCH_GENERATOR_ITERATIVE_SUFFIX.format(
@@ -798,6 +805,11 @@ class ArchitectureSearch:
             if eval_failures:
                 round_failures.extend(f.record for f in eval_failures)
                 last_error = eval_failures[-1].error
+                if self.strategy == "halving":
+                    eval_index_set = set(eval_indices)
+                    for failure in eval_failures:
+                        if failure.index in eval_index_set:
+                            failed_later_rung.add(_structure_key(pool[failure.index]))
             rounds_evals.append(evals)
             history.extend(zip((pool[i] for i in eval_indices), evals, strict=True))
             evaluated.update(_structure_key(c) for c in pool)
@@ -858,7 +870,13 @@ class ArchitectureSearch:
         recheck_failed: list[CandidateFailure] = []
         if self.recheck_top_n > 0:
             recheck_evals, best_spec, best_eval, recheck_failed = await self._recheck_top(
-                history, train_ref, val_ref, timings, best_spec, best_eval
+                history,
+                train_ref,
+                val_ref,
+                timings,
+                best_spec,
+                best_eval,
+                failed_later_rung=failed_later_rung,
             )
 
         timings["search_total_s"] = round(
@@ -888,6 +906,7 @@ class ArchitectureSearch:
         timings: dict[str, float],
         fallback_spec: ArchitectureSpec,
         fallback_eval: CandidateEval,
+        failed_later_rung: set[tuple] | frozenset[tuple] = frozenset(),
     ) -> tuple[list[CandidateEval], ArchitectureSpec, CandidateEval, list[CandidateFailure]]:
         """Retrain top uncapped candidates from ``history`` at full recheck budget."""
         eligible = [
@@ -904,7 +923,11 @@ class ArchitectureSearch:
                 best_by_key[key] = (sp, ev)
         ranked = sorted(
             best_by_key.values(),
-            key=lambda item: (item[1].epochs_completed or 0, item[1].val_accuracy),
+            key=lambda item: (
+                _structure_key(item[0]) not in failed_later_rung,
+                item[1].epochs_completed or 0,
+                item[1].val_accuracy,
+            ),
             reverse=True,
         )[: self.recheck_top_n]
         recheck_specs = [sp for sp, _ in ranked]

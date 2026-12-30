@@ -2196,6 +2196,61 @@ def test_augment_mode_sample_keeps_non_square_images_their_shape(tmp_path: Path,
     assert all(len(_bright_positions(b)) > 1 for b in batches)
 
 
+@pytest.mark.parametrize("rng_isolation", [False, True])
+@pytest.mark.parametrize("shape", [(8, 12), (12, 8)])
+def test_augment_mode_batch_keeps_non_square_images_their_shape(
+    tmp_path: Path, monkeypatch, shape, rng_isolation: bool
+):
+    h, w = shape
+    ds = _one_bright_pixel_dataset(tmp_path, shape=shape, n_per=128)
+    backend = TorchTrainBackend(
+        output_root=str(tmp_path / "out"), device="cpu", seed=0, rng_isolation=rng_isolation
+    )
+
+    _, batches = _train_recording_batches(
+        monkeypatch, backend, ds, _tiny_cnn(shape), _cfg(batch_size=32, epochs=4, augment=True)
+    )
+
+    # Flips and a 180-degree turn can only move the pixel at (0, 1) to these corners.
+    corners = {(0, 1), (0, w - 2), (h - 1, 1), (h - 1, w - 2)}
+    seen: set[tuple[int, int]] = set()
+    assert batches
+    for batch in batches:
+        assert tuple(batch.shape[-2:]) == shape
+        positions = _bright_positions(batch)
+        # One transform per batch, so every image in the batch has the same orientation.
+        assert len(positions) == 1
+        # An odd turn moves the pixel outside the four corners, e.g. to (1, 0).
+        assert positions <= corners
+        seen |= positions
+    # More than one orientation appears, so a fix that turns all augmentation off fails.
+    assert len(seen) > 1
+
+
+@pytest.mark.parametrize("rng_isolation", [False, True])
+def test_augment_mode_batch_still_draws_quarter_turns_on_square_images(
+    tmp_path: Path, monkeypatch, rng_isolation: bool
+):
+    ds = _one_bright_pixel_dataset(tmp_path, shape=(8, 8), n_per=128)
+    backend = TorchTrainBackend(
+        output_root=str(tmp_path / "out"), device="cpu", seed=0, rng_isolation=rng_isolation
+    )
+
+    _, batches = _train_recording_batches(
+        monkeypatch, backend, ds, _tiny_cnn((8, 8)), _cfg(batch_size=32, epochs=4, augment=True)
+    )
+
+    # The four corners come from flips alone; the other four positions need a 90 or 270 turn.
+    corners = {(0, 1), (0, 6), (7, 1), (7, 6)}
+    seen: set[tuple[int, int]] = set()
+    assert batches
+    for batch in batches:
+        positions = _bright_positions(batch)
+        assert len(positions) == 1
+        seen |= positions
+    assert any(position not in corners for position in seen)
+
+
 def test_augment_mode_sample_without_augment_leaves_images_unchanged(tmp_path: Path, monkeypatch):
     ds = _one_bright_pixel_dataset(tmp_path)
     backend = TorchTrainBackend(
@@ -2212,6 +2267,67 @@ def test_augment_mode_sample_without_augment_leaves_images_unchanged(tmp_path: P
 def test_augment_mode_rejects_unknown_value(tmp_path: Path):
     with pytest.raises(ValueError, match="augment_mode"):
         TorchTrainBackend(output_root=str(tmp_path), augment_mode="per_image")
+
+
+        
+        
+@pytest.mark.parametrize("patience", [1, 2, 3])
+def test_early_stopping_stops_patience_epochs_after_the_best_one(
+    tmp_path: Path, patience: int
+):
+    # 16 images hold out 1, so holdout accuracy is 0 or 1 and sets
+    # a new best at most twice, regardless of which image is held out.
+    # A correct run stops by epoch 2 * patience + 1. The cap leaves room for a run
+    # that waits one epoch too long to stop by itself, so the last assertion catches it.
+    ds = _tiny_dataset(tmp_path)
+    cfg = _cfg(
+        epochs=2 * patience + 4,
+        early_stop_patience=patience,
+    )
+
+    tr = TorchTrainBackend(
+        output_root=str(tmp_path / "m"),
+        device="cpu",
+        seed=0,
+    ).train(ds, _cnn(), cfg)
+
+    assert tr.epochs_run < cfg.epochs, (
+        "the run must stop early, not reach the epoch cap"
+    )
+    assert tr.epochs_run == tr.metrics["best_epoch"] + patience, (
+        "training must stop exactly patience epochs after the best epoch"
+    )
+
+
+def test_infer_accuracy_is_the_share_of_correct_predictions(
+    tmp_path: Path,
+):
+    # With 15 images the share of correct predictions can't be 0.5,
+    # the one value where accuracy and error rate are equal.
+    ds = _tiny_dataset(tmp_path, n_per=5, classes=("a", "b", "c"))
+    arch = _cnn().model_copy(update={"num_classes": 3})
+
+    tr = TorchTrainBackend(
+        output_root=str(tmp_path / "m"),
+        device="cpu",
+        seed=0,
+    ).train(
+        ds,
+        arch,
+        _cfg(epochs=1, early_stop_patience=0),
+    )
+
+    ir = TorchInferBackend(device="cpu").infer(tr.weights_path, ds)
+
+    assert len(ir.predictions) == len(ir.true_labels) == ir.num_samples == 15
+
+    correct = sum(
+        p == t
+        for p, t in zip(ir.predictions, ir.true_labels, strict=True)
+    )
+    assert ir.accuracy == pytest.approx(correct / ir.num_samples)
+
+
 def _patch_step_overflow(monkeypatch, overflow_on_step: int) -> dict[str, object]:
     """Poison the first model parameter to NaN right after opt.step() call ``overflow_on_step``."""
     from dlens.tools import _torch_backends

@@ -323,6 +323,10 @@ def _run_pending_chunks(
     if hash_files:
         manifest.dataset_sha256 = None
         manifest.dataset_sha256_rule = None
+    current_versions = _collect_software_versions()
+    chunk_versions = (
+        current_versions if current_versions != manifest.software_versions else None
+    )
     for task in tasks:
         chunk_rec = manifest.chunks[task.chunk_index]
         if chunk_rec.status == ChunkStatus.COMPLETED:
@@ -333,6 +337,7 @@ def _run_pending_chunks(
         chunk_rec.generated_count = 0
         chunk_rec.filenames = []
         chunk_rec.file_sha256s = None
+        chunk_rec.software_versions = None
 
         try:
             if chunk_rec.seed is None:
@@ -362,6 +367,9 @@ def _run_pending_chunks(
             chunk_rec.status = ChunkStatus.COMPLETED
             chunk_rec.filenames = filenames
             chunk_rec.file_sha256s = file_sha256s
+            chunk_rec.software_versions = (
+                dict(chunk_versions) if chunk_versions is not None else None
+            )
             chunk_rec.pixel_value_range = (
                 float(all_pixels.min()),
                 float(all_pixels.max()),
@@ -574,6 +582,10 @@ def resume_dataset_plan(
     each file's contents are also checked against its recorded SHA-256. Any
     incomplete or corrupted chunk (including partial files left behind when a
     write failed mid-chunk) and stray temp files are cleaned and re-executed.
+    If all chunks are intact, resume saves corrected generation counts without
+    regenerating images. A healthy completed manifest is left untouched.
+    If the installed versions differ from the manifest's ``software_versions``,
+    each chunk rendered by the resume records them in its own ``software_versions``.
 
     When ``backend`` is ``None``, the backend is reconstructed from
     ``manifest.backend`` with default settings (``get_backend(manifest.backend)``),
@@ -641,8 +653,13 @@ def resume_dataset_plan(
     for tmp_file in output_dir.glob(".*.tmp"):
         tmp_file.unlink(missing_ok=True)
 
+    total_done = sum(per_class_done.values())
+    counts_changed = (
+        manifest.total_generated != total_done
+        or manifest.per_class_generated != per_class_done
+    )
     manifest.output_dir = str(output_dir)
-    manifest.total_generated = sum(per_class_done.values())
+    manifest.total_generated = total_done
     manifest.per_class_generated = per_class_done
 
     expected_dataset_sha256 = None
@@ -666,6 +683,9 @@ def resume_dataset_plan(
             )
         )
     ):
+        if counts_changed:
+            manifest.updated_at = _utc_now()
+            _write_manifest(output_dir, manifest)
         return manifest
 
     dataset_shape = manifest.image_shape if verified_completed > 0 else None

@@ -10,6 +10,7 @@ import shutil
 import stat
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -695,6 +696,60 @@ def test_resume_repairs_inconsistent_dataset_digest(
     assert persisted.dataset_sha256_rule == DATASET_SHA256_RULE
 
 
+@pytest.mark.parametrize("hash_files", [False, True])
+@pytest.mark.parametrize(
+    "stale_counts",
+    [
+        pytest.param({"total_generated": 5}, id="total"),
+        pytest.param({"per_class_generated": {"no_sub": 1, "cdm": 3, "axion": 2}}, id="classes"),
+        pytest.param(
+            {"total_generated": 5, "per_class_generated": {"no_sub": 1, "cdm": 2, "axion": 2}},
+            id="both",
+        ),
+        pytest.param({}, id="healthy"),
+    ],
+)
+def test_resume_completed_dataset_counts(tmp_path: Path, hash_files: bool, stale_counts: dict):
+    from dlens.tools import _dataset_plan as dp_mod
+
+    backend = MockBackend()
+    manifest = execute_dataset_plan(
+        _three_class_plan(count=2, model_config_name=SimModelConfig.MODEL_II),
+        backend=backend,
+        output_root=tmp_path,
+        hash_files=hash_files,
+    )
+    path = Path(manifest.output_dir) / "manifest.json"
+    if stale_counts:
+        raw = json.loads(path.read_text())
+        raw.update(stale_counts, updated_at="2000-01-01T00:00:00+00:00")
+        path.write_text(json.dumps(raw))
+    before = path.read_bytes()
+
+    with (
+        patch.object(backend, "generate", side_effect=AssertionError("unexpected regeneration")),
+        patch.object(dp_mod, "_write_manifest", wraps=dp_mod._write_manifest) as write,
+    ):
+        resumed = resume_dataset_plan(path, backend=backend)
+        reloaded = load_manifest(path)
+        assert reloaded.to_dataset_ref(verify=True).num_samples == 6
+        assert reloaded.total_generated == resumed.total_generated == 6
+        assert reloaded.per_class_generated == resumed.per_class_generated
+        assert reloaded.per_class_generated == manifest.per_class_generated
+        if stale_counts:
+            write.assert_called_once()
+            assert reloaded.updated_at == resumed.updated_at != raw["updated_at"]
+        else:
+            write.assert_not_called()
+            assert path.read_bytes() == before
+
+        # Moving a healthy dataset changes output_dir alone and must not cause a write.
+        moved = path.parent.rename(tmp_path / "moved")
+        write.reset_mock()
+        resume_dataset_plan(moved, backend=backend)
+        write.assert_not_called()
+
+
 @pytest.mark.parametrize("chunk_status", [ChunkStatus.PENDING, ChunkStatus.FAILED])
 def test_resume_skips_file_validation_for_unfinished_chunks(
     tmp_path: Path, monkeypatch, chunk_status: ChunkStatus
@@ -935,6 +990,103 @@ def test_software_versions_records_none_for_packages_that_are_not_installed(monk
     assert versions["deeplense"] is None
     assert versions["lenstronomy"] is None
     assert versions["numpy"] == real_version("numpy")
+
+
+_OLD_VERSIONS = {"python": "3.12.0", "numpy": "1.26.4"}
+_NEW_VERSIONS = {"python": "3.12.0", "numpy": "2.4.6"}
+
+
+def _patch_software_versions(monkeypatch, versions: dict) -> None:
+    from dlens.tools import _dataset_plan as dp_mod
+
+    monkeypatch.setattr(dp_mod, "_collect_software_versions", lambda: dict(versions))
+
+
+def _interrupted_six_chunk_run(tmp_path: Path, monkeypatch) -> Path:
+    """Run a six-chunk plan under ``_OLD_VERSIONS`` and stop it after two chunks."""
+    _patch_software_versions(monkeypatch, _OLD_VERSIONS)
+    calls = 0
+
+    class InterruptAtThirdChunk:
+        name = "mock"
+
+        def generate(self, config, *, seed=None):
+            nonlocal calls
+            calls += 1
+            if calls == 3:
+                raise RuntimeError("simulated interruption")
+            return MockBackend().generate(config, seed=seed)
+
+    with pytest.raises(RuntimeError, match="simulated interruption"):
+        execute_dataset_plan(
+            _three_class_plan(count=2, max_chunk_size=1, seed=42),
+            backend=InterruptAtThirdChunk(),
+            output_root=tmp_path,
+            plan_id="run",
+        )
+    return tmp_path / "run"
+
+
+def test_resume_after_an_upgrade_records_the_new_versions_on_chunks_rendered_now(
+    tmp_path: Path, monkeypatch
+):
+    output_dir = _interrupted_six_chunk_run(tmp_path, monkeypatch)
+    _patch_software_versions(monkeypatch, _NEW_VERSIONS)
+
+    resumed = resume_dataset_plan(output_dir, backend=MockBackend())
+
+    assert resumed.status == DatasetPlanStatus.COMPLETED
+    assert resumed.software_versions == _OLD_VERSIONS
+    assert [chunk.software_versions for chunk in resumed.chunks] == (
+        [None] * 2 + [_NEW_VERSIONS] * 4
+    )
+    on_disk = json.loads((output_dir / "manifest.json").read_text())
+    assert on_disk["software_versions"] == _OLD_VERSIONS
+    assert ["software_versions" in chunk for chunk in on_disk["chunks"]] == (
+        [False] * 2 + [True] * 4
+    )
+    assert on_disk["chunks"][2]["software_versions"] == _NEW_VERSIONS
+
+
+def test_runs_and_resumes_with_unchanged_versions_do_not_write_chunk_versions(
+    tmp_path: Path, monkeypatch
+):
+    _patch_software_versions(monkeypatch, _OLD_VERSIONS)
+    normal = execute_dataset_plan(
+        _three_class_plan(count=2, max_chunk_size=1, seed=42),
+        backend=MockBackend(),
+        output_root=tmp_path / "normal",
+    )
+    output_dir = _interrupted_six_chunk_run(tmp_path / "resumed", monkeypatch)
+    resumed = resume_dataset_plan(output_dir, backend=MockBackend())
+
+    for manifest in (normal, resumed):
+        assert manifest.status == DatasetPlanStatus.COMPLETED
+        on_disk = json.loads((Path(manifest.output_dir) / "manifest.json").read_text())
+        assert not any("software_versions" in chunk for chunk in on_disk["chunks"])
+
+
+def test_chunk_rendered_again_after_damage_records_the_new_versions(
+    tmp_path: Path, monkeypatch
+):
+    _patch_software_versions(monkeypatch, _OLD_VERSIONS)
+    manifest = execute_dataset_plan(
+        _three_class_plan(count=2, max_chunk_size=1, seed=42),
+        backend=MockBackend(),
+        output_root=tmp_path,
+        plan_id="run",
+    )
+    output_dir = Path(manifest.output_dir)
+    (output_dir / manifest.chunks[0].filenames[0]).write_bytes(b"damaged")
+    _patch_software_versions(monkeypatch, _NEW_VERSIONS)
+
+    repaired = resume_dataset_plan(output_dir, backend=MockBackend())
+
+    assert repaired.status == DatasetPlanStatus.COMPLETED
+    assert repaired.software_versions == _OLD_VERSIONS
+    assert [chunk.software_versions for chunk in repaired.chunks] == (
+        [_NEW_VERSIONS] + [None] * 5
+    )
 
 
 def test_seeded_plan_is_deterministic_regenerates_single_image_and_avoids_neighbor_overlap(

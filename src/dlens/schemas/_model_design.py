@@ -154,6 +154,7 @@ class TrainingConfig(BaseModel):
     learning_rate: float = Field(
         default=3e-4,
         gt=0,
+        le=1.0,
         allow_inf_nan=False,
         description="Learning rate.",
     )
@@ -162,6 +163,7 @@ class TrainingConfig(BaseModel):
     weight_decay: float = Field(
         default=1e-4,
         ge=0,
+        le=1.0,
         allow_inf_nan=False,
         description="Weight decay.",
     )

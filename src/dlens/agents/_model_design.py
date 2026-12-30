@@ -14,6 +14,7 @@ from typing import Any
 from pydantic import Field
 from pydantic_ai import ModelRetry
 
+from dlens.agents._architecture_search import _has_default_size
 from dlens.agents._base import BaseAgentConfig, DLensBaseAgent, OutputSchema
 from dlens.agents._experiment_loop import _is_unknown_preset
 from dlens.config import build_model_from_env
@@ -70,6 +71,15 @@ class ModelDesignAgent(DLensBaseAgent):
                 raise ModelRetry(
                     f"{output.architecture.name!r} is not a buildable preset. Use one of "
                     f"{', '.join(_BLOCKS_BY_NAME)}, or give explicit depths and widths."
+                )
+            # Non-preset families build the default size whatever the name
+            # says, so an unsized spec would train that model under a
+            # descriptive name (the search and loop already guard this).
+            if _has_default_size(output.architecture):
+                raise ModelRetry(
+                    f"The {output.architecture.family.value} family has no preset "
+                    f"sizes, so {output.architecture.name!r} would build the default "
+                    "size. Give explicit depths and widths."
                 )
             return output
 

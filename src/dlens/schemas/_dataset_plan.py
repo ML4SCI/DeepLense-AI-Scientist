@@ -18,6 +18,7 @@ from pydantic import (
     ConfigDict,
     Field,
     PrivateAttr,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -114,6 +115,16 @@ class DatasetClassSpec(BaseModel):
         description="Optional override for cosmological parameters.",
     )
 
+    @field_validator(
+        "num_images", "halo_mass", "z_halo", "z_source", "axion_mass", "vortex_mass",
+        mode="before",
+    )
+    @classmethod
+    def _reject_bool_numeric_fields(cls, value: object, info: ValidationInfo) -> object:
+        if isinstance(value, bool):
+            raise ValueError(f"{info.field_name} must not be a boolean.")
+        return value
+
     @model_validator(mode="after")
     def _check_class_name(self) -> "DatasetClassSpec":
         if self.class_name is not None:
@@ -197,6 +208,16 @@ class DatasetPlan(BaseModel):
     def _reject_bool_seed(cls, value: object) -> object:
         if isinstance(value, bool):
             raise ValueError("seed must be a non-negative integer, not bool.")
+        return value
+
+    @field_validator(
+        "halo_mass", "z_halo", "z_source", "axion_mass", "vortex_mass", "max_chunk_size",
+        mode="before",
+    )
+    @classmethod
+    def _reject_bool_numeric_fields(cls, value: object, info: ValidationInfo) -> object:
+        if isinstance(value, bool):
+            raise ValueError(f"{info.field_name} must not be a boolean.")
         return value
 
     def disk_name_for(self, spec: DatasetClassSpec) -> str:
@@ -291,6 +312,9 @@ class ChunkRecord(BaseModel):
     pixel_value_range: Optional[tuple[float, float]] = None
     timestamp: Optional[str] = None
     error: Optional[str] = None
+    software_versions: Optional[dict[str, Optional[str]]] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class DatasetPlanStatus(str, Enum):
@@ -344,7 +368,7 @@ class DatasetManifest(BaseModel):
     def to_dataset_ref(
         self, *, verify: bool = False, manifest_dir: str | Path | None = None
     ) -> DatasetRef:
-        """Build a DatasetRef, verifying explicitly or whenever hashes are recorded.
+        """Build a DatasetRef, verifying explicitly, for hash_files=True, or when hashes exist.
 
         Hashless manifests retain their original ``output_dir`` path behavior
         unless ``verify=True`` is requested.
@@ -362,7 +386,7 @@ class DatasetManifest(BaseModel):
         has_recorded_hashes = self.dataset_sha256 is not None or any(
             chunk.file_sha256s for chunk in self.chunks
         )
-        should_verify = verify or has_recorded_hashes
+        should_verify = verify or self.hash_files or has_recorded_hashes
         dataset_directory = self.output_dir
         if should_verify:
             dataset_directory = (

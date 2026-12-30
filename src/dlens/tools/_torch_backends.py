@@ -28,7 +28,7 @@ from dlens.tools._hashing import sha256_file
 from dlens.tools._npy import load_npy
 from dlens.tools._provenance import make_provenance
 from dlens.tools._dataset_discovery import iter_class_files
-from dlens.tools._training import TrainingDivergedError
+from dlens.tools._training import TrainingDivergedError, _check_class_coverage
 
 _BLOCKS_BY_NAME = {"resnet18": (2, 2, 2, 2), "resnet34": (3, 4, 6, 3)}
 _RNG_STREAMS = ("initialization", "data_order", "augmentation", "dropout")
@@ -301,9 +301,11 @@ _build_resnet = build_model
 
 def _load_images(ref: DatasetRef) -> tuple[np.ndarray, np.ndarray]:
     """Load ``<class>_*.npy`` under ``ref.root`` into (X[N,1,H,W] float32, y[N])."""
+    discovered = iter_class_files(ref.root, ref.class_names)
+    _check_class_coverage(ref, [len(files) for _, files in discovered])
     xs: list[np.ndarray] = []
     ys: list[int] = []
-    for label, (_, files) in enumerate(iter_class_files(ref.root, ref.class_names)):
+    for label, (_, files) in enumerate(discovered):
         for fp in files:
             item = load_npy(fp)
             if item.dtype == object:  # official axion files store [image, axion_mass]
@@ -460,8 +462,8 @@ class TorchTrainBackend:
 
         ``"batch"`` (default, used by every published run) draws one transform and
         applies it to the whole batch. ``"sample"`` draws one per image, as the SR
-        dataset does. For non-square images, ``"sample"`` rotates only by 0 or 180
-        degrees so every image in the batch keeps the same shape.
+        dataset does. For non-square images both modes rotate only by 0 or 180
+        degrees, so every image in the batch keeps the same shape.
 
         Without ``rng_isolation``, ``"sample"`` also changes the data order and
         dropout draws, because it consumes the shared RNG differently. Compare the
@@ -626,7 +628,13 @@ class TorchTrainBackend:
                 xb = torch.flip(xb, dims=[3])
             if int(torch.randint(0, 2, (1,), **aug_kwargs)) == 1:
                 xb = torch.flip(xb, dims=[2])
-            return torch.rot90(xb, k=int(torch.randint(0, 4, (1,), **aug_kwargs)), dims=[2, 3])
+            if xb.shape[-2] == xb.shape[-1]:
+                turns = int(torch.randint(0, 4, (1,), **aug_kwargs))
+            else:
+                # A 90-degree turn would swap a non-square image's height and width,
+                # so the batch would change shape from one iteration to the next.
+                turns = int(torch.randint(0, 2, (1,), **aug_kwargs)) * 2
+            return torch.rot90(xb, k=turns, dims=[2, 3])
 
         def _augment_per_image(xb):
             # Same flips and rotations as _augment, drawn independently for each image.

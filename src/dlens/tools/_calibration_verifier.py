@@ -53,8 +53,9 @@ def _is_finite_real(value: Any) -> bool:
 class CalibrationClaim:
     """A reported metric and its definition; an ECE claim must state all of it.
 
-    ``num_samples``, ``num_classes``, ``run_metadata`` and ``split`` describe the
-    evidence the report was built from, where it says so.
+    ``num_samples``, ``num_classes``, ``run_metadata``, ``split`` and
+    ``sample_filenames`` describe the evidence the report was built from, where it
+    says so.
     """
 
     metric_type: Optional[str]
@@ -65,6 +66,7 @@ class CalibrationClaim:
     num_classes: Optional[int] = None
     run_metadata: Optional[Mapping[str, Any]] = None
     split: Optional[str] = None
+    sample_filenames: Optional[list[str]] = None
 
 
 @dataclass(frozen=True)
@@ -77,6 +79,7 @@ class CalibrationEvidence:
     backend: Optional[str] = None
     run_metadata: Optional[Mapping[str, Any]] = None
     split: Optional[str] = None
+    sample_filenames: Optional[list[str]] = None
 
 
 @dataclass(frozen=True)
@@ -151,6 +154,7 @@ def load_calibration_evidence(path: str | Path) -> CalibrationEvidence:
         artifact["true_labels"],
         run_metadata=artifact["run_metadata"],
         split=artifact["split"],
+        sample_filenames=artifact["sample_filenames"],
     )
 
 
@@ -169,6 +173,7 @@ def claims_from_calibration_report(
         "num_classes": summary.get("num_classes"),
         "run_metadata": provenance.get("run_metadata"),
         "split": (provenance.get("dataset") or {}).get("split"),
+        "sample_filenames": provenance.get("sample_filenames"),
     }
     return (
         CalibrationClaim(
@@ -237,6 +242,24 @@ def _incompatibility(
             return (
                 "the report and the evidence have different split values: "
                 f"{claim.split!r} and {evidence.split!r}"
+            )
+    claimed_names, actual_names = claim.sample_filenames, evidence.sample_filenames
+    for source, names in (("report", claimed_names), ("evidence", actual_names)):
+        if names is not None and (
+            not isinstance(names, list) or not all(isinstance(name, str) for name in names)
+        ):
+            return f"the {source}'s sample_filenames must be a list of strings"
+    # Older reports and live-run evidence may not record filenames at all.
+    if claimed_names is not None and actual_names is not None:
+        claimed_set, actual_set = set(claimed_names), set(actual_names)
+        if claimed_set != actual_set:
+            only_claimed = claimed_set - actual_set
+            only_actual = actual_set - claimed_set
+            example = min(only_claimed or only_actual)
+            return (
+                "the report and the evidence have different sample_filenames: "
+                f"{len(only_claimed)} only in the report, "
+                f"{len(only_actual)} only in the evidence (e.g. {example!r})"
             )
     return None
 
@@ -315,9 +338,9 @@ def verify_calibration_claims(
 
     A claim matches when the absolute difference is at most ``tolerance`` (the
     default accepts rounding to four decimals). A claim whose sample count, class
-    count, dataset split or run provenance (including the inference run ID)
-    conflicts with ``evidence`` is unverifiable. Every scoring gets a new inference
-    run ID, so rescoring the same checkpoint cannot verify an older report
+    count, dataset split, sample filenames or run provenance (including the inference
+    run ID) conflicts with ``evidence`` is unverifiable. Every scoring gets a new
+    inference run ID, so rescoring the same checkpoint cannot verify an older report
     that records a different inference run ID. Missing fields are not conflicts.
     """
     if not _is_finite_real(tolerance) or tolerance < 0:
