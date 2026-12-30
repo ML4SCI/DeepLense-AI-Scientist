@@ -71,11 +71,33 @@ def require_distinct_dirs(parser, flag_a: str, path_a: str, flag_b: str, path_b:
         )
 
 
+def _check_class_coverage(ref: DatasetRef, counts: list[int]) -> None:
+    """Fail before returning partial data when a declared class has no files.
+
+    Training already refuses this after loading; loaders must too, so inference
+    cannot silently score a subset of the declared classes. A declared
+    ``num_samples`` must also match the files actually found.
+    """
+    missing = [name for name, count in zip(ref.class_names, counts) if count == 0]
+    if len(missing) == len(counts):
+        return  # every class is empty: the loader raises its own message
+    if missing:
+        raise RuntimeError(f"No samples found under {ref.root!r} for class(es) {missing}.")
+    loaded = sum(counts)
+    if ref.num_samples is not None and ref.num_samples != loaded:
+        raise ValueError(
+            f"DatasetRef declares num_samples={ref.num_samples} but loaded {loaded} file(s) "
+            f"under {ref.root!r}."
+        )
+
+
 def load_dataset(ref: DatasetRef) -> tuple[np.ndarray, np.ndarray]:
     """Load ``<class>_*.npy`` arrays under ``ref.root`` into (X[N, D], y[N])."""
+    discovered = _iter_class_files(ref.root, ref.class_names)
+    _check_class_coverage(ref, [len(files) for _, files in discovered])
     xs: list[np.ndarray] = []
     ys: list[int] = []
-    for label, (_, files) in enumerate(_iter_class_files(ref.root, ref.class_names)):
+    for label, (_, files) in enumerate(discovered):
         for fp in files:
             item = np.load(fp)
             if item.dtype.kind not in ("i", "u", "f"):
