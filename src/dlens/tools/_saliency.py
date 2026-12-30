@@ -75,7 +75,7 @@ def _require_torch():
 
 
 def _as_input(torch, image: Any, device) -> Any:
-    x = torch.as_tensor(np.asarray(image, dtype=np.float32), device=device)
+    x = torch.as_tensor(np.ascontiguousarray(image, dtype=np.float32), device=device)
     if x.ndim != 2:
         raise ValueError(f"image must be 2-D (H, W), got shape {tuple(x.shape)}")
     return x[None, None]
