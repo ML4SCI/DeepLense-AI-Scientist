@@ -108,8 +108,6 @@ def _run_case(monkeypatch, tmp_path: Path, out: Path, fail_phase: str) -> int:
         if fail_phase == "arm2_wrapped_raw":
             cause = ValueError("inner-validation-error")
             raise UnexpectedModelBehavior("invalid planner reply") from cause
-        if fail_phase == "arm2_interrupt":
-            raise KeyboardInterrupt()
         return ModelResponse(
             parts=[ToolCallPart(tool.name, {"action": "stop", "rationale": "done", "updated_params": {}})]
         )
@@ -118,6 +116,8 @@ def _run_case(monkeypatch, tmp_path: Path, out: Path, fail_phase: str) -> int:
         def train(self, dataset, architecture, config):
             if fail_phase == "arm2_first_train" and architecture.name == "resnet34":
                 raise OSError("local-training-detail")
+            if fail_phase == "arm2_interrupt" and architecture.name == "resnet34":
+                raise KeyboardInterrupt()
             return super().train(dataset, architecture, config)
 
     monkeypatch.setattr(MODULE, "_ARMS_COMPLETE", {"done": False})
