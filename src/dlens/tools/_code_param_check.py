@@ -2689,6 +2689,30 @@ def _same_snapshot(a: tuple[Any, ...], b: tuple[Any, ...]) -> bool:
     )
 
 
+class _CallFrame:
+    """Lexical/call frame for resolving closures, globals, and scoped function bindings."""
+
+    def __init__(
+        self,
+        fn: ast.FunctionDef | ast.AsyncFunctionDef,
+        state: _State,
+        direct_globals: frozenset[str],
+        fn_locals: frozenset[str],
+        parent: _CallFrame | None,
+        functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
+        maybe_rebound: set[str],
+        other_defs: dict[str, dict[int, ast.FunctionDef | ast.AsyncFunctionDef]],
+    ) -> None:
+        self.fn = fn
+        self.state = state
+        self.direct_globals = direct_globals
+        self.fn_locals = fn_locals
+        self.parent = parent
+        self.functions = functions
+        self.maybe_rebound = maybe_rebound
+        self.other_defs = other_defs
+
+
 class _State:
     """The names bound on one control-flow path, and what that path built and rendered."""
 
@@ -3119,6 +3143,12 @@ class _Walker:
         ] = {}
         self._exc_scopes: list[_ExcScope] = []
         self._call_frames: list[tuple[frozenset[str], frozenset[str], frozenset[str], int]] = []
+        self._active_frames: list[_CallFrame] = []
+        self._def_frame: dict[int, _CallFrame | None] = {}
+        self._module_state: _State | None = None
+        self._module_functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] | None = None
+        self._module_maybe_rebound: set[str] | None = None
+        self._module_other_defs: dict[str, dict[int, ast.FunctionDef | ast.AsyncFunctionDef]] | None = None
         self._isolated_scope_depth = 0
         self._walrus_iso_depth = 0
         self._global_writes: list[set[str]] = []
@@ -4123,7 +4153,16 @@ class _Walker:
                 if self.calls(expr, state):  # default values run when the def does
                     return True
             self._capture_defaults(node, state)
+            self._def_frame[id(node)] = self._active_frames[-1] if self._active_frames else None
             self._replace_def(node.name, node, state)  # the body runs only where it is called
+            if (
+                self._active_frames
+                and node.name in self._active_frames[-1].direct_globals
+                and self._module_functions is not None
+            ):
+                self._module_functions[node.name] = node
+                if self._module_maybe_rebound is not None:
+                    self._module_maybe_rebound.discard(node.name)
             if self._frame_defs:
                 self._frame_defs[-1].append(node)
             self._defs += 1
@@ -4763,9 +4802,24 @@ class _Walker:
 
     def branches(self, paths: list[tuple[list[ast.stmt], _State]], state: _State) -> bool:
         """Run alternative blocks, each from its own copy of the state; join the ones that fall through."""
-        through = [path for body, path in paths if not self.block(body, path)]
+        if self._module_state is None:
+            through = [path for body, path in paths if not self.block(body, path)]
+            if not through:
+                return True
+            state.take(_merge(through))
+            return False
+        base_mod = self._module_state
+        through = []
+        mod_through = []
+        for body, path in paths:
+            self._module_state = base_mod.copy()
+            if not self.block(body, path):
+                through.append(path)
+                mod_through.append(self._module_state)
         if not through:
+            self._module_state = base_mod
             return True
+        self._module_state = _merge(mod_through)
         state.take(_merge(through))
         return False
 
@@ -5249,6 +5303,16 @@ class _Walker:
                 state.value_aliases.pop(target.id, None)
             if target.id in _CONVENTIONAL:
                 state.found[f"assigned:{_CONVENTIONAL[target.id]}"] = value
+            if (
+                self._active_frames
+                and target.id in self._active_frames[-1].direct_globals
+                and self._module_state is not None
+            ):
+                _copy_shared_bindings({target.id}, state, self._module_state)
+                if self._module_functions is not None:
+                    self._module_functions.pop(target.id, None)
+                if self._module_maybe_rebound is not None:
+                    self._module_maybe_rebound.discard(target.id)
             self._record_exc_point(state)
         elif isinstance(target, (ast.Tuple, ast.List)):
             parts = list(value) if isinstance(value, (list, tuple)) else None
@@ -5342,9 +5406,12 @@ class _Walker:
             for expr in (*a.defaults, *(d for d in a.kw_defaults if d is not None)):
                 if self.calls(expr, state, built, walrus_state=walrus_state):
                     return True
-            self._capture_defaults(self.lambda_def(node), state, built)
+            lfn = self.lambda_def(node)
+            self._capture_defaults(lfn, state, built)
+            if id(lfn) not in self._def_frame:
+                self._def_frame[id(lfn)] = self._active_frames[-1] if self._active_frames else None
             # The body runs only when called, perhaps later or elsewhere: what it changes counts now.
-            self.escape_function(self.lambda_def(node), state)
+            self.escape_function(lfn, state)
             return False
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in self.functions:
             for fn in self._possible_defs(node.id):
@@ -5729,17 +5796,29 @@ class _Walker:
     ) -> bool:
         """The name may hold ``fn``, a def that ``fn`` replaced, or a function the check can't see: join all."""
         self._forgot_value = True  # each may change what is known, or never return
+        base_mod = self._module_state
         paths = []
+        mod_paths = []
         for d in self._possible_defs(fn.name):
             path = state.copy()
+            if base_mod is not None:
+                self._module_state = base_mod.copy()
             if _runs_later(d):
                 self._escape_call_args(call, path, built)
                 self.escape_function(d, path)
             else:
                 self.run(d, call, path, built)
             paths.append(path)
+            if base_mod is not None and self._module_state is not None:
+                mod_paths.append(self._module_state)
+        if base_mod is not None:
+            self._module_state = base_mod.copy()
         self._escape_call_args(call, state, built, include_receiver=True)
         self.run_escaped(state)
+        if base_mod is not None:
+            if self._module_state is not None:
+                mod_paths.append(self._module_state)
+            self._module_state = _merge(mod_paths)
         state.take(_merge([*paths, state]))
         return False
 
@@ -6125,17 +6204,78 @@ class _Walker:
             ]
         )
 
+        top_level = not self._call_frames
+        if top_level:
+            self._module_state = state.copy()
+            self._module_functions = dict(self.functions)
+            self._module_maybe_rebound = set(self._maybe_rebound)
+            self._module_other_defs = {k: dict(v) for k, v in self._other_defs.items()}
+        elif self._active_frames:
+            caller_frame = self._active_frames[-1]
+            caller_frame.state = state
+            caller_frame.functions = dict(self.functions)
+            caller_frame.maybe_rebound = set(self._maybe_rebound)
+            caller_frame.other_defs = {k: dict(v) for k, v in self._other_defs.items()}
+
+        def _cleanup_top_level() -> None:
+            if top_level:
+                self._module_state = None
+                self._module_functions = None
+                self._module_maybe_rebound = None
+                self._module_other_defs = None
+
+        direct_globals = frozenset(_direct_globals(fn.body))
+        fn_globals = frozenset(n for node in ast.walk(fn) if isinstance(node, ast.Global) for n in node.names)
+        fn_nonlocal_pairs = _propagated_nonlocals(fn)
+        fn_nonlocals = frozenset(name for name, _ in fn_nonlocal_pairs)
+        fn_locals = frozenset(_direct_local_bindings(fn))
+
+        def_parent = self._def_frame.get(id(fn))
+        chain: list[_CallFrame] = []
+        cur_frame = def_parent
+        while cur_frame is not None:
+            chain.append(cur_frame)
+            cur_frame = cur_frame.parent
+        chain.reverse()
+
+        mod_state = self._module_state
+        assert mod_state is not None
         local = _State(
-            state.symbols,
+            mod_state.symbols,
             state.found,
-            aliases=state.aliases,
-            value_aliases=state.value_aliases,
-            render_values=state.render_values,
+            mutated=state.mutated | mod_state.mutated,
+            aliases=mod_state.aliases,
+            value_aliases=mod_state.value_aliases,
+            render_values=mod_state.render_values,
             render_expr_values=state.render_expr_values,
             last_render_ids=state.last_render_ids,
             save_events=state.save_events,
         )
         local.walked = dict(state.walked)  # what is already walked for these names stays walked
+        for enc in chain:
+            enc_state = enc.state
+            allowed = enc.fn_locals - direct_globals - enc.direct_globals
+            for name in allowed:
+                if name in enc_state.symbols:
+                    local.symbols[name] = enc_state.symbols[name]
+                    if name in enc_state.aliases:
+                        local.aliases[name] = set(enc_state.aliases[name])
+                    else:
+                        local.aliases.pop(name, None)
+                    if name in enc_state.value_aliases:
+                        local.value_aliases[name] = set(enc_state.value_aliases[name])
+                    else:
+                        local.value_aliases.pop(name, None)
+                    if name in enc_state.render_values:
+                        local.render_values[name] = enc_state.render_values[name]
+                    else:
+                        local.render_values.pop(name, None)
+        for name in fn_locals:
+            local.symbols.pop(name, None)
+            local.aliases.pop(name, None)
+            local.value_aliases.pop(name, None)
+            local.render_values.pop(name, None)
+        def_state = local.copy()
         defaults = dict(zip(positional[len(positional) - len(a.defaults):], a.defaults))
         defaults.update({p.arg: d for p, d in zip(a.kwonlyargs, a.kw_defaults) if d is not None})
         captured = self._default_ids.get(id(fn), {})
@@ -6215,7 +6355,7 @@ class _Walker:
             elif p in defaults and not escaped and (
                 p in captured_values
                 or p not in captured
-                or captured[p] == self._default_target_ids(defaults[p], state, built)
+                or captured[p] == self._default_target_ids(defaults[p], def_state, built)
             ):
                 if p in captured_values:
                     # A scalar has no tracked objects, so the ids can't tell whether a name the
@@ -6224,7 +6364,7 @@ class _Walker:
                     default_val = captured_values[p]
                 else:
                     default_val = _resolve(
-                        defaults[p], state.symbols, self._alloc, built, state.mutated, self.bound_names
+                        defaults[p], def_state.symbols, self._alloc, built, def_state.mutated, self.bound_names
                     )
                     self._record_built(default_val)
                 local.symbols[p] = default_val
@@ -6233,11 +6373,11 @@ class _Walker:
                     # through the parameter can still reach them.
                     d_ids = (
                         set(captured[p]) if p in captured
-                        else self._default_target_ids(defaults[p], state, built)
+                        else self._default_target_ids(defaults[p], def_state, built)
                     )
                     if d_ids:
                         local.aliases[p] = d_ids
-                default_render = self._render_provenance(defaults[p], state, built)
+                default_render = self._render_provenance(defaults[p], def_state, built)
                 if default_render is not None:
                     local.render_values[p] = default_render
             else:
@@ -6251,7 +6391,7 @@ class _Walker:
                     # may have been rebound since.
                     d_ids = (
                         set(captured[p]) if p in captured
-                        else self._default_target_ids(defaults[p], state, built)
+                        else self._default_target_ids(defaults[p], def_state, built)
                     )
                     if d_ids:
                         local.aliases[p] = d_ids
@@ -6288,16 +6428,54 @@ class _Walker:
                 local.aliases[a.kwarg.arg] = kw_ids
             else:
                 local.aliases.pop(a.kwarg.arg, None)
-        fn_globals = frozenset(n for node in ast.walk(fn) if isinstance(node, ast.Global) for n in node.names)
-        fn_nonlocal_pairs = _propagated_nonlocals(fn)
-        fn_nonlocals = frozenset(name for name, _ in fn_nonlocal_pairs)
-        fn_locals = frozenset(_direct_local_bindings(fn))
         shared = set(fn_globals | fn_nonlocals)
         self._nonlocal_writes.append(set(fn_nonlocal_pairs))
         self._frame_defs.append([])
         saved_functions, saved_maybe = dict(self.functions), set(self._maybe_rebound)
+        saved_other_defs = {k: dict(v) for k, v in self._other_defs.items()}
+
+        assert self._module_functions is not None
+        assert self._module_maybe_rebound is not None
+        assert self._module_other_defs is not None
+        callee_functions = dict(self._module_functions)
+        callee_maybe = set(self._module_maybe_rebound)
+        callee_other_defs = {k: dict(v) for k, v in self._module_other_defs.items()}
+        for enc in chain:
+            allowed = enc.fn_locals - direct_globals - enc.direct_globals
+            for name in allowed:
+                if name in enc.functions:
+                    callee_functions[name] = enc.functions[name]
+                else:
+                    callee_functions.pop(name, None)
+                if name in enc.maybe_rebound:
+                    callee_maybe.add(name)
+                else:
+                    callee_maybe.discard(name)
+                if name in enc.other_defs:
+                    callee_other_defs[name] = dict(enc.other_defs[name])
+                else:
+                    callee_other_defs.pop(name, None)
+        for name in fn_locals:
+            callee_functions.pop(name, None)
+            callee_maybe.discard(name)
+            callee_other_defs.pop(name, None)
+
+        self.functions = callee_functions
+        self._maybe_rebound = callee_maybe
+        self._other_defs = callee_other_defs
+        frame = _CallFrame(
+            fn,
+            local,
+            direct_globals,
+            fn_locals,
+            def_parent,
+            self.functions,
+            self._maybe_rebound,
+            self._other_defs,
+        )
         self.active.append(fn.name)
         self._call_frames.append((fn_globals, fn_nonlocals, fn_locals, self._isolated_scope_depth))
+        self._active_frames.append(frame)
         self._global_writes.append(set(fn_globals))
         self.returns.append([])
         try:
@@ -6306,6 +6484,7 @@ class _Walker:
             propagated_globals = self._global_writes.pop()
             if self._global_writes:
                 self._global_writes[-1].update(propagated_globals)
+            self._active_frames.pop()
         shared.update(propagated_globals)
         paths = self.returns.pop() + ([] if ended else [local])
         self._call_frames.pop()
@@ -6328,7 +6507,28 @@ class _Walker:
         if self._nonlocal_writes:
             self._nonlocal_writes[-1].update(propagated_nonlocals)
         shared |= propagated_globals | {name for name, _ in propagated_nonlocals}
+        callee_out_functions = self.functions
+        callee_out_maybe = self._maybe_rebound
+        callee_out_other = self._other_defs
         changed_shared = self._restore_functions(saved_functions, saved_maybe, shared)
+        self._other_defs = saved_other_defs
+        for name in propagated_globals:
+            if name in callee_out_functions:
+                self._module_functions[name] = callee_out_functions[name]
+            else:
+                self._module_functions.pop(name, None)
+            if name in callee_out_maybe:
+                self._module_maybe_rebound.add(name)
+            else:
+                self._module_maybe_rebound.discard(name)
+            if name in callee_out_other:
+                self._module_other_defs[name] = dict(callee_out_other[name])
+            else:
+                self._module_other_defs.pop(name, None)
+        if top_level:
+            for name in propagated_globals - changed_shared:
+                if name not in saved_functions and name in self._module_functions:
+                    self.functions[name] = self._module_functions[name]
         if functions_changed:
             self._defs += 1
         if not paths:
@@ -6338,9 +6538,13 @@ class _Walker:
             state.render_expr_values.update(local.render_expr_values)
             state.save_events = local.save_events
             self.invalidate(local.mutated, state)
+            if self._module_state is not None:
+                self._invalidate_in_place(local.mutated, self._module_state)
             self._record_exc_point(state)
+            _cleanup_top_level()
             return True
         final = _merge(paths)
+        frame.state = final
         state.walked = final.walked
         state.found = final.found
         state.last_render_ids = final.last_render_ids
@@ -6355,13 +6559,29 @@ class _Walker:
         overwritten_globals = (propagated_globals - fn_globals) & fn_locals
         overwritten_nonlocals = {name for name, _ in propagated_nonlocals} & fn_locals
         overwritten_shared = overwritten_globals | overwritten_nonlocals
-        self._copy_shared(shared - overwritten_shared, final, state)
+        if self._module_state is not None:
+            self._invalidate_in_place(final.mutated, self._module_state)
+            self._copy_shared(propagated_globals - overwritten_globals, final, self._module_state)
+        for enc in reversed(chain):
+            enc_nl = {
+                name
+                for name, _ in propagated_nonlocals
+                if name in enc.fn_locals
+            } - overwritten_nonlocals
+            if enc_nl:
+                self._invalidate_in_place(final.mutated, enc.state)
+                self._copy_shared(enc_nl, final, enc.state)
+        if top_level:
+            self._copy_shared(propagated_globals, self._module_state, state)
+        else:
+            self._copy_shared(shared - overwritten_shared, final, state)
         self._may_rebind(overwritten_shared, state)
         for name in overwritten_shared:
             if name in _CONVENTIONAL:
                 state.found[f"assigned:{_CONVENTIONAL[name]}"] = UNRESOLVED
         self._escape_changed(frame_defs, changed_shared, state)
         self._record_exc_point(state)
+        _cleanup_top_level()
         return False
 
 

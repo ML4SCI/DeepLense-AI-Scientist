@@ -7136,3 +7136,175 @@ def test_586_ordinary_conditional_helper_still_passes(snippet):
     snippet = _RECURSION_READS_CFG + snippet
     comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
     assert comp.passed, comp.messages
+
+
+@pytest.mark.parametrize(
+    ("label", "snippet"),
+    [
+        (
+            "caller local does not hide module global in helper",
+            f"kwargs_lens = {_BAD_KL}\n"
+            "def render():\n"
+            "    return image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+            "def main():\n"
+            f"    kwargs_lens = {_GOOD_KL}\n"
+            "    return render()\n"
+            "image = main()",
+        ),
+        (
+            "explicit global declaration in helper reads module global, not caller local",
+            f"kwargs_lens = {_BAD_KL}\n"
+            "def render():\n"
+            "    global kwargs_lens\n"
+            "    return image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+            "def main():\n"
+            f"    kwargs_lens = {_GOOD_KL}\n"
+            "    return render()\n"
+            "image = main()",
+        ),
+        (
+            "nested helper with explicit global declaration ignores enclosing local",
+            f"kwargs_lens = {_BAD_KL}\n"
+            "def main():\n"
+            f"    kwargs_lens = {_GOOD_KL}\n"
+            "    def render():\n"
+            "        global kwargs_lens\n"
+            "        return image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+            "    return render()\n"
+            "image = main()",
+        ),
+        (
+            "nested closure late binding sees mutation after def, not sibling local",
+            "def outer():\n"
+            f"    kl = {_GOOD_KL}\n"
+            "    def inner():\n"
+            "        return image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)\n"
+            "    def middle():\n"
+            f"        kl = {_GOOD_KL}\n"
+            "        return inner()\n"
+            f"    kl = {_BAD_KL}\n"
+            "    return middle()\n"
+            "image = outer()",
+        ),
+        (
+            "rebound function name in caller does not hijack module helper call",
+            f"def get_lens():\n    return {_BAD_KL}\n"
+            "def render():\n"
+            "    return image_model.image(kwargs_lens=get_lens(), kwargs_source=kwargs_source)\n"
+            "def main():\n"
+            f"    def get_lens():\n        return {_GOOD_KL}\n"
+            "    return render()\n"
+            "image = main()",
+        ),
+        (
+            "caller local variable with helper name does not shadow module helper in callee",
+            f"def get_lens():\n    return {_BAD_KL}\n"
+            "def render():\n"
+            "    return image_model.image(kwargs_lens=get_lens(), kwargs_source=kwargs_source)\n"
+            "def main():\n"
+            "    get_lens = 123\n"
+            "    return render()\n"
+            "image = main()",
+        ),
+        (
+            "default evaluated at def time while body free name resolves at call time",
+            f"default_kl = {_GOOD_KL}\n"
+            f"body_kl = {_GOOD_KL}\n"
+            "def render(kl=default_kl):\n"
+            "    return image_model.image(kwargs_lens=body_kl, kwargs_source=kwargs_source)\n"
+            f"body_kl = {_BAD_KL}\n"
+            "def main():\n"
+            f"    body_kl = {_GOOD_KL}\n"
+            "    return render()\n"
+            "image = main()",
+        ),
+        (
+            "callee mutating shared global dict via update stays fail-closed",
+            "def tweak():\n"
+            "    kwargs_lens[0].update(theta_E=2.5)\n"
+            "def main():\n"
+            f"    kwargs_lens = {_GOOD_KL}\n"
+            "    tweak()\n"
+            "main()\n"
+            "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+        ),
+        (
+            "callee global write persists even when caller has local of same name",
+            "def tweak():\n"
+            "    global kwargs_lens\n"
+            f"    kwargs_lens = {_BAD_KL}\n"
+            "def main():\n"
+            f"    kwargs_lens = {_GOOD_KL}\n"
+            "    tweak()\n"
+            "main()\n"
+            "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+        ),
+        (
+            "callee raising after mutating global stays fail-closed",
+            "def tweak():\n"
+            "    kwargs_lens.append({'theta_E': 2.5})\n"
+            "    raise RuntimeError('boom')\n"
+            "def main():\n"
+            f"    kwargs_lens = {_GOOD_KL}\n"
+            "    try:\n"
+            "        tweak()\n"
+            "    except RuntimeError:\n"
+            "        pass\n"
+            "main()\n"
+            "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+        ),
+    ],
+)
+def test_747_callee_free_name_resolution_catches_leakage(label, snippet):
+    full_render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    assert full_render in _IMAGE_MODEL_PROGRAM
+    code = _IMAGE_MODEL_PROGRAM.replace(full_render, snippet, 1)
+    comp = compare_code_to_params(code, _PARAMS)
+    assert not comp.passed, f"{label}: {comp}"
+
+
+@pytest.mark.parametrize(
+    ("label", "snippet"),
+    [
+        (
+            "shadowed parameter uses explicit argument while unshadowed free name uses module global",
+            f"kwargs_lens = {_BAD_KL}\n"
+            "def render(kwargs_lens):\n"
+            "    return image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+            "def main():\n"
+            f"    local_kl = {_GOOD_KL}\n"
+            "    kwargs_source = [{'amp': 999.0}]\n"
+            "    return render(local_kl)\n"
+            "image = main()",
+        ),
+        (
+            "scalar default captured at def time ignores later rebind and caller local",
+            "default_theta = 1.0\n"
+            "def render(theta_e=default_theta):\n"
+            "    kl = [{'theta_E': theta_e, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]\n"
+            "    return image_model.image(kwargs_lens=kl, kwargs_source=kwargs_source)\n"
+            "default_theta = 2.5\n"
+            "def main():\n"
+            "    default_theta = 2.5\n"
+            "    return render()\n"
+            "image = main()",
+        ),
+        (
+            "legitimate helper reading unchanged module constants and local params passes",
+            "SCALE = 1.0\n"
+            "def render(kl):\n"
+            "    scaled = [{'theta_E': kl[0]['theta_E'] * SCALE, 'e1': kl[0]['e1'], 'e2': kl[0]['e2'], 'center_x': kl[0]['center_x'], 'center_y': kl[0]['center_y']}]\n"
+            "    return image_model.image(kwargs_lens=scaled, kwargs_source=kwargs_source)\n"
+            "def main():\n"
+            f"    kwargs_lens = {_GOOD_KL}\n"
+            "    return render(kwargs_lens)\n"
+            "image = main()",
+        ),
+    ],
+)
+def test_747_callee_free_name_resolution_allows_valid_helpers(label, snippet):
+    full_render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    assert full_render in _IMAGE_MODEL_PROGRAM
+    code = _IMAGE_MODEL_PROGRAM.replace(full_render, snippet, 1)
+    comp = compare_code_to_params(code, _PARAMS)
+    assert comp.passed, f"{label}: {comp.messages}"
