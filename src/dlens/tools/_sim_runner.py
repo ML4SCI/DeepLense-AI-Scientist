@@ -16,7 +16,6 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import tempfile
 import uuid
 from collections.abc import Sequence
 from datetime import datetime, timezone
@@ -133,8 +132,9 @@ def execute_simulation(
         if seed is not None:
             # Kept out of metadata.json, so unseeded runs write the same files
             # as before #422.
-            (output_dir / "seed.json").write_text(
-                json.dumps({"seed": seed, "image_seed": IMAGE_SEED_RULE}, indent=2)
+            _write_json_atomic(
+                output_dir / "seed.json",
+                {"seed": seed, "image_seed": IMAGE_SEED_RULE},
             )
     except BaseException:
         try:
@@ -160,20 +160,17 @@ def _write_json_atomic(path: Path, data: Any) -> None:
     """
     text = json.dumps(data, indent=2, default=str, allow_nan=False)
 
-    fd, tmp_name = tempfile.mkstemp(
-        dir=path.parent, prefix=f".{path.name}.", suffix=".tmp"
-    )
+    tmp_path = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
+    # Open outside the try block so a name clash does not delete an existing file.
+    fh = open(tmp_path, "x", encoding="utf-8")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        with fh:
             fh.write(text)
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(tmp_name, path)
+        os.replace(tmp_path, path)
     except BaseException:
-        try:
-            os.unlink(tmp_name)
-        except FileNotFoundError:
-            pass
+        tmp_path.unlink(missing_ok=True)
         raise
 
 

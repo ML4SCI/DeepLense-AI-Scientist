@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-import json
 import hashlib
+import json
 import math
+import os
+import stat
 import sys
 import types
 from pathlib import Path
@@ -94,7 +96,9 @@ def test_runner_writes_expected_layout(tmp_path: Path):
     for name in out.filenames:
         assert (run_dir / name).exists()
 
-    meta = json.loads((run_dir / "metadata.json").read_text())
+    raw_meta = (run_dir / "metadata.json").read_text(encoding="utf-8")
+    assert raw_meta == json.dumps(out.model_dump(mode="json"), indent=2, default=str)
+    meta = json.loads(raw_meta)
     assert meta["run_id"] == out.run_id
     assert meta["image_shape"] == [150, 150]
     assert meta["config"]["substructure_type"] == "vortex"
@@ -193,6 +197,32 @@ def test_runner_rejects_non_finite_metadata_and_removes_run_directory(
                            output_root=tmp_path, make_preview=False)
 
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
+@pytest.mark.parametrize(
+    ("umask", "expected"), [(0o022, 0o644), (0o002, 0o664), (0o077, 0o600)]
+)
+def test_runner_files_follow_the_umask(tmp_path: Path, umask: int, expected: int):
+    previous = os.umask(umask)
+    try:
+        out = execute_simulation(
+            _cfg(num_images=1),
+            backend=MockBackend(),
+            output_root=tmp_path,
+            make_preview=False,
+            seed=1,
+        )
+    finally:
+        os.umask(previous)
+
+    run_dir = Path(out.output_dir)
+    modes = {p.name: stat.S_IMODE(p.stat().st_mode) for p in run_dir.iterdir()}
+    assert modes == {
+        "cdm_0000.npy": expected,
+        "metadata.json": expected,
+        "seed.json": expected,
+    }
 
 
 def test_runner_removes_run_directory_when_backend_fails(tmp_path: Path):
