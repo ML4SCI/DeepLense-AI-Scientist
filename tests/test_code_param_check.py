@@ -7402,9 +7402,25 @@ def test_969_helper_that_renders_after_skipped_code_is_still_seen(cut):
     assert not compare_code_to_params(code, _PARAMS).passed
 
 
-def test_969_function_left_behind_by_skipped_code_is_walked_at_each_use():
+@pytest.mark.parametrize(
+    ("lens", "passes"), [(_BAD_KL, False), ("kwargs_lens", True)], ids=["wrong-lens", "right-lens"]
+)
+@pytest.mark.parametrize("again", ["r(n - 1)", "list(map(r, [n - 1]))"], ids=["recursion", "map"])
+def test_969_function_left_behind_by_skipped_code_is_walked_at_each_use(again, lens, passes):
     """Only the skipped code stores draw, so its walk at json.dumps() doesn't count for the later call."""
     before = (
+        f"def draw():\n    return image_model.image(kwargs_lens={lens}, kwargs_source=kwargs_source)\n"
+        "hooks = []\n" + _recursion("hooks.append(draw)", again) + "r(1)\n"
+    )
+    code = _insert_before(_IMAGE_MODEL_PROGRAM, "numPix = 64", before)
+    code = _insert_before(code, _RENDER_LINE, "import json\njson.dumps([1])\n") + "\nview = draw\nimage = view()\n"
+    assert compare_code_to_params(code, _PARAMS).passed is passes
+
+
+def test_969_function_left_behind_is_not_mistaken_for_an_older_one_with_its_name():
+    """The first draw was stored before the cut. The second one, which renders, is still a new function."""
+    before = (
+        "def draw():\n    pass\nold = draw\n"
         f"def draw():\n    return image_model.image(kwargs_lens={_BAD_KL}, kwargs_source=kwargs_source)\n"
         "hooks = []\n" + _recursion("hooks.append(draw)") + "r(1)\n"
     )
@@ -7418,8 +7434,10 @@ def test_969_function_left_behind_by_skipped_code_is_walked_at_each_use():
     [
         "def note():\n    cfg.update(seen=1)\nhooks = [note]\ncfg = {'debug': False}\n" + _CUTS["recursion"],
         _recursion("cfg.update(seen=1)", "list(map(r, [n - 1]))") + "r(1)\n",
+        _recursion("cfg.update(seen=1)\nraise ValueError", "list(map(r, [n - 1]))")
+        + "try:\n    r(1)\nexcept ValueError:\n    pass\n",
     ],
-    ids=["stored-function", "last-round"],
+    ids=["stored-function", "last-round", "last-round-raises"],
 )
 def test_969_setting_made_unknown_by_skipped_code_keeps_the_helper(use):
     """A branch that never runs must not hide the helper that edits the lens."""

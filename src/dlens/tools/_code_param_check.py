@@ -2619,6 +2619,14 @@ def _reachable_shared_writes(
     return g_names, nl_names, free_reads, list(reached.values())
 
 
+def _reads_image(fns: list[ast.FunctionDef | ast.AsyncFunctionDef]) -> bool:
+    """Does any of ``fns`` read an ``image`` attribute, so that it may render?"""
+    return any(
+        isinstance(node, ast.Attribute) and node.attr == "image" and isinstance(node.ctx, ast.Load)
+        for fn in fns for node in ast.walk(fn)
+    )
+
+
 def _propagated_nonlocals(
     fn: ast.FunctionDef | ast.AsyncFunctionDef,
 ) -> set[tuple[str, int]]:
@@ -4526,7 +4534,7 @@ class _Walker:
                 self._cut(fn, state)  # its own body calls it again, and a name it reads has changed
             return
         self._escape_seen.add(id(fn))
-        walked, mutated = dict(state.walked), set(state.mutated)
+        walked, mutated, escaped = dict(state.walked), self._all_mutated(state), set(self._escaped)
         trial = state.copy()
         trial.walked[id(fn)] = (names, _snapshot(trial, names))  # until such a change, a call inside adds nothing
         was, self._escaping = self._escaping, True
@@ -4562,8 +4570,15 @@ class _Walker:
         state.walked[id(fn)] = (names, _snapshot(state, names))
         if fn.name in self.active:  # only what the rest of a recursion may do: see _cut
             state.walked = walked
-            self._forgot_value |= state.mutated != mutated
+            self._forgot_value |= self._all_mutated(state) != mutated
+            left = self._escaped.keys() - escaped
+            if left and _reads_image(_reachable_shared_writes(fn, self.functions)[3]):
+                self._escaped_early |= left
         self._record_exc_point(state)
+
+    def _all_mutated(self, state: _State) -> set[int]:
+        """The objects unknown on this path, or where an enclosing ``try`` or ``with`` may catch an exception."""
+        return state.mutated.union(*(scope.full.mutated for scope in self._exc_scopes))
 
     def _default_target_ids(self, expr: ast.expr, state: _State, built: dict[int, Any] | None) -> set[int]:
         """The tracked objects a default expression holds: editing the parameter edits them."""
@@ -6173,17 +6188,17 @@ class _Walker:
         later call has to walk it again. And once a known value is unknown, a branch that never runs
         may be walked (see _replace_def).
         """
-        walked, mutated = dict(state.walked), set(state.mutated)
+        walked, mutated = dict(state.walked), self._all_mutated(state)
         self.run_escaped(state)
         state.walked = walked
-        self._forgot_value |= state.mutated != mutated
+        self._forgot_value |= self._all_mutated(state) != mutated
         cut_globals, cut_nonlocals, cut_reads, reached = _reachable_shared_writes(fn, self.functions)
         escaped_ids: set[int] = set()
         for name in cut_reads:
             escaped_ids.update(
                 self._expr_tracked_ids(ast.Name(id=name, ctx=ast.Load()), state, built, include_self=True)
             )
-        renders = False
+        renders = _reads_image(reached)
         left: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
         for r in reached:
             for ids in self._default_ids.get(id(r), {}).values():
@@ -6198,8 +6213,6 @@ class _Walker:
                     left.append(self.lambda_def(node))
                 elif isinstance(node, ast.Name) and id(node) not in called and node.id in self.functions:
                     left.append(self.functions[node.id])
-                elif isinstance(node, ast.Attribute) and node.attr == "image" and isinstance(node.ctx, ast.Load):
-                    renders = True
         for f in left:
             if renders and id(f) not in self._escaped:
                 self._escaped_early.add(id(f))  # it may render only later: see _walked_before
