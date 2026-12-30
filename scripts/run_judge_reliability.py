@@ -33,6 +33,7 @@ from collections import Counter
 from pathlib import Path
 
 from dlens.config import _env
+from dlens.tools._console import escape_unencodable_stdout
 from dlens.tools._rank_validity import kendall_tau_b
 
 PILOT = os.path.expanduser(
@@ -71,6 +72,7 @@ def clean_ranking(raw: list[int], n: int) -> list[int]:
 
 
 async def main() -> int:
+    escape_unencodable_stdout()
     p = argparse.ArgumentParser()
     p.add_argument("--out", type=os.path.expanduser, required=True)
     p.add_argument("--trials", type=int, default=20)

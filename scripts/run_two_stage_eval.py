@@ -41,6 +41,7 @@ import sys
 import time
 
 from dlens.config import _env, needs_responses_api
+from dlens.tools._console import escape_unencodable_stdout
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -116,6 +117,7 @@ def _comparison_summary(cmp_) -> dict:
 
 
 async def main() -> int:
+    escape_unencodable_stdout()
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--out-dir", type=os.path.expanduser, required=True,
                    help="Folder for the results; each run needs a new or empty folder.")

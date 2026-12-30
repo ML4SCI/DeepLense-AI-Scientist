@@ -66,6 +66,9 @@ def load_search(path: str) -> dict:
 
 
 def main() -> int:
+    from dlens.tools._console import escape_unencodable_stdout
+
+    escape_unencodable_stdout()
     p = argparse.ArgumentParser()
     p.add_argument("--mode", choices=["e3b", "e4"], required=True)
     p.add_argument("--source", required=True)

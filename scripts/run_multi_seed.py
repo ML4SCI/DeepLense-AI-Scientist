@@ -54,6 +54,7 @@ from dlens.config import _llm_model_id, build_llm
 from dlens.schemas._downstream import DatasetRef
 from dlens.schemas._model_design import MAX_EPOCHS, ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.tools._analysis import compute_analysis
+from dlens.tools._console import escape_unencodable_stdout
 from dlens.tools._seed_intervals import (
     MIN_N_FOR_INTERVAL,
     SEED_METRICS,
@@ -720,6 +721,7 @@ silently leaking. `manifest.json -> test_evaluations` records the total count fo
 
 
 async def main() -> int:
+    escape_unencodable_stdout()
     GUARD.reset()
     p = argparse.ArgumentParser(description="Multi-seed replication + artifact capture")
     p.add_argument("--data-root", type=os.path.expanduser, required=True)
