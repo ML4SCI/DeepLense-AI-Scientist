@@ -1720,3 +1720,13 @@ def test_plan_box_rounds_the_time_before_picking_the_unit(images: int, expected:
     text = format_dataset_plan(plan, backend_name="deeplense")
     lines = [line.strip() for line in text.splitlines()]
     assert f"Estimated time: {expected} (deeplense backend approx.)" in lines
+
+
+def test_plan_box_rounds_the_size_before_picking_the_unit():
+    plan = DatasetPlan(
+        model_config_name=SimModelConfig.MODEL_II,
+        classes=[{"substructure_type": "cdm", "num_images": 32608}],
+    )
+    text = format_dataset_plan(plan, backend_name="deeplense")
+    lines = [line.strip() for line in text.splitlines()]
+    assert "Estimated disk: ~1.0 GB" in lines

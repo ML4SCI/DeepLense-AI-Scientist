@@ -90,7 +90,7 @@ class DatasetPlanEstimate:
 def _format_bytes(num_bytes: int) -> str:
     value = float(num_bytes)
     for unit in ("B", "KB", "MB", "GB", "TB"):
-        if value < 1024.0 or unit == "TB":
+        if round(value, 1) < 1024.0 or unit == "TB":
             if unit == "B":
                 return f"{int(value)} B"
             return f"{value:.1f} {unit}"
