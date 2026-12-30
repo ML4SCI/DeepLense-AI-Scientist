@@ -479,6 +479,8 @@ def _guard_output_path(
             f"argument {flag}: refusing to write inside docs/ ({resolved}); "
             "pass a path outside docs/ or set --allow-docs-new for a new file"
         )
+    if resolved.is_dir():
+        p.error(f"argument {flag}: {resolved} is a directory; pass a file path")
     if resolved.exists() and (in_docs or not overwrite):
         p.error(
             f"argument {flag}: refusing to overwrite existing file {resolved}; "
