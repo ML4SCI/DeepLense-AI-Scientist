@@ -499,12 +499,12 @@ def validate_parameters(
             fail("ellipticity",
                  f"kwargs_{name}[{i}] e1={e1}, e2={e2} has |e| = sqrt(e1^2 + e2^2) = "
                  f"{mag:.3g} > {r.ellipticity_max} (axis ratio q = {q:.2f} would be "
-                 "extreme); use param_util.phi_q2_ellipticity with q>=1/3.")
+                 "extreme); use param_util.phi_q2_ellipticity with q>~1/3.")
         if e_degenerate:
             name, i, mag = e_degenerate[0]
             fail("ellipticity",
                  f"kwargs_{name}[{i}] has sqrt(e1^2 + e2^2) = {mag:.3g} >= 1, which has no "
-                 "positive axis ratio; use param_util.phi_q2_ellipticity with q>=1/3.")
+                 "positive axis ratio; use param_util.phi_q2_ellipticity with q>~1/3.")
         if not e_bad and not e_degenerate:
             ok("ellipticity")
 
