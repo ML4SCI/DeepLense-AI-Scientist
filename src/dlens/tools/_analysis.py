@@ -17,6 +17,7 @@ import numpy as np
 from pydantic_ai import Agent, RunContext
 
 from dlens.schemas._downstream import AnalysisResult, InferResult
+from dlens.tools._calibration import _PROB_SUM_TOL
 
 
 def _average_ranks(values: np.ndarray) -> np.ndarray:
@@ -140,6 +141,26 @@ def compute_analysis(infer: InferResult, class_names: Optional[list[str]] = None
             probs = None
 
     if probs is not None:
+        # Rows named probabilities must be probabilities: the calibration
+        # validator rejects values outside [0, 1] and rows that do not sum
+        # to ~1, but analysis accepted both, so a stale logits array (or
+        # all-zero rows) still produced a normal-looking macro_auc summary.
+        # Non-finite rows never reach here: they keep the warning path above.
+        out_of_range = (probs < 0.0) | (probs > 1.0)
+        if out_of_range.any():
+            bad_row = int(np.flatnonzero(out_of_range.any(axis=1))[0])
+            raise ValueError(
+                f"InferResult.probabilities row {bad_row} contains values "
+                "outside [0.0, 1.0]; probabilities must lie within [0.0, 1.0]."
+            )
+        row_sums = probs.sum(axis=1)
+        bad_sum = ~np.isclose(row_sums, 1.0, rtol=0.0, atol=_PROB_SUM_TOL)
+        if bad_sum.any():
+            bad_row = int(np.flatnonzero(bad_sum)[0])
+            raise ValueError(
+                f"InferResult.probabilities row {bad_row} sums to "
+                f"{row_sums[bad_row]:.6f}, expected ~1.0."
+            )
         # Accuracy comes from predictions and macro AUC from probabilities, so
         # a prediction below its row's maximum means the two fields disagree
         # (rows out of order, or predictions from another run) and the summary
