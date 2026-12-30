@@ -3942,10 +3942,13 @@ def _render_in_finally(stmt: str, exc: str) -> str:
         "loop-rotation", "redefined-then-rebound", "finally-int", "finally-key",
     ],
 )
-def test_scalar_default_uses_its_value_when_the_def_ran(program):
+def test_scalar_default_uses_its_value_when_the_def_ran(program, request):
     comp = compare_code_to_params(program, _PARAMS)
     assert not comp.passed
-    assert any(f.startswith("kwargs_lens[0]") for f in comp.unresolved + [d.field for d in comp.diverged])
+    if request.node.callspec.id == "alias-then-redefined":
+        assert "kwargs_lens" in comp.unresolved
+    else:
+        assert any(f.startswith("kwargs_lens[0]") for f in comp.unresolved + [d.field for d in comp.diverged])
 
 
 def test_function_defined_twice_with_constant_defaults_passes():
@@ -7135,4 +7138,514 @@ def test_586_a_helper_may_render_last(before, after):
 def test_586_ordinary_conditional_helper_still_passes(snippet):
     snippet = _RECURSION_READS_CFG + snippet
     comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+    assert comp.passed, comp.messages
+
+
+@pytest.mark.parametrize(
+    ("kind", "snippet"),
+    [
+        (
+            "insert",
+            "if len(sys.argv) >= 0:\n"
+            "    def f():\n"
+            "        kwargs_lens[0]['theta_E'] = 9.9\n"
+            "else:\n"
+            "    def f():\n"
+            "        pass\n"
+            "f()",
+        ),
+        (
+            "replace",
+            "if len(sys.argv) >= 0:\n"
+            "    def render(t=2.5):\n"
+            "        return image_model.image(kwargs_lens=[{'theta_E': t, 'e1': 0.1, 'e2': 0.0, "
+            "'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)\n"
+            "else:\n"
+            "    def render(t=1.0):\n"
+            "        return image_model.image(kwargs_lens=[{'theta_E': t, 'e1': 0.1, 'e2': 0.0, "
+            "'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)\n"
+            "image = render()",
+        ),
+        (
+            "insert",
+            "def f():\n"
+            "    kwargs_lens[0]['theta_E'] = 9.9\n"
+            "try:\n"
+            "    int('x')\n"
+            "    def f():\n"
+            "        pass\n"
+            "except ValueError:\n"
+            "    pass\n"
+            "f()",
+        ),
+        (
+            "insert",
+            "def f(x=kwargs_lens[0]):\n"
+            "    x['theta_E'] = 9.9\n"
+            "try:\n"
+            "    int('x')\n"
+            "    def f(x={}):\n"
+            "        x['theta_E'] = 9.9\n"
+            "except ValueError:\n"
+            "    pass\n"
+            "f()",
+        ),
+        (
+            "insert",
+            "def f():\n"
+            "    kwargs_lens[0]['theta_E'] = 9.9\n"
+            "if len(sys.argv) > 999:\n"
+            "    def f():\n"
+            "        pass\n"
+            "else:\n"
+            "    f()",
+        ),
+        (
+            "insert",
+            "def f():\n"
+            "    kwargs_lens[0]['theta_E'] = 9.9\n"
+            "try:\n"
+            "    int('x')\n"
+            "except ValueError:\n"
+            "    f()\n"
+            "else:\n"
+            "    def f():\n"
+            "        pass",
+        ),
+        (
+            "insert",
+            "def f():\n"
+            "    kwargs_lens[0]['theta_E'] = 9.9\n"
+            "try:\n"
+            "    int('x')\n"
+            "    def f():\n"
+            "        pass\n"
+            "finally:\n"
+            "    f()",
+        ),
+        (
+            "insert",
+            "def f():\n"
+            "    kwargs_lens[0]['theta_E'] = 9.9\n"
+            "for _ in range(0):\n"
+            "    def f():\n"
+            "        pass\n"
+            "f()",
+        ),
+        (
+            "insert",
+            "def f():\n"
+            "    kwargs_lens[0]['theta_E'] = 9.9\n"
+            "while len(sys.argv) > 999:\n"
+            "    def f():\n"
+            "        pass\n"
+            "f()",
+        ),
+        (
+            "insert",
+            "def f():\n"
+            "    kwargs_lens[0]['theta_E'] = 9.9\n"
+            "for _ in range(2):\n"
+            "    if len(sys.argv) >= 0:\n"
+            "        break\n"
+            "else:\n"
+            "    def f():\n"
+            "        pass\n"
+            "f()",
+        ),
+        (
+            "insert",
+            "from contextlib import suppress\n"
+            "def f():\n"
+            "    kwargs_lens[0]['theta_E'] = 9.9\n"
+            "with suppress(ValueError):\n"
+            "    int('x')\n"
+            "    def f():\n"
+            "        pass\n"
+            "f()",
+        ),
+        (
+            "insert",
+            "def f():\n"
+            "    kwargs_lens[0]['theta_E'] = 9.9\n"
+            "match len(sys.argv):\n"
+            "    case 999:\n"
+            "        def f():\n"
+            "            pass\n"
+            "f()",
+        ),
+    ],
+    ids=[
+        "if-else-mutate-vs-noop",
+        "if-else-diverging-render",
+        "try-redef-after-raise",
+        "try-redef-mutable-default",
+        "if-def-leaks-into-else",
+        "try-else-def-leaks-into-except",
+        "try-finally-mid-try-redef",
+        "zero-iter-for",
+        "zero-iter-while",
+        "for-break-skips-else-def",
+        "with-suppress-redef-after-raise",
+        "unmatched-match-case",
+    ],
+)
+def test_845_parts12_control_flow_defs_fail_closed(kind: str, snippet: str) -> None:
+    code = (
+        _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet)
+        if kind == "insert"
+        else _with_render(snippet)
+    )
+    comp = compare_code_to_params(code, _PARAMS)
+    assert not comp.passed, comp.messages
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "def g():\n    kwargs_lens[0]['theta_E'] = 9.9\nif len(sys.argv) > 999:\n    g = None\ng()",
+        "def g():\n    kwargs_lens[0]['theta_E'] = 9.9\ntry:\n    int('x')\n    g = None\n"
+        "except ValueError:\n    pass\ng()",
+        "from contextlib import suppress\ndef g():\n    kwargs_lens[0]['theta_E'] = 9.9\n"
+        "with suppress(ValueError):\n    int('x')\n    g = None\ng()",
+        "def g():\n    kwargs_lens[0]['theta_E'] = 9.9\nfor _ in range(0):\n    g = None\ng()",
+        "def g():\n    kwargs_lens[0]['theta_E'] = 9.9\nmatch len(sys.argv):\n    case 999:\n"
+        "        g = None\ng()",
+        "def g():\n    kwargs_lens[0]['theta_E'] = 9.9\n_ = [0 for g in []]\ng()",
+        "def g():\n    kwargs_lens[0]['theta_E'] = 9.9\n_ = {g: 0 for g in []}\ng()",
+        "def g():\n    kwargs_lens[0]['theta_E'] = 9.9\n_ = (g for g in [])\ng()",
+        "def g():\n    kwargs_lens[0]['theta_E'] = 9.9\n_ = [0 for _ in [] if (g := None)]\ng()",
+        "def g():\n    kwargs_lens[0]['theta_E'] = 9.9\n_ = (len(sys.argv) > 999) and (g := None)\ng()",
+        "def g():\n    kwargs_lens[0]['theta_E'] = 9.9\n_ = (len(sys.argv) >= 0) or (g := None)\ng()",
+        "def g():\n    kwargs_lens[0]['theta_E'] = 9.9\n"
+        "_ = 0 if len(sys.argv) >= 0 else (g := None)\ng()",
+        "def g():\n    kwargs_lens[0]['theta_E'] = 9.9\n_ = 0 < len(sys.argv) < (g := None)\ng()",
+        "def g():\n    kwargs_lens[0]['theta_E'] = 9.9\nif len(sys.argv) > 999:\n    class g:\n"
+        "        pass\ng()",
+        "def deco(fn):\n    return fn\ndef g():\n    kwargs_lens[0]['theta_E'] = 9.9\n"
+        "if len(sys.argv) > 999:\n    @deco\n    def g():\n        pass\ng()",
+        "def g():\n    kwargs_lens[0]['theta_E'] = 9.9\nif len(sys.argv) > 999:\n"
+        "    import math as g\ng()",
+    ],
+    ids=[
+        "untaken-if-assign",
+        "untaken-try-assign",
+        "untaken-with-suppress-assign",
+        "untaken-for-assign",
+        "untaken-match-assign",
+        "listcomp-target",
+        "dictcomp-target",
+        "genexp-target",
+        "comp-walrus",
+        "and-short-circuit-walrus",
+        "or-short-circuit-walrus",
+        "ifexp-untaken-walrus",
+        "chained-compare-walrus",
+        "untaken-class",
+        "untaken-decorated-def",
+        "untaken-import",
+    ],
+)
+def test_845_parts12_untaken_non_def_bindings_fail_closed(snippet: str) -> None:
+    code = _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet)
+    comp = compare_code_to_params(code, _PARAMS)
+    assert not comp.passed, comp.messages
+
+
+@pytest.mark.parametrize(
+    ("kind", "snippet"),
+    [
+        (
+            "insert",
+            "d0 = kwargs_lens[0]\n"
+            "def f(d=None):\n"
+            "    pass\n"
+            "def f(d=d0):\n"
+            "    d['theta_E'] = 2.5\n"
+            "d0 = None\n"
+            "f()",
+        ),
+        (
+            "insert",
+            "d0 = kwargs_lens[0]\n"
+            "def f(*, d=None):\n"
+            "    pass\n"
+            "def f(*, d=d0):\n"
+            "    d['theta_E'] = 2.5\n"
+            "d0 = None\n"
+            "f()",
+        ),
+        (
+            "insert",
+            "d0 = kwargs_lens[0]\n"
+            "def f(box=None):\n"
+            "    pass\n"
+            "def f(box=[d0]):\n"
+            "    box[0]['theta_E'] = 2.5\n"
+            "d0 = None\n"
+            "f()",
+        ),
+        (
+            "insert",
+            "d0 = kwargs_lens[0]\n"
+            "for _ in range(2):\n"
+            "    def f(d=d0):\n"
+            "        d['theta_E'] = 2.5\n"
+            "    d0 = None\n"
+            "f()",
+        ),
+        (
+            "insert",
+            "d0 = {}\n"
+            "for _ in range(2):\n"
+            "    def f(d=d0):\n"
+            "        d['theta_E'] = 2.5\n"
+            "    d0 = kwargs_lens[0]\n"
+            "d0 = None\n"
+            "f()",
+        ),
+        (
+            "replace",
+            "d0 = {'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}\n"
+            "def render(d=None):\n"
+            "    pass\n"
+            "def render(d=d0):\n"
+            "    return image_model.image(kwargs_lens=[d], kwargs_source=kwargs_source)\n"
+            "d0 = {'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}\n"
+            "image = render()",
+        ),
+        (
+            "insert",
+            "def make(d):\n"
+            "    def f(x=d):\n"
+            "        x['theta_E'] = 9.9\n"
+            "    return f\n"
+            "a = make(kwargs_lens[0])\n"
+            "make({'theta_E': 0.0})\n"
+            "a()",
+        ),
+        (
+            "insert",
+            "def make(d):\n"
+            "    def f(x=d):\n"
+            "        x['theta_E'] = 9.9\n"
+            "    return f\n"
+            "b = make({'theta_E': 0.0})\n"
+            "a = make(kwargs_lens[0])\n"
+            "a()",
+        ),
+    ],
+    ids=[
+        "bound-twice-d0",
+        "bound-twice-kwonly-d0",
+        "bound-twice-container-d0",
+        "loop-rebound-d0",
+        "loop-late-bound-d0",
+        "bound-twice-dict-render-rebound",
+        "factory-bad-then-good",
+        "factory-good-then-bad",
+    ],
+)
+def test_845_parts12_multi_site_loop_and_factory_defaults_fail_closed(kind: str, snippet: str) -> None:
+    code = (
+        _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet)
+        if kind == "insert"
+        else _with_render(snippet)
+    )
+    comp = compare_code_to_params(code, _PARAMS)
+    assert not comp.passed, comp.messages
+
+
+@pytest.mark.parametrize(
+    ("header", "snippet"),
+    [
+        (
+            "",
+            "def f():\n    kwargs_lens[0]['theta_E'] = 9.9\ndef swap():\n    global f\n"
+            "    if len(sys.argv) > 999:\n        def f():\n            pass\nswap()\nf()",
+        ),
+        (
+            "",
+            "def helper():\n    pass\ndef f():\n    global helper\n    def helper():\n"
+            "        kwargs_lens[0]['theta_E'] = 9.9\ndef g():\n    f()\n    def helper():\n"
+            "        pass\ng()\nhelper()",
+        ),
+        (
+            "",
+            "def helper():\n    pass\ndef f():\n    global helper\n    def helper():\n"
+            "        kwargs_lens[0]['theta_E'] = 9.9\nclass K:\n    f()\n    def helper():\n"
+            "        pass\nhelper()",
+        ),
+        (
+            "if len(sys.argv) < 5:\n    from mylib import *\nelse:\n    def f(d):\n        pass\n",
+            "f(kwargs_lens[0])",
+        ),
+        (
+            "try:\n    from mylib import *\nexcept ImportError:\n    def f(d):\n        pass\n",
+            "f(kwargs_lens[0])",
+        ),
+        (
+            "",
+            "try:\n    from mylib import f\nexcept ImportError:\n    def f(d):\n        pass\n"
+            "f(kwargs_lens[0])",
+        ),
+        (
+            "",
+            "if len(sys.argv) >= 0:\n    def f(x):\n        kwargs_lens[0]['theta_E'] = 9.9\n"
+            "else:\n    def f(x):\n        pass\nlist(map(f, [1]))",
+        ),
+        (
+            "",
+            "if len(sys.argv) >= 0:\n    def f():\n        kwargs_lens[0]['theta_E'] = 9.9\n"
+            "else:\n    def f():\n        pass\nh = f\nh()",
+        ),
+        (
+            "",
+            "if len(sys.argv) >= 0:\n    def f(fn):\n        kwargs_lens[0]['theta_E'] = 9.9\n"
+            "        return fn\nelse:\n    def f(fn):\n        return fn\n@f\ndef g():\n    pass",
+        ),
+        (
+            "",
+            "if len(sys.argv) >= 0:\n    def f():\n        kwargs_lens[0]['theta_E'] = 9.9\n"
+            "else:\n    def f():\n        pass\ncbs = [f]\ncbs[0]()",
+        ),
+        (
+            "",
+            "if len(sys.argv) >= 0:\n    def f():\n        kwargs_lens[0]['theta_E'] = 9.9\n"
+            "else:\n    def f():\n        pass\ndef runner(cb=f):\n    cb()\nrunner()",
+        ),
+    ],
+    ids=[
+        "conditional-global-def-swap",
+        "overwritten-global-def-in-fn",
+        "overwritten-global-def-in-class",
+        "if-star-import-else-def",
+        "try-star-import-except-def",
+        "try-named-import-except-def",
+        "noncall-map",
+        "noncall-alias",
+        "noncall-decorator",
+        "noncall-list",
+        "noncall-default-arg",
+    ],
+)
+def test_845_parts12_frame_exit_star_import_and_noncall_uses_fail_closed(header: str, snippet: str) -> None:
+    base = _IMAGE_MODEL_PROGRAM.replace("import sys\n", "import sys\n" + header, 1) if header else _IMAGE_MODEL_PROGRAM
+    code = _insert_before(base, _RENDER_LINE, snippet)
+    comp = compare_code_to_params(code, _PARAMS)
+    assert not comp.passed, comp.messages
+
+
+@pytest.mark.parametrize(
+    ("kind", "snippet"),
+    [
+        (
+            "insert",
+            "if len(sys.argv) >= 0:\n"
+            "    def helper(x):\n"
+            "        return x + 1\n"
+            "else:\n"
+            "    def helper(x):\n"
+            "        return x + 2\n"
+            "_ = helper(1)",
+        ),
+        (
+            "replace",
+            "th = 2.5\n"
+            "def render(t=th):\n"
+            "    return image_model.image(kwargs_lens=[{'theta_E': t, 'e1': 0.1, 'e2': 0.0, "
+            "'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)\n"
+            "th = 1.0\n"
+            "def render(t=th):\n"
+            "    return image_model.image(kwargs_lens=[{'theta_E': t, 'e1': 0.1, 'e2': 0.0, "
+            "'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)\n"
+            "th = 2.5\n"
+            "image = render()",
+        ),
+        (
+            "insert",
+            "try:\n"
+            "    from nonexistent_accel import fast_scale as scale\n"
+            "except ImportError:\n"
+            "    def scale(x):\n"
+            "        return x\n"
+            "_ = scale(1.0)",
+        ),
+        (
+            "replace",
+            "if len(sys.argv) >= 0:\n"
+            "    def render():\n"
+            "        return image_model.image(kwargs_lens=" + _GOOD_KL + ", kwargs_source=kwargs_source)\n"
+            "image = render()",
+        ),
+        (
+            "replace",
+            "if len(sys.argv) >= 0:\n"
+            "    def render():\n"
+            "        return image_model.image(kwargs_lens=" + _GOOD_KL + ", kwargs_source=kwargs_source)\n"
+            "else:\n"
+            "    def render():\n"
+            "        return image_model.image(kwargs_lens=" + _GOOD_KL + ", kwargs_source=kwargs_source)\n"
+            "image = render()",
+        ),
+        (
+            "insert",
+            "def f():\n"
+            "    kwargs_lens[0]['theta_E'] = 9.9\n"
+            "def swap():\n"
+            "    global f\n"
+            "    def f():\n"
+            "        pass\n"
+            "swap()\n"
+            "f()",
+        ),
+        (
+            "prepend",
+            "from mylib import *\n"
+            "def helper(x):\n"
+            "    return x + 1\n"
+            "_ = helper(1)\n",
+        ),
+        (
+            "replace",
+            "def make(v):\n"
+            "    global render\n"
+            "    def render(t=v):\n"
+            "        return image_model.image(kwargs_lens=[{'theta_E': t, 'e1': 0.1, 'e2': 0.0, "
+            "'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)\n"
+            "make(2.5)\n"
+            "make(1.0)\n"
+            "image = render()",
+        ),
+        (
+            "insert",
+            "d0 = kwargs_lens[0]\n"
+            "def f(d=None):\n"
+            "    pass\n"
+            "def f(d=d0):\n"
+            "    d['theta_E'] = 2.5\n"
+            "d0 = None\n"
+            "f({})",
+        ),
+    ],
+    ids=[
+        "pure-helpers-both-branches",
+        "sequential-redef-scalar",
+        "import-error-fallback-def",
+        "taken-single-branch-if-def",
+        "same-render-helper-both-branches",
+        "unconditional-harmless-global-swap",
+        "top-star-import-then-def",
+        "global-def-in-factory-redefined-cleanly",
+        "explicit-arg-overrides-mutable-default",
+    ],
+)
+def test_845_parts12_ordinary_controls_pass(kind: str, snippet: str) -> None:
+    if kind == "insert":
+        code = _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet)
+    elif kind == "prepend":
+        code = snippet + _IMAGE_MODEL_PROGRAM
+    else:
+        code = _with_render(snippet)
+    comp = compare_code_to_params(code, _PARAMS)
     assert comp.passed, comp.messages

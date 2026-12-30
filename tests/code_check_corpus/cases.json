@@ -27111,6 +27111,515 @@
     "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
     "image = draw()"
    ]
+  },
+  {
+   "id": "c2300",
+   "label": "845 if-branch def leaks into else and hides live mutating helper",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def f():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "if len(sys.argv) > 999:",
+    "    def f():",
+    "        pass",
+    "else:",
+    "    f()"
+   ]
+  },
+  {
+   "id": "c2301",
+   "label": "845 try/else def leaks into except and hides live mutating helper",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def f():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "try:",
+    "    int('x')",
+    "except ValueError:",
+    "    f()",
+    "else:",
+    "    def f():",
+    "        pass"
+   ]
+  },
+  {
+   "id": "c2302",
+   "label": "845 try/finally mid-try redefinition after raise hides live helper in finally",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def f():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "try:",
+    "    int('x')",
+    "    def f():",
+    "        pass",
+    "finally:",
+    "    f()"
+   ]
+  },
+  {
+   "id": "c2303",
+   "label": "845 zero-iteration for loop redefines helper",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def f():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "for _ in range(0):",
+    "    def f():",
+    "        pass",
+    "f()"
+   ]
+  },
+  {
+   "id": "c2304",
+   "label": "845 zero-iteration while loop redefines helper",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def f():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "while len(sys.argv) > 999:",
+    "    def f():",
+    "        pass",
+    "f()"
+   ]
+  },
+  {
+   "id": "c2305",
+   "label": "845 for-loop break skips else redefinition of mutating helper",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def f():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "for _ in range(2):",
+    "    if len(sys.argv) >= 0:",
+    "        break",
+    "else:",
+    "    def f():",
+    "        pass",
+    "f()"
+   ]
+  },
+  {
+   "id": "c2306",
+   "label": "845 with suppress redefinition after raise hides live mutating helper",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "from contextlib import suppress",
+    "def f():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "with suppress(ValueError):",
+    "    int('x')",
+    "    def f():",
+    "        pass",
+    "f()"
+   ]
+  },
+  {
+   "id": "c2307",
+   "label": "845 unmatched match case redefines live mutating helper",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def f():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "match len(sys.argv):",
+    "    case 999:",
+    "        def f():",
+    "            pass",
+    "f()"
+   ]
+  },
+  {
+   "id": "c2308",
+   "label": "845 mutable default on a def bound twice then name rebound to None",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "d0 = kwargs_lens[0]",
+    "def f(d=None):",
+    "    pass",
+    "def f(d=d0):",
+    "    d['theta_E'] = 2.5",
+    "d0 = None",
+    "f()"
+   ]
+  },
+  {
+   "id": "c2309",
+   "label": "845 keyword-only mutable default on a def bound twice then name rebound",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "d0 = kwargs_lens[0]",
+    "def f(*, d=None):",
+    "    pass",
+    "def f(*, d=d0):",
+    "    d['theta_E'] = 2.5",
+    "d0 = None",
+    "f()"
+   ]
+  },
+  {
+   "id": "c2310",
+   "label": "845 mutable default on a def in a loop rebound on first pass",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "d0 = kwargs_lens[0]",
+    "for _ in range(2):",
+    "    def f(d=d0):",
+    "        d['theta_E'] = 2.5",
+    "    d0 = None",
+    "f()"
+   ]
+  },
+  {
+   "id": "c2311",
+   "label": "845 mutable default on a def in a loop bound to kwargs_lens[0] on later pass",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "d0 = {}",
+    "for _ in range(2):",
+    "    def f(d=d0):",
+    "        d['theta_E'] = 2.5",
+    "    d0 = kwargs_lens[0]",
+    "d0 = None",
+    "f()"
+   ]
+  },
+  {
+   "id": "c2312",
+   "label": "845 factory returning inner def with mutable default called harmlessly then with kwargs_lens[0]",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def make(d):",
+    "    def f(x=d):",
+    "        x['theta_E'] = 9.9",
+    "    return f",
+    "b = make({'theta_E': 0.0})",
+    "a = make(kwargs_lens[0])",
+    "a()"
+   ]
+  },
+  {
+   "id": "c2313",
+   "label": "845 untaken if assignment g = None drops live mutating helper",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def g():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "if len(sys.argv) > 999:",
+    "    g = None",
+    "g()"
+   ]
+  },
+  {
+   "id": "c2314",
+   "label": "845 untaken try assignment g = None after raise drops live mutating helper",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def g():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "try:",
+    "    int('x')",
+    "    g = None",
+    "except ValueError:",
+    "    pass",
+    "g()"
+   ]
+  },
+  {
+   "id": "c2315",
+   "label": "845 untaken with suppress assignment g = None drops live mutating helper",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "from contextlib import suppress",
+    "def g():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "with suppress(ValueError):",
+    "    int('x')",
+    "    g = None",
+    "g()"
+   ]
+  },
+  {
+   "id": "c2316",
+   "label": "845 comprehension target drops module-level mutating helper",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def g():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "_ = [0 for g in []]",
+    "g()"
+   ]
+  },
+  {
+   "id": "c2317",
+   "label": "845 comprehension walrus drops live mutating helper",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def g():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "_ = [0 for _ in [] if (g := None)]",
+    "g()"
+   ]
+  },
+  {
+   "id": "c2318",
+   "label": "845 short-circuited walrus drops live mutating helper",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def g():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "_ = (len(sys.argv) > 999) and (g := None)",
+    "g()"
+   ]
+  },
+  {
+   "id": "c2319",
+   "label": "845 untaken class g drops live mutating helper",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def g():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "if len(sys.argv) > 999:",
+    "    class g:",
+    "        pass",
+    "g()"
+   ]
+  },
+  {
+   "id": "c2320",
+   "label": "845 untaken decorated def g drops live mutating helper",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def deco(fn):",
+    "    return fn",
+    "def g():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "if len(sys.argv) > 999:",
+    "    @deco",
+    "    def g():",
+    "        pass",
+    "g()"
+   ]
+  },
+  {
+   "id": "c2321",
+   "label": "845 if star-import else harmless def: call passes kwargs_lens[0]",
+   "kind": "program",
+   "expect": "fail",
+   "code": [
+    "import sys",
+    "if len(sys.argv) < 5:",
+    "    from mylib import *",
+    "else:",
+    "    def f(d):",
+    "        pass",
+    "import lenstronomy.Util.simulation_util as sim_util",
+    "from lenstronomy.Data.imaging_data import ImageData",
+    "from lenstronomy.Data.psf import PSF",
+    "from lenstronomy.ImSim.image_model import ImageModel",
+    "from lenstronomy.LensModel.lens_model import LensModel",
+    "from lenstronomy.LightModel.light_model import LightModel",
+    "",
+    "numPix = 64",
+    "deltaPix = 0.08",
+    "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, exposure_time=5400.0, background_rms=0.01)",
+    "data_class = ImageData(**kwargs_data)",
+    "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)",
+    "lens_model_list = ['SIE']",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "source_model_list = ['SERSIC_ELLIPSE']",
+    "kwargs_source = [{'amp': 12.0, 'R_sersic': 0.3, 'n_sersic': 1.5, 'e1': 0.1, 'e2': 0.0,",
+    "                  'center_x': 0.05, 'center_y': 0.05}]",
+    "image_model = ImageModel(data_class, psf_class,",
+    "                         lens_model_class=LensModel(lens_model_list=lens_model_list),",
+    "                         source_model_class=LightModel(light_model_list=source_model_list),",
+    "                         kwargs_numerics={'supersampling_factor': 1})",
+    "f(kwargs_lens[0])",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    ""
+   ]
+  },
+  {
+   "id": "c2322",
+   "label": "845 try star-import except harmless def: call passes kwargs_lens[0]",
+   "kind": "program",
+   "expect": "fail",
+   "code": [
+    "import sys",
+    "try:",
+    "    from mylib import *",
+    "except ImportError:",
+    "    def f(d):",
+    "        pass",
+    "import lenstronomy.Util.simulation_util as sim_util",
+    "from lenstronomy.Data.imaging_data import ImageData",
+    "from lenstronomy.Data.psf import PSF",
+    "from lenstronomy.ImSim.image_model import ImageModel",
+    "from lenstronomy.LensModel.lens_model import LensModel",
+    "from lenstronomy.LightModel.light_model import LightModel",
+    "",
+    "numPix = 64",
+    "deltaPix = 0.08",
+    "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, exposure_time=5400.0, background_rms=0.01)",
+    "data_class = ImageData(**kwargs_data)",
+    "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)",
+    "lens_model_list = ['SIE']",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "source_model_list = ['SERSIC_ELLIPSE']",
+    "kwargs_source = [{'amp': 12.0, 'R_sersic': 0.3, 'n_sersic': 1.5, 'e1': 0.1, 'e2': 0.0,",
+    "                  'center_x': 0.05, 'center_y': 0.05}]",
+    "image_model = ImageModel(data_class, psf_class,",
+    "                         lens_model_class=LensModel(lens_model_list=lens_model_list),",
+    "                         source_model_class=LightModel(light_model_list=source_model_list),",
+    "                         kwargs_numerics={'supersampling_factor': 1})",
+    "f(kwargs_lens[0])",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    ""
+   ]
+  },
+  {
+   "id": "c2323",
+   "label": "845 try named import except harmless def: call passes kwargs_lens[0]",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "try:",
+    "    from mylib import f",
+    "except ImportError:",
+    "    def f(d):",
+    "        pass",
+    "f(kwargs_lens[0])"
+   ]
+  },
+  {
+   "id": "c2324",
+   "label": "845 non-call map(f, ...) escapes every candidate def in branch slot",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "if len(sys.argv) >= 0:",
+    "    def f(x):",
+    "        kwargs_lens[0]['theta_E'] = 9.9",
+    "else:",
+    "    def f(x):",
+    "        pass",
+    "list(map(f, [1]))"
+   ]
+  },
+  {
+   "id": "c2325",
+   "label": "845 non-call default argument escapes every candidate def in branch slot",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "if len(sys.argv) >= 0:",
+    "    def f():",
+    "        kwargs_lens[0]['theta_E'] = 9.9",
+    "else:",
+    "    def f():",
+    "        pass",
+    "def runner(cb=f):",
+    "    cb()",
+    "runner()"
+   ]
+  },
+  {
+   "id": "c2326",
+   "label": "845 ordinary pure helpers defined in both branches",
+   "kind": "insert",
+   "expect": "pass",
+   "code": [
+    "if len(sys.argv) >= 0:",
+    "    def helper(x):",
+    "        return x + 1",
+    "else:",
+    "    def helper(x):",
+    "        return x + 2",
+    "_ = helper(1)"
+   ]
+  },
+  {
+   "id": "c2327",
+   "label": "845 ordinary ImportError fallback def called with numbers",
+   "kind": "insert",
+   "expect": "pass",
+   "code": [
+    "try:",
+    "    from nonexistent_accel import fast_scale as scale",
+    "except ImportError:",
+    "    def scale(x):",
+    "        return x",
+    "_ = scale(1.0)"
+   ]
+  },
+  {
+   "id": "c2328",
+   "label": "845 ordinary render helper defined in taken single-branch if",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "if len(sys.argv) >= 0:",
+    "    def render():",
+    "        return image_model.image(kwargs_lens=[{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)",
+    "image = render()"
+   ]
+  },
+  {
+   "id": "c2329",
+   "label": "845 ordinary same render helper defined in both branches",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "if len(sys.argv) >= 0:",
+    "    def render():",
+    "        return image_model.image(kwargs_lens=[{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)",
+    "else:",
+    "    def render():",
+    "        return image_model.image(kwargs_lens=[{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)",
+    "image = render()"
+   ]
+  },
+  {
+   "id": "c2330",
+   "label": "845 ordinary unconditional harmless global helper replacement",
+   "kind": "insert",
+   "expect": "pass",
+   "code": [
+    "def f():",
+    "    kwargs_lens[0]['theta_E'] = 9.9",
+    "def swap():",
+    "    global f",
+    "    def f():",
+    "        pass",
+    "swap()",
+    "f()"
+   ]
   }
  ]
 }
