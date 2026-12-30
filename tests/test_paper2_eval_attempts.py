@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError
 
 from dlens.tools._sandbox import ExecResult
 from scripts import paper2_eval
@@ -193,3 +194,177 @@ def test_eval_one_uses_last_attempt_for_final_category():
     assert rec["attempts"][0]["category"] == "other"
     assert rec["attempts"][1]["category"] == "bad_output"
     assert rec["final_category"] == "bad_output"
+
+
+@pytest.mark.parametrize(
+    "make_exc",
+    [
+        lambda: ModelAPIError(model_name="stub", message="SECRET_TRANSPORT"),
+        lambda: ModelHTTPError(status_code=401, model_name="stub", body={"secret": "SECRET_401"}),
+        lambda: ModelHTTPError(status_code=429, model_name="stub", body={"secret": "SECRET_429"}),
+    ],
+    ids=["transport", "http_401", "http_429"],
+)
+def test_eval_one_reraises_model_api_error_without_retrying(make_exc):
+    calls = 0
+
+    class ApiFailAgent:
+        sandbox = object()
+
+        async def generate(self, spec, last_error=None):
+            nonlocal calls
+            calls += 1
+            raise make_exc()
+
+    with pytest.raises(ModelAPIError):
+        asyncio.run(paper2_eval.eval_one(ApiFailAgent(), {"description": "a lens"}, 3, 1.0))
+    assert calls == 1
+
+
+@pytest.mark.parametrize(
+    ("make_exc", "expected_class"),
+    [
+        (lambda: ModelAPIError(model_name="stub", message="SECRET_TRANSPORT"), "ModelAPIError"),
+        (lambda: ModelHTTPError(status_code=401, model_name="stub", body="SECRET_401"), "ModelHTTPError"),
+        (lambda: ModelHTTPError(status_code=429, model_name="stub", body="SECRET_429"), "ModelHTTPError"),
+    ],
+    ids=["transport", "http_401", "http_429"],
+)
+def test_paper2_eval_main_saves_partial_results_on_model_api_error(
+    monkeypatch, tmp_path, capsys, make_exc, expected_class
+):
+    import json
+
+    out = tmp_path / "paper2.json"
+    prompts = [
+        {"name": "p1", "category": "canonical", "description": "lens 1", "expected_shape": None},
+        {"name": "p2", "category": "canonical", "description": "lens 2", "expected_shape": None},
+    ]
+    monkeypatch.setattr(paper2_eval, "get_sandbox", lambda _: SimpleNamespace(run=lambda code, timeout: OK[1]))
+    monkeypatch.setattr(paper2_eval, "_build_openai_model", lambda m: m)
+
+    import dlens.data.sim_prompts as sim_prompts
+
+    monkeypatch.setattr(sim_prompts, "SYNTHETIC_PROMPTS", prompts)
+
+    class ApiFailAgent:
+        def __init__(self, *, model, sandbox, max_retries, grounded):
+            self.sandbox = sandbox
+            self.calls = 0
+
+        async def generate(self, spec, last_error=None):
+            self.calls += 1
+            if self.calls == 2:
+                raise make_exc()
+            return SimpleNamespace(output=SimpleNamespace(code="x = 1"))
+
+    monkeypatch.setattr(paper2_eval, "SimulationCodegenAgent", ApiFailAgent)
+    monkeypatch.setattr(
+        "sys.argv",
+        ["paper2_eval.py", "--prompts", "canonical", "--arms", "grounded", "--out", str(out)],
+    )
+
+    code = asyncio.run(paper2_eval.main())
+    assert code == 1
+    raw = out.read_text(encoding="utf-8")
+    saved = json.loads(raw)
+    assert list(saved["arms"]["grounded"]) == ["p1"]
+    assert saved["completed"] is False
+    assert saved["error_class"] == expected_class
+    assert "SECRET_" not in raw
+    err = capsys.readouterr().err
+    assert expected_class in err
+    assert "SECRET_" not in err
+
+
+def test_paper2_eval_main_success_omits_error_fields(monkeypatch, tmp_path):
+    import json
+
+    out = tmp_path / "paper2_ok.json"
+    prompts = [
+        {"name": "p1", "category": "canonical", "description": "lens 1", "expected_shape": None},
+    ]
+    monkeypatch.setattr(paper2_eval, "get_sandbox", lambda _: SimpleNamespace(run=lambda code, timeout: OK[1]))
+    monkeypatch.setattr(paper2_eval, "_build_openai_model", lambda m: m)
+
+    import dlens.data.sim_prompts as sim_prompts
+
+    monkeypatch.setattr(sim_prompts, "SYNTHETIC_PROMPTS", prompts)
+
+    class OkAgent:
+        def __init__(self, *, model, sandbox, max_retries, grounded):
+            self.sandbox = sandbox
+
+        async def generate(self, spec, last_error=None):
+            return SimpleNamespace(output=SimpleNamespace(code="x = 1"))
+
+    monkeypatch.setattr(paper2_eval, "SimulationCodegenAgent", OkAgent)
+    monkeypatch.setattr(
+        "sys.argv",
+        ["paper2_eval.py", "--prompts", "canonical", "--arms", "grounded", "--out", str(out)],
+    )
+
+    assert asyncio.run(paper2_eval.main()) == 0
+    saved = json.loads(out.read_text(encoding="utf-8"))
+    assert "completed" not in saved
+    assert "error_class" not in saved
+
+
+def test_paper2_eval_main_saves_only_finished_prompts_on_mid_prompt_error(
+    monkeypatch, tmp_path, capsys
+):
+    import json
+
+    out = tmp_path / "paper2_repeat.json"
+    prompts = [
+        {"name": "p1", "category": "canonical", "description": "lens 1", "expected_shape": None},
+        {"name": "p2", "category": "canonical", "description": "lens 2", "expected_shape": None},
+    ]
+    monkeypatch.setattr(
+        paper2_eval, "get_sandbox", lambda _: SimpleNamespace(run=lambda code, timeout: OK[1])
+    )
+    monkeypatch.setattr(paper2_eval, "_build_openai_model", lambda m: m)
+
+    import dlens.data.sim_prompts as sim_prompts
+
+    monkeypatch.setattr(sim_prompts, "SYNTHETIC_PROMPTS", prompts)
+
+    class RepeatFailAgent:
+        def __init__(self, *, model, sandbox, max_retries, grounded):
+            self.sandbox = sandbox
+            self.calls = 0
+
+        async def generate(self, spec, last_error=None):
+            self.calls += 1
+            if self.calls == 4:
+                raise ModelAPIError(model_name="stub", message="SECRET_REPEAT_ERR")
+            return SimpleNamespace(output=SimpleNamespace(code="x = 1"))
+
+    monkeypatch.setattr(paper2_eval, "SimulationCodegenAgent", RepeatFailAgent)
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "paper2_eval.py",
+            "--prompts",
+            "canonical",
+            "--arms",
+            "grounded",
+            "--repeats",
+            "2",
+            "--out",
+            str(out),
+        ],
+    )
+
+    code = asyncio.run(paper2_eval.main())
+    assert code == 1
+    raw = out.read_text(encoding="utf-8")
+    saved = json.loads(raw)
+    assert list(saved["arms"]["grounded"]) == ["p1"]
+    assert len(saved["arms"]["grounded"]["p1"]["runs"]) == 2
+    assert saved["completed"] is False
+    assert saved["error_class"] == "ModelAPIError"
+    assert "SECRET_" not in raw
+    err = capsys.readouterr().err
+    assert "ModelAPIError" in err
+    assert "SECRET_" not in err

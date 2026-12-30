@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError
 
 from dlens.agents import _experiment_planner, _models
 from dlens.schemas._codegen import SimSpec
@@ -175,6 +176,105 @@ def test_model_comparison_saves_completed_model_before_interrupt(monkeypatch, tm
         "attempts": record["attempts"],
     }
     assert [_without_timings(a) for a in record["attempts"]] == [_successful_attempt(1)]
+
+
+@pytest.mark.parametrize(
+    "make_exc",
+    [
+        lambda: ModelAPIError(model_name="stub", message="SECRET_TRANSPORT"),
+        lambda: ModelHTTPError(status_code=401, model_name="stub", body={"secret": "SECRET_401"}),
+        lambda: ModelHTTPError(status_code=429, model_name="stub", body={"secret": "SECRET_429"}),
+    ],
+    ids=["transport", "http_401", "http_429"],
+)
+def test_eval_prompt_reraises_model_api_error_without_retrying(make_exc):
+    calls = 0
+
+    class ApiFailAgent:
+        sandbox = object()
+
+        async def generate(self, spec, last_error=None):
+            nonlocal calls
+            calls += 1
+            raise make_exc()
+
+    with pytest.raises(ModelAPIError):
+        asyncio.run(model_comparison_eval.eval_prompt(ApiFailAgent(), SimSpec(description="a lens"), 3, 1.0))
+    assert calls == 1
+
+
+@pytest.mark.parametrize(
+    ("make_exc", "expected_class"),
+    [
+        (lambda: ModelAPIError(model_name="stub", message="SECRET_TRANSPORT"), "ModelAPIError"),
+        (lambda: ModelHTTPError(status_code=401, model_name="stub", body="SECRET_401"), "ModelHTTPError"),
+        (lambda: ModelHTTPError(status_code=429, model_name="stub", body="SECRET_429"), "ModelHTTPError"),
+    ],
+    ids=["transport", "http_401", "http_429"],
+)
+def test_model_comparison_saves_partial_results_on_model_api_error(
+    monkeypatch, tmp_path, capsys, make_exc, expected_class
+):
+    out = tmp_path / "comparison.json"
+    prompts = [
+        {"name": "p1", "description": "lens 1", "approx_shape": (64, 64)},
+        {"name": "p2", "description": "lens 2", "approx_shape": (64, 64)},
+    ]
+    monkeypatch.setattr(model_comparison_eval, "SYNTHETIC_PROMPTS", prompts)
+    monkeypatch.setattr(model_comparison_eval, "get_sandbox", lambda _: object())
+    monkeypatch.setattr(model_comparison_eval, "build_model", lambda model_id: model_id)
+
+    class ApiFailAgent(StubAgent):
+        def __init__(self, *, model, sandbox, max_retries):
+            super().__init__(["pass"], [GOOD])
+            self.calls = 0
+
+        async def generate(self, spec, last_error=None):
+            self.calls += 1
+            if self.calls == 2:
+                raise make_exc()
+            return await super().generate(spec, last_error=last_error)
+
+    monkeypatch.setattr(model_comparison_eval, "SimulationCodegenAgent", ApiFailAgent)
+    monkeypatch.setattr(
+        "sys.argv",
+        ["model_comparison_eval.py", "--models", "model-a", "--out", str(out)],
+    )
+
+    code = asyncio.run(model_comparison_eval.main())
+    assert code == 1
+    raw = out.read_text(encoding="utf-8")
+    saved = json.loads(raw)
+    assert list(saved["models"]["model-a"]) == ["p1"]
+    assert saved["completed"] is False
+    assert saved["error_class"] == expected_class
+    assert "SECRET_" not in raw
+    err = capsys.readouterr().err
+    assert expected_class in err
+    assert "SECRET_" not in err
+
+
+def test_model_comparison_success_omits_error_fields(monkeypatch, tmp_path):
+    out = tmp_path / "comparison_ok.json"
+    prompts = [{"name": "p1", "description": "lens 1", "approx_shape": (64, 64)}]
+    monkeypatch.setattr(model_comparison_eval, "SYNTHETIC_PROMPTS", prompts)
+    monkeypatch.setattr(model_comparison_eval, "get_sandbox", lambda _: object())
+    monkeypatch.setattr(model_comparison_eval, "build_model", lambda model_id: model_id)
+
+    class OkAgent(StubAgent):
+        def __init__(self, *, model, sandbox, max_retries):
+            super().__init__(["pass"], [GOOD])
+
+    monkeypatch.setattr(model_comparison_eval, "SimulationCodegenAgent", OkAgent)
+    monkeypatch.setattr(
+        "sys.argv",
+        ["model_comparison_eval.py", "--models", "model-a", "--out", str(out)],
+    )
+
+    assert asyncio.run(model_comparison_eval.main()) == 0
+    saved = json.loads(out.read_text(encoding="utf-8"))
+    assert "completed" not in saved
+    assert "error_class" not in saved
 
 
 def _run_planner(monkeypatch, out: Path, replies):
