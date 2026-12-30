@@ -117,7 +117,7 @@ def _comparison_summary(cmp_) -> dict:
 
 async def main() -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--out-dir", required=True,
+    p.add_argument("--out-dir", type=os.path.expanduser, required=True,
                    help="Folder for the results; each run needs a new or empty folder.")
     p.add_argument("--prompts", required=True,
                    help="Comma list of prompt names (see dlens.data.sim_prompts / eval_prompts)")

@@ -722,8 +722,8 @@ silently leaking. `manifest.json -> test_evaluations` records the total count fo
 async def main() -> int:
     GUARD.reset()
     p = argparse.ArgumentParser(description="Multi-seed replication + artifact capture")
-    p.add_argument("--data-root", required=True)
-    p.add_argument("--test-root", required=True)
+    p.add_argument("--data-root", type=os.path.expanduser, required=True)
+    p.add_argument("--test-root", type=os.path.expanduser, required=True)
     p.add_argument("--artifact-root", required=True)
     p.add_argument("--train-dir", default="train")
     p.add_argument("--val-dir", default="val")
