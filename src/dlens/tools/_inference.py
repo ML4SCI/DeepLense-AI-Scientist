@@ -16,7 +16,7 @@ import numpy as np
 from pydantic_ai import Agent, RunContext
 
 from dlens.schemas._downstream import DatasetRef, InferResult
-from dlens.tools._training import _centroid_distances, load_dataset
+from dlens.tools._training import _centroid_distances, _normalize_centroid_images, load_dataset
 
 
 @runtime_checkable
@@ -58,7 +58,7 @@ class CentroidInferBackend:
                     )
             centroids, mu, sd = data["centroids"], data["mean"], data["std"]
             x, y = load_dataset(dataset)
-            xn = (x - mu) / sd
+            xn = _normalize_centroid_images(x, mu, sd)
             # Apply the training backend's distance bound during inference too.
             dists = _centroid_distances(xn, centroids)
             preds = dists.argmin(axis=1)

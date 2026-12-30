@@ -992,6 +992,103 @@ def test_software_versions_records_none_for_packages_that_are_not_installed(monk
     assert versions["numpy"] == real_version("numpy")
 
 
+_OLD_VERSIONS = {"python": "3.12.0", "numpy": "1.26.4"}
+_NEW_VERSIONS = {"python": "3.12.0", "numpy": "2.4.6"}
+
+
+def _patch_software_versions(monkeypatch, versions: dict) -> None:
+    from dlens.tools import _dataset_plan as dp_mod
+
+    monkeypatch.setattr(dp_mod, "_collect_software_versions", lambda: dict(versions))
+
+
+def _interrupted_six_chunk_run(tmp_path: Path, monkeypatch) -> Path:
+    """Run a six-chunk plan under ``_OLD_VERSIONS`` and stop it after two chunks."""
+    _patch_software_versions(monkeypatch, _OLD_VERSIONS)
+    calls = 0
+
+    class InterruptAtThirdChunk:
+        name = "mock"
+
+        def generate(self, config, *, seed=None):
+            nonlocal calls
+            calls += 1
+            if calls == 3:
+                raise RuntimeError("simulated interruption")
+            return MockBackend().generate(config, seed=seed)
+
+    with pytest.raises(RuntimeError, match="simulated interruption"):
+        execute_dataset_plan(
+            _three_class_plan(count=2, max_chunk_size=1, seed=42),
+            backend=InterruptAtThirdChunk(),
+            output_root=tmp_path,
+            plan_id="run",
+        )
+    return tmp_path / "run"
+
+
+def test_resume_after_an_upgrade_records_the_new_versions_on_chunks_rendered_now(
+    tmp_path: Path, monkeypatch
+):
+    output_dir = _interrupted_six_chunk_run(tmp_path, monkeypatch)
+    _patch_software_versions(monkeypatch, _NEW_VERSIONS)
+
+    resumed = resume_dataset_plan(output_dir, backend=MockBackend())
+
+    assert resumed.status == DatasetPlanStatus.COMPLETED
+    assert resumed.software_versions == _OLD_VERSIONS
+    assert [chunk.software_versions for chunk in resumed.chunks] == (
+        [None] * 2 + [_NEW_VERSIONS] * 4
+    )
+    on_disk = json.loads((output_dir / "manifest.json").read_text())
+    assert on_disk["software_versions"] == _OLD_VERSIONS
+    assert ["software_versions" in chunk for chunk in on_disk["chunks"]] == (
+        [False] * 2 + [True] * 4
+    )
+    assert on_disk["chunks"][2]["software_versions"] == _NEW_VERSIONS
+
+
+def test_runs_and_resumes_with_unchanged_versions_do_not_write_chunk_versions(
+    tmp_path: Path, monkeypatch
+):
+    _patch_software_versions(monkeypatch, _OLD_VERSIONS)
+    normal = execute_dataset_plan(
+        _three_class_plan(count=2, max_chunk_size=1, seed=42),
+        backend=MockBackend(),
+        output_root=tmp_path / "normal",
+    )
+    output_dir = _interrupted_six_chunk_run(tmp_path / "resumed", monkeypatch)
+    resumed = resume_dataset_plan(output_dir, backend=MockBackend())
+
+    for manifest in (normal, resumed):
+        assert manifest.status == DatasetPlanStatus.COMPLETED
+        on_disk = json.loads((Path(manifest.output_dir) / "manifest.json").read_text())
+        assert not any("software_versions" in chunk for chunk in on_disk["chunks"])
+
+
+def test_chunk_rendered_again_after_damage_records_the_new_versions(
+    tmp_path: Path, monkeypatch
+):
+    _patch_software_versions(monkeypatch, _OLD_VERSIONS)
+    manifest = execute_dataset_plan(
+        _three_class_plan(count=2, max_chunk_size=1, seed=42),
+        backend=MockBackend(),
+        output_root=tmp_path,
+        plan_id="run",
+    )
+    output_dir = Path(manifest.output_dir)
+    (output_dir / manifest.chunks[0].filenames[0]).write_bytes(b"damaged")
+    _patch_software_versions(monkeypatch, _NEW_VERSIONS)
+
+    repaired = resume_dataset_plan(output_dir, backend=MockBackend())
+
+    assert repaired.status == DatasetPlanStatus.COMPLETED
+    assert repaired.software_versions == _OLD_VERSIONS
+    assert [chunk.software_versions for chunk in repaired.chunks] == (
+        [_NEW_VERSIONS] + [None] * 5
+    )
+
+
 def test_seeded_plan_is_deterministic_regenerates_single_image_and_avoids_neighbor_overlap(
     tmp_path: Path,
 ):

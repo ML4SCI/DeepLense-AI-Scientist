@@ -359,12 +359,16 @@ class ArchitectureSearch:
         """Configure iterative architecture search.
 
         Args:
-            time_cap_s: Optional soft per-candidate training time cap in
-                seconds. Compatible backends check the deadline at epoch
-                boundaries, so an epoch already in progress finishes before
-                stopping early (`timed_out=True`). Completed runs whose training
-                time still exceeds `time_cap_s` are flagged as `over_budget=True`
-                without being marked `timed_out`.
+            time_cap_s: Optional soft time cap in seconds for each individual
+                training run. Compatible backends check the deadline at epoch
+                boundaries, so an epoch already in progress may finish before
+                stopping (`timed_out=True`). With `strategy="halving"`, every
+                rung starts a new training run and receives its own full cap; a
+                candidate reaching all three rungs can therefore consume up to
+                three times the configured cap. The cost probe
+                (`probe_cost=True`) also has its own independent cap. Completed
+                runs whose training time still exceeds `time_cap_s` are flagged
+                as `over_budget=True` without being marked `timed_out`.
             probe_cost: If True, run an untuned 1-epoch training call per novel
                 candidate into a temporary directory before judge ranking so the
                 judge sees measured `probe_call_s` timings.

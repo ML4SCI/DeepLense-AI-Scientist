@@ -28,7 +28,7 @@ from dlens.tools._hashing import sha256_file
 from dlens.tools._npy import load_npy
 from dlens.tools._provenance import make_provenance
 from dlens.tools._dataset_discovery import iter_class_files
-from dlens.tools._training import TrainingDivergedError
+from dlens.tools._training import TrainingDivergedError, _check_class_coverage
 
 _BLOCKS_BY_NAME = {"resnet18": (2, 2, 2, 2), "resnet34": (3, 4, 6, 3)}
 _RNG_STREAMS = ("initialization", "data_order", "augmentation", "dropout")
@@ -291,9 +291,11 @@ _build_resnet = build_model
 
 def _load_images(ref: DatasetRef) -> tuple[np.ndarray, np.ndarray]:
     """Load ``<class>_*.npy`` under ``ref.root`` into (X[N,1,H,W] float32, y[N])."""
+    discovered = iter_class_files(ref.root, ref.class_names)
+    _check_class_coverage(ref, [len(files) for _, files in discovered])
     xs: list[np.ndarray] = []
     ys: list[int] = []
-    for label, (_, files) in enumerate(iter_class_files(ref.root, ref.class_names)):
+    for label, (_, files) in enumerate(discovered):
         for fp in files:
             item = load_npy(fp)
             if item.dtype == object:  # official axion files store [image, axion_mass]
