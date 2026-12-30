@@ -9,6 +9,7 @@ from scripts import analyze_search_validity as asv
 from scripts import check_budget_fairness as cbf
 from scripts import audit_dataset_splits as ads
 from scripts import gen_model1_distribution_shift as gen
+from scripts import eval_model1_distribution_shift as ev
 
 
 @pytest.fixture
@@ -63,3 +64,15 @@ def test_gen_model1_output(home_and_cwd):
     assert args.output == home / "genout"
     # destination should not refuse an expanded path outside the repo.
     gen.destination(str(args.output))
+    assert gen.destination("~/genout") == (home / "genout").resolve()
+
+
+@pytest.mark.parametrize(("argv", "name"), [
+    (["~/x"], "output"),
+    (["out", "--train-dir=~/x"], "train_dir"),
+    (["out", "--benchmark-dir=~/x"], "benchmark_dir"),
+    (["out", "--checkpoints-dir=~/x"], "checkpoints_dir"),
+])
+def test_eval_model1_paths(home_and_cwd, argv, name):
+    home, _ = home_and_cwd
+    assert getattr(ev._parse_args(argv), name) == home / "x"
