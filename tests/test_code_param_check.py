@@ -7136,3 +7136,266 @@ def test_586_ordinary_conditional_helper_still_passes(snippet):
     snippet = _RECURSION_READS_CFG + snippet
     comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
     assert comp.passed, comp.messages
+
+
+# --- #699 Part 1b: whole-script builder provenance rules ---
+
+
+def test_699_try_except_import_error_two_lenstronomy_paths_passes():
+    prog = _IMAGE_MODEL_PROGRAM.replace(
+        "from lenstronomy.Data.psf import PSF",
+        "try:\n"
+        "    from lenstronomy.Data.psf import PSF\n"
+        "except ImportError:\n"
+        "    from lenstronomy.Data.psf_alt import PSF",
+    )
+    comp = compare_code_to_params(prog, _PARAMS)
+    assert comp.passed, comp.messages
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        # Repeated identical import
+        (
+            "from lenstronomy.Data.psf import PSF",
+            "from lenstronomy.Data.psf import PSF\nfrom lenstronomy.Data.psf import PSF",
+        ),
+        # Same lenstronomy import in both branches
+        (
+            "from lenstronomy.Data.psf import PSF",
+            "if numPix > 0:\n"
+            "    from lenstronomy.Data.psf import PSF\n"
+            "else:\n"
+            "    from lenstronomy.Data.psf import PSF",
+        ),
+        # import lenstronomy.Data.psf as psf
+        (
+            "from lenstronomy.Data.psf import PSF",
+            "import lenstronomy.Data.psf as psf",
+        ),
+        # from lenstronomy.Data import psf
+        (
+            "from lenstronomy.Data.psf import PSF",
+            "from lenstronomy.Data import psf",
+        ),
+        # full dotted lenstronomy.Data.psf.PSF(...)
+        (
+            "from lenstronomy.Data.psf import PSF",
+            "import lenstronomy.Data.psf",
+        ),
+        # helper parameter named psf next to a plain PSF(...) call
+        (
+            "numPix = 64",
+            "def _describe(psf):\n    return psf\nnumPix = 64",
+        ),
+    ],
+)
+def test_699_valid_lenstronomy_builder_provenance_passes(old, new):
+    prog = _IMAGE_MODEL_PROGRAM.replace(old, new)
+    if new == "import lenstronomy.Data.psf as psf" or new == "from lenstronomy.Data import psf":
+        prog = prog.replace("psf_class = PSF(", "psf_class = psf.PSF(")
+    elif new == "import lenstronomy.Data.psf":
+        prog = prog.replace("psf_class = PSF(", "psf_class = lenstronomy.Data.psf.PSF(")
+    comp = compare_code_to_params(prog, _PARAMS)
+    assert comp.passed, comp.messages
+
+
+@pytest.mark.parametrize(
+    ("label", "prog"),
+    [
+        (
+            "def LensModel returning subclass",
+            _IMAGE_MODEL_PROGRAM.replace(
+                "from lenstronomy.LensModel.lens_model import LensModel",
+                "from lenstronomy.LensModel.lens_model import LensModel as _RealLM\n"
+                "def LensModel(lens_model_list):\n"
+                "    class _Sub(_RealLM):\n"
+                "        pass\n"
+                "    return _Sub(lens_model_list=lens_model_list)",
+            ),
+        ),
+        (
+            "LensModel = lambda",
+            _IMAGE_MODEL_PROGRAM.replace(
+                "from lenstronomy.LensModel.lens_model import LensModel",
+                "from lenstronomy.LensModel.lens_model import LensModel as _RealLM\n"
+                "LensModel = lambda lens_model_list: _RealLM(lens_model_list=lens_model_list)",
+            ),
+        ),
+        (
+            "class LensModel",
+            _IMAGE_MODEL_PROGRAM.replace(
+                "from lenstronomy.LensModel.lens_model import LensModel",
+                "class LensModel:\n"
+                "    def __init__(self, lens_model_list):\n"
+                "        self.lens_model_list = lens_model_list",
+            ),
+        ),
+        (
+            "LensModel = _ns.LensModel",
+            _IMAGE_MODEL_PROGRAM.replace(
+                "from lenstronomy.LensModel.lens_model import LensModel",
+                "import mylib as _ns\nLensModel = _ns.LensModel",
+            ),
+        ),
+        (
+            "def PSF",
+            _IMAGE_MODEL_PROGRAM.replace(
+                "from lenstronomy.Data.psf import PSF",
+                "def PSF(psf_type='NONE', fwhm=None, pixel_size=None):\n"
+                "    return (psf_type, fwhm, pixel_size)",
+            ),
+        ),
+        (
+            "class sim_util staticmethod data_configure_simple",
+            _IMAGE_MODEL_PROGRAM.replace(
+                "import lenstronomy.Util.simulation_util as sim_util",
+                "class sim_util:\n"
+                "    @staticmethod\n"
+                "    def data_configure_simple(numPix, deltaPix, exposure_time=None, background_rms=None):\n"
+                "        return {'numPix': numPix, 'deltaPix': deltaPix, "
+                "'exposure_time': exposure_time, 'background_rms': background_rms}",
+            ),
+        ),
+        (
+            "from mylib import PSF",
+            _IMAGE_MODEL_PROGRAM.replace(
+                "from lenstronomy.Data.psf import PSF",
+                "from mylib import PSF",
+            ),
+        ),
+        (
+            "import mylib as sim_util",
+            _IMAGE_MODEL_PROGRAM.replace(
+                "import lenstronomy.Util.simulation_util as sim_util",
+                "import mylib as sim_util",
+            ),
+        ),
+        (
+            "mylib.PSF",
+            _IMAGE_MODEL_PROGRAM.replace(
+                "from lenstronomy.Data.psf import PSF",
+                "import mylib",
+            ).replace("psf_class = PSF(", "psf_class = mylib.PSF("),
+        ),
+        (
+            "for target PSF",
+            _insert_before(
+                _IMAGE_MODEL_PROGRAM,
+                "numPix = 64",
+                "for PSF in [PSF]:\n    pass",
+            ),
+        ),
+        (
+            "with target PSF",
+            _insert_before(
+                _IMAGE_MODEL_PROGRAM,
+                "numPix = 64",
+                "with ctx() as PSF:\n    pass",
+            ),
+        ),
+        (
+            "except target PSF",
+            _insert_before(
+                _IMAGE_MODEL_PROGRAM,
+                "numPix = 64",
+                "try:\n    pass\nexcept Exception as PSF:\n    pass",
+            ),
+        ),
+        (
+            "match target PSF",
+            _insert_before(
+                _IMAGE_MODEL_PROGRAM,
+                "numPix = 64",
+                "match 1:\n    case PSF:\n        pass",
+            ),
+        ),
+        (
+            "walrus target PSF",
+            _insert_before(
+                _IMAGE_MODEL_PROGRAM,
+                "numPix = 64",
+                "if (PSF := None):\n    pass",
+            ),
+        ),
+        (
+            "del PSF",
+            _insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, "del PSF"),
+        ),
+        (
+            "global PSF rebound in helper",
+            _insert_before(
+                _IMAGE_MODEL_PROGRAM,
+                "numPix = 64",
+                "def _rebind_psf():\n    global PSF\n    PSF = None\n_rebind_psf()",
+            ),
+        ),
+        (
+            "mods[0].LensModel",
+            _IMAGE_MODEL_PROGRAM.replace(
+                "from lenstronomy.LensModel.lens_model import LensModel",
+                "import lenstronomy.LensModel.lens_model as _lm_mod\nmods = [_lm_mod]",
+            ).replace(
+                "lens_model_class=LensModel(",
+                "lens_model_class=mods[0].LensModel(",
+            ),
+        ),
+        (
+            "from .lenstronomy import PSF",
+            _IMAGE_MODEL_PROGRAM.replace(
+                "from lenstronomy.Data.psf import PSF",
+                "from .lenstronomy.Data.psf import PSF",
+            ),
+        ),
+        (
+            "from lenstronomy_ext import PSF",
+            _IMAGE_MODEL_PROGRAM.replace(
+                "from lenstronomy.Data.psf import PSF",
+                "from lenstronomy_ext.Data.psf import PSF",
+            ),
+        ),
+        (
+            "another lenstronomy class imported as PSF",
+            _IMAGE_MODEL_PROGRAM.replace(
+                "from lenstronomy.Data.psf import PSF",
+                "from lenstronomy.Data.imaging_data import ImageData as PSF",
+            ),
+        ),
+        (
+            "nested shadowed builder call inside ImageData kwargs (_build)",
+            _IMAGE_MODEL_PROGRAM.replace(
+                "import lenstronomy.Util.simulation_util as sim_util",
+                "class sim_util:\n"
+                "    @staticmethod\n"
+                "    def data_configure_simple(numPix, deltaPix, exposure_time=None, background_rms=None):\n"
+                "        return {'numPix': numPix, 'deltaPix': deltaPix, "
+                "'exposure_time': exposure_time, 'background_rms': background_rms}",
+            ).replace(
+                "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, "
+                "exposure_time=5400.0, background_rms=0.01)\n"
+                "data_class = ImageData(**kwargs_data)",
+                "data_class = ImageData(**sim_util.data_configure_simple(numPix, deltaPix, "
+                "exposure_time=5400.0, background_rms=0.01))",
+            ),
+        ),
+        (
+            "nested shadowed PSF call inside ImageModel args (_build)",
+            _IMAGE_MODEL_PROGRAM.replace(
+                "from lenstronomy.Data.psf import PSF",
+                "def PSF(psf_type='NONE', fwhm=None, pixel_size=None):\n"
+                "    return (psf_type, fwhm, pixel_size)",
+            ).replace(
+                "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)\n",
+                "",
+            ).replace(
+                "image_model = ImageModel(data_class, psf_class,",
+                "image_model = ImageModel(data_class, "
+                "PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix),",
+            ),
+        ),
+    ],
+)
+def test_699_unproven_builder_call_fails(label, prog):
+    comp = compare_code_to_params(prog, _PARAMS)
+    assert not comp.passed, f"{label} unexpectedly passed"

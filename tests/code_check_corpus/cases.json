@@ -27111,6 +27111,445 @@
     "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
     "image = draw()"
    ]
+  },
+  {
+   "id": "c1811",
+   "label": "699 try/except ImportError with two lenstronomy paths for PSF",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "from lenstronomy.Data.psf import PSF"
+   ],
+   "new": [
+    "try:",
+    "    from lenstronomy.Data.psf import PSF",
+    "except ImportError:",
+    "    from lenstronomy.Data.psf_alt import PSF"
+   ]
+  },
+  {
+   "id": "c1812",
+   "label": "699 repeated identical lenstronomy import for PSF",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "from lenstronomy.Data.psf import PSF"
+   ],
+   "new": [
+    "from lenstronomy.Data.psf import PSF",
+    "from lenstronomy.Data.psf import PSF"
+   ]
+  },
+  {
+   "id": "c1813",
+   "label": "699 import lenstronomy.Data.psf as psf called as psf.PSF",
+   "kind": "program",
+   "expect": "pass",
+   "code": [
+    "import sys",
+    "import lenstronomy.Util.simulation_util as sim_util",
+    "from lenstronomy.Data.imaging_data import ImageData",
+    "import lenstronomy.Data.psf as psf",
+    "from lenstronomy.ImSim.image_model import ImageModel",
+    "from lenstronomy.LensModel.lens_model import LensModel",
+    "from lenstronomy.LightModel.light_model import LightModel",
+    "numPix = 64",
+    "deltaPix = 0.08",
+    "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, exposure_time=5400.0, background_rms=0.01)",
+    "data_class = ImageData(**kwargs_data)",
+    "psf_class = psf.PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)",
+    "lens_model_list = ['SIE']",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "source_model_list = ['SERSIC_ELLIPSE']",
+    "kwargs_source = [{'amp': 12.0, 'R_sersic': 0.3, 'n_sersic': 1.5, 'e1': 0.1, 'e2': 0.0,",
+    "                  'center_x': 0.05, 'center_y': 0.05}]",
+    "image_model = ImageModel(data_class, psf_class,",
+    "                         lens_model_class=LensModel(lens_model_list=lens_model_list),",
+    "                         source_model_class=LightModel(light_model_list=source_model_list),",
+    "                         kwargs_numerics={'supersampling_factor': 1})",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ]
+  },
+  {
+   "id": "c1814",
+   "label": "699 from lenstronomy.Data import psf called as psf.PSF",
+   "kind": "program",
+   "expect": "pass",
+   "code": [
+    "import sys",
+    "import lenstronomy.Util.simulation_util as sim_util",
+    "from lenstronomy.Data.imaging_data import ImageData",
+    "from lenstronomy.Data import psf",
+    "from lenstronomy.ImSim.image_model import ImageModel",
+    "from lenstronomy.LensModel.lens_model import LensModel",
+    "from lenstronomy.LightModel.light_model import LightModel",
+    "numPix = 64",
+    "deltaPix = 0.08",
+    "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, exposure_time=5400.0, background_rms=0.01)",
+    "data_class = ImageData(**kwargs_data)",
+    "psf_class = psf.PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)",
+    "lens_model_list = ['SIE']",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "source_model_list = ['SERSIC_ELLIPSE']",
+    "kwargs_source = [{'amp': 12.0, 'R_sersic': 0.3, 'n_sersic': 1.5, 'e1': 0.1, 'e2': 0.0,",
+    "                  'center_x': 0.05, 'center_y': 0.05}]",
+    "image_model = ImageModel(data_class, psf_class,",
+    "                         lens_model_class=LensModel(lens_model_list=lens_model_list),",
+    "                         source_model_class=LightModel(light_model_list=source_model_list),",
+    "                         kwargs_numerics={'supersampling_factor': 1})",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ]
+  },
+  {
+   "id": "c1815",
+   "label": "699 full dotted lenstronomy.Data.psf.PSF",
+   "kind": "program",
+   "expect": "pass",
+   "code": [
+    "import sys",
+    "import lenstronomy.Util.simulation_util as sim_util",
+    "from lenstronomy.Data.imaging_data import ImageData",
+    "import lenstronomy.Data.psf",
+    "from lenstronomy.ImSim.image_model import ImageModel",
+    "from lenstronomy.LensModel.lens_model import LensModel",
+    "from lenstronomy.LightModel.light_model import LightModel",
+    "numPix = 64",
+    "deltaPix = 0.08",
+    "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, exposure_time=5400.0, background_rms=0.01)",
+    "data_class = ImageData(**kwargs_data)",
+    "psf_class = lenstronomy.Data.psf.PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)",
+    "lens_model_list = ['SIE']",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "source_model_list = ['SERSIC_ELLIPSE']",
+    "kwargs_source = [{'amp': 12.0, 'R_sersic': 0.3, 'n_sersic': 1.5, 'e1': 0.1, 'e2': 0.0,",
+    "                  'center_x': 0.05, 'center_y': 0.05}]",
+    "image_model = ImageModel(data_class, psf_class,",
+    "                         lens_model_class=LensModel(lens_model_list=lens_model_list),",
+    "                         source_model_class=LightModel(light_model_list=source_model_list),",
+    "                         kwargs_numerics={'supersampling_factor': 1})",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ]
+  },
+  {
+   "id": "c1816",
+   "label": "699 helper parameter named psf next to plain PSF call",
+   "kind": "insert",
+   "expect": "pass",
+   "code": [
+    "def _describe(psf):",
+    "    return psf"
+   ]
+  },
+  {
+   "id": "c1817",
+   "label": "699 def LensModel returning subclass",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "from lenstronomy.LensModel.lens_model import LensModel"
+   ],
+   "new": [
+    "from lenstronomy.LensModel.lens_model import LensModel as _RealLM",
+    "def LensModel(lens_model_list):",
+    "    class _Sub(_RealLM):",
+    "        pass",
+    "    return _Sub(lens_model_list=lens_model_list)"
+   ]
+  },
+  {
+   "id": "c1818",
+   "label": "699 LensModel assigned to lambda",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "from lenstronomy.LensModel.lens_model import LensModel"
+   ],
+   "new": [
+    "from lenstronomy.LensModel.lens_model import LensModel as _RealLM",
+    "LensModel = lambda lens_model_list: _RealLM(lens_model_list=lens_model_list)"
+   ]
+  },
+  {
+   "id": "c1819",
+   "label": "699 class LensModel shadowing builder",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "from lenstronomy.LensModel.lens_model import LensModel"
+   ],
+   "new": [
+    "class LensModel:",
+    "    def __init__(self, lens_model_list):",
+    "        self.lens_model_list = lens_model_list"
+   ]
+  },
+  {
+   "id": "c1820",
+   "label": "699 LensModel assigned from namespace attribute",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "from lenstronomy.LensModel.lens_model import LensModel"
+   ],
+   "new": [
+    "import mylib as _ns",
+    "LensModel = _ns.LensModel"
+   ]
+  },
+  {
+   "id": "c1821",
+   "label": "699 def PSF shadowing builder",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "from lenstronomy.Data.psf import PSF"
+   ],
+   "new": [
+    "def PSF(psf_type='NONE', fwhm=None, pixel_size=None):",
+    "    return (psf_type, fwhm, pixel_size)"
+   ]
+  },
+  {
+   "id": "c1822",
+   "label": "699 class sim_util with staticmethod data_configure_simple",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "import lenstronomy.Util.simulation_util as sim_util"
+   ],
+   "new": [
+    "class sim_util:",
+    "    @staticmethod",
+    "    def data_configure_simple(numPix, deltaPix, exposure_time=None, background_rms=None):",
+    "        return {'numPix': numPix, 'deltaPix': deltaPix, 'exposure_time': exposure_time, 'background_rms': background_rms}"
+   ]
+  },
+  {
+   "id": "c1823",
+   "label": "699 from mylib import PSF",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "from lenstronomy.Data.psf import PSF"
+   ],
+   "new": [
+    "from mylib import PSF"
+   ]
+  },
+  {
+   "id": "c1824",
+   "label": "699 import mylib as sim_util",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "import lenstronomy.Util.simulation_util as sim_util"
+   ],
+   "new": [
+    "import mylib as sim_util"
+   ]
+  },
+  {
+   "id": "c1825",
+   "label": "699 mylib.PSF attribute call",
+   "kind": "program",
+   "expect": "fail",
+   "code": [
+    "import sys",
+    "import lenstronomy.Util.simulation_util as sim_util",
+    "from lenstronomy.Data.imaging_data import ImageData",
+    "import mylib",
+    "from lenstronomy.ImSim.image_model import ImageModel",
+    "from lenstronomy.LensModel.lens_model import LensModel",
+    "from lenstronomy.LightModel.light_model import LightModel",
+    "numPix = 64",
+    "deltaPix = 0.08",
+    "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, exposure_time=5400.0, background_rms=0.01)",
+    "data_class = ImageData(**kwargs_data)",
+    "psf_class = mylib.PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)",
+    "lens_model_list = ['SIE']",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "source_model_list = ['SERSIC_ELLIPSE']",
+    "kwargs_source = [{'amp': 12.0, 'R_sersic': 0.3, 'n_sersic': 1.5, 'e1': 0.1, 'e2': 0.0,",
+    "                  'center_x': 0.05, 'center_y': 0.05}]",
+    "image_model = ImageModel(data_class, psf_class,",
+    "                         lens_model_class=LensModel(lens_model_list=lens_model_list),",
+    "                         source_model_class=LightModel(light_model_list=source_model_list),",
+    "                         kwargs_numerics={'supersampling_factor': 1})",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ]
+  },
+  {
+   "id": "c1826",
+   "label": "699 for target named PSF",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "for PSF in [PSF]:",
+    "    pass"
+   ]
+  },
+  {
+   "id": "c1827",
+   "label": "699 with target named PSF",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "with ctx() as PSF:",
+    "    pass"
+   ]
+  },
+  {
+   "id": "c1828",
+   "label": "699 except target named PSF",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "try:",
+    "    pass",
+    "except Exception as PSF:",
+    "    pass"
+   ]
+  },
+  {
+   "id": "c1829",
+   "label": "699 match target named PSF",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "match 1:",
+    "    case PSF:",
+    "        pass"
+   ]
+  },
+  {
+   "id": "c1830",
+   "label": "699 walrus target named PSF",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "if (PSF := None):",
+    "    pass"
+   ]
+  },
+  {
+   "id": "c1831",
+   "label": "699 del PSF",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "del PSF"
+   ]
+  },
+  {
+   "id": "c1832",
+   "label": "699 global PSF rebound in helper",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def _rebind_psf():",
+    "    global PSF",
+    "    PSF = None",
+    "_rebind_psf()"
+   ]
+  },
+  {
+   "id": "c1833",
+   "label": "699 mods[0].LensModel subscript receiver",
+   "kind": "program",
+   "expect": "fail",
+   "code": [
+    "import sys",
+    "import lenstronomy.Util.simulation_util as sim_util",
+    "from lenstronomy.Data.imaging_data import ImageData",
+    "from lenstronomy.Data.psf import PSF",
+    "from lenstronomy.ImSim.image_model import ImageModel",
+    "import lenstronomy.LensModel.lens_model as _lm_mod",
+    "from lenstronomy.LightModel.light_model import LightModel",
+    "mods = [_lm_mod]",
+    "numPix = 64",
+    "deltaPix = 0.08",
+    "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, exposure_time=5400.0, background_rms=0.01)",
+    "data_class = ImageData(**kwargs_data)",
+    "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)",
+    "lens_model_list = ['SIE']",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "source_model_list = ['SERSIC_ELLIPSE']",
+    "kwargs_source = [{'amp': 12.0, 'R_sersic': 0.3, 'n_sersic': 1.5, 'e1': 0.1, 'e2': 0.0,",
+    "                  'center_x': 0.05, 'center_y': 0.05}]",
+    "image_model = ImageModel(data_class, psf_class,",
+    "                         lens_model_class=mods[0].LensModel(lens_model_list=lens_model_list),",
+    "                         source_model_class=LightModel(light_model_list=source_model_list),",
+    "                         kwargs_numerics={'supersampling_factor': 1})",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ]
+  },
+  {
+   "id": "c1834",
+   "label": "699 relative from .lenstronomy import PSF",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "from lenstronomy.Data.psf import PSF"
+   ],
+   "new": [
+    "from .lenstronomy.Data.psf import PSF"
+   ]
+  },
+  {
+   "id": "c1835",
+   "label": "699 from lenstronomy_ext import PSF",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "from lenstronomy.Data.psf import PSF"
+   ],
+   "new": [
+    "from lenstronomy_ext.Data.psf import PSF"
+   ]
+  },
+  {
+   "id": "c1836",
+   "label": "699 another lenstronomy class imported as PSF",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "from lenstronomy.Data.psf import PSF"
+   ],
+   "new": [
+    "from lenstronomy.Data.imaging_data import ImageData as PSF"
+   ]
+  },
+  {
+   "id": "c1837",
+   "label": "699 nested shadowed builder call inside ImageData kwargs (_build)",
+   "kind": "program",
+   "expect": "fail",
+   "code": [
+    "import sys",
+    "class sim_util:",
+    "    @staticmethod",
+    "    def data_configure_simple(numPix, deltaPix, exposure_time=None, background_rms=None):",
+    "        return {'numPix': numPix, 'deltaPix': deltaPix, 'exposure_time': exposure_time, 'background_rms': background_rms}",
+    "from lenstronomy.Data.imaging_data import ImageData",
+    "from lenstronomy.Data.psf import PSF",
+    "from lenstronomy.ImSim.image_model import ImageModel",
+    "from lenstronomy.LensModel.lens_model import LensModel",
+    "from lenstronomy.LightModel.light_model import LightModel",
+    "numPix = 64",
+    "deltaPix = 0.08",
+    "data_class = ImageData(**sim_util.data_configure_simple(numPix, deltaPix, exposure_time=5400.0, background_rms=0.01))",
+    "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)",
+    "lens_model_list = ['SIE']",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "source_model_list = ['SERSIC_ELLIPSE']",
+    "kwargs_source = [{'amp': 12.0, 'R_sersic': 0.3, 'n_sersic': 1.5, 'e1': 0.1, 'e2': 0.0,",
+    "                  'center_x': 0.05, 'center_y': 0.05}]",
+    "image_model = ImageModel(data_class, psf_class,",
+    "                         lens_model_class=LensModel(lens_model_list=lens_model_list),",
+    "                         source_model_class=LightModel(light_model_list=source_model_list),",
+    "                         kwargs_numerics={'supersampling_factor': 1})",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ]
   }
  ]
 }

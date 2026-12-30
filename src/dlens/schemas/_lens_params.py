@@ -161,7 +161,10 @@ class CodeParamComparison(BaseModel):
     a runtime-computed value is reported as unresolved, never assumed correct.
     """
 
-    passed: bool = Field(description="True only if every checked field matched.")
+    passed: bool = Field(
+        description="True only if every checked field matched and extra render arguments "
+        "(kwargs_lens_light, kwargs_ps, kwargs_extinction, kwargs_special) are absent or None."
+    )
     matched: list[str] = Field(default_factory=list, description="Fields verified equal.")
     diverged: list[FieldComparison] = Field(
         default_factory=list, description="Fields with a different value in the script."
