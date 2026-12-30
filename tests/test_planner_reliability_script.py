@@ -129,3 +129,19 @@ def test_main_rejects_invalid_trials_and_states(
     assert exc.value.code == 2
     assert f"argument {flag}: {message}" in capsys.readouterr().err
     assert not out.exists()
+
+
+def test_main_rejects_existing_directory_for_out(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(models_module, "OpenAIModel", lambda **kwargs: pytest.fail("built"))
+    monkeypatch.setattr(
+        "sys.argv", ["run_planner_reliability.py", "--out", str(tmp_path)]
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        asyncio.run(script.main())
+
+    assert exc.value.code == 2
+    error = capsys.readouterr().err
+    assert f"argument --out: {tmp_path} is a directory" in error
+    assert f"pass a file path such as {tmp_path / 'results.json'}" in error
+    assert not (tmp_path / "results.json").exists()

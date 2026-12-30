@@ -84,6 +84,12 @@ async def main() -> int:
     if args.trials < 1:
         p.error(f"argument --trials: must be at least 1 (got {args.trials})")
 
+    if os.path.isdir(args.out):
+        p.error(
+            f"argument --out: {args.out} is a directory; "
+            f"pass a file path such as {os.path.join(args.out, 'results.json')}"
+        )
+
     out_path = Path(args.out).expanduser().resolve()
     published_path = PUBLISHED_E2_ARTIFACT.resolve()
     

@@ -65,6 +65,7 @@ import asyncio
 import copy
 import json
 import math
+import os
 import sys
 import time
 from collections import Counter
@@ -456,6 +457,12 @@ async def main() -> int:
         args.out,
         include_diagnostics=args.planner_diagnostics,
     )
+
+    if args.out is not None and os.path.isdir(args.out):
+        p.error(
+            f"argument --out: {args.out} is a directory; "
+            f"pass a file path such as {os.path.join(args.out, 'results.json')}"
+        )
 
     from dlens.agents._experiment_planner import ExperimentPlanner
     from dlens.schemas._experiment import ExperimentState
