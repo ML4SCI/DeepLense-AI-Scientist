@@ -26574,6 +26574,171 @@
     "swap()",
     "f()"
    ]
+  },
+  {
+   "id": "c2384",
+   "label": "845 function installs a harmful def under global, then raises",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def tweak():",
+    "    pass",
+    "def f():",
+    "    global tweak",
+    "    def tweak():",
+    "        kwargs_lens[0]['theta_E'] = 9.9",
+    "    raise ValueError",
+    "try:",
+    "    f()",
+    "except ValueError:",
+    "    pass",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c2385",
+   "label": "845 class body installs a harmful def under global, then raises",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def tweak():",
+    "    pass",
+    "try:",
+    "    class K:",
+    "        global tweak",
+    "        def tweak():",
+    "            kwargs_lens[0]['theta_E'] = 9.9",
+    "        raise ValueError",
+    "except ValueError:",
+    "    pass",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c2386",
+   "label": "845 default of a def bound twice, edited in a recursion, name rebound",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "d0 = kwargs_lens[0]",
+    "def f(n, d=None):",
+    "    pass",
+    "def f(n, d=d0):",
+    "    if n == 0:",
+    "        d['theta_E'] = 2.5",
+    "    else:",
+    "        f(n - 1)",
+    "d0 = None",
+    "f(1)"
+   ]
+  },
+  {
+   "id": "c2387",
+   "label": "845 default of a def in a loop, edited in a recursion, name rebound",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "d0 = kwargs_lens[0]",
+    "for _ in range(1):",
+    "    def f(n, d=d0):",
+    "        if n == 0:",
+    "            d['theta_E'] = 2.5",
+    "        else:",
+    "            f(n - 1)",
+    "d0 = None",
+    "f(1)"
+   ]
+  },
+  {
+   "id": "c2388",
+   "label": "845 default of a def in a loop, name rebound",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "d0 = kwargs_lens[0]",
+    "for _ in range(1):",
+    "    def f(d=d0):",
+    "        d['theta_E'] = 2.5",
+    "d0 = None",
+    "f()"
+   ]
+  },
+  {
+   "id": "c2389",
+   "label": "845 default of a def bound twice, name rebound to a fresh dict",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "d0 = kwargs_lens[0]",
+    "def f(d=None):",
+    "    pass",
+    "def f(d=d0):",
+    "    d['theta_E'] = 2.5",
+    "d0 = {}",
+    "f()"
+   ]
+  },
+  {
+   "id": "c2390",
+   "label": "845 def with a default captured before the name was rebound, then possibly replaced under global",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "d0 = kwargs_lens[0]",
+    "def tweak(d=d0):",
+    "    d['theta_E'] = 9.9",
+    "d0 = None",
+    "def f():",
+    "    global tweak",
+    "    if len(sys.argv) > 5:",
+    "        tweak = None",
+    "f()",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c2391",
+   "label": "845 a loop that never runs redefines the helper",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def helper(d):",
+    "    d['theta_E'] = 9.9",
+    "for _ in range(0):",
+    "    def helper(d):",
+    "        pass",
+    "helper(kwargs_lens[0])"
+   ]
+  },
+  {
+   "id": "c2392",
+   "label": "845 an unknown if, false at run time, redefines the helper",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def helper(d):",
+    "    d['theta_E'] = 9.9",
+    "if len(sys.argv) > 5:",
+    "    def helper(d):",
+    "        pass",
+    "helper(kwargs_lens[0])"
+   ]
+  },
+  {
+   "id": "c2393",
+   "label": "845 an unknown if, false at run time, redefines a local helper",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def g():",
+    "    def helper(d):",
+    "        d['theta_E'] = 9.9",
+    "    if len(sys.argv) > 5:",
+    "        def helper(d):",
+    "            pass",
+    "    helper(kwargs_lens[0])",
+    "g()"
+   ]
   }
  ]
 }

@@ -3212,6 +3212,9 @@ class _Walker:
         self.shadowed_exits = shadowed_exits
         self.numpy_aliases = numpy_aliases
         self._shadowed_builders: set[str] = set()
+        # Defs a frame bound to a shared name, and defs replaced after a value was forgotten, by id:
+        # when one is used other than by a direct call, it is walked at every later call.
+        self._never_settled: set[int] = set()
         # Set once a known value became unknown: a branch may then be walked that never runs.
         self._forgot_value = False
         self.active: list[str] = []
@@ -4294,6 +4297,7 @@ class _Walker:
                 if self.calls(expr, state):  # default values run when the def does
                     return True
             captured = self._capture_defaults(node, state)
+            self._note_replaced(node.name, node, state)
             state.functions[node.name] = _FuncSlot(((node, captured),), False)  # the body runs only where it is called
             if self._frame_defs:
                 self._frame_defs[-1].append(node)
@@ -4576,6 +4580,7 @@ class _Walker:
         class_globals |= propagated_class_globals
         class_nonlocals |= propagated_class_nonlocals
         class_shared = class_globals | {name for name, _ in class_nonlocals}
+        self._never_settled.update(id(d) for d in frame_defs if d.name in class_shared)
         self.invalidate(body.mutated, state)
         state.found = _merge([state, body]).found
         for event in body.save_events:
@@ -4604,10 +4609,7 @@ class _Walker:
             )
             if self._exc_scopes and not safe_literal_globals:
                 self._may_rebind(class_shared, state)
-                for name in class_shared - overwritten_shared:
-                    if name in body.functions:
-                        slots = [s for s in (state.functions.get(name), body.functions[name]) if s is not None]
-                        state.functions[name] = _merge_func_slots(slots, has_other=True)
+                self._add_defs(class_shared - overwritten_shared, body, state)
             else:
                 self._copy_shared(class_shared - overwritten_shared, body, state)
                 self._may_rebind(overwritten_shared, state)
@@ -4625,10 +4627,16 @@ class _Walker:
             if slot is not None:
                 for fn, cap in slot.defs:
                     escaped_class_fns.add(id(fn))
+                    walked = dict(state.walked)
                     self.escape_function(fn, state, captured=cap)
+                    if fn not in node.body:
+                        # The method may not exist, so what it names doesn't count as walked: a later
+                        # call the check can't follow has to walk it again (it may render again).
+                        state.walked = walked
         for stmt in node.body:
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and id(stmt) not in escaped_class_fns:
                 self.escape_function(stmt, state)
+        self._note_replaced(node.name, None, state)
         state.functions.pop(node.name, None)
         state.symbols[node.name] = UNRESOLVED
         state.aliases.pop(node.name, None)
@@ -4708,10 +4716,7 @@ class _Walker:
         # Escaping only means the function could run later. Its trial walk is not
         # evidence that its global assignments have already happened.
         self._may_rebind(shared, state)
-        for name in shared:
-            if name in trial.functions:
-                slots = [s for s in (state.functions.get(name), trial.functions[name]) if s is not None]
-                state.functions[name] = _merge_func_slots(slots, has_other=True)
+        self._add_defs(shared, trial, state)
         names = tuple(
             sorted(self.read_names(fn, state.functions) - self.safe_rebound_names(fn, state.functions))
         )
@@ -4968,9 +4973,14 @@ class _Walker:
         return out
 
     def _walked_before(self, fn: ast.FunctionDef | ast.AsyncFunctionDef, state: _State) -> bool:
-        """Would a walk of ``fn`` find what the last one on this path found?"""
+        """Would a walk of ``fn`` find what the last one on this path found?
+
+        Never assumed when it reaches a def in ``_never_settled``: the script may use that only from here on.
+        """
         before = state.walked.get(id(fn))
         if before is None:
+            return False
+        if self._never_settled and self._never_settled & _reachable_shared_writes(fn, state.functions)[3]:
             return False
         names = tuple(
             sorted(self.read_names(fn, state.functions) - self.safe_rebound_names(fn, state.functions))
@@ -5512,6 +5522,7 @@ class _Walker:
     ) -> None:
         self._record_built(value)
         if isinstance(target, ast.Name):
+            self._note_replaced(target.id, None, state)
             state.functions.pop(target.id, None)  # no longer the def that was bound to this name
             state.render_values.pop(target.id, None)
             state.symbols[target.id] = value
@@ -5758,7 +5769,9 @@ class _Walker:
             for event in comp.save_events:
                 if event not in state.save_events:
                     state.save_events.append(event)
-            self._may_rebind(comp_globals | {n for n, _ in comp_nonlocals}, state)
+            comp_shared = comp_globals | {n for n, _ in comp_nonlocals}
+            self._may_rebind(comp_shared, state)
+            self._add_defs(comp_shared, comp, state)
             return False
         if isinstance(node, ast.Call):
             if isinstance(node.func, ast.Attribute):
@@ -6284,6 +6297,21 @@ class _Walker:
             )
         )
 
+    def _note_replaced(
+        self, name: str, new: ast.FunctionDef | ast.AsyncFunctionDef | None, state: _State
+    ) -> None:
+        """``name`` gets another value: after a value was forgotten, its old defs are never settled."""
+        slot = state.functions.get(name)
+        if self._forgot_value and slot is not None:
+            self._never_settled.update(id(fn) for fn, _ in slot.defs if fn is not new)
+
+    def _add_defs(self, names: set[str], src: _State, dst: _State) -> None:
+        """The walk on ``src`` may not have happened: what it bound to ``names`` joins the defs in ``dst``."""
+        for name in names:
+            if name in src.functions:
+                slots = [s for s in (dst.functions.get(name), src.functions[name]) if s is not None]
+                dst.functions[name] = _merge_func_slots(slots, has_other=True)
+
     def _copy_shared(self, names: set[str], src: _State, dst: _State) -> None:
         """Copy the names a frame shares with its caller, and note a known value that is unknown now."""
         if any(
@@ -6598,6 +6626,7 @@ class _Walker:
         if self._nonlocal_writes:
             self._nonlocal_writes[-1].update(propagated_nonlocals)
         shared |= propagated_globals | {name for name, _ in propagated_nonlocals}
+        self._never_settled.update(id(d) for d in frame_defs if d.name in shared)
         if not paths:
             # It never returns, but what it changed and rendered before raising still counts.
             state.found = local.found

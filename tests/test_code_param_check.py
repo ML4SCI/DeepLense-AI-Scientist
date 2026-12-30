@@ -7649,3 +7649,72 @@ def test_845_parts12_ordinary_controls_pass(kind: str, snippet: str) -> None:
         code = _with_render(snippet)
     comp = compare_code_to_params(code, _PARAMS)
     assert comp.passed, comp.messages
+
+
+_BAD_RENDER = (
+    "image_model.image(kwargs_lens=" + _GOOD_KL.replace("1.0", "2.5", 1) + ", kwargs_source=kwargs_source)"
+)
+_GOOD_RENDER = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+_SETUP_DRAW = "def setup():\n    global draw\n    def draw():\n        return " + _BAD_RENDER + "\nsetup()\n"
+_REPLACED = (
+    "mode = 1\ndef r(n):\n    global mode\n    if n > 0:\n        r(n - 1)\nr(1)\n"
+    "def draw():\n    return " + _BAD_RENDER + "\nold = [draw]\n"
+)
+_SWAP_TWEAK = (
+    "def tweak():\n    pass\n"
+    "def swap(i):\n    global tweak\n    def tweak():\n        kwargs_lens[0]['theta_E'] = 1.7\n"
+)
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        # A method that may not exist names the helper: that walk doesn't count.
+        "def draw():\n    return " + _BAD_RENDER + "\n"
+        "if len(sys.argv) < 9:\n    cb = draw\n"
+        "class C:\n    if True:\n        def m(self):\n            return draw\n" + _GOOD_RENDER + "image = cb()",
+        # A def bound through global or nonlocal is walked at every later call.
+        _SETUP_DRAW + "cb = draw\n" + _GOOD_RENDER + "image = cb()",
+        _SETUP_DRAW + "cbs = {'draw': draw}\n" + _GOOD_RENDER + "image = cbs['draw']()",
+        _SETUP_DRAW + "run = lambda: draw()\n" + _GOOD_RENDER + "image = run()",
+        "def main():\n    global image\n    def draw():\n        pass\n"
+        "    def setup():\n        nonlocal draw\n        def draw():\n            return " + _BAD_RENDER + "\n"
+        "    setup()\n    cb = draw\n    " + _GOOD_RENDER + "    image = cb()\nmain()",
+        "class K:\n    global draw\n    def draw():\n        return " + _BAD_RENDER + "\n"
+        "cb = draw\n" + _GOOD_RENDER + "image = cb()",
+        # So is one that was replaced once a value was forgotten.
+        _REPLACED + "def draw():\n    pass\n" + _GOOD_RENDER + "image = old[0]()",
+        _REPLACED + "draw = None\n" + _GOOD_RENDER + "image = old[0]()",
+        _REPLACED + "class draw:\n    pass\n" + _GOOD_RENDER + "image = old[0]()",
+        # A comprehension may bind a def through global or nonlocal, too.
+        _SWAP_TWEAK + "[swap(i) for i in range(1)]\ntweak()\n" + _GOOD_RENDER,
+        _SWAP_TWEAK + "list(swap(i) for i in range(1))\ntweak()\n" + _GOOD_RENDER,
+        _SWAP_TWEAK + "{i: swap(i) for i in range(1)}\ntweak()\n" + _GOOD_RENDER,
+    ],
+    ids=[
+        "method-under-if-names-helper", "global-def-alias", "global-def-in-dict", "global-def-through-lambda",
+        "nonlocal-def-alias", "class-global-def-alias",
+        "replaced-by-def-after-forgotten-value", "replaced-by-none-after-forgotten-value",
+        "replaced-by-class-after-forgotten-value",
+        "global-def-in-list-comp", "global-def-in-generator", "global-def-in-dict-comp",
+    ],
+)
+def test_845_def_that_may_run_later_is_walked_again(snippet: str) -> None:
+    comp = compare_code_to_params(_with_render(snippet), _PARAMS)
+    assert not comp.passed
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        _SETUP_DRAW.replace("2.5", "1.0") + _GOOD_RENDER + "image = draw()",
+        _SWAP_TWEAK.replace("kwargs_lens[0]['theta_E'] = 1.7", "print(i)")
+        + "[swap(i) for i in range(1)]\ntweak()\n" + _GOOD_RENDER,
+        "class C:\n    if len(sys.argv) < 9:\n        def m(self):\n            return 1\n"
+        "    else:\n        def m(self):\n            return 2\nprint(C().m())\n" + _GOOD_RENDER,
+    ],
+    ids=["global-def-same-render", "harmless-def-in-list-comp", "harmless-method-in-both-branches"],
+)
+def test_845_harmless_def_that_may_run_later_passes(snippet: str) -> None:
+    comp = compare_code_to_params(_with_render(snippet), _PARAMS)
+    assert comp.passed, comp.messages
