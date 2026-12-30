@@ -34,6 +34,9 @@ def main() -> None:
                    help="Preview split counts and output path status without creating files.")
     args = p.parse_args()
 
+    # random.Random ignores the sign, so -1 would silently repeat seed 1's split.
+    if args.seed < 0:
+        p.error(f"argument --seed: must be nonnegative (got {args.seed})")
     rng = random.Random(args.seed)
     out = Path(args.out)
     if not 0 <= args.val_frac <= 1:

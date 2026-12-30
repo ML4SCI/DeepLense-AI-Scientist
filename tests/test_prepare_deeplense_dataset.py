@@ -266,6 +266,21 @@ def test_rejects_empty_train_or_validation_split(
     assert not out.parent.exists()
 
 
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_negative_seed_rejected_before_output(tmp_path, dry_run):
+    # random.Random ignores the sign, so -1 would silently repeat seed 1's split.
+    for i in range(10):
+        (tmp_path / f"no_sub_{i}.npy").touch()
+    out = tmp_path / "new-parent" / "out"
+
+    result = run(tmp_path, out, seed="-1", dry_run=dry_run)
+
+    assert result.returncode == 2
+    assert "argument --seed: must be nonnegative (got -1)" in result.stderr
+    assert result.stdout == ""
+    assert not out.parent.exists()
+
+
 def test_reports_missing_and_empty_split_classes_together(tmp_path):
     for i in range(3):
         (tmp_path / f"cdm_{i}.npy").touch()
