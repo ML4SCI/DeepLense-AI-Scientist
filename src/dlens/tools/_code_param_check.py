@@ -196,7 +196,6 @@ _DYNAMIC_ESCAPE_UNAMBIGUOUS = frozenset({
 _DYNAMIC_ESCAPE_NAMES = frozenset({
     "exec", "eval", "globals", "locals", "vars", "builtins", "importlib",
     "inspect", "gc", "modules", "attrgetter", "ctypes",
-    "pkgutil", "resolve_name", "pydoc", "locate",
 }) | _DYNAMIC_ESCAPE_UNAMBIGUOUS
 _UNSAFE_SERIALIZATION_MODULES = frozenset({
     "pickle", "_pickle", "cPickle", "marshal", "dill", "cloudpickle", "shelve",

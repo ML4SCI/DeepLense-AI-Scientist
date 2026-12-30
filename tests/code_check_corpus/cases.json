@@ -26324,6 +26324,116 @@
     "version: str = lenstronomy.__version__",
     "print(version)"
    ]
+  },
+  {
+   "id": "c1479",
+   "label": "747 annotated alias of a class, then its method is patched",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "IM: type = ImageModel",
+    "IM.image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1480",
+   "label": "747 class stored on an attribute, then its method is patched",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "class Box:",
+    "    pass",
+    "Box.IM = ImageModel",
+    "Box.IM.image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1481",
+   "label": "747 class stored on an annotated attribute, then its method is patched",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "class Box:",
+    "    pass",
+    "Box.IM: type = ImageModel",
+    "Box.IM.image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1482",
+   "label": "747 class read from its module into a list, then its method is patched",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import lenstronomy.ImSim.image_model as m",
+    "[m.ImageModel][0].image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1483",
+   "label": "747 class read back from an annotation, then its method is patched",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import typing",
+    "class K:",
+    "    x: ImageModel = None",
+    "typing.get_type_hints(K)['x'].image = lambda self, **k: [[0.0]]"
+   ]
+  },
+  {
+   "id": "c1484",
+   "label": "747 lenstronomy.__version__ in a print passes",
+   "kind": "insert",
+   "expect": "pass",
+   "code": [
+    "import lenstronomy",
+    "print(f'lenstronomy {lenstronomy.__version__}')"
+   ]
+  },
+  {
+   "id": "c1485",
+   "label": "747 alias of a class that is only called passes",
+   "kind": "insert",
+   "expect": "pass",
+   "code": [
+    "LM = LensModel",
+    "probe = LM(lens_model_list=['SIE'])"
+   ]
+  },
+  {
+   "id": "c1486",
+   "label": "747 annotated alias of a class that is only called passes",
+   "kind": "insert",
+   "expect": "pass",
+   "code": [
+    "LM: type = LensModel",
+    "probe = LM(lens_model_list=['SIE'])"
+   ]
+  },
+  {
+   "id": "c1487",
+   "label": "747 class that imports lenstronomy inside a method passes",
+   "kind": "insert",
+   "expect": "pass",
+   "code": [
+    "class Helper:",
+    "    def model(self):",
+    "        from lenstronomy.LensModel.lens_model import LensModel as LM",
+    "        return LM(lens_model_list=['SIE'])",
+    "Helper()"
+   ]
+  },
+  {
+   "id": "c1488",
+   "label": "747 helper named locate passes",
+   "kind": "insert",
+   "expect": "pass",
+   "code": [
+    "def locate(x, y):",
+    "    return int(x / deltaPix) + numPix // 2, int(y / deltaPix) + numPix // 2",
+    "print(locate(0.05, 0.05))"
+   ]
   }
  ]
 }
