@@ -1827,3 +1827,236 @@ def test_timed_out_recheck_keeps_finished_winner_checkpoint(tmp_path, monkeypatc
     assert report["recovery"]["winner"]["name"] == "cand_a"
     assert _saved_val_correct(report, "baseline") == 5
     assert _saved_val_correct(report, "recovery") == 5
+
+
+@pytest.mark.parametrize("flag", ["--out", "--md-out"])
+@pytest.mark.parametrize("overwrite", [False, True])
+def test_output_directory_rejected_before_work(tmp_path, monkeypatch, flag, overwrite):
+    import dlens.agents._architecture_search as arch_search
+    import dlens.tools._torch_backends as torch_backends
+    from scripts import run_recovery_search_comparison as script
+
+    _write_tiny_dataset(tmp_path, splits=("train_small", "val"))
+    target_dir = tmp_path / "existing_dir"
+    target_dir.mkdir()
+    other_out = tmp_path / "report.json"
+
+    called = []
+    monkeypatch.setattr(
+        script,
+        "_dir_filelist_sha256",
+        lambda path: called.append(("hash", path)),
+    )
+    monkeypatch.setattr(
+        arch_search,
+        "ArchitectureGenerator",
+        lambda: called.append("generator"),
+    )
+    monkeypatch.setattr(
+        arch_search,
+        "ArchitectureJudge",
+        lambda: called.append("judge"),
+    )
+    monkeypatch.setattr(
+        torch_backends,
+        "TorchTrainBackend",
+        lambda *args, **kwargs: called.append("train"),
+    )
+
+    argv = [
+        "--live-llm",
+        "--data-root",
+        str(tmp_path),
+        "--out",
+        str(target_dir if flag == "--out" else other_out),
+    ]
+    if flag == "--md-out":
+        argv.extend(["--md-out", str(target_dir)])
+    if overwrite:
+        argv.append("--overwrite")
+
+    with pytest.raises(SystemExit) as exc_info:
+        script.main(argv)
+
+    assert exc_info.value.code == 2
+    assert called == []
+
+
+def test_equal_budget_baseline_requires_recheck_top_n(tmp_path, monkeypatch):
+    import dlens.agents._architecture_search as arch_search
+    import dlens.tools._torch_backends as torch_backends
+    from scripts import run_recovery_search_comparison as script
+
+    _write_tiny_dataset(tmp_path, splits=("train_small", "val"))
+    out_json = tmp_path / "report.json"
+
+    called = []
+    monkeypatch.setattr(
+        script,
+        "_dir_filelist_sha256",
+        lambda path: called.append(("hash", path)),
+    )
+    monkeypatch.setattr(
+        arch_search,
+        "ArchitectureGenerator",
+        lambda: called.append("generator"),
+    )
+    monkeypatch.setattr(
+        arch_search,
+        "ArchitectureJudge",
+        lambda: called.append("judge"),
+    )
+    monkeypatch.setattr(
+        torch_backends,
+        "TorchTrainBackend",
+        lambda *args, **kwargs: called.append("train"),
+    )
+
+    with pytest.raises(SystemExit) as exc_info:
+        script.main(
+            [
+                "--live-llm",
+                "--data-root",
+                str(tmp_path),
+                "--recheck-top-n",
+                "0",
+                "--equal-budget-baseline",
+                "--out",
+                str(out_json),
+            ]
+        )
+
+    assert exc_info.value.code == 2
+    assert called == []
+
+
+def test_pool_validity_error_stops_before_hashing_and_llm(tmp_path, monkeypatch):
+    import dlens.agents._architecture_search as arch_search
+    import dlens.tools._torch_backends as torch_backends
+    from scripts import run_recovery_search_comparison as script
+
+    _write_tiny_dataset(tmp_path, splits=("train_small", "val"))
+    e4_path = tmp_path / "e4.json"
+    e4_path.write_text(
+        json.dumps(
+            {
+                "seed": 999,
+                "train_dir": "train_small",
+                "val_dir": "val",
+                "n_train": 6,
+                "n_val": 6,
+                "epochs": 4,
+                "results": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    out_json = tmp_path / "report.json"
+
+    called = []
+    monkeypatch.setattr(
+        script,
+        "_dir_filelist_sha256",
+        lambda path: called.append(("hash", path)),
+    )
+    monkeypatch.setattr(
+        arch_search,
+        "ArchitectureGenerator",
+        lambda: called.append("generator"),
+    )
+    monkeypatch.setattr(
+        arch_search,
+        "ArchitectureJudge",
+        lambda: called.append("judge"),
+    )
+    monkeypatch.setattr(
+        torch_backends,
+        "TorchTrainBackend",
+        lambda *args, **kwargs: called.append("train"),
+    )
+
+    with pytest.raises(SystemExit) as exc_info:
+        script.main(
+            [
+                "--live-llm",
+                "--data-root",
+                str(tmp_path),
+                "--seed",
+                "0",
+                "--top-k",
+                "1",
+                "--candidate-epochs",
+                "1",
+                "--recheck-top-n",
+                "0",
+                "--e4-json",
+                str(e4_path),
+                "--out",
+                str(out_json),
+            ]
+        )
+
+    assert exc_info.value.code == 2
+    assert called == []
+
+
+def test_source_validation_error_stops_before_hashing(tmp_path, monkeypatch):
+    import dlens.tools._torch_backends as torch_backends
+    from scripts import run_recovery_search_comparison as script
+
+    _write_tiny_dataset(tmp_path, splits=("train_small", "val"))
+    source_path = tmp_path / "source.json"
+    source_path.write_text(
+        json.dumps(
+            {
+                "proposed": [
+                    {
+                        "name": "resnet18",
+                        "family": "resnet",
+                        "input_shape": [8, 8],
+                        "channels": 1,
+                        "num_classes": 3,
+                    }
+                ],
+                "dropped_unbuildable": [],
+                "judge_ranking": [0],
+            }
+        ),
+        encoding="utf-8",
+    )
+    out_json = tmp_path / "report.json"
+
+    called = []
+    monkeypatch.setattr(
+        script,
+        "_dir_filelist_sha256",
+        lambda path: called.append(("hash", path)),
+    )
+    monkeypatch.setattr(
+        torch_backends,
+        "TorchTrainBackend",
+        lambda *args, **kwargs: called.append("train"),
+    )
+
+    with pytest.raises(SystemExit) as exc_info:
+        script.main(
+            [
+                "--source",
+                str(source_path),
+                "--data-root",
+                str(tmp_path),
+                "--n-candidates",
+                "5",
+                "--top-k",
+                "1",
+                "--candidate-epochs",
+                "1",
+                "--recheck-top-n",
+                "0",
+                "--out",
+                str(out_json),
+            ]
+        )
+
+    assert exc_info.value.code == 2
+    assert called == []
