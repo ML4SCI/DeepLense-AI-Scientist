@@ -159,6 +159,13 @@ subhalos are 25 (Poisson) point masses drawn from 1e6–1e10 M_sun with beta=-0.
 masses along a de-Broglie-length line (lens.py:131); source centers are drawn
 U(-0.35, 0.35)" (lens.py:193).
 
+Until the set can hold them, a request for subhalos or a vortex stops after the
+extraction, before any code is written, with `ok=False` and the reason in
+`TwoStageResult.unsupported_reason` (#1262). This has two limits: it relies on the
+extractor's `substructure` answer, so a wrong `no_sub` still gets through, and it also
+stops a request whose subhalos were written as `NFW` clumps, which the validator and
+the code check would accept.
+
 ## Live results (gpt-5.2)
 
 - **Extraction + validation, 6 of my 28 eval prompts: 6/6 first-attempt pass**
