@@ -19,6 +19,7 @@ from dlens.agents._architecture_search import (
     SearchCallError,
 )
 from dlens.agents._scripted_search import make_scripted_generator, make_scripted_judge
+from dlens.prompts._arch_search import ARCH_GENERATOR_ITERATIVE_SUFFIX
 from dlens.schemas._downstream import DatasetRef, InferResult, TrainResult
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec
 
@@ -3350,6 +3351,165 @@ def test_halving_without_later_rung_failure_keeps_prompt_and_recheck_order(monke
     recheck_calls = [name for name, ep in backend.calls if ep == 6]
     assert recheck_calls == ["cand_a", "cand_b"]
     assert result.winner.name == "cand_a"
+
+
+_FAILED_HEADER = "TRIED BUT FAILED (no score; repeats are discarded):"
+
+
+def _failed_block(prompt: str) -> list[str]:
+    """The candidate lines under the failure header."""
+    _, _, rest = prompt.partition(_FAILED_HEADER + "\n")
+    return rest.partition("\n\n")[0].splitlines()
+
+
+@pytest.mark.parametrize("stage", ["build", "probe", "evaluate"])
+def test_failure_in_each_stage_is_listed_in_later_prompts(monkeypatch, stage):
+    error = RuntimeError("secret detail in /home/me/data")
+
+    def params_m(spec):
+        if stage == "build" and spec.name == "boom":
+            raise error
+        return 0.1
+
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", params_m)
+    search, _ = _failing_search(
+        [
+            [_cand("boom", "vit", [1, 2], [16, 32]), _cand("ok", "cnn")],
+            [_cand("ok2", "cnn", [1, 2])],
+            [_cand("ok3", "cnn", [2, 2])],
+        ],
+        {} if stage == "build" else {"boom": error},
+        {"ok": 1.0, "ok2": 1.0, "ok3": 1.0},
+        rounds=3,
+        probe_cost=stage == "probe",
+    )
+    gen = search.generator = _RecordingPromptGenerator(search.generator)
+
+    result = _run(search)
+
+    assert [(f.name, f.stage) for f in result.round_records[0].failed] == [("boom", stage)]
+    assert _FAILED_HEADER not in gen.prompts[0]
+    for prompt in gen.prompts[1:]:
+        assert _failed_block(prompt) == [
+            f"- boom (family=vit, depths=[1, 2], widths=[16, 32]): failed at {stage}: RuntimeError"
+        ]
+        assert "secret detail" not in prompt and "/home/me" not in prompt
+        assert "- ok (family=cnn" in prompt.partition(_FAILED_HEADER)[0]
+
+
+def test_prompt_lists_the_failures_when_a_whole_round_fails(monkeypatch):
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+    search, _ = _failing_search(
+        [[_cand("a"), _cand("b", "cnn")], [_cand("c", "cnn", [1, 2])]],
+        {"a": RuntimeError("a blew up"), "b": MemoryError("b blew up")},
+        {"c": 1.0},
+        rounds=2,
+    )
+    gen = search.generator = _RecordingPromptGenerator(search.generator)
+
+    result = _run(search)
+
+    assert result.winner.name == "c"
+    assert "(no candidate has a score yet)" in gen.prompts[1]
+    assert _failed_block(gen.prompts[1]) == [
+        "- a (family=resnet, depths=[1, 1], widths=[8, 16]): failed at evaluate: RuntimeError",
+        "- b (family=cnn, depths=[1, 1], widths=[8, 16]): failed at evaluate: MemoryError",
+    ]
+    assert "blew up" not in gen.prompts[1]
+
+
+def test_candidate_that_fails_to_build_twice_is_listed_once(monkeypatch):
+    def params_m(spec):
+        if spec.family is ArchFamily.VIT:
+            raise RuntimeError("cannot build")
+        return 0.1
+
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", params_m)
+    search, _ = _failing_search(
+        [
+            [_cand("boom", "vit"), _cand("ok", "cnn")],
+            [_cand("boom_again", "vit"), _cand("ok2", "cnn", [1, 2])],
+            [_cand("ok3", "cnn", [2, 2])],
+        ],
+        {},
+        {"ok": 1.0, "ok2": 1.0, "ok3": 1.0},
+        rounds=3,
+    )
+    gen = search.generator = _RecordingPromptGenerator(search.generator)
+
+    result = _run(search)
+
+    # A build failure is still not a duplicate, so it is tried again.
+    assert result.round_records[1].dropped_duplicate == []
+    assert [f.name for f in result.round_records[1].failed] == ["boom_again"]
+    assert len(_failed_block(gen.prompts[2])) == 1
+
+
+def test_probe_failure_that_later_gets_a_score_leaves_the_failed_block(monkeypatch):
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+    search, _ = _failing_search(
+        [
+            [_cand("flaky"), _cand("ok", "cnn")],
+            [_cand("retry")],
+            [_cand("ok2", "cnn", [2, 2])],
+        ],
+        {"flaky": RuntimeError("transient")},
+        {"ok": 1.0, "retry": 1.0, "ok2": 1.0},
+        rounds=3,
+        probe_cost=True,
+    )
+    gen = search.generator = _RecordingPromptGenerator(search.generator)
+
+    _run(search)
+
+    assert len(_failed_block(gen.prompts[1])) == 1
+    assert _FAILED_HEADER not in gen.prompts[2]
+    assert "- retry (family=resnet" in gen.prompts[2]
+
+
+def test_halving_first_rung_failure_is_listed_and_later_rung_failure_is_not(monkeypatch):
+    search, _backend, gen = _halving_later_rung_failure_search(
+        monkeypatch,
+        fail_on={
+            ("cand_d", 2): RuntimeError("boom at rung 0"),
+            ("cand_a", 4): RuntimeError("boom at rung 1"),
+        },
+        rounds=2,
+    )
+
+    result = _run(search)
+
+    assert [f.name for f in result.round_records[0].failed] == ["cand_d", "cand_a"]
+    prompt = gen.prompts[1]
+    assert _failed_block(prompt) == [
+        "- cand_d (family=cnn, depths=[1, 1], widths=[40, 80]): failed at evaluate: RuntimeError"
+    ]
+    assert prompt.count("- cand_a ") == 1
+    assert "[FAILED when trained for more epochs]" in prompt.partition(_FAILED_HEADER)[0]
+    assert "boom" not in prompt
+
+
+def test_prompt_without_a_failure_is_unchanged(monkeypatch):
+    monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
+    search, _ = _failing_search(
+        [[_cand("a"), _cand("b", "cnn")], [_cand("c", "cnn", [1, 2])]],
+        {},
+        {"a": 1.0, "b": 1.0, "c": 1.0},
+        rounds=2,
+    )
+    gen = search.generator = _RecordingPromptGenerator(search.generator)
+
+    _run(search)
+
+    assert gen.prompts[0] == "failure tolerance test\nPropose exactly 2 candidates."
+    table = "\n".join(
+        f"- {name} (family={family}, depths=[1, 1], widths=[8, 16], 0.1M params): "
+        "val_accuracy=1.0000, train_accuracy=0.5000, gap=-0.5000"
+        for name, family in (("a", "resnet"), ("b", "cnn"))
+    )
+    assert gen.prompts[1] == "failure tolerance test" + ARCH_GENERATOR_ITERATIVE_SUFFIX.format(
+        history=table, n=2
+    )
 
 
 def test_explore_labels_stay_correct_when_a_judge_candidate_fails(monkeypatch):
