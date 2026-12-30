@@ -6752,6 +6752,141 @@ def test_ordinary_helper_chain_and_nonlocal_counter_still_pass():
     assert comp.passed, comp.messages
 
 
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        # Local variable in recursive function mutated by nested nonlocal.
+        (
+            "def rec(n):\n"
+            "    kwargs_lens = 0\n"
+            "    def inner():\n"
+            "        nonlocal kwargs_lens\n"
+            "        kwargs_lens = 1\n"
+            "    inner()\n"
+            "    if n > 0:\n"
+            "        rec(n - 1)\n"
+            "rec(1)"
+        ),
+        # Parameter of recursive function mutated by nested nonlocal.
+        (
+            "def rec(n, kwargs_lens=0):\n"
+            "    def inner():\n"
+            "        nonlocal kwargs_lens\n"
+            "        kwargs_lens = 1\n"
+            "    inner()\n"
+            "    if n > 0:\n"
+            "        rec(n - 1, kwargs_lens)\n"
+            "rec(1)"
+        ),
+        # Two-level nested helper mutating the recursive function's local.
+        (
+            "def rec(n):\n"
+            "    kwargs_lens = 0\n"
+            "    def mid():\n"
+            "        def inner():\n"
+            "            nonlocal kwargs_lens\n"
+            "            kwargs_lens = 1\n"
+            "        inner()\n"
+            "    mid()\n"
+            "    if n > 0:\n"
+            "        rec(n - 1)\n"
+            "rec(1)"
+        ),
+        # Class body inside recursive function mutating the recursive function's local.
+        (
+            "def rec(n):\n"
+            "    kwargs_lens = 0\n"
+            "    class C:\n"
+            "        nonlocal kwargs_lens\n"
+            "        kwargs_lens = 1\n"
+            "    if n > 0:\n"
+            "        rec(n - 1)\n"
+            "rec(1)"
+        ),
+    ],
+    ids=["local-var", "parameter", "two-level-helper", "class-on-local"],
+)
+def test_recursive_local_nonlocal_still_passes(snippet):
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+    assert comp.passed, comp.messages
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        # Nested nonlocal reaching outer kwargs_lens directly.
+        (
+            "def outer():\n"
+            f"    kwargs_lens = {_GOOD_KL}\n"
+            "    def rec(n):\n"
+            "        def inner():\n"
+            "            nonlocal kwargs_lens\n"
+            f"            kwargs_lens = {_BAD_KL}\n"
+            "        inner()\n"
+            "        if n > 0:\n"
+            "            rec(n - 1)\n"
+            "    rec(1)\n"
+            "    global image\n"
+            "    image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+            "outer()"
+        ),
+        # Class body before recursive call reaching outer kwargs_lens.
+        (
+            "def outer():\n"
+            f"    kwargs_lens = {_GOOD_KL}\n"
+            "    def rec(n):\n"
+            "        class C:\n"
+            "            nonlocal kwargs_lens\n"
+            f"            kwargs_lens = {_BAD_KL}\n"
+            "        if n > 0:\n"
+            "            rec(n - 1)\n"
+            "    rec(1)\n"
+            "    global image\n"
+            "    image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+            "outer()"
+        ),
+        # Class body in else branch after recursion cutoff reaching outer kwargs_lens.
+        (
+            "def outer():\n"
+            f"    kwargs_lens = {_GOOD_KL}\n"
+            "    def rec(n):\n"
+            "        if n > 0:\n"
+            "            rec(n - 1)\n"
+            "        else:\n"
+            "            class C:\n"
+            "                nonlocal kwargs_lens\n"
+            f"                kwargs_lens = {_BAD_KL}\n"
+            "    rec(1)\n"
+            "    global image\n"
+            "    image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+            "outer()"
+        ),
+        # Method inside class body after recursion cutoff (class attr does not shadow nonlocal).
+        (
+            "def outer():\n"
+            f"    kwargs_lens = {_GOOD_KL}\n"
+            "    def rec(n):\n"
+            "        if n > 0:\n"
+            "            rec(n - 1)\n"
+            "        else:\n"
+            "            class C:\n"
+            "                kwargs_lens = 0\n"
+            "                def m(self):\n"
+            "                    nonlocal kwargs_lens\n"
+            f"                    kwargs_lens = {_BAD_KL}\n"
+            "            C().m()\n"
+            "    rec(1)\n"
+            "    global image\n"
+            "    image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+            "outer()"
+        ),
+    ],
+    ids=["nested-outer", "class-before-rec", "class-after-cutoff", "class-method-after-cutoff"],
+)
+def test_recursive_escaping_nonlocal_fails(snippet):
+    assert not compare_code_to_params(_with_render(snippet), _PARAMS).passed
+
+
 def test_586_star_import_shadowed_builders():
     prog = _insert_before(_IMAGE_MODEL_PROGRAM, "numPix = 64", "from mylib import *")
     assert not compare_code_to_params(prog, _PARAMS).passed
