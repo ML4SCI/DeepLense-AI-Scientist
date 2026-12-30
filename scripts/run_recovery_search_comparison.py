@@ -1441,6 +1441,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         args.recheck_epochs = max(args.candidate_epochs * 2, 1)
     if args.recheck_top_n == 0 and args.recheck_epochs is not None:
         p.error("--recheck-epochs requires --recheck-top-n > 0")
+    if args.recheck_top_n == 0 and args.equal_budget_baseline:
+        p.error("--equal-budget-baseline requires --recheck-top-n > 0")
     try:
         halving_rungs = _parse_rungs(args.halving_rungs, args.candidate_epochs)
     except ValueError as exc:
