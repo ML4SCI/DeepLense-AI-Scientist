@@ -64,7 +64,6 @@ def test_a_stdout_without_reconfigure_is_left_alone(monkeypatch):
         "compare_planners",
         "finish_broader_search",
         "run_ai_scientist",
-        "run_budget_validity",
         "run_classification",
         "run_experiment_loop",
         "run_judge_reliability",
@@ -74,7 +73,6 @@ def test_a_stdout_without_reconfigure_is_left_alone(monkeypatch):
         "run_planner_reliability_v2",
         "run_recovery_search_comparison",
         "run_search_validity",
-        "run_sr_scientist",
         "run_two_stage_eval",
     ],
 )

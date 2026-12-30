@@ -28,7 +28,6 @@ import os
 import time
 from pathlib import Path
 
-from dlens.tools._console import escape_unencodable_stdout
 from dlens.tools._rank_validity import kendall_tau_b
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -72,7 +71,6 @@ def _ref(root: str, classes: list[str]):
 
 
 def main() -> int:
-    escape_unencodable_stdout()
     p = argparse.ArgumentParser()
     p.add_argument("--data-root", required=True)
     p.add_argument("--train-dir", default="train")

@@ -29,7 +29,6 @@ from dlens.sr_models import FAMILIES, SRArchitecture, build_sr_model, canonical_
 from dlens.sr_selection import passes_baseline, rank_runs, rank_with_fallback, ranking_details
 from dlens.sr_training import SRTrainer
 from dlens.sr_visuals import fixed_sample_ids, render_comparison
-from dlens.tools._console import escape_unencodable_stdout
 
 PROPOSALS_PER_ROUND = 5
 
@@ -944,7 +943,6 @@ def _restore_state(path: Path, args: argparse.Namespace, baseline: dict,
 
 
 def main() -> None:
-    escape_unencodable_stdout()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--splits-root", required=True, type=Path)
     parser.add_argument("--out-dir", required=True, type=Path)
