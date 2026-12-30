@@ -7382,3 +7382,50 @@ def test_969_correct_render_in_skipped_code_is_unresolved():
 def test_969_ordinary_recursion_still_passes(render):
     comp = compare_code_to_params(_with_render(render), _PARAMS)
     assert comp.passed, comp.messages
+
+
+_CUTS = {
+    "recursion": _recursion("print(n)") + "r(2)\n",
+    "map": _recursion("print(n)", "list(map(r, [n - 1]))") + "r(2)\n",
+}
+
+
+@pytest.mark.parametrize("cut", _CUTS.values(), ids=_CUTS)
+def test_969_helper_that_renders_after_skipped_code_is_still_seen(cut):
+    """A cut walks every stored function once. That must not hide what one of them renders later."""
+    plot = (
+        f"other = {_BAD_KL}\nclass Plot:\n    def draw(self):\n"
+        "        return image_model.image(kwargs_lens=other, kwargs_source=kwargs_source)\nplot = Plot()\n"
+    )
+    code = _insert_before(_IMAGE_MODEL_PROGRAM, "image_model = ImageModel(", plot)
+    code = _insert_before(code, _RENDER_LINE, cut) + "\nimage = plot.draw()\n"
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+def test_969_function_left_behind_by_skipped_code_is_walked_at_each_use():
+    """Only the skipped code stores draw, so its walk at json.dumps() doesn't count for the later call."""
+    before = (
+        f"def draw():\n    return image_model.image(kwargs_lens={_BAD_KL}, kwargs_source=kwargs_source)\n"
+        "hooks = []\n" + _recursion("hooks.append(draw)") + "r(1)\n"
+    )
+    code = _insert_before(_IMAGE_MODEL_PROGRAM, "numPix = 64", before)
+    code = _insert_before(code, _RENDER_LINE, "import json\njson.dumps([1])\n") + "\nview = draw\nimage = view()\n"
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        "def note():\n    cfg.update(seen=1)\nhooks = [note]\ncfg = {'debug': False}\n" + _CUTS["recursion"],
+        _recursion("cfg.update(seen=1)", "list(map(r, [n - 1]))") + "r(1)\n",
+    ],
+    ids=["stored-function", "last-round"],
+)
+def test_969_setting_made_unknown_by_skipped_code_keeps_the_helper(use):
+    """A branch that never runs must not hide the helper that edits the lens."""
+    snippet = (
+        f"cfg = {{'debug': False}}\ndef tweak():\n    {_CHANGE}\n{use}"
+        "if cfg['debug']:\n    def tweak():\n        pass\ntweak()"
+    )
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+    assert not comp.passed

@@ -4526,6 +4526,7 @@ class _Walker:
                 self._cut(fn, state)  # its own body calls it again, and a name it reads has changed
             return
         self._escape_seen.add(id(fn))
+        walked, mutated = dict(state.walked), set(state.mutated)
         trial = state.copy()
         trial.walked[id(fn)] = (names, _snapshot(trial, names))  # until such a change, a call inside adds nothing
         was, self._escaping = self._escaping, True
@@ -4559,6 +4560,9 @@ class _Walker:
         self._may_rebind(shared, state)
         names = tuple(sorted(self.read_names(fn) - self.safe_rebound_names(fn)))
         state.walked[id(fn)] = (names, _snapshot(state, names))
+        if fn.name in self.active:  # only what the rest of a recursion may do: see _cut
+            state.walked = walked
+            self._forgot_value |= state.mutated != mutated
         self._record_exc_point(state)
 
     def _default_target_ids(self, expr: ast.expr, state: _State, built: dict[int, Any] | None) -> set[int]:
@@ -6163,8 +6167,16 @@ class _Walker:
         *,
         arg_ids: set[int] | frozenset[int] = frozenset(),
     ) -> None:
-        """The walk stops at ``fn``: what it, or a function it reaches, may do counts as done."""
+        """The walk stops at ``fn``: what it, or a function it reaches, may do counts as done.
+
+        The escaped functions don't count as walked: one may render again after the next render, so a
+        later call has to walk it again. And once a known value is unknown, a branch that never runs
+        may be walked (see _replace_def).
+        """
+        walked, mutated = dict(state.walked), set(state.mutated)
         self.run_escaped(state)
+        state.walked = walked
+        self._forgot_value |= state.mutated != mutated
         cut_globals, cut_nonlocals, cut_reads, reached = _reachable_shared_writes(fn, self.functions)
         escaped_ids: set[int] = set()
         for name in cut_reads:
@@ -6172,6 +6184,7 @@ class _Walker:
                 self._expr_tracked_ids(ast.Name(id=name, ctx=ast.Load()), state, built, include_self=True)
             )
         renders = False
+        left: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
         for r in reached:
             for ids in self._default_ids.get(id(r), {}).values():
                 escaped_ids.update(ids)
@@ -6180,13 +6193,17 @@ class _Walker:
             for node in nodes:
                 # A function it leaves behind may run at any later call the check can't follow.
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node is not r:
-                    self._escaped[id(node)] = node
+                    left.append(node)
                 elif isinstance(node, ast.Lambda):
-                    self._escaped[id(self.lambda_def(node))] = self.lambda_def(node)
+                    left.append(self.lambda_def(node))
                 elif isinstance(node, ast.Name) and id(node) not in called and node.id in self.functions:
-                    self._escaped[id(self.functions[node.id])] = self.functions[node.id]
+                    left.append(self.functions[node.id])
                 elif isinstance(node, ast.Attribute) and node.attr == "image" and isinstance(node.ctx, ast.Load):
                     renders = True
+        for f in left:
+            if renders and id(f) not in self._escaped:
+                self._escaped_early.add(id(f))  # it may render only later: see _walked_before
+            self._escaped[id(f)] = f
         if renders or (escaped_ids | arg_ids) & self._image_model_ids:
             state.found["rendered"] = UNRESOLVED
         if escaped_ids:
