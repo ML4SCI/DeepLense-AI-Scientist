@@ -1450,6 +1450,84 @@ def test_compute_analysis_non_finite_contradiction_keeps_warning_path():
     assert analysis.accuracy == pytest.approx(0.0)
 
 
+@pytest.mark.parametrize(
+    ("probabilities", "message"),
+    [
+        (
+            [[2.0, -1.0], [-0.5, 1.5]],
+            r"probabilities row 0 contains values outside",
+        ),
+        (
+            [[0.18, 0.02], [0.02, 0.18]],
+            r"probabilities row 0 sums to 0\.200000, expected ~1\.0",
+        ),
+        (
+            [[1.8, 0.2], [0.2, 1.8]],
+            r"probabilities row 0 contains values outside",
+        ),
+        (
+            [[0.0, 0.0], [0.0, 0.0]],
+            r"probabilities row 0 sums to 0\.000000, expected ~1\.0",
+        ),
+    ],
+)
+def test_compute_analysis_rejects_probability_rows_that_are_not_probabilities(
+    probabilities, message
+):
+    result = InferResult(
+        run_id="bad-prob-rows",
+        num_samples=2,
+        num_classes=2,
+        predictions=[0, 1],
+        probabilities=probabilities,
+        true_labels=[0, 1],
+        backend="test",
+    )
+    with pytest.raises(ValueError, match=message):
+        compute_analysis(result, ["a", "b"])
+
+
+def test_compute_analysis_non_finite_row_beside_out_of_range_keeps_warning_path():
+    # Row 0 is outside [0, 1] and row 1 is NaN; the existing non-finite
+    # warning path wins and the row-validity check does not run.
+    result = InferResult(
+        run_id="non-finite-beside-out-of-range",
+        num_samples=2,
+        num_classes=2,
+        predictions=[0, 1],
+        probabilities=[[2.0, -1.0], [float("nan"), 0.9]],
+        true_labels=[0, 1],
+        backend="test",
+    )
+
+    with pytest.warns(RuntimeWarning, match="first bad row: 1"):
+        analysis = compute_analysis(result, ["a", "b"])
+
+    assert analysis.macro_auc is None
+    assert analysis.accuracy == pytest.approx(1.0)
+
+
+def test_compute_analysis_accepts_float32_softmax_rows():
+    logits = np.array([[2.0, 0.5, -1.0], [0.1, 1.5, 0.2]], dtype=np.float32)
+    shifted = logits - logits.max(axis=1, keepdims=True)
+    exp = np.exp(shifted, dtype=np.float32)
+    probabilities = (exp / exp.sum(axis=1, keepdims=True)).astype(np.float32)
+    result = InferResult(
+        run_id="float32-softmax",
+        num_samples=2,
+        num_classes=3,
+        predictions=[0, 1],
+        probabilities=probabilities.tolist(),
+        true_labels=[0, 1],
+        backend="test",
+    )
+
+    analysis = compute_analysis(result, ["a", "b", "c"])
+
+    assert analysis.accuracy == pytest.approx(1.0)
+    assert analysis.macro_auc == pytest.approx(1.0)
+
+
 def test_experiment_run_assembly(tmp_path: Path):
     ds, arch, cfg = _make_dataset(tmp_path), _arch(), _cfg()
     tr = CentroidTrainBackend(output_root=str(tmp_path / "m")).train(ds, arch, cfg)
