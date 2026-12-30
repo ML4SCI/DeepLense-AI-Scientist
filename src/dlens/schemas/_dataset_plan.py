@@ -312,6 +312,9 @@ class ChunkRecord(BaseModel):
     pixel_value_range: Optional[tuple[float, float]] = None
     timestamp: Optional[str] = None
     error: Optional[str] = None
+    software_versions: Optional[dict[str, Optional[str]]] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class DatasetPlanStatus(str, Enum):
