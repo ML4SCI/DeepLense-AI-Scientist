@@ -72,11 +72,11 @@ def clean_ranking(raw: list[int], n: int) -> list[int]:
 
 async def main() -> int:
     p = argparse.ArgumentParser()
-    p.add_argument("--out", required=True)
+    p.add_argument("--out", type=os.path.expanduser, required=True)
     p.add_argument("--trials", type=int, default=20)
     p.add_argument("--model", default=_env("DLENS_LLM") or "gpt-5.2")
     p.add_argument("--top-k", type=int, default=4)
-    p.add_argument("--source", default=PILOT)
+    p.add_argument("--source", type=os.path.expanduser, default=PILOT)
     args = p.parse_args()
 
     if args.trials < 1:

@@ -73,7 +73,7 @@ def main() -> int:
     p.add_argument("--epochs", type=int, required=True)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--classes", default="no_sub,cdm,axion")
-    p.add_argument("--out", required=True)
+    p.add_argument("--out", type=os.path.expanduser, required=True)
     args = p.parse_args()
 
     if os.path.isdir(args.out):
