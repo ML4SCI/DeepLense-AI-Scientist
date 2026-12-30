@@ -128,3 +128,17 @@ def test_allows_different_class_in_same_folder(gen, tmp_path):
     gen("cdm", 1, tmp_path, 0)
     assert (tmp_path / "cdm_00000.npy").exists()
 
+
+@pytest.mark.parametrize("count", [0, -5])
+def test_rejects_non_positive_count_without_creating_output_dir(
+    gen, tmp_path, count
+):
+    outdir = tmp_path / "invalid_output"
+
+    with pytest.raises(
+        SystemExit,
+        match=f"count must be at least 1, got {count}",
+    ):
+        gen("no_sub", count, outdir)
+
+    assert not outdir.exists()
