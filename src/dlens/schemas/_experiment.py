@@ -74,6 +74,12 @@ class ExperimentRun(BaseModel):
     infer_result: Optional[InferResult] = None
     analysis_result: Optional[AnalysisResult] = None
     planner_decision: Optional[PlannerDecision] = None
+    reused_from_iteration: Optional[int] = Field(
+        default=None,
+        exclude_if=lambda v: v is None,
+        description="Earlier iteration with the same setup whose result this run reuses "
+                    "instead of training again.",
+    )
     shadow_planner_decision: Optional[PlannerDecision] = Field(
         default=None,
         exclude_if=lambda v: v is None,

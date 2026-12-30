@@ -147,6 +147,15 @@ config, or that changes the built model (for example preset `resnet18` ->
 searched spec is a separate design question (see the open item on routing
 `design_model` below).
 
+A decision that goes back to a setup from an *earlier* iteration (for example, taking
+back a change that didn't help) isn't trained again either. The iteration reuses the
+earlier training, inference and analysis results and records where they came from in
+`reused_from_iteration`. It adds no training run, epochs or training time, but it counts
+toward `max_iterations` and patience. A reused run is never an improvement, so with the
+default `patience=2`, going back right after a change that didn't help still ends the
+loop there. Reuse then only saves a training. With a longer patience the planner gets
+its next turn.
+
 ## Names that are not a preset
 
 Without explicit `depths`, a `cnn`/`resnet` spec is built from the preset named by
@@ -168,9 +177,10 @@ python scripts/run_experiment_loop.py --strategy tree --planner-seed 0 \
     --tree-branching 3 --tree-max-depth 3 --max-iterations 8
 ```
 
-- The loop still trains one config per iteration, so the budget is the number of training
-  runs (`--max-iterations`). The loop's stop guards (gap closed, patience, collapse,
-  iteration budget) apply exactly as for the other strategies.
+- The loop runs one config per iteration and trains it unless an earlier iteration already
+  did. Tree search never proposes a config twice, so its budget is still the number of
+  training runs (`--max-iterations`). The loop's stop guards (gap closed, patience,
+  collapse, iteration budget) apply exactly as for the other strategies.
 - The strategy keeps a tree of configs. Each node is a training config plus the
   validation accuracy of the run that trained it. After a node is trained, it is
   expanded with up to `--tree-branching` children, each one random change to a training
@@ -210,7 +220,9 @@ The report retains the paired differences against random search. When both ReAct
 arms run, `summary.paired_open_weight_minus_react` additionally reports paired
 validation and held-out accuracy differences (open-weight minus hosted), with
 95% seed-level intervals when at least three seeds are available.
-`matched_best_val_accuracy` compares the common completed-run prefix for each pair.
+`matched_best_val_accuracy` compares each pair after the same number of training runs.
+An iteration that reuses an earlier result counts toward `--max-runs`, but not toward
+`training_runs`.
 
 ## Open items (for discussion)
 

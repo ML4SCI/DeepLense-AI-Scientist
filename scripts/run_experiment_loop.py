@@ -366,7 +366,8 @@ async def main() -> int:
         compact.update(
             strategy=strategy.name,
             planner_seed=seed,
-            epochs_run=sum(run.train_result.epochs_run for run in state.runs),
+            epochs_run=sum(run.train_result.epochs_run for run in state.runs
+                           if run.reused_from_iteration is None),
             wall_seconds=wall,
         )
     if tree_search:
@@ -376,7 +377,8 @@ async def main() -> int:
             planner_seed=seed,
             tree_branching=branching,
             tree_max_depth=max_depth,
-            epochs_run=sum(run.train_result.epochs_run for run in state.runs),
+            epochs_run=sum(run.train_result.epochs_run for run in state.runs
+                           if run.reused_from_iteration is None),
             wall_seconds=wall,
             tree=strategy.trace(),
         )

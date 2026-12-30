@@ -445,9 +445,12 @@ def _run_scripted(train_accs, val_accs, decisions, **kw):
     return asyncio.run(loop.run(**params))
 
 
+# Each move leads to a setup no earlier iteration trained, so every run is scored anew.
 _DECISIONS = [
     {"action": "train", "rationale": "gap -> augment", "updated_params": {"augment": True}},
-    {"action": "train", "rationale": "recover -> drop augment", "updated_params": {"augment": False}},
+    {"action": "train", "rationale": "recover -> dropout", "updated_params": {"dropout": 0.2}},
+    {"action": "train", "rationale": "more dropout", "updated_params": {"dropout": 0.4}},
+    {"action": "train", "rationale": "decay", "updated_params": {"weight_decay": 1e-3}},
 ]
 
 
@@ -488,7 +491,7 @@ def test_loop_regression_uses_peak_without_resetting_patience(patience, capsys):
     state = _run_scripted(
         train_accs=[0.95, 0.95, 0.74, 0.85],
         val_accs=[0.800, 0.804, 0.702, 0.840],
-        decisions=[*_DECISIONS, _DECISIONS[0]],
+        decisions=_DECISIONS,
         val_ref=_ref3(n=1000), patience=patience, max_iterations=4,
     )
     decision = state.runs[2].planner_decision
@@ -521,7 +524,7 @@ def test_loop_decimal_regression_limit(val_acc, expected_runs):
     state = _run_scripted(
         train_accs=[0.95, 0.95, 0.74, 0.85],
         val_accs=[0.800, 0.804, val_acc, 0.840],
-        decisions=[*_DECISIONS, _DECISIONS[0]],
+        decisions=_DECISIONS,
         val_ref=_ref3(n=1000), patience=3, max_iterations=4,
     )
     assert len(state.runs) == expected_runs
@@ -2246,7 +2249,7 @@ def test_loop_patience_counts_only_consecutive_stalls():
     state = _run_scripted(
         train_accs=[0.99] * 5,
         val_accs=[0.80, 0.79, 0.85, 0.84, 0.90],
-        decisions=_DECISIONS * 3,
+        decisions=_DECISIONS,
         val_ref=_ref3(n=1000), patience=2, max_iterations=5,
     )
     assert len(state.runs) == 5
@@ -2469,3 +2472,65 @@ def test_loop_retries_misspelled_updated_params_and_trains_again():
     assert len(state.runs) == 2
     assert state.runs[1].training_config.learning_rate == 1e-4
     assert state.runs[0].planner_decision.updated_params == {"learning_rate": 1e-4}
+
+
+# --------------------------------------------------------------------------- #
+# Going back to a setup an earlier iteration already trained. The #72 and #120
+# guards compare only with the previous run, so A -> B -> A trained A twice.
+# --------------------------------------------------------------------------- #
+
+
+def _run_moves(moves: list[dict], architecture=None, **kw):
+    train = _CountingTrain()
+    loop = ExperimentLoop(
+        strategy=_scripted_strategy(
+            [{"action": "train", "rationale": "next move", "updated_params": m} for m in moves]
+        ),
+        train_backend=train,
+        infer_backend=MockInferBackend(),
+    )
+    state = asyncio.run(loop.run(
+        hypothesis="h", train_ref=_ref(), val_ref=_ref(),
+        architecture=architecture or _arch(), training_config=_cfg(dropout=0.0),
+        max_iterations=len(moves) + 1, gap_threshold=-1.0, patience=len(moves) + 1, **kw,
+    ))
+    return state, train
+
+
+def test_loop_reuses_the_result_when_a_change_is_undone():
+    state, train = _run_moves([{"dropout": 0.3}, {"dropout": 0.0}, {"augment": True}])
+    first, _, undone, last = state.runs
+    assert len(train.calls) == 3
+    assert [r.reused_from_iteration for r in state.runs] == [None, None, 0, None]
+    assert undone.training_config == first.training_config
+    assert undone.train_result == first.train_result
+    assert undone.infer_result == first.infer_result
+    assert undone.analysis_result is first.analysis_result
+    # The planner still gets its next turn, starting from the earlier setup.
+    assert last.training_config.dropout == 0.0 and last.training_config.augment is True
+
+
+def test_repeated_reuse_points_at_the_iteration_that_trained():
+    state, train = _run_moves([{"dropout": 0.3}, {"dropout": 0.0}, {"dropout": 0.3}, {"dropout": 0.0}])
+    assert len(train.calls) == 2
+    assert [r.reused_from_iteration for r in state.runs] == [None, None, 0, 1, 0]
+
+
+def test_loop_compares_the_built_model_when_it_reuses_a_result():
+    # Same training config as iteration 0, but another preset: a new run.
+    state, train = _run_moves([{"dropout": 0.3}, {"dropout": 0.0, "name": "resnet34"}])
+    assert len(train.calls) == 3
+    assert state.runs[2].reused_from_iteration is None
+    # A new label on explicit depths/widths builds the model of iteration 0.
+    state, train = _run_moves(
+        [{"dropout": 0.3}, {"dropout": 0.0, "name": "renamed"}], _searched(ArchFamily.RESNET)
+    )
+    assert len(train.calls) == 2
+    assert state.runs[2].reused_from_iteration == 0
+
+
+def test_only_a_reused_run_records_where_its_result_came_from():
+    state, _ = _run_moves([{"dropout": 0.3}, {"dropout": 0.0}])
+    saved = [r.model_dump(mode="json") for r in state.runs]
+    assert ["reused_from_iteration" in r for r in saved] == [False, False, True]
+    assert ExperimentState.model_validate(state.model_dump()).runs[2].reused_from_iteration == 0

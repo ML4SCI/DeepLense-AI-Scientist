@@ -216,13 +216,22 @@ class ExperimentLoop:
                   f"augment={cfg.augment} wd={cfg.weight_decay} epochs={cfg.epochs} "
                   f"es_patience={cfg.early_stop_patience} ===", flush=True)
 
+            # Going back to an earlier setup (say, undoing a change that didn't help)
+            # reuses its result. Training is seeded, so another run would only repeat
+            # it, or, on a GPU, give that setup a second try at a better score.
+            earlier = _measured_run(state.runs, arch, cfg)
             stage = "training"
             try:
-                tr = self.train_backend.train(train_ref, arch, cfg)
-                stage = "checksum check"
-                verify_sha256(tr.weights_path, tr.weights_sha256)
-                stage = "inference"
-                ir = self.infer_backend.infer(tr.weights_path, val_ref)
+                if earlier is not None:
+                    print(f"    same setup as iteration {earlier.iteration}; reusing its "
+                          "result instead of retraining", flush=True)
+                    tr, ir = earlier.train_result, earlier.infer_result
+                else:
+                    tr = self.train_backend.train(train_ref, arch, cfg)
+                    stage = "checksum check"
+                    verify_sha256(tr.weights_path, tr.weights_sha256)
+                    stage = "inference"
+                    ir = self.infer_backend.infer(tr.weights_path, val_ref)
             except TrainingDivergedError as exc:
                 if not state.runs:
                     raise
@@ -252,10 +261,12 @@ class ExperimentLoop:
                     planner_decision=prev_run.planner_decision,
                 )
                 raise RunFailedError(failure, state=state) from exc
-            ar = compute_analysis(ir, val_ref.class_names)
+            ar = (earlier.analysis_result if earlier is not None
+                  else compute_analysis(ir, val_ref.class_names))
             run = ExperimentRun(
                 iteration=i, architecture=arch, training_config=cfg,
                 train_result=tr, infer_result=ir, analysis_result=ar,
+                reused_from_iteration=earlier.iteration if earlier is not None else None,
             )
             state.runs.append(run)
 
@@ -511,6 +522,17 @@ def best_run_by_val_accuracy(state: ExperimentState) -> Optional[ExperimentRun]:
             best = run
             best_acc = acc
     return best
+
+
+def _measured_run(
+    runs: list[ExperimentRun], arch: ArchitectureSpec, cfg: TrainingConfig
+) -> Optional[ExperimentRun]:
+    """The run that already trained this config on the same built model, if any."""
+    key = _structure_key(arch)
+    for run in runs:
+        if run.training_config == cfg and _structure_key(run.architecture) == key:
+            return run
+    return None
 
 
 def _apply(
