@@ -33,6 +33,7 @@ from dlens.agents._tree_planner import TreeSearchPlannerStrategy
 from dlens.schemas._dataset_plan import DatasetManifest
 from dlens.schemas._downstream import DatasetRef
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
+from dlens.tools._console import escape_unencodable_stdout
 from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
 from dlens.tools._training import build_dataset_ref as _ref
 from dlens.tools._training import require_distinct_dirs
@@ -118,8 +119,9 @@ def _reject_copied_validation_images(
 
 
 async def main() -> int:
+    escape_unencodable_stdout()
     p = argparse.ArgumentParser(description="Closed-loop experiment planner (real run)")
-    p.add_argument("--data-root", required=True)
+    p.add_argument("--data-root", type=os.path.expanduser, required=True)
     p.add_argument("--train-dir", default="train_small", help="Subdir with the training subset.")
     p.add_argument("--val-dir", default="val")
     p.add_argument("--classes", default="no_sub,cdm,axion")
@@ -140,7 +142,7 @@ async def main() -> int:
     p.add_argument("--max-iterations", type=int, default=4)
     p.add_argument("--epochs", type=int, default=12, help="Baseline epochs (iteration 0).")
     p.add_argument(
-        "--out-json", default=None,
+        "--out-json", type=os.path.expanduser, default=None,
         help=(
             "New trajectory JSON path. Neither this file nor its .run_manifest.json "
             "sibling may already exist. Use a fresh --out-json for subsequent runs "
@@ -149,6 +151,7 @@ async def main() -> int:
     )
     p.add_argument(
         "--train-manifest",
+        type=os.path.expanduser,
         default=None,
         help=(
             "Optional dataset manifest path or directory for training data. "
@@ -157,6 +160,7 @@ async def main() -> int:
     )
     p.add_argument(
         "--val-manifest",
+        type=os.path.expanduser,
         default=None,
         help=(
             "Optional dataset manifest path or directory for validation data. "

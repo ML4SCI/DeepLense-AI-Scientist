@@ -194,6 +194,7 @@ _DYNAMIC_ESCAPE_UNAMBIGUOUS = frozenset({
     "__code__", "FunctionType", "CodeType", "LambdaType",
 })
 _DYNAMIC_ESCAPE_NAMES = frozenset({
+    "get_type_hints", "ForwardRef",
     "exec", "eval", "globals", "locals", "vars", "builtins", "importlib",
     "inspect", "gc", "modules", "attrgetter", "ctypes",
 }) | _DYNAMIC_ESCAPE_UNAMBIGUOUS
@@ -3072,6 +3073,8 @@ class _Walker:
         skippable_defs: frozenset[int] = frozenset(),
     ) -> None:
         self.bound_names = bound_names
+        self.own_operator_methods: frozenset[str] = frozenset()
+        self._annotation_lambdas: dict[tuple[int, str], ast.Lambda] = {}
         self.binding_sites = binding_sites or Counter()
         self.shadowed_exits = shadowed_exits
         self.numpy_aliases = numpy_aliases
@@ -4108,6 +4111,7 @@ class _Walker:
             for el in target.elts:
                 self.delete(el, state)
         elif isinstance(target, (ast.Subscript, ast.Attribute)):
+            self._run_own_operator(target, state)
             self.invalidate(self._mutable_target_ids(target.value, state), state)
 
     def block(self, stmts: list[ast.stmt], state: _State) -> bool:
@@ -4116,7 +4120,42 @@ class _Walker:
                 return True  # the rest of the block never runs
         return False
 
+    def _walk_annotations(self, node: ast.stmt, state: _State) -> None:
+        """An annotation may run now or later: walk it like the body of a lambda."""
+        for expr in _annotation_expressions(node):
+            if isinstance(expr, (ast.Constant, ast.Name)):
+                continue  # nothing to run
+            key = (id(node), ast.dump(expr))
+            wrapper = self._annotation_lambdas.get(key)
+            if wrapper is None:
+                no_args = ast.arguments(posonlyargs=[], args=[], kwonlyargs=[], kw_defaults=[], defaults=[])
+                wrapper = ast.fix_missing_locations(ast.Lambda(args=no_args, body=expr))
+                self._annotation_lambdas[key] = wrapper
+            self._walk_extra(self.lambda_def(wrapper), set(), state)
+            if any(isinstance(sub, ast.NamedExpr) for sub in ast.walk(expr)):
+                after = state.copy()  # := binds in the enclosing scope, if the annotation runs
+                self.calls(expr, after)
+                state.take(_merge([state, after]))
+                self._forgot_value = True
+
+    def _walk_extra(self, fn: ast.FunctionDef | None, ids: set[int], state: _State) -> None:
+        """Something may run here that isn't a call: note what ``fn``, or any escaped function, can change.
+
+        The functions don't count as walked: one may render again after the next render, so a later
+        call has to walk it again. And once a known value is unknown, a branch that never runs may be
+        walked (see _replace_def).
+        """
+        walked, mutated = dict(state.walked), set(state.mutated)
+        self.invalidate(ids, state)
+        if fn is None:
+            self.run_escaped(state)
+        else:
+            self.escape_function(fn, state)
+        state.walked = walked
+        self._forgot_value |= state.mutated != mutated
+
     def statement(self, node: ast.stmt, state: _State) -> bool:
+        self._walk_annotations(node, state)
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             a = node.args
             for expr in (*a.defaults, *(d for d in a.kw_defaults if d is not None)):
@@ -4442,9 +4481,16 @@ class _Walker:
         if ended:
             return True
         self._escape_changed(frame_defs, changed_shared, state)
-        for stmt in node.body:
+        pending: list[ast.AST] = list(node.body)
+        while pending:
+            stmt = pending.pop(0)
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                self.escape_function(stmt, state)
+                if stmt in node.body:
+                    self.escape_function(stmt, state)
+                else:  # a def under if, try, with, ...
+                    self._walk_extra(stmt, set(), state)
+            elif not isinstance(stmt, (ast.ClassDef, ast.expr)):
+                pending.extend(ast.iter_child_nodes(stmt))
         self._replace_def(node.name, None, state)
         state.symbols[node.name] = UNRESOLVED
         state.aliases.pop(node.name, None)
@@ -4782,6 +4828,8 @@ class _Walker:
                 return self.block(node.orelse, state)
         elif self.calls(node.iter, state, in_loop_iter=True):
             return True
+        else:
+            self._run_own_operator(node, state)
 
         entry = state.copy()
         all_breaks: list[_State] = []
@@ -5343,6 +5391,47 @@ class _Walker:
         walrus_state: _State | None = None,
     ) -> bool:
         """Follow the calls in an expression or simple statement; True if one never returns."""
+        if self._follow_calls(
+            node, state, built, in_loop_iter=in_loop_iter, walrus_state=walrus_state
+        ):
+            return True
+        self._run_own_operator(node, state, built)
+        return False
+
+    def _run_own_operator(
+        self, node: ast.AST, state: _State, built: dict[int, Any] | None = None
+    ) -> None:
+        """Treat an operation that could reach an own operator method as an unknown call."""
+        methods, operands = _operator_use(node)
+        if not methods & self.own_operator_methods or not operands:
+            return
+        values = [
+            _resolve(o, state.symbols, built=built, mutated=state.mutated, bound=self.bound_names)
+            for o in operands
+        ]
+        # Numbers, strings, lists, dicts and what lenstronomy returns keep their own operators.
+        if all(v != UNRESOLVED for v in values):
+            return
+        # The method gets the other operand, the index of a subscript, and nothing tracked when the
+        # object is iterated. What the object itself holds escaped when it was stored there.
+        if isinstance(node, _ITERATING_NODES):
+            operands = []
+        elif isinstance(node, ast.Subscript):
+            operands = [node.slice]
+        ids: set[int] = set()
+        for operand in operands:
+            ids.update(self._expr_tracked_ids(operand, state, built))
+        self._walk_extra(None, ids, state)
+
+    def _follow_calls(
+        self,
+        node: ast.AST,
+        state: _State,
+        built: dict[int, Any] | None = None,
+        *,
+        in_loop_iter: bool = False,
+        walrus_state: _State | None = None,
+    ) -> bool:
         if isinstance(node, ast.Lambda):
             a = node.args
             for expr in (*a.defaults, *(d for d in a.kw_defaults if d is not None)):
@@ -5458,6 +5547,7 @@ class _Walker:
                         self.invalidate(comp.mutated, state)
                         state.found = _merge([state, comp]).found
                         return True
+                    self._run_own_operator(gen, comp, built)
                     self._bind_loop_target(gen.target, gen.iter, comp)
                     for cond in gen.ifs:
                         if self.calls(cond, comp, built, walrus_state=enclosing):
@@ -6492,6 +6582,110 @@ def _component(image_model: Any, role: str, kind: str, found: dict[str, Any]) ->
     return _only(found.get(f"built:{kind}"))
 
 
+_OPERATOR_NAMES = {
+    ast.Add: "add", ast.Sub: "sub", ast.Mult: "mul", ast.Div: "truediv",
+    ast.FloorDiv: "floordiv", ast.Mod: "mod", ast.Pow: "pow", ast.MatMult: "matmul",
+    ast.BitOr: "or", ast.BitAnd: "and", ast.BitXor: "xor",
+    ast.LShift: "lshift", ast.RShift: "rshift",
+}
+_UNARY_METHODS = {ast.USub: "__neg__", ast.UAdd: "__pos__", ast.Invert: "__invert__"}
+_COMPARE_METHODS = {
+    ast.Eq: ("__eq__",), ast.NotEq: ("__ne__", "__eq__"),
+    ast.Lt: ("__lt__", "__gt__"), ast.Gt: ("__gt__", "__lt__"),
+    ast.LtE: ("__le__", "__ge__"), ast.GtE: ("__ge__", "__le__"),
+    ast.In: ("__contains__",), ast.NotIn: ("__contains__",),
+}
+
+
+_SUBSCRIPT_METHODS = {
+    ast.Load: ("__getitem__", "__missing__", "__class_getitem__"),
+    ast.Store: ("__setitem__",),
+    ast.Del: ("__delitem__",),
+}
+
+
+def _operator_use(node: ast.AST) -> tuple[set[str], list[ast.expr]]:
+    """The operator methods ``node`` could dispatch to, and the operands they receive."""
+    if isinstance(node, (ast.BinOp, ast.AugAssign)):
+        name = _OPERATOR_NAMES[type(node.op)]
+        methods = {f"__{name}__", f"__r{name}__"}
+        if isinstance(node, ast.BinOp):
+            return methods, [node.left, node.right]
+        return methods | {f"__i{name}__"}, [node.target, node.value]
+    if isinstance(node, ast.Subscript):
+        return set(_SUBSCRIPT_METHODS[type(node.ctx)]), [node.value]
+    if isinstance(node, ast.UnaryOp) and type(node.op) in _UNARY_METHODS:
+        return {_UNARY_METHODS[type(node.op)]}, [node.operand]
+    if isinstance(node, ast.Compare):
+        methods = {m for op in node.ops for m in _COMPARE_METHODS.get(type(op), ())}
+        return methods, [node.left, *node.comparators]
+    # A loop, an unpacking, * and ** over an own object run __getitem__ without brackets.
+    if isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
+        return {"__getitem__"}, [node.iter]
+    if isinstance(node, ast.Starred):
+        return {"__getitem__"}, [node.value] if isinstance(node.ctx, ast.Load) else []
+    if isinstance(node, ast.Assign):
+        unpacks = any(isinstance(t, (ast.Tuple, ast.List)) for t in node.targets)
+        return {"__getitem__"}, [node.value] if unpacks else []
+    if isinstance(node, ast.Dict):
+        return {"__getitem__", "keys"}, [v for k, v in zip(node.keys, node.values) if k is None]
+    if isinstance(node, ast.Call):  # list(k), tuple(k), f(**k), ...
+        return {"__getitem__", "keys"}, [*node.args, *(k.value for k in node.keywords if k.arg is None)]
+    return set(), []
+
+
+_ITERATING_NODES = (
+    ast.For, ast.AsyncFor, ast.comprehension, ast.Starred, ast.Assign, ast.Dict, ast.Call,
+)
+
+
+_DISPATCHED_METHODS = frozenset(
+    {f"__{prefix}{name}__" for name in _OPERATOR_NAMES.values() for prefix in ("", "r", "i")}
+    | set(_UNARY_METHODS.values())
+    | {m for methods in _COMPARE_METHODS.values() for m in methods}
+    | {m for methods in _SUBSCRIPT_METHODS.values() for m in methods}
+)
+
+
+def _own_operator_methods(tree: ast.Module) -> frozenset[str]:
+    """Operator methods that the script could give a class, however it does so."""
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            names.add(node.name)
+        elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            names.add(node.id)
+        elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store):
+            names.add(node.attr)
+        elif isinstance(node, ast.Constant) and node.value in _DISPATCHED_METHODS:
+            names.add(node.value)  # setattr(K, "__or__", f), type("K", (), {"__or__": f})
+    # "keys" is an ordinary word, so only a definition or assignment of it counts.
+    return frozenset(names & (_DISPATCHED_METHODS | {"keys"}))
+
+
+def _annotation_expressions(node: ast.stmt) -> Iterator[ast.expr]:
+    """The annotations of a def or annotated assignment, and every string in them that parses."""
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        a = node.args
+        params = (*a.posonlyargs, *a.args, a.vararg, *a.kwonlyargs, a.kwarg)
+        annotations = [p.annotation for p in params if p is not None] + [node.returns]
+    elif isinstance(node, ast.AnnAssign):
+        annotations = [node.annotation]
+    else:
+        return
+    pending = [x for x in annotations if x is not None]
+    while pending:
+        expr = pending.pop(0)
+        yield expr
+        # typing.get_type_hints() and similar evaluate strings later, even nested ones.
+        for sub in ast.walk(expr):
+            if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                try:
+                    pending.append(ast.parse(sub.value, mode="eval").body)
+                except (SyntaxError, ValueError, MemoryError, RecursionError):
+                    continue
+
+
 def extract_lenstronomy_inputs(code: str) -> _Extracted:
     """Walk the script and recover the lenstronomy input values."""
     tree = ast.parse(code)
@@ -6534,6 +6728,7 @@ def extract_lenstronomy_inputs(code: str) -> _Extracted:
         walker.numpy_output_path_names,
         walker.numpy_output_path_expr_ids,
     )
+    walker.own_operator_methods = _own_operator_methods(tree)
     ended = walker.block(tree.body, state)
     # Re-walk escaped callbacks at script completion only when the main walk found
     # a direct render call. This supplies final globals to atexit callbacks for the

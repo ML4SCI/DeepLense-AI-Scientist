@@ -32,6 +32,7 @@ from dlens.config import _llm_model_id, build_llm
 from dlens.schemas._experiment import ExperimentState
 from dlens.schemas._model_design import MAX_EPOCHS, ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.tools._analysis import compute_analysis
+from dlens.tools._console import escape_unencodable_stdout
 from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
 from dlens.tools._training import build_dataset_ref as _ref
 from dlens.tools._training import require_distinct_dirs
@@ -82,6 +83,7 @@ def final_test_evaluation(test_root: str, classes: list[str], arms: dict[str, di
 
 
 async def main() -> int:
+    escape_unencodable_stdout()
     p = argparse.ArgumentParser(description="Definitive paper run (gpt-5.2 end to end)")
     p.add_argument("--data-root", type=os.path.expanduser, required=True)
     p.add_argument("--test-root", type=os.path.expanduser, required=True)

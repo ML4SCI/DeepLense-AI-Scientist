@@ -213,3 +213,59 @@ def test_output_serialization_and_image_paths():
         "simulations/abcd1234/cdm_0000.npy",
         "simulations/abcd1234/cdm_0001.npy",
     ]
+
+
+@pytest.mark.parametrize("field", ["H0", "Om0", "Ob0"])
+@pytest.mark.parametrize("value", [True, False], ids=["true", "false"])
+def test_cosmology_params_rejects_bool_values(field, value):
+    with pytest.raises(ValidationError, match=rf"{field} must be a number, not bool\."):
+        CosmologyParams(**{field: value})
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "num_images",
+        "halo_mass",
+        "z_halo",
+        "z_source",
+        "axion_mass",
+        "vortex_mass",
+    ],
+)
+@pytest.mark.parametrize("value", [True, False], ids=["true", "false"])
+def test_sim_config_rejects_bool_values(field, value):
+    with pytest.raises(ValidationError, match=rf"{field} must be a number, not bool\."):
+        SimConfig(substructure_type=SubstructureType.CDM, **{field: value})
+
+
+@pytest.mark.parametrize("value", [1, 1.0], ids=["int", "float"])
+def test_cosmology_params_accepts_numeric_one(value):
+    params = CosmologyParams(H0=value, Om0=value, Ob0=value)
+    assert params.H0 == 1.0
+    assert params.Om0 == 1.0
+    assert params.Ob0 == 1.0
+
+
+@pytest.mark.parametrize("value", [1, 1.0], ids=["int", "float"])
+def test_sim_config_accepts_numeric_values(value):
+    cfg = SimConfig(
+        substructure_type=SubstructureType.CDM,
+        num_images=value,
+        halo_mass=value,
+        z_halo=value,
+        z_source=value + 1,
+        axion_mass=value,
+        vortex_mass=value,
+    )
+    assert cfg.num_images == 1
+    assert cfg.halo_mass == 1.0
+    assert cfg.z_halo == 1.0
+    assert cfg.z_source == 2.0
+    assert cfg.axion_mass == 1.0
+    assert cfg.vortex_mass == 1.0
+
+
+def test_sim_config_accepts_none_for_optional_axion_mass():
+    cfg = SimConfig(substructure_type=SubstructureType.CDM, axion_mass=None)
+    assert cfg.axion_mass is None
