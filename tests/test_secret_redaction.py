@@ -89,6 +89,58 @@ class TestRedactSecrets:
         assert redact_secrets("user@example.com wrote") == "user@example.com wrote"
 
 
+class TestPrefixedAndJsonSecretNames:
+    """Names and formats that leaked before: auth_token, x-api-key, JSON (#1330)."""
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "auth_token",
+            "refresh_token",
+            "id_token",
+            "session_token",
+            "x-api-key",
+            "x_api_key",
+            "client_secret",
+            "private_key",
+        ],
+    )
+    def test_masks_a_prefixed_secret_name(self, name: str) -> None:
+        assert redact_secrets(f"https://host/?{name}={SECRET}") == (
+            f"https://host/?{name}={REDACTED}"
+        )
+
+    def test_masks_a_json_key_and_its_value(self) -> None:
+        assert redact_secrets('{"api_key": "LEAKME4"}') == '{"api_key": "***"}'
+        assert redact_secrets('{"auth_token":"LEAKME1","ok":1}') == (
+            '{"auth_token":"***","ok":1}'
+        )
+
+    def test_masks_an_authorization_header_and_keeps_the_scheme(self) -> None:
+        assert redact_secrets("Authorization: Bearer abc.def-123") == (
+            "Authorization: Bearer ***"
+        )
+        assert redact_secrets("X-Api-Key: LEAKME3") == "X-Api-Key: ***"
+
+    def test_masks_a_bare_bearer_token(self) -> None:
+        assert redact_secrets("sent with Bearer abc123 today") == (
+            "sent with Bearer *** today"
+        )
+
+    def test_leaves_lookalike_names_alone(self) -> None:
+        text = "monkey=1&keyword=mars&tokenizer=bert&query=key"
+        assert redact_secrets(text) == text
+
+    def test_the_three_repro_cases_from_the_issue(self) -> None:
+        assert redact_secrets("https://x.test/?auth_token=LEAKME1") == (
+            "https://x.test/?auth_token=***"
+        )
+        assert redact_secrets('{"api_key": "LEAKME4"}') == '{"api_key": "***"}'
+        assert redact_secrets("https://x.test/?api_key=LEAKME7") == (
+            "https://x.test/?api_key=***"
+        )
+
+
 class TestRedactParams:
     def test_masks_nested_values_without_mutating_the_original(self) -> None:
         original = {
@@ -105,6 +157,16 @@ class TestRedactParams:
         assert redacted["auth"]["items"][1] == "plain"
         assert original == snapshot
 
+    def test_masks_prefixed_header_names(self) -> None:
+        redacted = _redact_params(
+            {"X-Api-Key": SECRET, "auth_token": SECRET, "user": "a"}
+        )
+        assert redacted == {
+            "X-Api-Key": REDACTED,
+            "auth_token": REDACTED,
+            "user": "a",
+        }
+
     def test_masks_secrets_inside_string_values(self) -> None:
         redacted = _redact_params({"callback": f"https://x/?token={SECRET}"})
         assert SECRET not in json.dumps(redacted)
@@ -115,6 +177,17 @@ class TestRedactParams:
 
 
 class TestRestClientErrorLogging:
+    def test_an_auth_token_in_the_url_is_not_logged(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        client = _client_whose_get_raises(requests.Timeout("read timed out"))
+
+        with caplog.at_level("ERROR"):
+            client.get_json(f"{URL}?auth_token={SECRET}")
+
+        assert SECRET not in caplog.text
+        assert REDACTED in caplog.text
+
     def test_timeout_does_not_log_the_api_key(
         self, caplog: pytest.LogCaptureFixture
     ) -> None:
