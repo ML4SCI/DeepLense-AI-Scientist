@@ -1770,6 +1770,24 @@ def test_centroid_infer_checks_class_order(tmp_path: Path):
     assert infer.infer(legacy_path, train_ref).num_samples == 18
 
 
+def test_centroid_infer_stabilizes_probabilities_per_sample(tmp_path: Path):
+    weights = tmp_path / "centroids.npz"
+    np.savez(
+        weights, centroids=np.array([[0.0], [1.0]]), mean=np.zeros(1), std=np.ones(1),
+        class_names=["no_sub", "cdm"], image_shape=(1, 1),
+    )
+    np.save(tmp_path / "no_sub_0.npy", np.array([[-1000.0]]))
+    np.save(tmp_path / "cdm_0.npy", np.array([[2001.0]]))
+    dataset = DatasetRef(root=str(tmp_path), class_names=["no_sub", "cdm"], image_shape=(1, 1))
+
+    # Distances are (1000, 1001) and (2001, 2000). A single global shift
+    # still underflows both exponentials for the second sample.
+    result = CentroidInferBackend().infer(str(weights), dataset)
+    p = 1 / (1 + np.exp(-1.0))
+    assert result.predictions == [0, 1]
+    np.testing.assert_allclose(result.probabilities, [[p, 1 - p], [1 - p, p]])
+
+
 def test_centroid_infer_checks_image_shape(tmp_path: Path):
     rng = np.random.default_rng(0)
 
