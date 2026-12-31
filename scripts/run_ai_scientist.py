@@ -48,6 +48,7 @@ from dlens.agents._experiment_loop import (
 from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStrategy
 from dlens.config import DEFAULT_LLM, OPEN_WEIGHT_PROVIDERS, _llm_model_id, build_llm
 from dlens.schemas._model_design import MAX_EPOCHS, TrainingConfig
+from dlens.tools._console import escape_unencodable_stdout
 from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
 from dlens.tools._training import build_dataset_ref as _ref
 from dlens.tools._training import require_distinct_dirs
@@ -73,6 +74,7 @@ def _save_partial(
 
 
 async def main() -> int:
+    escape_unencodable_stdout()
     p = argparse.ArgumentParser(description="AI Scientist: architecture search + tuning loop")
     p.add_argument("--data-root", type=os.path.expanduser, required=True)
     p.add_argument("--train-dir", default="train_small")

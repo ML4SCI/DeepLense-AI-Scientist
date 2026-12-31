@@ -61,6 +61,12 @@ def execute_simulation(
 
     Returns:
         A :class:`SimOutput` (also serialized to ``metadata.json``).
+
+    Raises:
+        ValueError: If the metadata contains a non-finite float (``NaN`` or
+            ``±Infinity``); ``metadata.json`` is written as strict JSON and
+            atomically (see :func:`_write_json_atomic`), and the run directory
+            is removed.
     """
     # Before anything is rendered: an unusable seed used to surface only when
     # seed.json was written, and the cleanup below then deleted the whole run.
@@ -122,12 +128,13 @@ def execute_simulation(
         )
 
         metadata = output.model_dump(mode="json")
-        (output_dir / "metadata.json").write_text(json.dumps(metadata, indent=2, default=str))
+        _write_json_atomic(output_dir / "metadata.json", metadata)
         if seed is not None:
             # Kept out of metadata.json, so unseeded runs write the same files
             # as before #422.
-            (output_dir / "seed.json").write_text(
-                json.dumps({"seed": seed, "image_seed": IMAGE_SEED_RULE}, indent=2)
+            _write_json_atomic(
+                output_dir / "seed.json",
+                {"seed": seed, "image_seed": IMAGE_SEED_RULE},
             )
     except BaseException:
         try:
@@ -140,6 +147,31 @@ def execute_simulation(
         _write_preview(images, output, output_dir / "preview.png")
 
     return output
+
+
+def _write_json_atomic(path: Path, data: Any) -> None:
+    """Write ``data`` to ``path`` as strict JSON, atomically (#260).
+
+    Serialization uses ``allow_nan=False`` so ``NaN``/``Infinity`` raise
+    ``ValueError`` instead of producing non-standard JSON. The payload is fully
+    serialized before touching disk, written to a temporary file in the same
+    directory, then moved into place with :func:`os.replace`. On any failure the
+    temporary file is removed and an existing ``path`` is left untouched.
+    """
+    text = json.dumps(data, indent=2, default=str, allow_nan=False)
+
+    tmp_path = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
+    # Open outside the try block so a name clash does not delete an existing file.
+    fh = open(tmp_path, "x", encoding="utf-8")
+    try:
+        with fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def validate_seed(seed: Any) -> int:

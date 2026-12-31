@@ -2267,3 +2267,62 @@ def test_augment_mode_sample_without_augment_leaves_images_unchanged(tmp_path: P
 def test_augment_mode_rejects_unknown_value(tmp_path: Path):
     with pytest.raises(ValueError, match="augment_mode"):
         TorchTrainBackend(output_root=str(tmp_path), augment_mode="per_image")
+        
+        
+@pytest.mark.parametrize("patience", [1, 2, 3])
+def test_early_stopping_stops_patience_epochs_after_the_best_one(
+    tmp_path: Path, patience: int
+):
+    # 16 images hold out 1, so holdout accuracy is 0 or 1 and sets
+    # a new best at most twice, regardless of which image is held out.
+    # A correct run stops by epoch 2 * patience + 1. The cap leaves room for a run
+    # that waits one epoch too long to stop by itself, so the last assertion catches it.
+    ds = _tiny_dataset(tmp_path)
+    cfg = _cfg(
+        epochs=2 * patience + 4,
+        early_stop_patience=patience,
+    )
+
+    tr = TorchTrainBackend(
+        output_root=str(tmp_path / "m"),
+        device="cpu",
+        seed=0,
+    ).train(ds, _cnn(), cfg)
+
+    assert tr.epochs_run < cfg.epochs, (
+        "the run must stop early, not reach the epoch cap"
+    )
+    assert tr.epochs_run == tr.metrics["best_epoch"] + patience, (
+        "training must stop exactly patience epochs after the best epoch"
+    )
+
+
+def test_infer_accuracy_is_the_share_of_correct_predictions(
+    tmp_path: Path,
+):
+    # With 15 images the share of correct predictions can't be 0.5,
+    # the one value where accuracy and error rate are equal.
+    ds = _tiny_dataset(tmp_path, n_per=5, classes=("a", "b", "c"))
+    arch = _cnn().model_copy(update={"num_classes": 3})
+
+    tr = TorchTrainBackend(
+        output_root=str(tmp_path / "m"),
+        device="cpu",
+        seed=0,
+    ).train(
+        ds,
+        arch,
+        _cfg(epochs=1, early_stop_patience=0),
+    )
+
+    ir = TorchInferBackend(device="cpu").infer(tr.weights_path, ds)
+
+    assert len(ir.predictions) == len(ir.true_labels) == ir.num_samples == 15
+
+    correct = sum(
+        p == t
+        for p, t in zip(ir.predictions, ir.true_labels, strict=True)
+    )
+    assert ir.accuracy == pytest.approx(correct / ir.num_samples)
+
+

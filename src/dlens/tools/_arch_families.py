@@ -17,6 +17,10 @@ without saying which family is preferable):
 * ``mlpmixer``   — ``sum(depths)`` mixer blocks at hidden dim ``widths[-1]``.
 * ``hybrid``     — convolutional stem over ``depths[:-1]``/``widths[:-1]``, then
                    ``depths[-1]`` transformer blocks at dim ``widths[-1]``.
+                   The stem's map is pooled to an 8x8 token grid, after padding
+                   it with zeros at the bottom and right up to a multiple of 8,
+                   so whole tokens can be blank. At 150x150 none are with one or
+                   two convolution stages, but 28 of the 64 are with three.
 * ``equivariant``— C4 (90-degree rotation) group-equivariant convnet;
                    ``depths`` = group-conv blocks per stage, ``widths`` = base
                    channels per stage (each carries 4 orientation channels).
@@ -245,7 +249,9 @@ def build_family(arch, dropout: float = 0.0):
 
                 AdaptiveAvgPool2d is not implemented on MPS for non-divisible
                 sizes, and the stem produces odd maps (150 -> 75 -> 37), so pad up
-                to a multiple of g and use a plain average pool instead.
+                to a multiple of g and use a plain average pool instead. The
+                padding can fill whole tokens (18 -> 24 leaves 28 of 64 blank),
+                and published checkpoints depend on it, so don't change it.
                 """
                 g = self.grid
                 hh, ww = x.shape[-2], x.shape[-1]
