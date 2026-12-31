@@ -476,6 +476,48 @@ def _vortex_z_halo_note(z_halo: float) -> str | None:
     )
 
 
+def _axion_mass_range_notes(axion_mass_range: tuple[float, float]) -> list[str]:
+    """Say when either end of ``axion_mass_range`` leaves the DeepLenseSim range (#728, #1109)."""
+    r = ValidationRanges()
+    lo, hi = axion_mass_range
+    span = f"[{r.axion_mass_min:g}, {r.axion_mass_max:g}] eV"
+    notes: list[str] = []
+    if lo < r.axion_mass_min:
+        notes.append(
+            f"axion_mass_range starts at {lo:g} eV, below the DeepLenseSim range {span}: "
+            f"images with a mass below {r.axion_mass_min:g} eV have most of the vortex "
+            "outside the image."
+        )
+    if hi > r.axion_mass_max:
+        notes.append(
+            f"axion_mass_range ends at {hi:g} eV, above the DeepLenseSim range {span}: "
+            f"images with a mass above {r.axion_mass_max:g} eV render the same as at "
+            f"{r.axion_mass_max:g} eV."
+        )
+    return notes
+
+
+def _vortex_notes(
+    axion_mass: float | None,
+    axion_mass_range: tuple[float, float] | None,
+    z_halo: float,
+) -> list[str]:
+    """The approval-box notes for a vortex with a fixed mass or a mass range."""
+    if axion_mass is not None:
+        notes = [_axion_mass_note(axion_mass)]
+    elif axion_mass_range is not None:
+        notes = list(_axion_mass_range_notes(axion_mass_range))
+    else:
+        return []
+    notes.append(_vortex_z_halo_note(z_halo))
+    return [note for note in notes if note is not None]
+
+
+def _axion_mass_range_label(axion_mass_range: tuple[float, float]) -> str:
+    lo, hi = axion_mass_range
+    return f"axion_mass=log-uniform [{lo:g}, {hi:g}] eV per image"
+
+
 def format_dataset_plan(
     plan: DatasetPlan,
     *,
@@ -514,10 +556,16 @@ def format_dataset_plan(
         disk_name = plan.disk_name_for(spec)
         breakdown = _format_chunk_breakdown(spec.num_images, plan.max_chunk_size)
         extras: list[str] = []
-        eff_axion = plan.axion_mass if spec.axion_mass is None else spec.axion_mass
-        if spec.substructure_type.value == "vortex" and eff_axion is not None:
+        eff_axion, eff_range = plan.resolve_axion_mass(spec)
+        is_vortex = spec.substructure_type.value == "vortex"
+        if is_vortex and (eff_axion is not None or eff_range is not None):
             eff_vortex = plan.vortex_mass if spec.vortex_mass is None else spec.vortex_mass
-            extras.append(f"axion_mass={eff_axion:g} eV, vortex_mass={eff_vortex:.2e}")
+            mass_label = (
+                f"axion_mass={eff_axion:g} eV"
+                if eff_axion is not None
+                else _axion_mass_range_label(eff_range)
+            )
+            extras.append(f"{mass_label}, vortex_mass={eff_vortex:.2e}")
         if spec.halo_mass is not None:
             extras.append(f"halo_mass={spec.halo_mass:.2e}")
         if spec.z_halo is not None or spec.z_source is not None:
@@ -532,11 +580,10 @@ def format_dataset_plan(
             f"    - {spec.substructure_type.value} -> {disk_name}: "
             f"{spec.num_images} images ({breakdown}){extra_str}"
         )
-        if spec.substructure_type.value == "vortex" and eff_axion is not None:
+        if is_vortex:
             eff_z_halo = plan.z_halo if spec.z_halo is None else spec.z_halo
-            for note in (_axion_mass_note(eff_axion), _vortex_z_halo_note(eff_z_halo)):
-                if note is not None:
-                    lines.append(f"      Note: {note}")
+            for note in _vortex_notes(eff_axion, eff_range, eff_z_halo):
+                lines.append(f"      Note: {note}")
     lines.extend(
         [
             f"  Total images:   {est.total_images:,} ({est.total_chunks} chunks)",
@@ -575,10 +622,15 @@ def format_plan(cfg: SimConfig | DatasetPlan, *, backend: str | None = None) -> 
     """
     if isinstance(cfg, DatasetPlan):
         return format_dataset_plan(cfg)
+    mass_label = (
+        _axion_mass_range_label(cfg.axion_mass_range)
+        if cfg.axion_mass_range is not None
+        else f"axion_mass={cfg.axion_mass} eV"
+    )
     sub = {
         "no_sub": "No substructure (smooth lens)",
         "cdm": "CDM subhalos (cold dark matter)",
-        "vortex": f"Axion vortex (axion_mass={cfg.axion_mass} eV, vortex_mass={cfg.vortex_mass:.2e} M_sun)",
+        "vortex": f"Axion vortex ({mass_label}, vortex_mass={cfg.vortex_mass:.2e} M_sun)",
     }[cfg.substructure_type.value]
     model = {
         "Model_I": "Model_I (150x150 px, Gaussian PSF)",
@@ -586,10 +638,9 @@ def format_plan(cfg: SimConfig | DatasetPlan, *, backend: str | None = None) -> 
         "Model_III": "Model_III (64x64 px, HST instrument)",
     }[cfg.model_config_name.value]
     note_lines = ""
-    if cfg.substructure_type.value == "vortex" and cfg.axion_mass is not None:
-        for note in (_axion_mass_note(cfg.axion_mass), _vortex_z_halo_note(cfg.z_halo)):
-            if note is not None:
-                note_lines += f"  Note:          {note}\n"
+    if cfg.substructure_type.value == "vortex":
+        for note in _vortex_notes(cfg.axion_mass, cfg.axion_mass_range, cfg.z_halo):
+            note_lines += f"  Note:          {note}\n"
     backend_line = ""
     if backend is not None:
         shown = "mock (synthetic test images, not DeepLenseSim)" if backend == "mock" else backend

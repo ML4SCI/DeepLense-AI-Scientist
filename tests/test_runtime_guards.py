@@ -35,6 +35,7 @@ def test_paper_experiment_wrong_model_raises_runtime_error(tmp_path, monkeypatch
     from scripts import run_paper_experiment as script
 
     _make_dataset_dirs(tmp_path, "train_small", "val")
+    (tmp_path / "test").mkdir()
     monkeypatch.setattr(
         script, "build_llm", lambda model_id=None: SimpleNamespace(model_name="gpt-5.6-luna")
     )
@@ -167,6 +168,7 @@ def test_guarded_scripts_contain_no_assert_statements():
 def test_runtime_guards_survive_python_optimize_flag(tmp_path):
     """All four runtime guards must still raise under `python -O`."""
     _make_dataset_dirs(tmp_path, "train_small", "val")
+    (tmp_path / "test").mkdir()
     empty_run = tmp_path / "empty_run"
     empty_run.mkdir()
 

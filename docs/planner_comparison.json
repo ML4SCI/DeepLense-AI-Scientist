@@ -1,0 +1,2863 @@
+{
+  "mode": "torch",
+  "seeds": [
+    0,
+    1,
+    2,
+    3,
+    4
+  ],
+  "max_runs": 4,
+  "baseline_epochs": 12,
+  "architecture": "resnet34",
+  "hypothesis": "Improve validation accuracy by tuning training parameters only. Keep the architecture, loss, optimizer and dataset fixed.",
+  "react_model": null,
+  "datasets": {
+    "train": {
+      "root": "/tmp/model1-494/data/train_small",
+      "class_names": [
+        "no_sub",
+        "cdm",
+        "axion"
+      ],
+      "image_shape": [
+        150,
+        150
+      ],
+      "num_samples": 1800
+    },
+    "val": {
+      "root": "/tmp/model1-494/data/val",
+      "class_names": [
+        "no_sub",
+        "cdm",
+        "axion"
+      ],
+      "image_shape": [
+        150,
+        150
+      ],
+      "num_samples": 1800
+    },
+    "test": {
+      "root": "/tmp/model1-494/data/test",
+      "class_names": [
+        "no_sub",
+        "cdm",
+        "axion"
+      ],
+      "image_shape": [
+        150,
+        150
+      ],
+      "num_samples": 1800
+    }
+  },
+  "runs": [
+    {
+      "random": {
+        "arm": "random",
+        "seed": 0,
+        "provenance": {
+          "git_commit": "e62ebd572d06ffed934dced75b58338ee83a70f8",
+          "git_dirty": false,
+          "python_version": "3.12.3",
+          "pytorch_version": "2.13.0+cu130",
+          "device": "cuda",
+          "seed": 0,
+          "rng_isolation": false,
+          "backend": "torch",
+          "architecture": {
+            "name": "resnet34",
+            "family": "resnet",
+            "input_shape": [
+              150,
+              150
+            ],
+            "channels": 1,
+            "num_classes": 3,
+            "depths": null,
+            "widths": null,
+            "physics_informed": false,
+            "rationale": ""
+          },
+          "training_config": {
+            "loss": "cross_entropy",
+            "optimizer": "adamw",
+            "learning_rate": 0.0003,
+            "batch_size": 32,
+            "epochs": 12,
+            "weight_decay": 0.0001,
+            "lr_scheduler": "cosine",
+            "dropout": 0.0,
+            "augment": false,
+            "early_stop_patience": 7
+          }
+        },
+        "training_runs": 4,
+        "epochs_run": 48,
+        "training_seconds": 290.963166249,
+        "diverged_training_seconds": 0.0,
+        "planner_seconds": 0.0004519960000379797,
+        "wall_seconds": 302.17164468400006,
+        "stopped_out_of_scope": false,
+        "planner_failed": false,
+        "stop_reason": "[loop guard] absolute train/val gap 0.055 <= threshold 0.06 \u2014 gap closed.",
+        "best_iteration": 1,
+        "weights_path": "/kaggle/working/restart-e62ebd5/measured-comparison/random/seed_0/809c81cb/model.pt",
+        "best_val_accuracy": 0.7383333333333333,
+        "test_accuracy": 0.7277777777777777,
+        "trajectory": [
+          {
+            "iteration": 0,
+            "training_config": {
+              "loss": "cross_entropy",
+              "optimizer": "adamw",
+              "learning_rate": 0.0003,
+              "batch_size": 32,
+              "epochs": 12,
+              "weight_decay": 0.0001,
+              "lr_scheduler": "cosine",
+              "dropout": 0.0,
+              "augment": false,
+              "early_stop_patience": 0
+            },
+            "epochs_run": 12,
+            "training_seconds": 79.32664860199998,
+            "train_accuracy": 0.98,
+            "val_accuracy": 0.6927777777777778,
+            "best_val_accuracy": 0.6927777777777778,
+            "decision": {
+              "action": "train",
+              "rationale": "Random search sampled a change to early_stop_patience.",
+              "updated_params": {
+                "early_stop_patience": 7
+              },
+              "source": "random_search",
+              "planner_decision": null
+            }
+          },
+          {
+            "iteration": 1,
+            "training_config": {
+              "loss": "cross_entropy",
+              "optimizer": "adamw",
+              "learning_rate": 0.0003,
+              "batch_size": 32,
+              "epochs": 12,
+              "weight_decay": 0.0001,
+              "lr_scheduler": "cosine",
+              "dropout": 0.0,
+              "augment": false,
+              "early_stop_patience": 7
+            },
+            "epochs_run": 12,
+            "training_seconds": 70.635059404,
+            "train_accuracy": 0.8389,
+            "val_accuracy": 0.7383333333333333,
+            "best_val_accuracy": 0.7383333333333333,
+            "decision": {
+              "action": "train",
+              "rationale": "Random search sampled a change to lr_scheduler.",
+              "updated_params": {
+                "lr_scheduler": "none"
+              },
+              "source": "random_search",
+              "planner_decision": null
+            }
+          },
+          {
+            "iteration": 2,
+            "training_config": {
+              "loss": "cross_entropy",
+              "optimizer": "adamw",
+              "learning_rate": 0.0003,
+              "batch_size": 32,
+              "epochs": 12,
+              "weight_decay": 0.0001,
+              "lr_scheduler": "none",
+              "dropout": 0.0,
+              "augment": false,
+              "early_stop_patience": 7
+            },
+            "epochs_run": 12,
+            "training_seconds": 70.488058948,
+            "train_accuracy": 0.7438,
+            "val_accuracy": 0.6805555555555556,
+            "best_val_accuracy": 0.7383333333333333,
+            "decision": {
+              "action": "train",
+              "rationale": "Random search sampled a change to weight_decay.",
+              "updated_params": {
+                "weight_decay": 1.5758928653603764e-05
+              },
+              "source": "random_search",
+              "planner_decision": null
+            }
+          },
+          {
+            "iteration": 3,
+            "training_config": {
+              "loss": "cross_entropy",
+              "optimizer": "adamw",
+              "learning_rate": 0.0003,
+              "batch_size": 32,
+              "epochs": 12,
+              "weight_decay": 1.5758928653603764e-05,
+              "lr_scheduler": "none",
+              "dropout": 0.0,
+              "augment": false,
+              "early_stop_patience": 7
+            },
+            "epochs_run": 12,
+            "training_seconds": 70.513399295,
+            "train_accuracy": 0.7815,
+            "val_accuracy": 0.7261111111111112,
+            "best_val_accuracy": 0.7383333333333333,
+            "decision": {
+              "action": "report",
+              "rationale": "[loop guard] absolute train/val gap 0.055 <= threshold 0.06 \u2014 gap closed.",
+              "updated_params": {},
+              "source": "loop_guard",
+              "planner_decision": null
+            }
+          }
+        ]
+      },
+      "tree": {
+        "arm": "tree",
+        "seed": 0,
+        "provenance": {
+          "git_commit": "e62ebd572d06ffed934dced75b58338ee83a70f8",
+          "git_dirty": false,
+          "python_version": "3.12.3",
+          "pytorch_version": "2.13.0+cu130",
+          "device": "cuda",
+          "seed": 0,
+          "rng_isolation": false,
+          "backend": "torch",
+          "architecture": {
+            "name": "resnet34",
+            "family": "resnet",
+            "input_shape": [
+              150,
+              150
+            ],
+            "channels": 1,
+            "num_classes": 3,
+            "depths": null,
+            "widths": null,
+            "physics_informed": false,
+            "rationale": ""
+          },
+          "training_config": {
+            "loss": "cross_entropy",
+            "optimizer": "adamw",
+            "learning_rate": 0.0003,
+            "batch_size": 32,
+            "epochs": 12,
+            "weight_decay": 0.0001,
+            "lr_scheduler": "cosine",
+            "dropout": 0.0,
+            "augment": false,
+            "early_stop_patience": 7
+          }
+        },
+        "training_runs": 3,
+        "epochs_run": 36,
+        "training_seconds": 217.1000806640002,
+        "diverged_training_seconds": 0.0,
+        "planner_seconds": 0.0007021500000519154,
+        "wall_seconds": 225.43886182099993,
+        "stopped_out_of_scope": false,
+        "planner_failed": false,
+        "stop_reason": "[loop guard] absolute train/val gap 0.013 <= threshold 0.06 \u2014 gap closed.",
+        "best_iteration": 1,
+        "weights_path": "/kaggle/working/restart-e62ebd5/measured-comparison/tree/seed_0/8bef333c/model.pt",
+        "best_val_accuracy": 0.7944444444444444,
+        "test_accuracy": 0.76,
+        "trajectory": [
+          {
+            "iteration": 0,
+            "training_config": {
+              "loss": "cross_entropy",
+              "optimizer": "adamw",
+              "learning_rate": 0.0003,
+              "batch_size": 32,
+              "epochs": 12,
+              "weight_decay": 0.0001,
+              "lr_scheduler": "cosine",
+              "dropout": 0.0,
+              "augment": false,
+              "early_stop_patience": 0
+            },
+            "epochs_run": 12,
+            "training_seconds": 75.74648148200004,
+            "train_accuracy": 0.9789,
+            "val_accuracy": 0.7016666666666667,
+            "best_val_accuracy": 0.7016666666666667,
+            "decision": {
+              "action": "train",
+              "rationale": "Tree search picked node 1 (depth 1, parent 0, parent val accuracy 0.7017); 3 unevaluated nodes in the frontier.",
+              "updated_params": {
+                "early_stop_patience": 7
+              },
+              "source": "tree_search",
+              "planner_decision": null
+            }
+          },
+          {
+            "iteration": 1,
+            "training_config": {
+              "loss": "cross_entropy",
+              "optimizer": "adamw",
+              "learning_rate": 0.0003,
+              "batch_size": 32,
+              "epochs": 12,
+              "weight_decay": 0.0001,
+              "lr_scheduler": "cosine",
+              "dropout": 0.0,
+              "augment": false,
+              "early_stop_patience": 7
+            },
+            "epochs_run": 12,
+            "training_seconds": 70.66495168000006,
+            "train_accuracy": 0.8988,
+            "val_accuracy": 0.7944444444444444,
+            "best_val_accuracy": 0.7944444444444444,
+            "decision": {
+              "action": "train",
+              "rationale": "Tree search picked node 4 (depth 2, parent 1, parent val accuracy 0.7944); 5 unevaluated nodes in the frontier.",
+              "updated_params": {
+                "augment": true
+              },
+              "source": "tree_search",
+              "planner_decision": null
+            }
+          },
+          {
+            "iteration": 2,
+            "training_config": {
+              "loss": "cross_entropy",
+              "optimizer": "adamw",
+              "learning_rate": 0.0003,
+              "batch_size": 32,
+              "epochs": 12,
+              "weight_decay": 0.0001,
+              "lr_scheduler": "cosine",
+              "dropout": 0.0,
+              "augment": true,
+              "early_stop_patience": 7
+            },
+            "epochs_run": 12,
+            "training_seconds": 70.6886475020001,
+            "train_accuracy": 0.7667,
+            "val_accuracy": 0.7538888888888889,
+            "best_val_accuracy": 0.7944444444444444,
+            "decision": {
+              "action": "report",
+              "rationale": "[loop guard] absolute train/val gap 0.013 <= threshold 0.06 \u2014 gap closed.",
+              "updated_params": {},
+              "source": "loop_guard",
+              "planner_decision": null
+            }
+          }
+        ],
+        "tree_branching": 3,
+        "tree_max_depth": 3,
+        "tree": [
+          {
+            "id": 0,
+            "parent": null,
+            "depth": 0,
+            "change": {},
+            "val_accuracy": 0.7016666666666667,
+            "parent_val_accuracy": null,
+            "evaluated": true
+          },
+          {
+            "id": 1,
+            "parent": 0,
+            "depth": 1,
+            "change": {
+              "early_stop_patience": 7
+            },
+            "val_accuracy": 0.7944444444444444,
+            "parent_val_accuracy": 0.7016666666666667,
+            "evaluated": true
+          },
+          {
+            "id": 2,
+            "parent": 0,
+            "depth": 1,
+            "change": {
+              "lr_scheduler": "none"
+            },
+            "val_accuracy": null,
+            "parent_val_accuracy": 0.7016666666666667,
+            "evaluated": false
+          },
+          {
+            "id": 3,
+            "parent": 0,
+            "depth": 1,
+            "change": {
+              "weight_decay": 1.5758928653603764e-05
+            },
+            "val_accuracy": null,
+            "parent_val_accuracy": 0.7016666666666667,
+            "evaluated": false
+          },
+          {
+            "id": 4,
+            "parent": 1,
+            "depth": 2,
+            "change": {
+              "augment": true
+            },
+            "val_accuracy": 0.7538888888888889,
+            "parent_val_accuracy": 0.7944444444444444,
+            "evaluated": true
+          },
+          {
+            "id": 5,
+            "parent": 1,
+            "depth": 2,
+            "change": {
+              "learning_rate": 0.00023041352762257443
+            },
+            "val_accuracy": null,
+            "parent_val_accuracy": 0.7944444444444444,
+            "evaluated": false
+          },
+          {
+            "id": 6,
+            "parent": 1,
+            "depth": 2,
+            "change": {
+              "epochs": 24
+            },
+            "val_accuracy": null,
+            "parent_val_accuracy": 0.7944444444444444,
+            "evaluated": false
+          }
+        ]
+      },
+      "open_weight": {
+        "arm": "open_weight",
+        "seed": 0,
+        "provenance": {
+          "git_commit": "e62ebd572d06ffed934dced75b58338ee83a70f8",
+          "git_dirty": false,
+          "python_version": "3.12.3",
+          "pytorch_version": "2.13.0+cu130",
+          "device": "cuda",
+          "seed": 0,
+          "rng_isolation": false,
+          "backend": "torch",
+          "architecture": {
+            "name": "resnet34",
+            "family": "resnet",
+            "input_shape": [
+              150,
+              150
+            ],
+            "channels": 1,
+            "num_classes": 3,
+            "depths": null,
+            "widths": null,
+            "physics_informed": false,
+            "rationale": ""
+          },
+          "training_config": {
+            "loss": "cross_entropy",
+            "optimizer": "adamw",
+            "learning_rate": 0.0003,
+            "batch_size": 32,
+            "epochs": 12,
+            "weight_decay": 0.0001,
+            "lr_scheduler": "cosine",
+            "dropout": 0.0,
+            "augment": false,
+            "early_stop_patience": 0
+          }
+        },
+        "training_runs": 1,
+        "epochs_run": 12,
+        "training_seconds": 75.75505777600006,
+        "diverged_training_seconds": 0.0,
+        "planner_seconds": 102.66941392699982,
+        "wall_seconds": 181.24714785499987,
+        "stopped_out_of_scope": false,
+        "planner_failed": true,
+        "stop_reason": "Planner gave no valid decision: Exceeded maximum output retries (2)",
+        "best_iteration": 0,
+        "weights_path": "/kaggle/working/restart-e62ebd5/measured-comparison/open_weight/seed_0/4932410c/model.pt",
+        "best_val_accuracy": 0.7177777777777777,
+        "test_accuracy": 0.7177777777777777,
+        "trajectory": [
+          {
+            "iteration": 0,
+            "training_config": {
+              "loss": "cross_entropy",
+              "optimizer": "adamw",
+              "learning_rate": 0.0003,
+              "batch_size": 32,
+              "epochs": 12,
+              "weight_decay": 0.0001,
+              "lr_scheduler": "cosine",
+              "dropout": 0.0,
+              "augment": false,
+              "early_stop_patience": 0
+            },
+            "epochs_run": 12,
+            "training_seconds": 75.75505777600006,
+            "train_accuracy": 0.9539,
+            "val_accuracy": 0.7177777777777777,
+            "best_val_accuracy": 0.7177777777777777,
+            "decision": {
+              "action": "stop",
+              "rationale": "Planner gave no valid decision: Exceeded maximum output retries (2)",
+              "updated_params": {},
+              "source": "planner",
+              "planner_decision": null
+            }
+          }
+        ],
+        "planner": {
+          "provider": "ollama",
+          "model": "qwen3:8b-q4_K_M"
+        }
+      }
+    },
+    {
+      "random": {
+        "arm": "random",
+        "seed": 1,
+        "provenance": {
+          "git_commit": "e62ebd572d06ffed934dced75b58338ee83a70f8",
+          "git_dirty": false,
+          "python_version": "3.12.3",
+          "pytorch_version": "2.13.0+cu130",
+          "device": "cuda",
+          "seed": 1,
+          "rng_isolation": false,
+          "backend": "torch",
+          "architecture": {
+            "name": "resnet34",
+            "family": "resnet",
+            "input_shape": [
+              150,
+              150
+            ],
+            "channels": 1,
+            "num_classes": 3,
+            "depths": null,
+            "widths": null,
+            "physics_informed": false,
+            "rationale": ""
+          },
+          "training_config": {
+            "loss": "cross_entropy",
+            "optimizer": "adamw",
+            "learning_rate": 0.0003,
+            "batch_size": 32,
+            "epochs": 12,
+            "weight_decay": 0.0001,
+            "lr_scheduler": "cosine",
+            "dropout": 0.0,
+            "augment": false,
+            "early_stop_patience": 0
+          }
+        },
+        "training_runs": 2,
+        "epochs_run": 18,
+        "training_seconds": 115.21816033500022,
+        "diverged_training_seconds": 0.0,
+        "planner_seconds": 0.0001063939998857677,
+        "wall_seconds": 121.03516740500004,
+        "stopped_out_of_scope": false,
+        "planner_failed": false,
+        "stop_reason": "[loop guard] absolute train/val gap 0.058 <= threshold 0.06 \u2014 gap closed.",
+        "best_iteration": 0,
+        "weights_path": "/kaggle/working/restart-e62ebd5/measured-comparison/random/seed_1/a19f5370/model.pt",
+        "best_val_accuracy": 0.8011111111111111,
+        "test_accuracy": 0.79,
+        "trajectory": [
+          {
+            "iteration": 0,
+            "training_config": {
+              "loss": "cross_entropy",
+              "optimizer": "adamw",
+              "learning_rate": 0.0003,
+              "batch_size": 32,
+              "epochs": 12,
+              "weight_decay": 0.0001,
+              "lr_scheduler": "cosine",
+              "dropout": 0.0,
+              "augment": false,
+              "early_stop_patience": 0
+            },
+            "epochs_run": 12,
+            "training_seconds": 75.92935298800012,
+            "train_accuracy": 0.9022,
+            "val_accuracy": 0.8011111111111111,
+            "best_val_accuracy": 0.8011111111111111,
+            "decision": {
+              "action": "train",
+              "rationale": "Random search sampled a change to epochs.",
+              "updated_params": {
+                "epochs": 6
+              },
+              "source": "random_search",
+              "planner_decision": null
+            }
+          },
+          {
+            "iteration": 1,
+            "training_config": {
+              "loss": "cross_entropy",
+              "optimizer": "adamw",
+              "learning_rate": 0.0003,
+              "batch_size": 32,
+              "epochs": 6,
+              "weight_decay": 0.0001,
+              "lr_scheduler": "cosine",
+              "dropout": 0.0,
+              "augment": false,
+              "early_stop_patience": 0
+            },
+            "epochs_run": 6,
+            "training_seconds": 39.2888073470001,
+            "train_accuracy": 0.8356,
+            "val_accuracy": 0.7777777777777778,
+            "best_val_accuracy": 0.8011111111111111,
+            "decision": {
+              "action": "report",
+              "rationale": "[loop guard] absolute train/val gap 0.058 <= threshold 0.06 \u2014 gap closed.",
+              "updated_params": {},
+              "source": "loop_guard",
+              "planner_decision": null
+            }
+          }
+        ]
+      },
+      "tree": {
+        "arm": "tree",
+        "seed": 1,
+        "provenance": {
+          "git_commit": "e62ebd572d06ffed934dced75b58338ee83a70f8",
+          "git_dirty": false,
+          "python_version": "3.12.3",
+          "pytorch_version": "2.13.0+cu130",
+          "device": "cuda",
+          "seed": 1,
+          "rng_isolation": false,
+          "backend": "torch",
+          "architecture": {
+            "name": "resnet34",
+            "family": "resnet",
+            "input_shape": [
+              150,
+              150
+            ],
+            "channels": 1,
+            "num_classes": 3,
+            "depths": null,
+            "widths": null,
+            "physics_informed": false,
+            "rationale": ""
+          },
+          "training_config": {
+            "loss": "cross_entropy",
+            "optimizer": "adamw",
+            "learning_rate": 0.0003,
+            "batch_size": 32,
+            "epochs": 12,
+            "weight_decay": 0.0001,
+            "lr_scheduler": "cosine",
+            "dropout": 0.0,
+            "augment": false,
+            "early_stop_patience": 0
+          }
+        },
+        "training_runs": 2,
+        "epochs_run": 18,
+        "training_seconds": 115.0344777140001,
+        "diverged_training_seconds": 0.0,
+        "planner_seconds": 0.00041624199980105914,
+        "wall_seconds": 121.03536389300007,
+        "stopped_out_of_scope": false,
+        "planner_failed": false,
+        "stop_reason": "[loop guard] absolute train/val gap 0.047 <= threshold 0.06 \u2014 gap closed.",
+        "best_iteration": 0,
+        "weights_path": "/kaggle/working/restart-e62ebd5/measured-comparison/tree/seed_1/8113f057/model.pt",
+        "best_val_accuracy": 0.7933333333333333,
+        "test_accuracy": 0.7822222222222223,
+        "trajectory": [
+          {
+            "iteration": 0,
+            "training_config": {
+              "loss": "cross_entropy",
+              "optimizer": "adamw",
+              "learning_rate": 0.0003,
+              "batch_size": 32,
+              "epochs": 12,
+              "weight_decay": 0.0001,
+              "lr_scheduler": "cosine",
+              "dropout": 0.0,
+              "augment": false,
+              "early_stop_patience": 0
+            },
+            "epochs_run": 12,
+            "training_seconds": 75.76668649399994,
+            "train_accuracy": 0.8917,
+            "val_accuracy": 0.7933333333333333,
+            "best_val_accuracy": 0.7933333333333333,
+            "decision": {
+              "action": "train",
+              "rationale": "Tree search picked node 1 (depth 1, parent 0, parent val accuracy 0.7933); 3 unevaluated nodes in the frontier.",
+              "updated_params": {
+                "epochs": 6
+              },
+              "source": "tree_search",
+              "planner_decision": null
+            }
+          },
+          {
+            "iteration": 1,
+            "training_config": {
+              "loss": "cross_entropy",
+              "optimizer": "adamw",
+              "learning_rate": 0.0003,
+              "batch_size": 32,
+              "epochs": 6,
+              "weight_decay": 0.0001,
+              "lr_scheduler": "cosine",
+              "dropout": 0.0,
+              "augment": false,
+              "early_stop_patience": 0
+            },
+            "epochs_run": 6,
+            "training_seconds": 39.26779122000016,
+            "train_accuracy": 0.8272,
+            "val_accuracy": 0.78,
+            "best_val_accuracy": 0.7933333333333333,
+            "decision": {
+              "action": "report",
+              "rationale": "[loop guard] absolute train/val gap 0.047 <= threshold 0.06 \u2014 gap closed.",
+              "updated_params": {},
+              "source": "loop_guard",
+              "planner_decision": null
+            }
+          }
+        ],
+        "tree_branching": 3,
+        "tree_max_depth": 3,
+        "tree": [
+          {
+            "id": 0,
+            "parent": null,
+            "depth": 0,
+            "change": {},
+            "val_accuracy": 0.7933333333333333,
+            "parent_val_accuracy": null,
+            "evaluated": true
+          },
+          {
+            "id": 1,
+            "parent": 0,
+            "depth": 1,
+            "change": {
+              "epochs": 6
+            },
+            "val_accuracy": 0.78,
+            "parent_val_accuracy": 0.7933333333333333,
+            "evaluated": true
+          },
+          {
+            "id": 2,
+            "parent": 0,
+            "depth": 1,
+            "change": {
+              "batch_size": 16
+            },
+            "val_accuracy": null,
+            "parent_val_accuracy": 0.7933333333333333,
+            "evaluated": false
+          },
+          {
+            "id": 3,
+            "parent": 0,
+            "depth": 1,
+            "change": {
+              "lr_scheduler": "none"
+            },
+            "val_accuracy": null,
+            "parent_val_accuracy": 0.7933333333333333,
+            "evaluated": false
+          }
+        ]
+      },
+      "open_weight": {
+        "arm": "open_weight",
+        "seed": 1,
+        "provenance": {
+          "git_commit": "e62ebd572d06ffed934dced75b58338ee83a70f8",
+          "git_dirty": false,
+          "python_version": "3.12.3",
+          "pytorch_version": "2.13.0+cu130",
+          "device": "cuda",
+          "seed": 1,
+          "rng_isolation": false,
+          "backend": "torch",
+          "architecture": {
+            "name": "resnet34",
+            "family": "resnet",
+            "input_shape": [
+              150,
+              150
+            ],
+            "channels": 1,
+            "num_classes": 3,
+            "depths": null,
+            "widths": null,
+            "physics_informed": false,
+            "rationale": ""
+          },
+          "training_config": {
+            "loss": "cross_entropy",
+            "optimizer": "adamw",
+            "learning_rate": 0.0003,
+            "batch_size": 32,
+            "epochs": 12,
+            "weight_decay": 0.0001,
+            "lr_scheduler": "cosine",
+            "dropout": 0.0,
+            "augment": false,
+            "early_stop_patience": 0
+          }
+        },
+        "training_runs": 1,
+        "epochs_run": 12,
+        "training_seconds": 76.01301089000003,
+        "diverged_training_seconds": 0.0,
+        "planner_seconds": 142.82794292899985,
+        "wall_seconds": 221.678566672,
+        "stopped_out_of_scope": false,
+        "planner_failed": true,
+        "stop_reason": "Planner gave no valid decision: Exceeded maximum output retries (2)",
+        "best_iteration": 0,
+        "weights_path": "/kaggle/working/restart-e62ebd5/measured-comparison/open_weight/seed_1/67373c33/model.pt",
+        "best_val_accuracy": 0.7866666666666666,
+        "test_accuracy": 0.7794444444444445,
+        "trajectory": [
+          {
+            "iteration": 0,
+            "training_config": {
+              "loss": "cross_entropy",
+              "optimizer": "adamw",
+              "learning_rate": 0.0003,
+              "batch_size": 32,
+              "epochs": 12,
+              "weight_decay": 0.0001,
+              "lr_scheduler": "cosine",
+              "dropout": 0.0,
+              "augment": false,
+              "early_stop_patience": 0
+            },
+            "epochs_run": 12,
+            "training_seconds": 76.01301089000003,
+            "train_accuracy": 0.9489,
+            "val_accuracy": 0.7866666666666666,
+            "best_val_accuracy": 0.7866666666666666,
+            "decision": {
+              "action": "stop",
+              "rationale": "Planner gave no valid decision: Exceeded maximum output retries (2)",
+              "updated_params": {},
+              "source": "planner",
+              "planner_decision": null
+            }
+          }
+        ],
+        "planner": {
+          "provider": "ollama",
+          "model": "qwen3:8b-q4_K_M"
+        }
+      }
+    },
+    {
+      "random": {
+        "arm": "random",
+        "seed": 2,
+        "provenance": {
+          "git_commit": "e62ebd572d06ffed934dced75b58338ee83a70f8",
+          "git_dirty": false,
+          "python_version": "3.12.3",
+          "pytorch_version": "2.13.0+cu130",
+          "device": "cuda",
+          "seed": 2,
+          "rng_isolation": false,
+          "backend": "torch",
+          "architecture": {
+            "name": "resnet34",
+            "family": "resnet",
+            "input_shape": [
+              150,
+              150
+            ],
+            "channels": 1,
+            "num_classes": 3,
+            "depths": null,
+            "widths": null,
+            "physics_informed": false,
+            "rationale": ""
+          },
+          "training_config": {
+            "loss": "cross_entropy",
+            "optimizer": "adamw",
+            "learning_rate": 0.0003,
+            "batch_size": 32,
+            "epochs": 12,
+            "weight_decay": 0.0001,
+            "lr_scheduler": "cosine",
+            "dropout": 0.0,
+            "augment": false,
+            "early_stop_patience": 0
+          }
+        },
+        "training_runs": 3,
+        "epochs_run": 36,
+        "training_seconds": 226.76573993800002,
+        "diverged_training_seconds": 0.0,
+        "planner_seconds": 0.0002856829999018373,
+        "wall_seconds": 235.22889937800005,
+        "stopped_out_of_scope": false,
+        "planner_failed": false,
+        "stop_reason": "[loop guard] val accuracy has not improved for 2 iterations.",
+        "best_iteration": 0,
+        "weights_path": "/kaggle/working/restart-e62ebd5/measured-comparison/random/seed_2/50f03b96/model.pt",
+        "best_val_accuracy": 0.8016666666666666,
+        "test_accuracy": 0.7944444444444444,
+        "trajectory": [
+          {
+            "iteration": 0,
+            "training_config": {
+              "loss": "cross_entropy",
+              "optimizer": "adamw",
+              "learning_rate": 0.0003,
+              "batch_size": 32,
+              "epochs": 12,
+              "weight_decay": 0.0001,
+              "lr_scheduler": "cosine",
+              "dropout": 0.0,
+              "augment": false,
+              "early_stop_patience": 0
+            },
+            "epochs_run": 12,
+            "training_seconds": 75.78052457600006,
+            "train_accuracy": 0.8956,
+            "val_accuracy": 0.8016666666666666,
+            "best_val_accuracy": 0.8016666666666666,
+            "decision": {
+              "action": "train",
+              "rationale": "Random search sampled a change to dropout.",
+              "updated_params": {
+                "dropout": 0.25158329759496567
+              },
+              "source": "random_search",
+              "planner_decision": null
+            }
+          },
+          {
+            "iteration": 1,
+            "training_config": {
+              "loss": "cross_entropy",
+              "optimizer": "adamw",
+              "learning_rate": 0.0003,
+              "batch_size": 32,
+              "epochs": 12,
+              "weight_decay": 0.0001,
+              "lr_scheduler": "cosine",
+              "dropout": 0.25158329759496567,
+              "augment": false,
+              "early_stop_patience": 0
+            },
+            "epochs_run": 12,
+            "training_seconds": 75.71190011599992,
+            "train_accuracy": 0.8956,
+            "val_accuracy": 0.7633333333333333,
+            "best_val_accuracy": 0.8016666666666666,
+            "decision": {
+              "action": "train",
+              "rationale": "Random search sampled a change to dropout.",
+              "updated_params": {
+                "dropout": 0.8036694431529349
+              },
+              "source": "random_search",
+              "planner_decision": null
+            }
+          },
+          {
+            "iteration": 2,
+            "training_config": {
+              "loss": "cross_entropy",
+              "optimizer": "adamw",
+              "learning_rate": 0.0003,
+              "batch_size": 32,
+              "epochs": 12,
+              "weight_decay": 0.0001,
+              "lr_scheduler": "cosine",
+              "dropout": 0.8036694431529349,
+              "augment": false,
+              "early_stop_patience": 0
+            },
+            "epochs_run": 12,
+            "training_seconds": 75.27331524600004,
+            "train_accuracy": 0.9111,
+            "val_accuracy": 0.6505555555555556,
+            "best_val_accuracy": 0.8016666666666666,
+            "decision": {
+              "action": "report",
+              "rationale": "[loop guard] val accuracy has not improved for 2 iterations.",
+              "updated_params": {},
+              "source": "loop_guard",
+              "planner_decision": null
+            }
+          }
+        ]
+      },
+      "tree": {
+        "arm": "tree",
+        "seed": 2,
+        "provenance": {
+          "git_commit": "e62ebd572d06ffed934dced75b58338ee83a70f8",
+          "git_dirty": false,
+          "python_version": "3.12.3",
+          "pytorch_version": "2.13.0+cu130",
+          "device": "cuda",
+          "seed": 2,
+          "rng_isolation": false,
+          "backend": "torch",
+          "architecture": {
+            "name": "resnet34",
+            "family": "resnet",
+            "input_shape": [
+              150,
+              150
+            ],
+            "channels": 1,
+            "num_classes": 3,
+            "depths": null,
+            "widths": null,
+            "physics_informed": false,
+            "rationale": ""
+          },
+          "training_config": {
+            "loss": "cross_entropy",
+            "optimizer": "adamw",
+            "learning_rate": 0.0003,
+            "batch_size": 32,
+            "epochs": 12,
+            "weight_decay": 0.0001,
+            "lr_scheduler": "cosine",
+            "dropout": 0.0,
+            "augment": false,
+            "early_stop_patience": 0
+          }
+        },
+        "training_runs": 3,
+        "epochs_run": 36,
+        "training_seconds": 227.2135132909998,
+        "diverged_training_seconds": 0.0,
+        "planner_seconds": 0.0007556780001323204,
+        "wall_seconds": 235.76620464000007,
+        "stopped_out_of_scope": false,
+        "planner_failed": false,
+        "stop_reason": "[loop guard] val accuracy has not improved for 2 iterations.",
+        "best_iteration": 0,
+        "weights_path": "/kaggle/working/restart-e62ebd5/measured-comparison/tree/seed_2/aeca1649/model.pt",
+        "best_val_accuracy": 0.8011111111111111,
+        "test_accuracy": 0.7966666666666666,
+        "trajectory": [
+          {
+            "iteration": 0,
+            "training_config": {
+              "loss": "cross_entropy",
+              "optimizer": "adamw",
+              "learning_rate": 0.0003,
+              "batch_size": 32,
+              "epochs": 12,
+              "weight_decay": 0.0001,
+              "lr_scheduler": "cosine",
+              "dropout": 0.0,
+              "augment": false,
+              "early_stop_patience": 0
+            },
+            "epochs_run": 12,
+            "training_seconds": 75.87228568899991,
+            "train_accuracy": 0.875,
+            "val_accuracy": 0.8011111111111111,
+            "best_val_accuracy": 0.8011111111111111,
+            "decision": {
+              "action": "train",
+              "rationale": "Tree search picked node 1 (depth 1, parent 0, parent val accuracy 0.8011); 3 unevaluated nodes in the frontier.",
+              "updated_params": {
+                "dropout": 0.25158329759496567
+              },
+              "source": "tree_search",
+              "planner_decision": null
+            }
+          },
+          {
+            "iteration": 1,
+            "training_config": {
+              "loss": "cross_entropy",
+              "optimizer": "adamw",
+              "learning_rate": 0.0003,
+              "batch_size": 32,
+              "epochs": 12,
+              "weight_decay": 0.0001,
+              "lr_scheduler": "cosine",
+              "dropout": 0.25158329759496567,
+              "augment": false,
+              "early_stop_patience": 0
+            },
+            "epochs_run": 12,
+            "training_seconds": 75.53755859600005,
+            "train_accuracy": 0.8944,
+            "val_accuracy": 0.7683333333333333,
+            "best_val_accuracy": 0.8011111111111111,
+            "decision": {
+              "action": "train",
+              "rationale": "Tree search picked node 2 (depth 1, parent 0, parent val accuracy 0.8011); 5 unevaluated nodes in the frontier.",
+              "updated_params": {
+                "dropout": 0.8036694431529349
+              },
+              "source": "tree_search",
+              "planner_decision": null
+            }
+          },
+          {
+            "iteration": 2,
+            "training_config": {
+              "loss": "cross_entropy",
+              "optimizer": "adamw",
+              "learning_rate": 0.0003,
+              "batch_size": 32,
+              "epochs": 12,
+              "weight_decay": 0.0001,
+              "lr_scheduler": "cosine",
+              "dropout": 0.8036694431529349,
+              "augment": false,
+              "early_stop_patience": 0
+            },
+            "epochs_run": 12,
+            "training_seconds": 75.80366900599984,
+            "train_accuracy": 0.7867,
+            "val_accuracy": 0.7088888888888889,
+            "best_val_accuracy": 0.8011111111111111,
+            "decision": {
+              "action": "report",
+              "rationale": "[loop guard] val accuracy has not improved for 2 iterations.",
+              "updated_params": {},
+              "source": "loop_guard",
+              "planner_decision": null
+            }
+          }
+        ],
+        "tree_branching": 3,
+        "tree_max_depth": 3,
+        "tree": [
+          {
+            "id": 0,
+            "parent": null,
+            "depth": 0,
+            "change": {},
+            "val_accuracy": 0.8011111111111111,
+            "parent_val_accuracy": null,
+            "evaluated": true
+          },
+          {
+            "id": 1,
+            "parent": 0,
+            "depth": 1,
+            "change": {
+              "dropout": 0.25158329759496567
+            },
+            "val_accuracy": 0.7683333333333333,
+            "parent_val_accuracy": 0.8011111111111111,
+            "evaluated": true
+          },
+          {
+            "id": 2,
+            "parent": 0,
+            "depth": 1,
+            "change": {
+              "dropout": 0.8036694431529349
+            },
+            "val_accuracy": 0.7088888888888889,
+            "parent_val_accuracy": 0.8011111111111111,
+            "evaluated": true
+          },
+          {
+            "id": 3,
+            "parent": 0,
+            "depth": 1,
+            "change": {
+              "weight_decay": 8.50722117964901e-05
+            },
+            "val_accuracy": null,
+            "parent_val_accuracy": 0.8011111111111111,
+            "evaluated": false
+          },
+          {
+            "id": 4,
+            "parent": 1,
+            "depth": 2,
+            "change": {
+              "augment": true
+            },
+            "val_accuracy": null,
+            "parent_val_accuracy": 0.7683333333333333,
+            "evaluated": false
+          },
+          {
+            "id": 5,
+            "parent": 1,
+            "depth": 2,
+            "change": {
+              "early_stop_patience": 9
+            },
+            "val_accuracy": null,
+            "parent_val_accuracy": 0.7683333333333333,
+            "evaluated": false
+          },
+          {
+            "id": 6,
+            "parent": 1,
+            "depth": 2,
+            "change": {
+              "learning_rate": 0.0008829266761705236
+            },
+            "val_accuracy": null,
+            "parent_val_accuracy": 0.7683333333333333,
+            "evaluated": false
+          }
+        ]
+      },
+      "open_weight": {
+        "arm": "open_weight",
+        "seed": 2,
+        "provenance": {
+          "git_commit": "e62ebd572d06ffed934dced75b58338ee83a70f8",
+          "git_dirty": false,
+          "python_version": "3.12.3",
+          "pytorch_version": "2.13.0+cu130",
+          "device": "cuda",
+          "seed": 2,
+          "rng_isolation": false,
+          "backend": "torch",
+          "architecture": {
+            "name": "resnet34",
+            "family": "resnet",
+            "input_shape": [
+              150,
+              150
+            ],
+            "channels": 1,
+            "num_classes": 3,
+            "depths": null,
+            "widths": null,
+            "physics_informed": false,
+            "rationale": ""
+          },
+          "training_config": {
+            "loss": "cross_entropy",
+            "optimizer": "adamw",
+            "learning_rate": 0.0003,
+            "batch_size": 32,
+            "epochs": 12,
+            "weight_decay": 0.0001,
+            "lr_scheduler": "cosine",
+            "dropout": 0.0,
+            "augment": false,
+            "early_stop_patience": 0
+          }
+        },
+        "training_runs": 1,
+        "epochs_run": 12,
+        "training_seconds": 75.85952732399983,
+        "diverged_training_seconds": 0.0,
+        "planner_seconds": 131.27284774999998,
+        "wall_seconds": 209.98015356299993,
+        "stopped_out_of_scope": false,
+        "planner_failed": true,
+        "stop_reason": "Planner gave no valid decision: Exceeded maximum output retries (2)",
+        "best_iteration": 0,
+        "weights_path": "/kaggle/working/restart-e62ebd5/measured-comparison/open_weight/seed_2/1e616945/model.pt",
+        "best_val_accuracy": 0.7777777777777778,
+        "test_accuracy": 0.7611111111111111,
+        "trajectory": [
+          {
+            "iteration": 0,
+            "training_config": {
+              "loss": "cross_entropy",
+              "optimizer": "adamw",
+              "learning_rate": 0.0003,
+              "batch_size": 32,
+              "epochs": 12,
+              "weight_decay": 0.0001,
+              "lr_scheduler": "cosine",
+              "dropout": 0.0,
+              "augment": false,
+              "early_stop_patience": 0
+            },
+            "epochs_run": 12,
+            "training_seconds": 75.85952732399983,
+            "train_accuracy": 0.8917,
+            "val_accuracy": 0.7777777777777778,
+            "best_val_accuracy": 0.7777777777777778,
+            "decision": {
+              "action": "stop",
+              "rationale": "Planner gave no valid decision: Exceeded maximum output retries (2)",
+              "updated_params": {},
+              "source": "planner",
+              "planner_decision": null
+            }
+          }
+        ],
+        "planner": {
+          "provider": "ollama",
+          "model": "qwen3:8b-q4_K_M"
+        }
+      }
+    },
+    {
+      "random": {
+        "arm": "random",
+        "seed": 3,
+        "provenance": {
+          "git_commit": "e62ebd572d06ffed934dced75b58338ee83a70f8",
+          "git_dirty": false,
+          "python_version": "3.12.3",
+          "pytorch_version": "2.13.0+cu130",
+          "device": "cuda",
+          "seed": 3,
+          "rng_isolation": false,
+          "backend": "torch",
+          "architecture": {
+            "name": "resnet34",
+            "family": "resnet",
+            "input_shape": [
+              150,
+              150
+            ],
+            "channels": 1,
+            "num_classes": 3,
+            "depths": null,
+            "widths": null,
+            "physics_informed": false,
+            "rationale": ""
+          },
+          "training_config": {
+            "loss": "cross_entropy",
+            "optimizer": "adamw",
+            "learning_rate": 0.000535256392763459,
+            "batch_size": 32,
+            "epochs": 12,
+            "weight_decay": 0.0001,
+            "lr_scheduler": "cosine",
+            "dropout": 0.0,
+            "augment": false,
+            "early_stop_patience": 0
+          }
+        },
+        "training_runs": 3,
+        "epochs_run": 36,
+        "training_seconds": 226.3397931579998,
+        "diverged_training_seconds": 0.0,
+        "planner_seconds": 0.00034302399990338017,
+        "wall_seconds": 234.88654892399973,
+        "stopped_out_of_scope": false,
+        "planner_failed": false,
+        "stop_reason": "[loop guard] val accuracy has not improved for 2 iterations.",
+        "best_iteration": 1,
+        "weights_path": "/kaggle/working/restart-e62ebd5/measured-comparison/random/seed_3/4423339c/model.pt",
+        "best_val_accuracy": 0.7616666666666667,
+        "test_accuracy": 0.7488888888888889,
+        "trajectory": [
+          {
+            "iteration": 0,
+            "training_config": {
+              "loss": "cross_entropy",
+              "optimizer": "adamw",
+              "learning_rate": 0.0003,
+              "batch_size": 32,
+              "epochs": 12,
+              "weight_decay": 0.0001,
+              "lr_scheduler": "cosine",
+              "dropout": 0.0,
+              "augment": false,
+              "early_stop_patience": 0
+            },
+            "epochs_run": 12,
+            "training_seconds": 75.82431444299982,
+            "train_accuracy": 0.8578,
+            "val_accuracy": 0.7566666666666667,
+            "best_val_accuracy": 0.7566666666666667,
+            "decision": {
+              "action": "train",
+              "rationale": "Random search sampled a change to learning_rate.",
+              "updated_params": {
+                "learning_rate": 0.000535256392763459
+              },
+              "source": "random_search",
+              "planner_decision": null
+            }
+          },
+          {
+            "iteration": 1,
+            "training_config": {
+              "loss": "cross_entropy",
+              "optimizer": "adamw",
+              "learning_rate": 0.000535256392763459,
+              "batch_size": 32,
+              "epochs": 12,
+              "weight_decay": 0.0001,
+              "lr_scheduler": "cosine",
+              "dropout": 0.0,
+              "augment": false,
+              "early_stop_patience": 0
+            },
+            "epochs_run": 12,
+            "training_seconds": 75.50887774900002,
+            "train_accuracy": 0.8394,
+            "val_accuracy": 0.7616666666666667,
+            "best_val_accuracy": 0.7616666666666667,
+            "decision": {
+              "action": "train",
+              "rationale": "Random search sampled a change to augment.",
+              "updated_params": {
+                "augment": true
+              },
+              "source": "random_search",
+              "planner_decision": null
+            }
+          },
+          {
+            "iteration": 2,
+            "training_config": {
+              "loss": "cross_entropy",
+              "optimizer": "adamw",
+              "learning_rate": 0.000535256392763459,
+              "batch_size": 32,
+              "epochs": 12,
+              "weight_decay": 0.0001,
+              "lr_scheduler": "cosine",
+              "dropout": 0.0,
+              "augment": true,
+              "early_stop_patience": 0
+            },
+            "epochs_run": 12,
+            "training_seconds": 75.00660096599995,
+            "train_accuracy": 0.4189,
+            "val_accuracy": 0.4066666666666667,
+            "best_val_accuracy": 0.7616666666666667,
+            "decision": {
+              "action": "report",
+              "rationale": "[loop guard] val accuracy has not improved for 2 iterations.",
+              "updated_params": {},
+              "source": "loop_guard",
+              "planner_decision": null
+            }
+          }
+        ]
+      },
+      "tree": {
+        "arm": "tree",
+        "seed": 3,
+        "provenance": {
+          "git_commit": "e62ebd572d06ffed934dced75b58338ee83a70f8",
+          "git_dirty": false,
+          "python_version": "3.12.3",
+          "pytorch_version": "2.13.0+cu130",
+          "device": "cuda",
+          "seed": 3,
+          "rng_isolation": false,
+          "backend": "torch",
+          "architecture": {
+            "name": "resnet34",
+            "family": "resnet",
+            "input_shape": [
+              150,
+              150
+            ],
+            "channels": 1,
+            "num_classes": 3,
+            "depths": null,
+            "widths": null,
+            "physics_informed": false,
+            "rationale": ""
+          },
+          "training_config": {
+            "loss": "cross_entropy",
+            "optimizer": "adamw",
+            "learning_rate": 0.0003,
+            "batch_size": 32,
+            "epochs": 12,
+            "weight_decay": 0.0001,
+            "lr_scheduler": "cosine",
+            "dropout": 0.0,
+            "augment": false,
+            "early_stop_patience": 0
+          }
+        },
+        "training_runs": 3,
+        "epochs_run": 36,
+        "training_seconds": 227.01478083100028,
+        "diverged_training_seconds": 0.0,
+        "planner_seconds": 0.0007745200000499608,
+        "wall_seconds": 235.57628846700027,
+        "stopped_out_of_scope": false,
+        "planner_failed": false,
+        "stop_reason": "[loop guard] val accuracy has not improved for 2 iterations.",
+        "best_iteration": 0,
+        "weights_path": "/kaggle/working/restart-e62ebd5/measured-comparison/tree/seed_3/73dcd68d/model.pt",
+        "best_val_accuracy": 0.7638888888888888,
+        "test_accuracy": 0.7472222222222222,
+        "trajectory": [
+          {
+            "iteration": 0,
+            "training_config": {
+              "loss": "cross_entropy",
+              "optimizer": "adamw",
+              "learning_rate": 0.0003,
+              "batch_size": 32,
+              "epochs": 12,
+              "weight_decay": 0.0001,
+              "lr_scheduler": "cosine",
+              "dropout": 0.0,
+              "augment": false,
+              "early_stop_patience": 0
+            },
+            "epochs_run": 12,
+            "training_seconds": 75.76245438000024,
+            "train_accuracy": 0.8539,
+            "val_accuracy": 0.7638888888888888,
+            "best_val_accuracy": 0.7638888888888888,
+            "decision": {
+              "action": "train",
+              "rationale": "Tree search picked node 1 (depth 1, parent 0, parent val accuracy 0.7639); 3 unevaluated nodes in the frontier.",
+              "updated_params": {
+                "learning_rate": 0.000535256392763459
+              },
+              "source": "tree_search",
+              "planner_decision": null
+            }
+          },
+          {
+            "iteration": 1,
+            "training_config": {
+              "loss": "cross_entropy",
+              "optimizer": "adamw",
+              "learning_rate": 0.000535256392763459,
+              "batch_size": 32,
+              "epochs": 12,
+              "weight_decay": 0.0001,
+              "lr_scheduler": "cosine",
+              "dropout": 0.0,
+              "augment": false,
+              "early_stop_patience": 0
+            },
+            "epochs_run": 12,
+            "training_seconds": 75.45955026499996,
+            "train_accuracy": 0.8333,
+            "val_accuracy": 0.7305555555555555,
+            "best_val_accuracy": 0.7638888888888888,
+            "decision": {
+              "action": "train",
+              "rationale": "Tree search picked node 2 (depth 1, parent 0, parent val accuracy 0.7639); 5 unevaluated nodes in the frontier.",
+              "updated_params": {
+                "learning_rate": 0.0003,
+                "augment": true
+              },
+              "source": "tree_search",
+              "planner_decision": null
+            }
+          },
+          {
+            "iteration": 2,
+            "training_config": {
+              "loss": "cross_entropy",
+              "optimizer": "adamw",
+              "learning_rate": 0.0003,
+              "batch_size": 32,
+              "epochs": 12,
+              "weight_decay": 0.0001,
+              "lr_scheduler": "cosine",
+              "dropout": 0.0,
+              "augment": true,
+              "early_stop_patience": 0
+            },
+            "epochs_run": 12,
+            "training_seconds": 75.79277618600008,
+            "train_accuracy": 0.4422,
+            "val_accuracy": 0.4266666666666667,
+            "best_val_accuracy": 0.7638888888888888,
+            "decision": {
+              "action": "report",
+              "rationale": "[loop guard] val accuracy has not improved for 2 iterations.",
+              "updated_params": {},
+              "source": "loop_guard",
+              "planner_decision": null
+            }
+          }
+        ],
+        "tree_branching": 3,
+        "tree_max_depth": 3,
+        "tree": [
+          {
+            "id": 0,
+            "parent": null,
+            "depth": 0,
+            "change": {},
+            "val_accuracy": 0.7638888888888888,
+            "parent_val_accuracy": null,
+            "evaluated": true
+          },
+          {
+            "id": 1,
+            "parent": 0,
+            "depth": 1,
+            "change": {
+              "learning_rate": 0.000535256392763459
+            },
+            "val_accuracy": 0.7305555555555555,
+            "parent_val_accuracy": 0.7638888888888888,
+            "evaluated": true
+          },
+          {
+            "id": 2,
+            "parent": 0,
+            "depth": 1,
+            "change": {
+              "augment": true
+            },
+            "val_accuracy": 0.4266666666666667,
+            "parent_val_accuracy": 0.7638888888888888,
+            "evaluated": true
+          },
+          {
+            "id": 3,
+            "parent": 0,
+            "depth": 1,
+            "change": {
+              "batch_size": 64
+            },
+            "val_accuracy": null,
+            "parent_val_accuracy": 0.7638888888888888,
+            "evaluated": false
+          },
+          {
+            "id": 4,
+            "parent": 1,
+            "depth": 2,
+            "change": {
+              "weight_decay": 0.0
+            },
+            "val_accuracy": null,
+            "parent_val_accuracy": 0.7305555555555555,
+            "evaluated": false
+          },
+          {
+            "id": 5,
+            "parent": 1,
+            "depth": 2,
+            "change": {
+              "dropout": 0.7141294836112025
+            },
+            "val_accuracy": null,
+            "parent_val_accuracy": 0.7305555555555555,
+            "evaluated": false
+          },
+          {
+            "id": 6,
+            "parent": 1,
+            "depth": 2,
+            "change": {
+              "batch_size": 64
+            },
+            "val_accuracy": null,
+            "parent_val_accuracy": 0.7305555555555555,
+            "evaluated": false
+          }
+        ]
+      },
+      "open_weight": {
+        "arm": "open_weight",
+        "seed": 3,
+        "provenance": {
+          "git_commit": "e62ebd572d06ffed934dced75b58338ee83a70f8",
+          "git_dirty": false,
+          "python_version": "3.12.3",
+          "pytorch_version": "2.13.0+cu130",
+          "device": "cuda",
+          "seed": 3,
+          "rng_isolation": false,
+          "backend": "torch",
+          "architecture": {
+            "name": "resnet34",
+            "family": "resnet",
+            "input_shape": [
+              150,
+              150
+            ],
+            "channels": 1,
+            "num_classes": 3,
+            "depths": null,
+            "widths": null,
+            "physics_informed": false,
+            "rationale": ""
+          },
+          "training_config": {
+            "loss": "cross_entropy",
+            "optimizer": "adamw",
+            "learning_rate": 0.0003,
+            "batch_size": 32,
+            "epochs": 12,
+            "weight_decay": 0.0001,
+            "lr_scheduler": "cosine",
+            "dropout": 0.0,
+            "augment": false,
+            "early_stop_patience": 0
+          }
+        },
+        "training_runs": 1,
+        "epochs_run": 12,
+        "training_seconds": 75.65346972199995,
+        "diverged_training_seconds": 0.0,
+        "planner_seconds": 81.38823066399982,
+        "wall_seconds": 159.8743069709999,
+        "stopped_out_of_scope": false,
+        "planner_failed": true,
+        "stop_reason": "Planner gave no valid decision: Exceeded maximum output retries (2)",
+        "best_iteration": 0,
+        "weights_path": "/kaggle/working/restart-e62ebd5/measured-comparison/open_weight/seed_3/efe03895/model.pt",
+        "best_val_accuracy": 0.7688888888888888,
+        "test_accuracy": 0.7494444444444445,
+        "trajectory": [
+          {
+            "iteration": 0,
+            "training_config": {
+              "loss": "cross_entropy",
+              "optimizer": "adamw",
+              "learning_rate": 0.0003,
+              "batch_size": 32,
+              "epochs": 12,
+              "weight_decay": 0.0001,
+              "lr_scheduler": "cosine",
+              "dropout": 0.0,
+              "augment": false,
+              "early_stop_patience": 0
+            },
+            "epochs_run": 12,
+            "training_seconds": 75.65346972199995,
+            "train_accuracy": 0.8767,
+            "val_accuracy": 0.7688888888888888,
+            "best_val_accuracy": 0.7688888888888888,
+            "decision": {
+              "action": "stop",
+              "rationale": "Planner gave no valid decision: Exceeded maximum output retries (2)",
+              "updated_params": {},
+              "source": "planner",
+              "planner_decision": null
+            }
+          }
+        ],
+        "planner": {
+          "provider": "ollama",
+          "model": "qwen3:8b-q4_K_M"
+        }
+      }
+    },
+    {
+      "random": {
+        "arm": "random",
+        "seed": 4,
+        "provenance": {
+          "git_commit": "e62ebd572d06ffed934dced75b58338ee83a70f8",
+          "git_dirty": false,
+          "python_version": "3.12.3",
+          "pytorch_version": "2.13.0+cu130",
+          "device": "cuda",
+          "seed": 4,
+          "rng_isolation": false,
+          "backend": "torch",
+          "architecture": {
+            "name": "resnet34",
+            "family": "resnet",
+            "input_shape": [
+              150,
+              150
+            ],
+            "channels": 1,
+            "num_classes": 3,
+            "depths": null,
+            "widths": null,
+            "physics_informed": false,
+            "rationale": ""
+          },
+          "training_config": {
+            "loss": "cross_entropy",
+            "optimizer": "adamw",
+            "learning_rate": 0.0003,
+            "batch_size": 32,
+            "epochs": 12,
+            "weight_decay": 0.0001,
+            "lr_scheduler": "cosine",
+            "dropout": 0.0,
+            "augment": false,
+            "early_stop_patience": 0
+          }
+        },
+        "training_runs": 3,
+        "epochs_run": 36,
+        "training_seconds": 226.34117790399978,
+        "diverged_training_seconds": 0.0,
+        "planner_seconds": 0.000279930000033346,
+        "wall_seconds": 235.36268128099982,
+        "stopped_out_of_scope": false,
+        "planner_failed": false,
+        "stop_reason": "[loop guard] val accuracy has not improved for 2 iterations.",
+        "best_iteration": 0,
+        "weights_path": "/kaggle/working/restart-e62ebd5/measured-comparison/random/seed_4/eb0bc8e2/model.pt",
+        "best_val_accuracy": 0.7694444444444445,
+        "test_accuracy": 0.7666666666666667,
+        "trajectory": [
+          {
+            "iteration": 0,
+            "training_config": {
+              "loss": "cross_entropy",
+              "optimizer": "adamw",
+              "learning_rate": 0.0003,
+              "batch_size": 32,
+              "epochs": 12,
+              "weight_decay": 0.0001,
+              "lr_scheduler": "cosine",
+              "dropout": 0.0,
+              "augment": false,
+              "early_stop_patience": 0
+            },
+            "epochs_run": 12,
+            "training_seconds": 75.64625275199978,
+            "train_accuracy": 0.885,
+            "val_accuracy": 0.7694444444444445,
+            "best_val_accuracy": 0.7694444444444445,
+            "decision": {
+              "action": "train",
+              "rationale": "Random search sampled a change to weight_decay.",
+              "updated_params": {
+                "weight_decay": 0.0
+              },
+              "source": "random_search",
+              "planner_decision": null
+            }
+          },
+          {
+            "iteration": 1,
+            "training_config": {
+              "loss": "cross_entropy",
+              "optimizer": "adamw",
+              "learning_rate": 0.0003,
+              "batch_size": 32,
+              "epochs": 12,
+              "weight_decay": 0.0,
+              "lr_scheduler": "cosine",
+              "dropout": 0.0,
+              "augment": false,
+              "early_stop_patience": 0
+            },
+            "epochs_run": 12,
+            "training_seconds": 75.32996533200003,
+            "train_accuracy": 0.8578,
+            "val_accuracy": 0.7688888888888888,
+            "best_val_accuracy": 0.7694444444444445,
+            "decision": {
+              "action": "train",
+              "rationale": "Random search sampled a change to dropout.",
+              "updated_params": {
+                "dropout": 0.2766826434414502
+              },
+              "source": "random_search",
+              "planner_decision": null
+            }
+          },
+          {
+            "iteration": 2,
+            "training_config": {
+              "loss": "cross_entropy",
+              "optimizer": "adamw",
+              "learning_rate": 0.0003,
+              "batch_size": 32,
+              "epochs": 12,
+              "weight_decay": 0.0,
+              "lr_scheduler": "cosine",
+              "dropout": 0.2766826434414502,
+              "augment": false,
+              "early_stop_patience": 0
+            },
+            "epochs_run": 12,
+            "training_seconds": 75.36495981999997,
+            "train_accuracy": 0.8567,
+            "val_accuracy": 0.7516666666666667,
+            "best_val_accuracy": 0.7694444444444445,
+            "decision": {
+              "action": "report",
+              "rationale": "[loop guard] val accuracy has not improved for 2 iterations.",
+              "updated_params": {},
+              "source": "loop_guard",
+              "planner_decision": null
+            }
+          }
+        ]
+      },
+      "tree": {
+        "arm": "tree",
+        "seed": 4,
+        "provenance": {
+          "git_commit": "e62ebd572d06ffed934dced75b58338ee83a70f8",
+          "git_dirty": false,
+          "python_version": "3.12.3",
+          "pytorch_version": "2.13.0+cu130",
+          "device": "cuda",
+          "seed": 4,
+          "rng_isolation": false,
+          "backend": "torch",
+          "architecture": {
+            "name": "resnet34",
+            "family": "resnet",
+            "input_shape": [
+              150,
+              150
+            ],
+            "channels": 1,
+            "num_classes": 3,
+            "depths": null,
+            "widths": null,
+            "physics_informed": false,
+            "rationale": ""
+          },
+          "training_config": {
+            "loss": "cross_entropy",
+            "optimizer": "adamw",
+            "learning_rate": 0.0003,
+            "batch_size": 32,
+            "epochs": 12,
+            "weight_decay": 0.0001,
+            "lr_scheduler": "cosine",
+            "dropout": 0.0,
+            "augment": false,
+            "early_stop_patience": 0
+          }
+        },
+        "training_runs": 3,
+        "epochs_run": 36,
+        "training_seconds": 226.74656809199996,
+        "diverged_training_seconds": 0.0,
+        "planner_seconds": 0.0007243429995469342,
+        "wall_seconds": 235.3259351470001,
+        "stopped_out_of_scope": false,
+        "planner_failed": false,
+        "stop_reason": "[loop guard] val accuracy has not improved for 2 iterations.",
+        "best_iteration": 0,
+        "weights_path": "/kaggle/working/restart-e62ebd5/measured-comparison/tree/seed_4/7e89e77f/model.pt",
+        "best_val_accuracy": 0.7872222222222223,
+        "test_accuracy": 0.7805555555555556,
+        "trajectory": [
+          {
+            "iteration": 0,
+            "training_config": {
+              "loss": "cross_entropy",
+              "optimizer": "adamw",
+              "learning_rate": 0.0003,
+              "batch_size": 32,
+              "epochs": 12,
+              "weight_decay": 0.0001,
+              "lr_scheduler": "cosine",
+              "dropout": 0.0,
+              "augment": false,
+              "early_stop_patience": 0
+            },
+            "epochs_run": 12,
+            "training_seconds": 75.83395173300005,
+            "train_accuracy": 0.8994,
+            "val_accuracy": 0.7872222222222223,
+            "best_val_accuracy": 0.7872222222222223,
+            "decision": {
+              "action": "train",
+              "rationale": "Tree search picked node 1 (depth 1, parent 0, parent val accuracy 0.7872); 3 unevaluated nodes in the frontier.",
+              "updated_params": {
+                "weight_decay": 0.0
+              },
+              "source": "tree_search",
+              "planner_decision": null
+            }
+          },
+          {
+            "iteration": 1,
+            "training_config": {
+              "loss": "cross_entropy",
+              "optimizer": "adamw",
+              "learning_rate": 0.0003,
+              "batch_size": 32,
+              "epochs": 12,
+              "weight_decay": 0.0,
+              "lr_scheduler": "cosine",
+              "dropout": 0.0,
+              "augment": false,
+              "early_stop_patience": 0
+            },
+            "epochs_run": 12,
+            "training_seconds": 75.22437046300001,
+            "train_accuracy": 0.8978,
+            "val_accuracy": 0.7866666666666666,
+            "best_val_accuracy": 0.7872222222222223,
+            "decision": {
+              "action": "train",
+              "rationale": "Tree search picked node 2 (depth 1, parent 0, parent val accuracy 0.7872); 5 unevaluated nodes in the frontier.",
+              "updated_params": {
+                "weight_decay": 0.0001,
+                "dropout": 0.2766826434414502
+              },
+              "source": "tree_search",
+              "planner_decision": null
+            }
+          },
+          {
+            "iteration": 2,
+            "training_config": {
+              "loss": "cross_entropy",
+              "optimizer": "adamw",
+              "learning_rate": 0.0003,
+              "batch_size": 32,
+              "epochs": 12,
+              "weight_decay": 0.0001,
+              "lr_scheduler": "cosine",
+              "dropout": 0.2766826434414502,
+              "augment": false,
+              "early_stop_patience": 0
+            },
+            "epochs_run": 12,
+            "training_seconds": 75.6882458959999,
+            "train_accuracy": 0.8594,
+            "val_accuracy": 0.7522222222222222,
+            "best_val_accuracy": 0.7872222222222223,
+            "decision": {
+              "action": "report",
+              "rationale": "[loop guard] val accuracy has not improved for 2 iterations.",
+              "updated_params": {},
+              "source": "loop_guard",
+              "planner_decision": null
+            }
+          }
+        ],
+        "tree_branching": 3,
+        "tree_max_depth": 3,
+        "tree": [
+          {
+            "id": 0,
+            "parent": null,
+            "depth": 0,
+            "change": {},
+            "val_accuracy": 0.7872222222222223,
+            "parent_val_accuracy": null,
+            "evaluated": true
+          },
+          {
+            "id": 1,
+            "parent": 0,
+            "depth": 1,
+            "change": {
+              "weight_decay": 0.0
+            },
+            "val_accuracy": 0.7866666666666666,
+            "parent_val_accuracy": 0.7872222222222223,
+            "evaluated": true
+          },
+          {
+            "id": 2,
+            "parent": 0,
+            "depth": 1,
+            "change": {
+              "dropout": 0.2766826434414502
+            },
+            "val_accuracy": 0.7522222222222222,
+            "parent_val_accuracy": 0.7872222222222223,
+            "evaluated": true
+          },
+          {
+            "id": 3,
+            "parent": 0,
+            "depth": 1,
+            "change": {
+              "early_stop_patience": 5
+            },
+            "val_accuracy": null,
+            "parent_val_accuracy": 0.7872222222222223,
+            "evaluated": false
+          },
+          {
+            "id": 4,
+            "parent": 1,
+            "depth": 2,
+            "change": {
+              "augment": true
+            },
+            "val_accuracy": null,
+            "parent_val_accuracy": 0.7866666666666666,
+            "evaluated": false
+          },
+          {
+            "id": 5,
+            "parent": 1,
+            "depth": 2,
+            "change": {
+              "learning_rate": 4.527033093142738e-05
+            },
+            "val_accuracy": null,
+            "parent_val_accuracy": 0.7866666666666666,
+            "evaluated": false
+          },
+          {
+            "id": 6,
+            "parent": 1,
+            "depth": 2,
+            "change": {
+              "weight_decay": 6.728094554411124e-05
+            },
+            "val_accuracy": null,
+            "parent_val_accuracy": 0.7866666666666666,
+            "evaluated": false
+          }
+        ]
+      },
+      "open_weight": {
+        "arm": "open_weight",
+        "seed": 4,
+        "provenance": {
+          "git_commit": "e62ebd572d06ffed934dced75b58338ee83a70f8",
+          "git_dirty": false,
+          "python_version": "3.12.3",
+          "pytorch_version": "2.13.0+cu130",
+          "device": "cuda",
+          "seed": 4,
+          "rng_isolation": false,
+          "backend": "torch",
+          "architecture": {
+            "name": "resnet34",
+            "family": "resnet",
+            "input_shape": [
+              150,
+              150
+            ],
+            "channels": 1,
+            "num_classes": 3,
+            "depths": null,
+            "widths": null,
+            "physics_informed": false,
+            "rationale": ""
+          },
+          "training_config": {
+            "loss": "cross_entropy",
+            "optimizer": "adamw",
+            "learning_rate": 0.0003,
+            "batch_size": 32,
+            "epochs": 12,
+            "weight_decay": 0.0001,
+            "lr_scheduler": "cosine",
+            "dropout": 0.0,
+            "augment": false,
+            "early_stop_patience": 0
+          }
+        },
+        "training_runs": 1,
+        "epochs_run": 12,
+        "training_seconds": 75.69687327400015,
+        "diverged_training_seconds": 0.0,
+        "planner_seconds": 115.26419542099984,
+        "wall_seconds": 193.87703884799976,
+        "stopped_out_of_scope": false,
+        "planner_failed": true,
+        "stop_reason": "Planner gave no valid decision: Exceeded maximum output retries (2)",
+        "best_iteration": 0,
+        "weights_path": "/kaggle/working/restart-e62ebd5/measured-comparison/open_weight/seed_4/f09f2966/model.pt",
+        "best_val_accuracy": 0.7777777777777778,
+        "test_accuracy": 0.7688888888888888,
+        "trajectory": [
+          {
+            "iteration": 0,
+            "training_config": {
+              "loss": "cross_entropy",
+              "optimizer": "adamw",
+              "learning_rate": 0.0003,
+              "batch_size": 32,
+              "epochs": 12,
+              "weight_decay": 0.0001,
+              "lr_scheduler": "cosine",
+              "dropout": 0.0,
+              "augment": false,
+              "early_stop_patience": 0
+            },
+            "epochs_run": 12,
+            "training_seconds": 75.69687327400015,
+            "train_accuracy": 0.8783,
+            "val_accuracy": 0.7777777777777778,
+            "best_val_accuracy": 0.7777777777777778,
+            "decision": {
+              "action": "stop",
+              "rationale": "Planner gave no valid decision: Exceeded maximum output retries (2)",
+              "updated_params": {},
+              "source": "planner",
+              "planner_decision": null
+            }
+          }
+        ],
+        "planner": {
+          "provider": "ollama",
+          "model": "qwen3:8b-q4_K_M"
+        }
+      }
+    }
+  ],
+  "summary": {
+    "arms": {
+      "random": {
+        "best_val_accuracy": {
+          "n": 5,
+          "n_missing": 0,
+          "values": [
+            0.7383333333333333,
+            0.8011111111111111,
+            0.8016666666666666,
+            0.7616666666666667,
+            0.7694444444444445
+          ],
+          "mean": 0.7744444444444445,
+          "std": 0.02713136766016618,
+          "t_critical": 2.776445,
+          "half_width": 0.033688041169239076,
+          "ci95": [
+            0.7407564032752054,
+            0.8081324856136836
+          ],
+          "confidence": 0.95
+        },
+        "test_accuracy": {
+          "n": 5,
+          "n_missing": 0,
+          "values": [
+            0.7277777777777777,
+            0.79,
+            0.7944444444444444,
+            0.7488888888888889,
+            0.7666666666666667
+          ],
+          "mean": 0.7655555555555555,
+          "std": 0.028010139257678958,
+          "t_critical": 2.776445,
+          "half_width": 0.03477918018317212,
+          "ci95": [
+            0.7307763753723834,
+            0.8003347357387277
+          ],
+          "confidence": 0.95
+        },
+        "training_runs": {
+          "n": 5,
+          "n_missing": 0,
+          "values": [
+            4.0,
+            2.0,
+            3.0,
+            3.0,
+            3.0
+          ],
+          "mean": 3.0,
+          "std": 0.7071067811865476,
+          "t_critical": 2.776445,
+          "half_width": 0.8779889998186196,
+          "ci95": [
+            2.1220110001813803,
+            3.8779889998186197
+          ],
+          "confidence": 0.95
+        },
+        "epochs_run": {
+          "n": 5,
+          "n_missing": 0,
+          "values": [
+            48.0,
+            18.0,
+            36.0,
+            36.0,
+            36.0
+          ],
+          "mean": 34.8,
+          "std": 10.73312629199899,
+          "t_critical": 2.776445,
+          "half_width": 13.326936,
+          "ci95": [
+            21.473063999999997,
+            48.126936
+          ],
+          "confidence": 0.95
+        },
+        "training_seconds": {
+          "n": 5,
+          "n_missing": 0,
+          "values": [
+            290.963166249,
+            115.21816033500022,
+            226.76573993800002,
+            226.3397931579998,
+            226.34117790399978
+          ],
+          "mean": 217.12560751679993,
+          "std": 63.44263743400922,
+          "t_critical": 2.776445,
+          "half_width": 78.77443586818876,
+          "ci95": [
+            138.35117164861117,
+            295.9000433849887
+          ],
+          "confidence": 0.95
+        },
+        "diverged_training_seconds": {
+          "n": 5,
+          "n_missing": 0,
+          "values": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "mean": 0.0,
+          "std": 0.0,
+          "t_critical": 2.776445,
+          "half_width": 0.0,
+          "ci95": [
+            0.0,
+            0.0
+          ],
+          "confidence": 0.95
+        },
+        "planner_seconds": {
+          "n": 5,
+          "n_missing": 0,
+          "values": [
+            0.0004519960000379797,
+            0.0001063939998857677,
+            0.0002856829999018373,
+            0.00034302399990338017,
+            0.000279930000033346
+          ],
+          "mean": 0.00029340539995246215,
+          "std": 0.00012532704169192801,
+          "t_critical": 2.776445,
+          "half_width": 0.00015561406977412776,
+          "ci95": [
+            0.0001377913301783344,
+            0.0004490194697265899
+          ],
+          "confidence": 0.95
+        },
+        "wall_seconds": {
+          "n": 5,
+          "n_missing": 0,
+          "values": [
+            302.17164468400006,
+            121.03516740500004,
+            235.22889937800005,
+            234.88654892399973,
+            235.36268128099982
+          ],
+          "mean": 225.73698833439994,
+          "std": 65.32838739047173,
+          "t_critical": 2.776445,
+          "half_width": 81.1159036100258,
+          "ci95": [
+            144.62108472437416,
+            306.8528919444257
+          ],
+          "confidence": 0.95
+        }
+      },
+      "tree": {
+        "best_val_accuracy": {
+          "n": 5,
+          "n_missing": 0,
+          "values": [
+            0.7944444444444444,
+            0.7933333333333333,
+            0.8011111111111111,
+            0.7638888888888888,
+            0.7872222222222223
+          ],
+          "mean": 0.788,
+          "std": 0.014351194728086481,
+          "t_critical": 2.776445,
+          "half_width": 0.017819361149912005,
+          "ci95": [
+            0.770180638850088,
+            0.805819361149912
+          ],
+          "confidence": 0.95
+        },
+        "test_accuracy": {
+          "n": 5,
+          "n_missing": 0,
+          "values": [
+            0.76,
+            0.7822222222222223,
+            0.7966666666666666,
+            0.7472222222222222,
+            0.7805555555555556
+          ],
+          "mean": 0.7733333333333333,
+          "std": 0.019590719647228274,
+          "t_critical": 2.776445,
+          "half_width": 0.02432509036320378,
+          "ci95": [
+            0.7490082429701296,
+            0.7976584236965371
+          ],
+          "confidence": 0.95
+        },
+        "training_runs": {
+          "n": 5,
+          "n_missing": 0,
+          "values": [
+            3.0,
+            2.0,
+            3.0,
+            3.0,
+            3.0
+          ],
+          "mean": 2.8,
+          "std": 0.4472135954999579,
+          "t_critical": 2.776445,
+          "half_width": 0.5552889999999999,
+          "ci95": [
+            2.2447109999999997,
+            3.355289
+          ],
+          "confidence": 0.95
+        },
+        "epochs_run": {
+          "n": 5,
+          "n_missing": 0,
+          "values": [
+            36.0,
+            18.0,
+            36.0,
+            36.0,
+            36.0
+          ],
+          "mean": 32.4,
+          "std": 8.049844718999243,
+          "t_critical": 2.776445,
+          "half_width": 9.995201999999999,
+          "ci95": [
+            22.404798,
+            42.395202
+          ],
+          "confidence": 0.95
+        },
+        "training_seconds": {
+          "n": 5,
+          "n_missing": 0,
+          "values": [
+            217.1000806640002,
+            115.0344777140001,
+            227.2135132909998,
+            227.01478083100028,
+            226.74656809199996
+          ],
+          "mean": 202.62188411840006,
+          "std": 49.1501117701752,
+          "t_critical": 2.776445,
+          "half_width": 61.02792198040719,
+          "ci95": [
+            141.59396213799286,
+            263.64980609880723
+          ],
+          "confidence": 0.95
+        },
+        "diverged_training_seconds": {
+          "n": 5,
+          "n_missing": 0,
+          "values": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "mean": 0.0,
+          "std": 0.0,
+          "t_critical": 2.776445,
+          "half_width": 0.0,
+          "ci95": [
+            0.0,
+            0.0
+          ],
+          "confidence": 0.95
+        },
+        "planner_seconds": {
+          "n": 5,
+          "n_missing": 0,
+          "values": [
+            0.0007021500000519154,
+            0.00041624199980105914,
+            0.0007556780001323204,
+            0.0007745200000499608,
+            0.0007243429995469342
+          ],
+          "mean": 0.000674586599916438,
+          "std": 0.00014708830034303568,
+          "t_critical": 2.776445,
+          "half_width": 0.00018263424017303073,
+          "ci95": [
+            0.0004919523597434072,
+            0.0008572208400894687
+          ],
+          "confidence": 0.95
+        },
+        "wall_seconds": {
+          "n": 5,
+          "n_missing": 0,
+          "values": [
+            225.43886182099993,
+            121.03536389300007,
+            235.76620464000007,
+            235.57628846700027,
+            235.3259351470001
+          ],
+          "mean": 210.6285307936001,
+          "std": 50.27558180059669,
+          "t_critical": 2.776445,
+          "half_width": 62.42537754529012,
+          "ci95": [
+            148.20315324831,
+            273.0539083388902
+          ],
+          "confidence": 0.95
+        }
+      },
+      "open_weight": {
+        "best_val_accuracy": {
+          "n": 5,
+          "n_missing": 0,
+          "values": [
+            0.7177777777777777,
+            0.7866666666666666,
+            0.7777777777777778,
+            0.7688888888888888,
+            0.7777777777777778
+          ],
+          "mean": 0.7657777777777778,
+          "std": 0.027559139551871115,
+          "t_critical": 2.776445,
+          "half_width": 0.03421919010648771,
+          "ci95": [
+            0.7315585876712901,
+            0.7999969678842654
+          ],
+          "confidence": 0.95
+        },
+        "test_accuracy": {
+          "n": 5,
+          "n_missing": 0,
+          "values": [
+            0.7177777777777777,
+            0.7794444444444445,
+            0.7611111111111111,
+            0.7494444444444445,
+            0.7688888888888888
+          ],
+          "mean": 0.7553333333333333,
+          "std": 0.023683223212400715,
+          "t_critical": 2.776445,
+          "half_width": 0.029406604510063505,
+          "ci95": [
+            0.7259267288232698,
+            0.7847399378433968
+          ],
+          "confidence": 0.95
+        },
+        "training_runs": {
+          "n": 5,
+          "n_missing": 0,
+          "values": [
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0
+          ],
+          "mean": 1.0,
+          "std": 0.0,
+          "t_critical": 2.776445,
+          "half_width": 0.0,
+          "ci95": [
+            1.0,
+            1.0
+          ],
+          "confidence": 0.95
+        },
+        "epochs_run": {
+          "n": 5,
+          "n_missing": 0,
+          "values": [
+            12.0,
+            12.0,
+            12.0,
+            12.0,
+            12.0
+          ],
+          "mean": 12.0,
+          "std": 0.0,
+          "t_critical": 2.776445,
+          "half_width": 0.0,
+          "ci95": [
+            12.0,
+            12.0
+          ],
+          "confidence": 0.95
+        },
+        "training_seconds": {
+          "n": 5,
+          "n_missing": 0,
+          "values": [
+            75.75505777600006,
+            76.01301089000003,
+            75.85952732399983,
+            75.65346972199995,
+            75.69687327400015
+          ],
+          "mean": 75.7955877972,
+          "std": 0.14400160708975077,
+          "t_critical": 2.776445,
+          "half_width": 0.17880160443214463,
+          "ci95": [
+            75.61678619276786,
+            75.97438940163214
+          ],
+          "confidence": 0.95
+        },
+        "diverged_training_seconds": {
+          "n": 5,
+          "n_missing": 0,
+          "values": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "mean": 0.0,
+          "std": 0.0,
+          "t_critical": 2.776445,
+          "half_width": 0.0,
+          "ci95": [
+            0.0,
+            0.0
+          ],
+          "confidence": 0.95
+        },
+        "planner_seconds": {
+          "n": 5,
+          "n_missing": 0,
+          "values": [
+            102.66941392699982,
+            142.82794292899985,
+            131.27284774999998,
+            81.38823066399982,
+            115.26419542099984
+          ],
+          "mean": 114.68452613819986,
+          "std": 24.08612958108661,
+          "t_critical": 2.776445,
+          "half_width": 29.90687882375271,
+          "ci95": [
+            84.77764731444715,
+            144.59140496195258
+          ],
+          "confidence": 0.95
+        },
+        "wall_seconds": {
+          "n": 5,
+          "n_missing": 0,
+          "values": [
+            181.24714785499987,
+            221.678566672,
+            209.98015356299993,
+            159.8743069709999,
+            193.87703884799976
+          ],
+          "mean": 193.3314427817999,
+          "std": 24.220068120930485,
+          "t_critical": 2.776445,
+          "half_width": 30.073185480347572,
+          "ci95": [
+            163.25825730145232,
+            223.40462826214747
+          ],
+          "confidence": 0.95
+        }
+      }
+    },
+    "paired_minus_random": {
+      "tree": {
+        "best_val_accuracy": {
+          "n": 5,
+          "n_missing": 0,
+          "values": [
+            0.05611111111111111,
+            -0.007777777777777772,
+            -0.0005555555555555314,
+            0.0022222222222221255,
+            0.01777777777777778
+          ],
+          "mean": 0.013555555555555543,
+          "std": 0.02555132815276675,
+          "t_critical": 2.776445,
+          "half_width": 0.03172616307149595,
+          "ci95": [
+            -0.018170607515940407,
+            0.04528171862705149
+          ],
+          "confidence": 0.95
+        },
+        "test_accuracy": {
+          "n": 5,
+          "n_missing": 0,
+          "values": [
+            0.03222222222222226,
+            -0.007777777777777772,
+            0.0022222222222222365,
+            -0.0016666666666667052,
+            0.01388888888888884
+          ],
+          "mean": 0.007777777777777772,
+          "std": 0.015786969153758705,
+          "t_critical": 2.776445,
+          "half_width": 0.019602110496263616,
+          "ci95": [
+            -0.011824332718485844,
+            0.02737988827404139
+          ],
+          "confidence": 0.95
+        },
+        "matched_runs": [
+          3,
+          2,
+          3,
+          3,
+          3
+        ],
+        "matched_best_val_accuracy": {
+          "n": 5,
+          "n_missing": 0,
+          "values": [
+            0.05611111111111111,
+            -0.007777777777777772,
+            -0.0005555555555555314,
+            0.0022222222222221255,
+            0.01777777777777778
+          ],
+          "mean": 0.013555555555555543,
+          "std": 0.02555132815276675,
+          "t_critical": 2.776445,
+          "half_width": 0.03172616307149595,
+          "ci95": [
+            -0.018170607515940407,
+            0.04528171862705149
+          ],
+          "confidence": 0.95
+        }
+      },
+      "open_weight": {
+        "best_val_accuracy": {
+          "n": 5,
+          "n_missing": 0,
+          "values": [
+            -0.02055555555555555,
+            -0.014444444444444482,
+            -0.02388888888888885,
+            0.00722222222222213,
+            0.008333333333333304
+          ],
+          "mean": -0.008666666666666689,
+          "std": 0.015394002359424728,
+          "t_critical": 2.776445,
+          "half_width": 0.019114177793737044,
+          "ci95": [
+            -0.027780844460403735,
+            0.010447511127070356
+          ],
+          "confidence": 0.95
+        },
+        "test_accuracy": {
+          "n": 5,
+          "n_missing": 0,
+          "values": [
+            -0.010000000000000009,
+            -0.01055555555555554,
+            -0.033333333333333326,
+            0.0005555555555555314,
+            0.0022222222222221255
+          ],
+          "mean": -0.010222222222222244,
+          "std": 0.014188980248552972,
+          "t_critical": 2.776445,
+          "half_width": 0.017617945278319412,
+          "ci95": [
+            -0.027840167500541656,
+            0.0073957230560971685
+          ],
+          "confidence": 0.95
+        },
+        "matched_runs": [
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "matched_best_val_accuracy": {
+          "n": 5,
+          "n_missing": 0,
+          "values": [
+            0.02499999999999991,
+            -0.014444444444444482,
+            -0.02388888888888885,
+            0.012222222222222134,
+            0.008333333333333304
+          ],
+          "mean": 0.0014444444444444038,
+          "std": 0.02007931802491502,
+          "t_critical": 2.776445,
+          "half_width": 0.024931765355371633,
+          "ci95": [
+            -0.02348732091092723,
+            0.026376209799816037
+          ],
+          "confidence": 0.95
+        }
+      }
+    }
+  }
+}

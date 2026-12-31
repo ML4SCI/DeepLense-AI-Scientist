@@ -266,6 +266,21 @@ def test_rejects_empty_train_or_validation_split(
     assert not out.parent.exists()
 
 
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_negative_seed_rejected_before_output(tmp_path, dry_run):
+    # random.Random ignores the sign, so -1 would silently repeat seed 1's split.
+    for i in range(10):
+        (tmp_path / f"no_sub_{i}.npy").touch()
+    out = tmp_path / "new-parent" / "out"
+
+    result = run(tmp_path, out, seed="-1", dry_run=dry_run)
+
+    assert result.returncode == 2
+    assert "argument --seed: must be nonnegative (got -1)" in result.stderr
+    assert result.stdout == ""
+    assert not out.parent.exists()
+
+
 def test_reports_missing_and_empty_split_classes_together(tmp_path):
     for i in range(3):
         (tmp_path / f"cdm_{i}.npy").touch()
@@ -463,6 +478,38 @@ def test_genuine_alias_across_classes_and_splits_is_rejected(tmp_path):
     assert "would appear in both train and val" in result.stderr
     assert not out.exists()
 
+
+@pytest.mark.parametrize("seed", range(10))
+@pytest.mark.parametrize("link_type", ["hard", "symlink"])
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_same_file_under_two_class_names_is_refused_for_every_seed(
+    tmp_path, seed, link_type, dry_run
+):
+    src = tmp_path / "raw"
+    src.mkdir()
+    first = src / "a_0.npy"
+    first.touch()
+    (src / "a_1.npy").touch()
+    alias = src / "a_b_0.npy"
+    if link_type == "hard":
+        os.link(first, alias)
+    else:
+        symlink_or_skip(alias, first.name)
+    (src / "a_b_1.npy").touch()
+
+    out = tmp_path / "out"
+    result = run(
+        src,
+        out,
+        "0.5",
+        str(seed),
+        classes="a,a_b",
+        dry_run=dry_run,
+    )
+    assert result.returncode != 0
+    assert "a_0.npy" in result.stderr
+    assert "a_b_0.npy" in result.stderr
+    assert not out.exists()
 
 def test_literal_class_name_does_not_read_glob_sibling(tmp_path):
     src = tmp_path / "raw"
