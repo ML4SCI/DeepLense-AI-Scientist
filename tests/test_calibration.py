@@ -749,18 +749,22 @@ def test_bootstrap_refits_match_direct_temperature_fits(mixed):
     else:
         probs, labels = _make_synthetic_dataset(60)
 
-    post = bootstrap_calibration_intervals(
+    boot = bootstrap_calibration_intervals(
         probs, labels, n_replicates=100, seed=0, refit_temperature=True
-    )["post_scaling"]
+    )
     # Replay the paired draws, including those that omit the only informative row.
     draws = np.random.default_rng(0).integers(len(labels), size=(100, len(labels)))
     fits = [fit_temperature_scaling(probs[idx], labels[idx], split="val") for idx in draws]
     temperatures = [fit["temperature"] for fit in fits]
-    alpha = 1 - 0.95
-    assert post["temperature"]["ci95"] == np.quantile(temperatures, [alpha / 2, 1 - alpha / 2]).tolist()
-    for metric in ("ece", "brier", "nll"):
-        values = [fit["post_scaling"][metric] for fit in fits]
-        assert post[metric]["ci95"] == pytest.approx(np.percentile(values, [2.5, 97.5]))
+    tail = (1 - boot["confidence_level"]) / 2
+    bounds = [tail, 1 - tail]
+    post = boot["post_scaling"]
+    assert post["temperature"]["ci95"] == np.quantile(temperatures, bounds).tolist()
+    for metric in ("ece", "brier", "nll", "accuracy"):
+        raw = [fit["pre_scaling"][metric] for fit in fits]
+        scaled = [fit["post_scaling"][metric] for fit in fits]
+        assert boot[metric]["ci95"] == pytest.approx(np.quantile(raw, bounds))
+        assert post[metric]["ci95"] == pytest.approx(np.quantile(scaled, bounds))
 
 
 def test_ece_note_is_reported_for_raw_and_post_scaling_intervals():
