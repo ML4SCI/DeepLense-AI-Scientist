@@ -617,9 +617,11 @@ def test_summary_weakest_class_uses_unrounded_recall():
 def test_main_rejects_existing_directory_for_out(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setattr(models, "OpenAIModel", _no_planner)
     monkeypatch.setattr(
-        sys, "argv", ["run_planner_reliability_v2.py", "--out", str(tmp_path)]
+        sys, "argv", ["run_planner_reliability_v2.py", "--out=~"]
     )
 
     with pytest.raises(SystemExit) as exc:
@@ -627,6 +629,7 @@ def test_main_rejects_existing_directory_for_out(
 
     assert exc.value.code == 2
     error = capsys.readouterr().err
-    assert f"argument --out: {tmp_path} is a directory" in error
-    assert f"pass a file path such as {tmp_path / 'results.json'}" in error
-    assert not (tmp_path / "results.json").exists()
+    home_dir = tmp_path.resolve()
+    assert f"argument --out: {home_dir} is a directory" in error
+    assert f"pass a file path such as {home_dir / 'results.json'}" in error
+    assert list(tmp_path.iterdir()) == []
