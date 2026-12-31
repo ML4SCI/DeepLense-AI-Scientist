@@ -196,7 +196,7 @@ def collect_checkpoints(run_dir: str, backend_root: str) -> list[dict]:
     dest = os.path.join(run_dir, "checkpoints")
     os.makedirs(dest, exist_ok=True)
     out = []
-    for src in sorted(glob.glob(os.path.join(backend_root, "*", "model.pt"))):
+    for src in sorted(glob.glob(os.path.join(glob.escape(backend_root), "*", "model.pt"))):
         tag = os.path.basename(os.path.dirname(src))
         target = os.path.join(dest, f"{tag}.pt")
         shutil.copy2(src, target)

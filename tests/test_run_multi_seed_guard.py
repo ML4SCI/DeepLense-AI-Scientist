@@ -297,6 +297,27 @@ def test_campaign_marker_checked_inside_tag(monkeypatch, tmp_path, marker):
     assert (tmp_path / "manifest.json").read_text() == "{}"
 
 
+@pytest.mark.parametrize("backend", ["_train_runs", "_search_runs"])
+@pytest.mark.parametrize("with_neighbor", [False, True], ids=["alone", "with-neighbor"])
+def test_collect_checkpoints_treats_brackets_literally(tmp_path, backend, with_neighbor):
+    from scripts.run_multi_seed import collect_checkpoints
+
+    run_dir = tmp_path / "trial[1]"
+    root = run_dir / backend
+    for run_id in ("run-b", "run-a"):
+        (root / run_id).mkdir(parents=True)
+        (root / run_id / "model.pt").write_bytes(run_id.encode())
+        if with_neighbor:
+            neighbor = tmp_path / "trial1" / backend / run_id
+            neighbor.mkdir(parents=True)
+            (neighbor / "model.pt").write_bytes(b"wrong checkpoint")
+
+    rows = collect_checkpoints(str(run_dir), str(root))
+
+    assert [row["run_id"] for row in rows] == ["run-a", "run-b"]
+    assert [(run_dir / row["file"]).read_bytes() for row in rows] == [b"run-a", b"run-b"]
+
+
 @pytest.mark.parametrize(
     "name", ["README.md", "experiment_a_full.json", "experiment_b_full.json"]
 )
