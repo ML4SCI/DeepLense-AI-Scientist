@@ -4483,16 +4483,16 @@ class _Walker:
                 self.bind(ast.Name(id=name, ctx=ast.Store()), UNRESOLVED, state)
         return False
 
-    def _walk_slice_exprs(self, node: ast.AST, state: _State) -> bool:
+    def _walk_slice_exprs(self, node: ast.AST, state: _State, built: dict[int, Any]) -> bool:
         """Walk a subscript index: a plain expression, a slice, or a tuple of them."""
         if isinstance(node, ast.Slice):
             for part in (node.lower, node.upper, node.step):
-                if part is not None and self.calls(part, state):
+                if part is not None and self.calls(part, state, built):
                     return True
             return False
         if isinstance(node, ast.Tuple):
             for el in node.elts:
-                if self._walk_slice_exprs(el, state):
+                if self._walk_slice_exprs(el, state, built):
                     return True
             return False
         if self._dict_read_raises(node):
@@ -4500,12 +4500,12 @@ class _Walker:
             # store never lands and nothing after it in the statement runs. The values of the
             # literal run first. It counts as a raise, so an enclosing try still runs its
             # finally body and handlers.
-            if self.calls(node, state):
+            if self.calls(node, state, built):
                 return True
             self._raises += 1
             self._record_exc_point(state)
             return True
-        return self.calls(node, state)
+        return self.calls(node, state, built)
 
     @classmethod
     def _dict_read_raises(cls, node: ast.AST) -> bool:
@@ -5623,7 +5623,7 @@ class _Walker:
             )
             self.target_depth += 1
             try:
-                ended = self.calls(target.value, state)
+                ended = self.calls(target.value, state, {})
             finally:
                 self.target_depth -= 1
             if ended:
@@ -5631,7 +5631,7 @@ class _Walker:
             if isinstance(target, ast.Subscript):
                 self.target_depth += 1
                 try:
-                    slice_ended = self._walk_slice_exprs(target.slice, state)
+                    slice_ended = self._walk_slice_exprs(target.slice, state, {})
                 finally:
                     self.target_depth -= 1
                 if slice_ended:
