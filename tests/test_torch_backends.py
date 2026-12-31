@@ -20,6 +20,7 @@ from dlens.tools._torch_backends import (  # noqa: E402
     TorchTrainBackend,
     _device,
     _load_images,
+    build_model,
     check_device,
 )
 from dlens.tools._training import get_train_backend  # noqa: E402
@@ -2338,6 +2339,80 @@ def test_infer_accuracy_is_the_share_of_correct_predictions(
         for p, t in zip(ir.predictions, ir.true_labels, strict=True)
     )
     assert ir.accuracy == pytest.approx(correct / ir.num_samples)
+
+
+def test_infer_rejects_overflowing_finite_checkpoint(tmp_path: Path):
+    ds = _tiny_dataset(tmp_path, n_per=2)
+    arch = _cnn()
+    trained = TorchTrainBackend(output_root=str(tmp_path / "m"), device="cpu").train(
+        ds, arch, _cfg(epochs=1, early_stop_patience=0)
+    )
+    checkpoint = torch.load(trained.weights_path, map_location="cpu", weights_only=True)
+    model = build_model(arch)
+    model.load_state_dict(checkpoint["state_dict"])
+    norm = [layer for layer in model if isinstance(layer, torch.nn.BatchNorm2d)][-1]
+    classifier = model[-1]
+    with torch.no_grad():
+        norm.weight.zero_()
+        norm.bias.fill_(1.0)
+        classifier.weight.zero_()
+        classifier.bias.copy_(torch.tensor([0.0, 1.0]))
+    checkpoint["state_dict"] = model.state_dict()
+    torch.save(checkpoint, trained.weights_path)
+
+    infer = TorchInferBackend(device="cpu")
+    result = infer.infer(trained.weights_path, ds)
+    expected = torch.softmax(torch.tensor([0.0, 1.0]), dim=0).tolist()
+    assert result.probabilities == [expected] * ds.num_samples
+    assert result.predictions == [1] * ds.num_samples
+    assert result.accuracy == 0.5
+
+    with torch.no_grad():
+        classifier.weight[0].fill_(3e38)
+    assert all(torch.isfinite(value).all() for value in model.state_dict().values())
+    checkpoint["state_dict"] = model.state_dict()
+    torch.save(checkpoint, trained.weights_path)
+    with pytest.raises(
+        ValueError,
+        match=r"Non-finite inference outputs for 4 sample\(s\); first affected sample index: 0",
+    ):
+        infer.infer(trained.weights_path, ds)
+
+
+def test_infer_nonfinite_logits_report_dataset_index(tmp_path: Path, monkeypatch):
+    from dlens.tools import _torch_backends
+
+    ds = _tiny_dataset(tmp_path, n_per=2)
+    arch = _cnn()
+    model = build_model(arch)
+    weights = tmp_path / "model.pt"
+    torch.save(
+        {
+            "architecture": arch.model_dump(mode="json"),
+            "state_dict": model.state_dict(),
+            "mean": 0.0,
+            "std": 1.0,
+        },
+        weights,
+    )
+    x = np.zeros((260, 1, 16, 16), dtype=np.float32)
+    y = np.arange(260) % 2
+    monkeypatch.setattr(_torch_backends, "_load_images", lambda ref: (x, y))
+    monkeypatch.setattr(_torch_backends, "_build_resnet", lambda *args, **kwargs: model)
+
+    def forward(batch):
+        logits = torch.zeros((len(batch), 2), device=batch.device)
+        if len(batch) == 4:
+            logits[1, 0] = float("nan")
+            logits[3, 1] = float("inf")
+        return logits
+
+    monkeypatch.setattr(model, "forward", forward)
+    with pytest.raises(
+        ValueError,
+        match=r"Non-finite inference outputs for 2 sample\(s\); first affected sample index: 257",
+    ):
+        TorchInferBackend(device="cpu").infer(str(weights), ds)
 
 
 def _patch_step_overflow(monkeypatch, overflow_on_step: int) -> dict[str, object]:

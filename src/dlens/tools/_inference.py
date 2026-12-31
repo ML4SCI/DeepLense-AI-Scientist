@@ -60,7 +60,14 @@ class CentroidInferBackend:
             x, y = load_dataset(dataset)
             xn = _normalize_centroid_images(x, mu, sd)
             # Apply the training backend's distance bound during inference too.
-            dists = _centroid_distances(xn, centroids)
+            with np.errstate(over="ignore", invalid="ignore"):
+                dists = _centroid_distances(xn, centroids)
+            bad_rows = np.flatnonzero(~np.isfinite(dists).all(axis=1))
+            if bad_rows.size:
+                raise ValueError(
+                    f"Non-finite inference outputs for {bad_rows.size} sample(s); "
+                    f"first affected sample index: {bad_rows[0]}"
+                )
             preds = dists.argmin(axis=1)
             # softmax over negative distances -> pseudo-probabilities
             logits = -dists

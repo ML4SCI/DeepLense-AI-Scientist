@@ -124,6 +124,31 @@ def _arch() -> ArchitectureSpec:
     )
 
 
+def test_centroid_inference_rejects_overflowing_distances(tmp_path: Path):
+    dataset = _make_dataset(tmp_path, n_per=2)
+    trained = CentroidTrainBackend(output_root=str(tmp_path / "models")).train(
+        dataset, _arch(), _cfg()
+    )
+    with np.load(trained.weights_path) as checkpoint:
+        assert all(np.isfinite(checkpoint[key]).all() for key in ("centroids", "mean", "std"))
+
+    infer = CentroidInferBackend()
+    result = infer.infer(trained.weights_path, dataset)
+    assert np.isfinite(result.probabilities).all()
+    assert result.predictions == result.true_labels == [0, 0, 1, 1]
+    assert result.accuracy == 1.0
+
+    for name in ("a_0001.npy", "b_0001.npy"):
+        pixels = np.full(dataset.image_shape, 1e200, dtype=np.float64)
+        assert np.isfinite(pixels).all()
+        np.save(tmp_path / name, pixels)
+    with pytest.raises(
+        ValueError,
+        match=r"Non-finite inference outputs for 2 sample\(s\); first affected sample index: 1",
+    ):
+        infer.infer(trained.weights_path, dataset)
+
+
 def _cfg() -> TrainingConfig:
     return TrainingConfig(loss="cross_entropy", epochs=5)
 
