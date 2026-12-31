@@ -4,7 +4,7 @@ This rerun used the workflow from [#36](https://github.com/ML4SCI/DeepLense-AI-S
 
 ## Dataset and access
 
-The [Kaggle dataset](https://www.kaggle.com/datasets/shivambamba/hsc-hst) is private for now.
+The preprocessed train, validation, and test splits used in this rerun are publicly available as [HSC/HST Gravitational Lensing Super-Resolution on Kaggle](https://www.kaggle.com/datasets/shivambamba/hsc-hst). The dataset card includes a BibTeX citation for the [DiffLense paper](https://arxiv.org/abs/2406.08442).
 
 After excluding 14 pairs with a constant image, preprocessing scaled each input and target independently to [0, 1] using its own minimum and maximum, then resized both with bicubic interpolation without clipping. PSNR and SSIM use a fixed data range of 1.0. For example, the native target for `2923_C` spans only 0.00000763 before scaling, so normalization amplifies small pixel differences. This may contribute to its low PSNR (2.71 dB).
 
