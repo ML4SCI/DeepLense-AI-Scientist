@@ -188,6 +188,40 @@ def test_centroid_train_rejects_single_class_before_loading_or_writing(tmp_path:
     assert not output_root.exists()
 
 
+def test_centroid_train_rejects_std_overflow_before_writing(tmp_path: Path):
+    np.save(tmp_path / "a_0000.npy", np.full((4, 4), -1.5e154))
+    np.save(tmp_path / "b_0000.npy", np.full((4, 4), 1.5e154))
+    ds = DatasetRef(
+        root=str(tmp_path),
+        class_names=["a", "b"],
+        image_shape=(4, 4),
+        num_samples=2,
+    )
+    output_root = tmp_path / "models"
+
+    with pytest.raises(ValueError, match="Standardization std overflowed"):
+        CentroidTrainBackend(output_root=str(output_root)).train(ds, _arch(), _cfg())
+
+    assert not output_root.exists()
+
+
+def test_centroid_train_rejects_mean_overflow_before_writing(tmp_path: Path):
+    np.save(tmp_path / "a_0000.npy", np.full((4, 4), 1e308))
+    np.save(tmp_path / "b_0000.npy", np.full((4, 4), 1e308))
+    ds = DatasetRef(
+        root=str(tmp_path),
+        class_names=["a", "b"],
+        image_shape=(4, 4),
+        num_samples=2,
+    )
+    output_root = tmp_path / "models"
+
+    with pytest.raises(ValueError, match="Standardization mean overflowed"):
+        CentroidTrainBackend(output_root=str(output_root)).train(ds, _arch(), _cfg())
+
+    assert not output_root.exists()
+
+
 @pytest.mark.parametrize("dirname", ["runs[seed=0]", "data [v2]"])
 def test_load_dataset_root_with_glob_metacharacters(tmp_path: Path, dirname: str):
     # A dataset folder name is a literal path, not a glob pattern: brackets in it
