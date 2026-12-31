@@ -137,6 +137,8 @@ async def main() -> int:
     require_distinct_dirs(p, "--train-dir", train_path, "--val-dir", val_path)
     require_distinct_dirs(p, "--test-root", args.test_root, "--train-dir", train_path)
     require_distinct_dirs(p, "--test-root", args.test_root, "--val-dir", val_path)
+    if not os.path.isdir(args.test_root):
+        p.error(f"--test-root does not exist or is not a directory: {args.test_root}")
     train_ref = _ref(train_path, classes)
     val_ref = _ref(val_path, classes)
 
@@ -152,9 +154,6 @@ async def main() -> int:
     print(RULE, flush=True)
     if getattr(llm, "model_name", "") != "gpt-5.2":
         raise RuntimeError("this run requires DLENS_LLM=gpt-5.2")
-
-    if not os.path.isdir(args.test_root):
-        p.error(f"--test-root does not exist or is not a directory: {args.test_root}")
 
     train_backend = TorchTrainBackend(output_root=os.path.join(args.data_root, "paper_runs"))
     infer_backend = TorchInferBackend()

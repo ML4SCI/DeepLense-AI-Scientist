@@ -151,13 +151,18 @@ def _install_fake_backends(monkeypatch, script):
     monkeypatch.setattr(script, "stop_reason_of", lambda state: None)
 
 
-def _run_campaign(monkeypatch, script, seed, artifact_root, *, include_b=False):
+@pytest.fixture
+def held_out(tmp_path_factory):
+    return tmp_path_factory.mktemp("held-out")
+
+
+def _run_campaign(monkeypatch, script, seed, artifact_root, held_out, *, include_b=False):
     argv = [
         "run_multi_seed.py",
         "--data-root",
         "unused",
         "--test-root",
-        "unused",
+        str(held_out),
         "--artifact-root",
         str(artifact_root),
         "--seeds",
@@ -196,6 +201,7 @@ def test_main_labels_experiment_b_pipeline_run_unit(
         ]
 
     monkeypatch.setattr(script, "experiment_b", fake_experiment_b)
+    (tmp_path / "test").mkdir()
     artifacts = tmp_path / "experiment-b"
     monkeypatch.setattr(sys, "argv", [
         "run_multi_seed.py", "--data-root", str(tmp_path), "--test-root", str(tmp_path / "test"),
@@ -215,7 +221,7 @@ def test_main_labels_experiment_b_pipeline_run_unit(
 
 @pytest.mark.parametrize("second_seed", [7, 8], ids=["same-seed", "different-seed"])
 def test_main_uses_fresh_guard_for_each_campaign(
-    monkeypatch, tmp_path, second_seed
+    monkeypatch, tmp_path, held_out, second_seed
 ):
     from scripts import run_multi_seed as script
 
@@ -225,25 +231,25 @@ def test_main_uses_fresh_guard_for_each_campaign(
     first_root = tmp_path / "first"
     second_root = tmp_path / "second"
 
-    assert _run_campaign(monkeypatch, script, 7, first_root) == 0
+    assert _run_campaign(monkeypatch, script, 7, first_root, held_out) == 0
     first_manifest = json.loads((first_root / "manifest.json").read_text())
     assert len(first_manifest["experiment_a"]) == 2
     assert first_manifest["test_evaluations"] == 2
 
-    assert _run_campaign(monkeypatch, script, second_seed, second_root) == 0
+    assert _run_campaign(monkeypatch, script, second_seed, second_root, held_out) == 0
     second_manifest = json.loads((second_root / "manifest.json").read_text())
     assert len(second_manifest["experiment_a"]) == 2
     assert second_manifest["test_evaluations"] == 2
     assert script.GUARD is campaign_guard
 
 
-def test_split_campaign_preserves_existing_files(monkeypatch, tmp_path, capsys):
+def test_split_campaign_preserves_existing_files(monkeypatch, tmp_path, held_out, capsys):
     from scripts import run_multi_seed as script
 
     _install_fake_backends(monkeypatch, script)
     root = tmp_path / "campaign"
     root.mkdir()
-    assert _run_campaign(monkeypatch, script, 7, root) == 0
+    assert _run_campaign(monkeypatch, script, 7, root, held_out) == 0
 
     def snapshot():
         return {p.relative_to(root): p.read_bytes() for p in root.rglob("*") if p.is_file()}
@@ -255,7 +261,7 @@ def test_split_campaign_preserves_existing_files(monkeypatch, tmp_path, capsys):
     before = snapshot()
     assert json.loads(before[Path("manifest.json")])["experiment_a"]
     monkeypatch.setattr(sys, "argv", [
-        "run_multi_seed.py", "--data-root", "unused", "--test-root", "unused",
+        "run_multi_seed.py", "--data-root", "unused", "--test-root", str(held_out),
         "--artifact-root", str(root), "--seeds", "7", "--skip-a",
     ])
     with pytest.raises(SystemExit) as exc:
@@ -269,7 +275,7 @@ def test_split_campaign_preserves_existing_files(monkeypatch, tmp_path, capsys):
 @pytest.mark.parametrize(
     "marker", ["manifest.json", "seed_summary.json", "experiment_a", "experiment_b"]
 )
-def test_campaign_marker_checked_inside_tag(monkeypatch, tmp_path, marker):
+def test_campaign_marker_checked_inside_tag(monkeypatch, tmp_path, held_out, marker):
     from scripts import run_multi_seed as script
 
     _install_fake_backends(monkeypatch, script)
@@ -280,7 +286,7 @@ def test_campaign_marker_checked_inside_tag(monkeypatch, tmp_path, marker):
     else:
         (used / marker).mkdir()
     argv = [
-        "run_multi_seed.py", "--data-root", "unused", "--test-root", "unused",
+        "run_multi_seed.py", "--data-root", "unused", "--test-root", str(held_out),
         "--artifact-root", str(tmp_path), "--seeds", "7", "--skip-b", "--tag",
     ]
     monkeypatch.setattr(sys, "argv", [*argv, "used"])
@@ -300,7 +306,7 @@ def test_campaign_marker_checked_inside_tag(monkeypatch, tmp_path, marker):
 @pytest.mark.parametrize(
     "name", ["README.md", "experiment_a_full.json", "experiment_b_full.json"]
 )
-def test_standalone_output_stops_campaign(monkeypatch, tmp_path, capsys, name):
+def test_standalone_output_stops_campaign(monkeypatch, tmp_path, held_out, capsys, name):
     from scripts import run_multi_seed as script
 
     _install_fake_backends(monkeypatch, script)
@@ -309,7 +315,7 @@ def test_standalone_output_stops_campaign(monkeypatch, tmp_path, capsys, name):
     saved.write_bytes(original)
 
     with pytest.raises(SystemExit) as exc:
-        _run_campaign(monkeypatch, script, 7, tmp_path)
+        _run_campaign(monkeypatch, script, 7, tmp_path, held_out)
 
     assert exc.value.code == 2
     error = capsys.readouterr().err.split("error:")[-1]
@@ -319,19 +325,19 @@ def test_standalone_output_stops_campaign(monkeypatch, tmp_path, capsys, name):
     assert saved.read_bytes() == original
 
 
-def test_campaign_preserves_unrelated_file(monkeypatch, tmp_path):
+def test_campaign_preserves_unrelated_file(monkeypatch, tmp_path, held_out):
     from scripts import run_multi_seed as script
 
     _install_fake_backends(monkeypatch, script)
     notes = tmp_path / "notes.txt"
     notes.write_bytes(b"keep me")
 
-    assert _run_campaign(monkeypatch, script, 7, tmp_path) == 0
+    assert _run_campaign(monkeypatch, script, 7, tmp_path, held_out) == 0
     assert (tmp_path / "manifest.json").is_file()
     assert notes.read_bytes() == b"keep me"
 
 
-def test_experiments_share_guard_within_campaign(monkeypatch, tmp_path):
+def test_experiments_share_guard_within_campaign(monkeypatch, tmp_path, held_out):
     from scripts import run_multi_seed as script
 
     _install_fake_backends(monkeypatch, script)
@@ -366,7 +372,7 @@ def test_experiments_share_guard_within_campaign(monkeypatch, tmp_path):
 
     artifact_root = tmp_path / "both-experiments"
     assert _run_campaign(
-        monkeypatch, script, 7, artifact_root, include_b=True
+        monkeypatch, script, 7, artifact_root, held_out, include_b=True
     ) == 0
 
     manifest = json.loads((artifact_root / "manifest.json").read_text())
@@ -375,13 +381,13 @@ def test_experiments_share_guard_within_campaign(monkeypatch, tmp_path):
     assert all(guard is campaign_guard for guard in observed_guards)
 
     with pytest.raises(SystemExit) as exc:
-        _run_campaign(monkeypatch, script, 7, artifact_root, include_b=True)
+        _run_campaign(monkeypatch, script, 7, artifact_root, held_out, include_b=True)
     assert exc.value.code == 2
     assert len(observed_guards) == 3
 
 
 def test_failed_campaign_does_not_contaminate_next_invocation(
-    monkeypatch, tmp_path
+    monkeypatch, tmp_path, held_out
 ):
     from scripts import run_multi_seed as script
 
@@ -396,12 +402,12 @@ def test_failed_campaign_does_not_contaminate_next_invocation(
     monkeypatch.setattr(script, "experiment_b", fail_after_experiment_a)
     with pytest.raises(RuntimeError, match="simulated Experiment B failure"):
         _run_campaign(
-            monkeypatch, script, 7, tmp_path / "failed", include_b=True
+            monkeypatch, script, 7, tmp_path / "failed", held_out, include_b=True
         )
     assert campaign_guard.evaluations == 2
 
     monkeypatch.setattr(script, "experiment_b", original_experiment_b)
-    assert _run_campaign(monkeypatch, script, 7, tmp_path / "retry") == 0
+    assert _run_campaign(monkeypatch, script, 7, tmp_path / "retry", held_out) == 0
     manifest = json.loads((tmp_path / "retry" / "manifest.json").read_text())
     assert manifest["test_evaluations"] == 2
 
