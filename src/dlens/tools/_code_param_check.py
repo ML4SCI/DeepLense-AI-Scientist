@@ -2722,12 +2722,12 @@ def _direct_nonlocals(stmts: list[ast.stmt]) -> set[str]:
 def _reachable_shared_writes(
     fn: ast.FunctionDef | ast.AsyncFunctionDef,
     functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
-) -> tuple[set[str], set[tuple[str, int]], set[str], set[int]]:
-    """Return ``(globals, nonlocals, free_reads, reached_fn_ids)`` reachable from ``fn``."""
+) -> tuple[set[str], set[tuple[str, int]], set[str], list[ast.FunctionDef | ast.AsyncFunctionDef]]:
+    """Return ``(globals, nonlocals, free_reads, reached_fns)`` reachable from ``fn``."""
     g_names: set[str] = set()
     nl_names: set[tuple[str, int]] = set()
     free_reads: set[str] = set()
-    seen: set[int] = {id(fn)}
+    reached = {id(fn): fn}
     todo: list[ast.FunctionDef | ast.AsyncFunctionDef] = [fn]
     while todo:
         cur = todo.pop()
@@ -2741,10 +2741,18 @@ def _reachable_shared_writes(
                 if node.id not in cur_locals:
                     free_reads.add(node.id)
                 callee = functions.get(node.id)
-                if callee is not None and id(callee) not in seen:
-                    seen.add(id(callee))
+                if callee is not None and id(callee) not in reached:
+                    reached[id(callee)] = callee
                     todo.append(callee)
-    return g_names, nl_names, free_reads, seen
+    return g_names, nl_names, free_reads, list(reached.values())
+
+
+def _reads_image(fns: list[ast.FunctionDef | ast.AsyncFunctionDef]) -> bool:
+    """Does any of ``fns`` read an ``image`` attribute, so that it may render?"""
+    return any(
+        isinstance(node, ast.Attribute) and node.attr == "image" and isinstance(node.ctx, ast.Load)
+        for fn in fns for node in ast.walk(fn)
+    )
 
 
 def _propagated_nonlocals(
@@ -4647,12 +4655,17 @@ class _Walker:
         if self._walked_before(fn, state):
             return
 
+        names = tuple(sorted(self.read_names(fn) - self.safe_rebound_names(fn)))
         if not self._escaping:
             self._escape_seen = set()
-        if fn.name in self.active or id(fn) in self._escape_seen:
+        if id(fn) in self._escape_seen:
+            if fn.name in self.active:
+                self._cut(fn, state)  # its own body calls it again, and a name it reads has changed
             return
         self._escape_seen.add(id(fn))
+        walked, mutated, escaped = dict(state.walked), self._all_mutated(state), set(self._escaped)
         trial = state.copy()
+        trial.walked[id(fn)] = (names, _snapshot(trial, names))  # until such a change, a call inside adds nothing
         was, self._escaping = self._escaping, True
         self._global_writes.append(set())
         self._nonlocal_writes.append(set())
@@ -4684,7 +4697,17 @@ class _Walker:
         self._may_rebind(shared, state)
         names = tuple(sorted(self.read_names(fn) - self.safe_rebound_names(fn)))
         state.walked[id(fn)] = (names, _snapshot(state, names))
+        if fn.name in self.active:  # only what the rest of a recursion may do: see _cut
+            state.walked = walked
+            self._forgot_value |= self._all_mutated(state) != mutated
+            left = self._escaped.keys() - escaped
+            if left and _reads_image(_reachable_shared_writes(fn, self.functions)[3]):
+                self._escaped_early |= left
         self._record_exc_point(state)
+
+    def _all_mutated(self, state: _State) -> set[int]:
+        """The objects unknown on this path, or where an enclosing ``try`` or ``with`` may catch an exception."""
+        return state.mutated.union(*(scope.full.mutated for scope in self._exc_scopes))
 
     def _default_target_ids(self, expr: ast.expr, state: _State, built: dict[int, Any] | None) -> set[int]:
         """The tracked objects a default expression holds: editing the parameter edits them."""
@@ -5495,7 +5518,8 @@ class _Walker:
         built: dict[int, Any] | None = None,
         *,
         include_receiver: bool = False,
-    ) -> None:
+    ) -> set[int]:
+        """Invalidate the tracked objects the call hands over, and return their ids."""
         escaped: set[int] = set()
         for arg in call.args:
             escaped.update(self._expr_tracked_ids(arg, state, built, include_self=True))
@@ -5506,6 +5530,7 @@ class _Walker:
             escaped.update(self._expr_tracked_ids(call.func.value, state, built, include_self=True))
         if escaped:
             self.invalidate(escaped, state)
+        return escaped
 
     def calls(
         self,
@@ -6295,6 +6320,63 @@ class _Walker:
             if value_ids:
                 state.value_aliases[name] = value_ids
 
+    def _cut(
+        self,
+        fn: ast.FunctionDef | ast.AsyncFunctionDef,
+        state: _State,
+        built: dict[int, Any] | None = None,
+        *,
+        arg_ids: set[int] | frozenset[int] = frozenset(),
+    ) -> None:
+        """The walk stops at ``fn``: what it, or a function it reaches, may do counts as done.
+
+        The escaped functions don't count as walked: one may render again after the next render, so a
+        later call has to walk it again. And once a known value is unknown, a branch that never runs
+        may be walked (see _replace_def).
+        """
+        walked, mutated = dict(state.walked), self._all_mutated(state)
+        self.run_escaped(state)
+        state.walked = walked
+        self._forgot_value |= self._all_mutated(state) != mutated
+        cut_globals, cut_nonlocals, cut_reads, reached = _reachable_shared_writes(fn, self.functions)
+        escaped_ids: set[int] = set()
+        for name in cut_reads:
+            escaped_ids.update(
+                self._expr_tracked_ids(ast.Name(id=name, ctx=ast.Load()), state, built, include_self=True)
+            )
+        renders = _reads_image(reached)
+        left: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
+        for r in reached:
+            for ids in self._default_ids.get(id(r), {}).values():
+                escaped_ids.update(ids)
+            nodes = list(ast.walk(r))
+            called = {id(n.func) for n in nodes if isinstance(n, ast.Call)}
+            for node in nodes:
+                # A function it leaves behind may run at any later call the check can't follow.
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node is not r:
+                    left.append(node)
+                elif isinstance(node, ast.Lambda):
+                    left.append(self.lambda_def(node))
+                elif isinstance(node, ast.Name) and id(node) not in called and node.id in self.functions:
+                    left.append(self.functions[node.id])
+        for f in left:
+            if renders and id(f) not in self._escaped:
+                self._escaped_early.add(id(f))  # it may render only later: see _walked_before
+            self._escaped[id(f)] = f
+        if renders or (escaped_ids | arg_ids) & self._image_model_ids:
+            state.found["rendered"] = UNRESOLVED
+        if escaped_ids:
+            self._forgot_value = True
+            self.invalidate(escaped_ids, state)
+        if self._global_writes:
+            self._global_writes[-1].update(cut_globals)
+        if self._nonlocal_writes:
+            self._nonlocal_writes[-1].update(cut_nonlocals)
+        cut_names = cut_globals | {n for n, _ in cut_nonlocals}
+        self._maybe_rebound |= cut_names
+        self._may_rebind(cut_names, state)
+        self._record_exc_point(state)
+
     def run(
         self,
         fn: ast.FunctionDef | ast.AsyncFunctionDef,
@@ -6310,27 +6392,9 @@ class _Walker:
 
         Returns True when the function never returns (every path raises or exits).
         """
-        if fn.name in self.active or len(self.active) >= _MAX_CALL_DEPTH:
-            self._escape_call_args(call, state, built)
-            cut_globals, cut_nonlocals, cut_reads, cut_reached = _reachable_shared_writes(fn, self.functions)
-            escaped_ids: set[int] = set()
-            for name in cut_reads:
-                escaped_ids.update(
-                    self._expr_tracked_ids(ast.Name(id=name, ctx=ast.Load()), state, built, include_self=True)
-                )
-            for fn_id in cut_reached:
-                for ids in self._default_ids.get(fn_id, {}).values():
-                    escaped_ids.update(ids)
-            if escaped_ids:
-                self._forgot_value = True
-                self.invalidate(escaped_ids, state)
-            if self._global_writes:
-                self._global_writes[-1].update(cut_globals)
-            if self._nonlocal_writes:
-                self._nonlocal_writes[-1].update(cut_nonlocals)
-            cut_names = cut_globals | {n for n, _ in cut_nonlocals}
-            self._maybe_rebound |= cut_names
-            self._may_rebind(cut_names, state)
+        # escape_function() may walk a running function once more: it bounds that itself.
+        if (fn.name in self.active and not escaped) or len(self.active) >= _MAX_CALL_DEPTH:
+            self._cut(fn, state, built, arg_ids=self._escape_call_args(call, state, built))
             return False
         a = fn.args
         positional = [p.arg for p in (*a.posonlyargs, *a.args)]

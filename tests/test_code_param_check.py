@@ -7617,3 +7617,189 @@ def test_586_ordinary_conditional_helper_still_passes(snippet):
     snippet = _RECURSION_READS_CFG + snippet
     comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
     assert comp.passed, comp.messages
+
+
+def _recursion(at_the_end: str, again: str = "r(n - 1)", declare: str = "") -> str:
+    """``def r(n)``, which reaches ``at_the_end`` by calling itself: the check stops following it before that."""
+    return (
+        f"def r(n):\n{declare}"
+        "    if n == 0:\n" + "".join(f"        {line}\n" for line in at_the_end.splitlines()) + f"    else:\n        {again}\n"
+    )
+
+
+def _call_chain(at_the_end: str) -> str:
+    """``f0()`` reaches ``at_the_end`` after more calls than the check follows."""
+    calls = "".join(f"def f{i}():\n    f{i + 1}()\n" for i in range(22))
+    return calls + "def f22():\n" + "".join(f"    {line}\n" for line in at_the_end.splitlines())
+
+
+_EDIT_DEF = f"def edit():\n    {_CHANGE}\n"
+_BIND_TWEAK = f"def tweak():\n    {_CHANGE}"
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        # the function calls itself through a name the check doesn't follow as a direct call
+        _recursion(_CHANGE, "h(n - 1)") + f"h = r\n{_FRESH}\nr(1)",
+        "def apply(fn, *a):\n    return fn(*a)\n" + _recursion(_CHANGE, "apply(r, n - 1)") + "r(1)",
+        _recursion(_CHANGE, "list(map(r, [n - 1]))") + "r(1)",
+        _recursion(_CHANGE, "T['r'](n - 1)") + f"T = {{'r': r}}\n{_FRESH}\nr(1)",
+        # each round hands the list on to the next one
+        "x = y = None\ndef r(n):\n    global x, y\n    if n == 0:\n        y[0]['theta_E'] = 9.9\n"
+        "    elif n == 1:\n        y = x\n        list(map(r, [0]))\n"
+        "    else:\n        x = kwargs_lens\n        list(map(r, [1]))\n"
+        "x = [{}]\ny = [{}]\nr(2)",
+        # the skipped code leaves a function behind, which runs after kwargs_lens is a new list
+        "def tweak():\n    pass\n" + _recursion(_BIND_TWEAK, declare="    global tweak\n") + f"r(1)\n{_FRESH}\ntweak()",
+        _call_chain(f"global tweak\n{_BIND_TWEAK}") + f"f0()\n{_FRESH}\ntweak()",
+        f"hooks = []\n{_EDIT_DEF}" + _recursion("hooks.append(edit)") + f"r(1)\n{_FRESH}\nhooks[0]()",
+        "hooks = []\n" + _recursion("hooks.append(lambda: kwargs_lens[0].update(theta_E=9.9))")
+        + f"r(1)\n{_FRESH}\nhooks[0]()",
+        # the skipped code calls a function that was stored earlier
+        f"{_EDIT_DEF}T = {{'edit': edit}}\n" + _recursion("T['edit']()") + f"{_FRESH}\nr(1)",
+        # it raises after replacing the list: the handler starts from the replaced one
+        "def r(n):\n    global kwargs_lens\n    if n == 0:\n"
+        f"        kwargs_lens = {_BAD_KL}\n        raise ValueError\n"
+        f"    try:\n        r(n - 1)\n        {_FRESH}\n    except ValueError:\n        pass\nr(1)",
+    ],
+)
+def test_969_edit_in_skipped_code_is_unresolved(snippet):
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+    assert not comp.passed
+    assert comp.unresolved and all(field.startswith("kwargs_lens") for field in comp.unresolved), comp.unresolved
+
+
+_BAD_RENDER_ARGS = f"(kwargs_lens={_BAD_KL}, kwargs_source=kwargs_source)"
+_GLOBAL_IMAGE = "    global image\n"
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        _recursion(f"image = {_BAD_IMAGE}", declare=_GLOBAL_IMAGE) + "r(1)",
+        _call_chain(f"global image\nimage = {_BAD_IMAGE}") + "f0()",
+        _recursion(f"image = getattr(image_model, 'image'){_BAD_RENDER_ARGS}", declare=_GLOBAL_IMAGE) + "r(1)",
+        # the model is built in the skipped code, or handed to it
+        _recursion(
+            "model = ImageModel(data_class, psf_class, lens_model_class=LensModel(['SIE']),\n"
+            "                   source_model_class=LightModel(['SERSIC_ELLIPSE']))\n"
+            f"image = model.image{_BAD_RENDER_ARGS}",
+            declare=_GLOBAL_IMAGE,
+        )
+        + "r(1)",
+        # a function returns the model, so the check no longer knows that shared is one
+        "def same(m):\n    return m\nshared = same(image_model)\n"
+        + _recursion(f"draw = shared.image\nimage = draw{_BAD_RENDER_ARGS}", declare=_GLOBAL_IMAGE)
+        + "r(1)",
+        "def r(n, model):\n    global image\n    if n == 0:\n"
+        f"        image = getattr(model, 'image'){_BAD_RENDER_ARGS}\n"
+        "    else:\n        r(n - 1, model)\nr(1, image_model)",
+    ],
+)
+def test_969_render_in_skipped_code_is_unresolved(after):
+    comp = compare_code_to_params(_with_render(f"{_RENDER}\n{after}"), _PARAMS)
+    assert not comp.passed
+    assert not comp.diverged
+    # nothing about the last render is known, not only the lens
+    assert {"kwargs_lens", "kwargs_source", "numPix", "psf_type"} <= set(comp.unresolved), comp.unresolved
+
+
+def test_969_correct_render_in_skipped_code_is_unresolved():
+    # The image is right. But the check doesn't follow the second round of walk(), so it can't
+    # prove that: unresolved is the intended answer.
+    after = (
+        "def walk(n):\n    global image\n    if n <= 0:\n"
+        f"        image = image_model.image(kwargs_lens={_GOOD_KL}, kwargs_source=kwargs_source)\n"
+        "    else:\n        [walk(k) for k in [n - 1]]\nwalk(4)"
+    )
+    comp = compare_code_to_params(_with_render(f"{_RENDER}\n{after}"), _PARAMS)
+    assert not comp.passed
+    assert not comp.diverged
+    assert {"kwargs_lens", "kwargs_source"} <= set(comp.unresolved), comp.unresolved
+
+
+@pytest.mark.parametrize(
+    "render",
+    [
+        "def fact(n):\n    return 1 if n < 2 else n * fact(n - 1)\nprint(fact(5))\n" + _RENDER,
+        _call_chain("return 3") + f"f0()\n{_RENDER}\nf0()",
+        # recursion that reads kwargs_lens without a direct call to itself
+        _recursion("print(kwargs_lens[0]['theta_E'])", "list(map(r, [n - 1]))") + f"r(2)\n{_RENDER}",
+        _recursion("print(numPix)", "h(n - 1)") + f"h = r\nr(2)\n{_RENDER}",
+        "log = []\n" + _recursion("log.append(n)", "T['r'](n - 1)") + f"T = {{'r': r}}\nr(2)\n{_RENDER}\nprint(log)",
+        # recursion after the render that only reads the image
+        f"{_RENDER}\n" + _recursion("print(image.shape)", "[r(k) for k in [n - 1]]") + "r(2)",
+        "class Figure:\n    pass\n" + _recursion("Figure.image = 'lens.png'") + f"{_RENDER}\nr(1)",
+        # the edit is on a list that a new one replaces before the render
+        _recursion(_CHANGE, "list(map(r, [n - 1]))") + f"r(1)\n{_FRESH}\n{_RENDER}",
+    ],
+)
+def test_969_ordinary_recursion_still_passes(render):
+    comp = compare_code_to_params(_with_render(render), _PARAMS)
+    assert comp.passed, comp.messages
+
+
+_CUTS = {
+    "recursion": _recursion("print(n)") + "r(2)\n",
+    "map": _recursion("print(n)", "list(map(r, [n - 1]))") + "r(2)\n",
+}
+
+
+@pytest.mark.parametrize("cut", _CUTS.values(), ids=_CUTS)
+def test_969_helper_that_renders_after_skipped_code_is_still_seen(cut):
+    """A cut walks every stored function once. That must not hide what one of them renders later."""
+    plot = (
+        f"other = {_BAD_KL}\nclass Plot:\n    def draw(self):\n"
+        "        return image_model.image(kwargs_lens=other, kwargs_source=kwargs_source)\nplot = Plot()\n"
+    )
+    code = _insert_before(_IMAGE_MODEL_PROGRAM, "image_model = ImageModel(", plot)
+    code = _insert_before(code, _RENDER_LINE, cut) + "\nimage = plot.draw()\n"
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+@pytest.mark.parametrize(
+    ("lens", "passes"), [(_BAD_KL, False), ("kwargs_lens", True)], ids=["wrong-lens", "right-lens"]
+)
+@pytest.mark.parametrize("again", ["r(n - 1)", "list(map(r, [n - 1]))"], ids=["recursion", "map"])
+def test_969_function_left_behind_by_skipped_code_is_walked_at_each_use(again, lens, passes):
+    """Only the skipped code stores draw, so its walk at json.dumps() doesn't count for the later call."""
+    before = (
+        f"def draw():\n    return image_model.image(kwargs_lens={lens}, kwargs_source=kwargs_source)\n"
+        "hooks = []\n" + _recursion("hooks.append(draw)", again) + "r(1)\n"
+    )
+    code = _insert_before(_IMAGE_MODEL_PROGRAM, "numPix = 64", before)
+    code = _insert_before(code, _RENDER_LINE, "import json\njson.dumps([1])\n") + "\nview = draw\nimage = view()\n"
+    assert compare_code_to_params(code, _PARAMS).passed is passes
+
+
+def test_969_function_left_behind_is_not_mistaken_for_an_older_one_with_its_name():
+    """The first draw was stored before the cut. The second one, which renders, is still a new function."""
+    before = (
+        "def draw():\n    pass\nold = draw\n"
+        f"def draw():\n    return image_model.image(kwargs_lens={_BAD_KL}, kwargs_source=kwargs_source)\n"
+        "hooks = []\n" + _recursion("hooks.append(draw)") + "r(1)\n"
+    )
+    code = _insert_before(_IMAGE_MODEL_PROGRAM, "numPix = 64", before)
+    code = _insert_before(code, _RENDER_LINE, "import json\njson.dumps([1])\n") + "\nview = draw\nimage = view()\n"
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        "def note():\n    cfg.update(seen=1)\nhooks = [note]\ncfg = {'debug': False}\n" + _CUTS["recursion"],
+        _recursion("cfg.update(seen=1)", "list(map(r, [n - 1]))") + "r(1)\n",
+        _recursion("cfg.update(seen=1)\nraise ValueError", "list(map(r, [n - 1]))")
+        + "try:\n    r(1)\nexcept ValueError:\n    pass\n",
+    ],
+    ids=["stored-function", "last-round", "last-round-raises"],
+)
+def test_969_setting_made_unknown_by_skipped_code_keeps_the_helper(use):
+    """A branch that never runs must not hide the helper that edits the lens."""
+    snippet = (
+        f"cfg = {{'debug': False}}\ndef tweak():\n    {_CHANGE}\n{use}"
+        "if cfg['debug']:\n    def tweak():\n        pass\ntweak()"
+    )
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+    assert not comp.passed
