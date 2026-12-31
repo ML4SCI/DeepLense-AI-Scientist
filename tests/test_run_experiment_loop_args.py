@@ -441,6 +441,54 @@ def test_failed_trajectory_write_leaves_no_file_and_allows_rerun(
         assert written["error_class"] == "RuntimeError"
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="RLIMIT_FSIZE is not available on Windows"
+)
+def test_trajectory_write_hits_real_file_size_limit(tmp_path):
+    import os
+    import subprocess
+
+    data_root = tmp_path / "data"
+    data_root.mkdir()
+    out = tmp_path / "trajectory.json"
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(REPO_ROOT / "src") + os.pathsep + env.get("PYTHONPATH", "")
+    child = f"""
+import asyncio, importlib.util, resource, sys
+from pathlib import Path
+from dlens.schemas._downstream import DatasetRef
+from dlens.tools._inference import MockInferBackend
+from dlens.tools._training import MockTrainBackend
+
+spec = importlib.util.spec_from_file_location("run_experiment_loop_limit", Path({str(SCRIPT_PATH)!r}))
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+module._ref = lambda path, classes: DatasetRef(
+    root=path, class_names=classes, image_shape=(8, 8), num_samples=12
+)
+module.TorchTrainBackend = lambda output_root: MockTrainBackend()
+module.TorchInferBackend = MockInferBackend
+sys.argv = [
+    "run_experiment_loop.py", "--data-root", {str(data_root)!r},
+    "--out-json", {str(out)!r}, "--strategy", "random",
+    "--max-iterations", "1", "--epochs", "1",
+]
+resource.setrlimit(resource.RLIMIT_FSIZE, (256, 256))
+asyncio.run(module.main())
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", child],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode != 0
+    assert "Errno 27" in proc.stderr or "Errno 28" in proc.stderr
+    assert not out.exists()
+    assert not list(tmp_path.rglob("*.tmp"))
+
+
 @pytest.mark.parametrize("strategy", ["random", "tree"])
 def test_training_error_writes_partial_json_and_exits_1(monkeypatch, tmp_path, capsys, strategy):
     data_root = tmp_path / "data"
