@@ -426,7 +426,13 @@ async def main() -> int:
             planner_seed=seed if random_search or tree_search else None,
         )
 
-        manifest_path = write_run_manifest(manifest, manifest_path)
+        try:
+            manifest_path = write_run_manifest(manifest, manifest_path)
+        except BaseException:
+            # A failed manifest would leave the trajectory behind and block a
+            # rerun, so remove it when the manifest cannot be published.
+            Path(out).unlink(missing_ok=True)
+            raise
         print(f"run manifest -> {manifest_path}")
     return 0
 

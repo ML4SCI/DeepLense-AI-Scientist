@@ -444,6 +444,60 @@ def test_failed_trajectory_write_leaves_no_file_and_allows_rerun(
 @pytest.mark.skipif(
     sys.platform == "win32", reason="RLIMIT_FSIZE is not available on Windows"
 )
+def test_failed_manifest_write_removes_trajectory_and_allows_rerun(monkeypatch, tmp_path):
+    data_root = tmp_path / "data"
+    data_root.mkdir()
+    out = tmp_path / "trajectory.json"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run_experiment_loop.py",
+            "--data-root",
+            str(data_root),
+            "--out-json",
+            str(out),
+            "--strategy",
+            "random",
+            "--max-iterations",
+            "1",
+            "--epochs",
+            "1",
+            "--write-run-manifest",
+        ],
+    )
+
+    module = _load_script()
+    monkeypatch.setattr(
+        module,
+        "_ref",
+        lambda path, classes: DatasetRef(
+            root=path, class_names=classes, image_shape=(8, 8), num_samples=12
+        ),
+    )
+    monkeypatch.setattr(module, "TorchTrainBackend", lambda output_root: MockTrainBackend())
+    monkeypatch.setattr(module, "TorchInferBackend", MockInferBackend)
+    monkeypatch.setattr(module, "loader_file_sha256s", _distinct_file_hashes)
+
+    real_write_manifest = module.write_run_manifest
+
+    def fail_write_manifest(manifest, path):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(module, "write_run_manifest", fail_write_manifest)
+    with pytest.raises(OSError):
+        asyncio.run(module.main())
+    monkeypatch.setattr(module, "write_run_manifest", real_write_manifest)
+
+    assert not out.exists()
+    assert not out.with_suffix(".run_manifest.json").exists()
+    assert not list(tmp_path.rglob("*.tmp"))
+
+    assert asyncio.run(module.main()) == 0
+    assert out.exists()
+    assert out.with_suffix(".run_manifest.json").exists()
+
+
 def test_trajectory_write_hits_real_file_size_limit(tmp_path):
     import os
     import subprocess
