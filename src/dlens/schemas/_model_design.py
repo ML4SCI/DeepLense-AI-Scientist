@@ -171,7 +171,11 @@ class TrainingConfig(BaseModel):
         default="cosine", description="LR schedule."
     )
     # Regularization knobs (available to the experiment planner):
-    dropout: float = Field(default=0.0, ge=0, lt=1, description="Dropout before the classifier head.")
+    dropout: float = Field(
+        default=0.0, ge=0, lt=1,
+        description="Dropout before the classifier, and also inside every block for "
+        "vit, hybrid and mlpmixer.",
+    )
     augment: bool = Field(default=False, description="Random flip/90-degree-rotation augmentation.")
     early_stop_patience: int = Field(
         default=0, ge=0,
