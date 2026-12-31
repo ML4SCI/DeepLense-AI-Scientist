@@ -89,8 +89,8 @@ class ValidationRanges:
     # theta_E ~ 0.66 +/- 0.40" — comfortably inside this band.
     theta_e_min: float = 0.12
     theta_e_max: float = 13.0
-    # heuristic bound on |e| = sqrt(e1^2 + e2^2) (|e|<0.5 keeps axis ratio
-    # q>~1/3); the recipe fixes lens
+    # heuristic bound on |e| = sqrt(e1^2 + e2^2) (|e|<=0.5 keeps axis ratio
+    # q>=1/3); the recipe fixes lens
     # (e1,e2)=(0.1,0) (recipe deeplense/lens.py:113) and source (-0.1,0.1)
     # (recipe deeplense/lens.py:196) — points, not a range.
     ellipticity_max: float = 0.5

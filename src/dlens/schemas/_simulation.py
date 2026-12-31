@@ -21,7 +21,9 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    ValidationInfo,
     WithJsonSchema,
+    field_validator,
     model_validator,
 )
 
@@ -110,6 +112,13 @@ class CosmologyParams(BaseModel):
         default=0.05, gt=0, allow_inf_nan=False, description="Baryon density parameter"
     )
 
+    @field_validator("H0", "Om0", "Ob0", mode="before")
+    @classmethod
+    def _reject_bool_values(cls, value: object, info: ValidationInfo) -> object:
+        if isinstance(value, bool):
+            raise ValueError(f"{info.field_name} must be a number, not bool.")
+        return value
+
     @model_validator(mode="after")
     def _check_baryon_density(self) -> "CosmologyParams":
         # Baryons are part of the total matter budget, so a standalone
@@ -177,6 +186,21 @@ class SimConfig(BaseModel):
     cosmology: CosmologyParams = Field(
         default_factory=CosmologyParams, description="Cosmological parameters"
     )
+
+    @field_validator(
+        "num_images",
+        "halo_mass",
+        "z_halo",
+        "z_source",
+        "axion_mass",
+        "vortex_mass",
+        mode="before",
+    )
+    @classmethod
+    def _reject_bool_values(cls, value: object, info: ValidationInfo) -> object:
+        if isinstance(value, bool):
+            raise ValueError(f"{info.field_name} must be a number, not bool.")
+        return value
 
     @model_validator(mode="after")
     def _check_physics(self) -> "SimConfig":

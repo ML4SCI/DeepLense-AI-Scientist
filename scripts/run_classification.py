@@ -45,6 +45,7 @@ from dlens.schemas._model_design import (
     TaskType,
     TrainingConfig,
 )
+from dlens.tools._console import escape_unencodable_stdout
 from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
 from dlens.tools._training import _iter_class_files
 from dlens.tools._training import build_dataset_ref as _ref
@@ -274,6 +275,7 @@ def _require_result(
     
 
 async def main() -> int:
+    escape_unencodable_stdout()
     p = argparse.ArgumentParser(description="Real DeepLense classification pipeline")
     p.add_argument("--data-root", type=os.path.expanduser, required=True, help="Dir containing train/ and val/.")
     p.add_argument("--classes", default="no_sub,cdm,axion")

@@ -338,6 +338,10 @@ def _run_pending_chunks(
     if hash_files:
         manifest.dataset_sha256 = None
         manifest.dataset_sha256_rule = None
+    current_versions = _collect_software_versions()
+    chunk_versions = (
+        current_versions if current_versions != manifest.software_versions else None
+    )
     for task in tasks:
         chunk_rec = manifest.chunks[task.chunk_index]
         if chunk_rec.status == ChunkStatus.COMPLETED:
@@ -349,6 +353,7 @@ def _run_pending_chunks(
         chunk_rec.filenames = []
         chunk_rec.file_sha256s = None
         chunk_rec.axion_masses = None
+        chunk_rec.software_versions = None
 
         try:
             axion_masses = axion_masses_for(chunk_cfg, chunk_rec.seed)
@@ -385,6 +390,9 @@ def _run_pending_chunks(
             chunk_rec.file_sha256s = file_sha256s
             chunk_rec.axion_masses = (
                 None if axion_masses is None else dict(zip(filenames, axion_masses, strict=True))
+            )
+            chunk_rec.software_versions = (
+                dict(chunk_versions) if chunk_versions is not None else None
             )
             chunk_rec.pixel_value_range = (
                 float(all_pixels.min()),
@@ -606,6 +614,8 @@ def resume_dataset_plan(
     write failed mid-chunk) and stray temp files are cleaned and re-executed.
     If all chunks are intact, resume saves corrected generation counts without
     regenerating images. A healthy completed manifest is left untouched.
+    If the installed versions differ from the manifest's ``software_versions``,
+    each chunk rendered by the resume records them in its own ``software_versions``.
 
     When ``backend`` is ``None``, the backend is reconstructed from
     ``manifest.backend`` with default settings (``get_backend(manifest.backend)``),

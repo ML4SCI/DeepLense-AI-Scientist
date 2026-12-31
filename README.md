@@ -162,6 +162,7 @@ The tag predates the `.python-version` pin, so `--python 3.12` keeps the environ
 | [Agent Tracker](docs/AGENT_TRACKER.md) | Every agent, with its source code and tests |
 | [Model configuration](docs/CONFIGURATION.md) | Settings for local and hosted models |
 | [Paper run results](docs/PAPER_RUN_RESULTS.md) | Protocol, tuning trajectories and per-class metrics |
+| [Model I reading notes](docs/model1_reading_notes.md) | Dated notes on how to read the published Model I results |
 | [Agent reliability](docs/AGENT_RELIABILITY.md) | What the agents' decisions are actually worth |
 | [Dataset split-integrity audit](docs/DATASET_SPLIT_AUDIT.md) | Detecting byte-identical `.npy` files within and across dataset splits |
 | [Super-resolution workflow](docs/SR_WORKFLOW.md) | Data contract, baseline and scientist commands |

@@ -114,9 +114,10 @@ def _stop_after_parse_args(monkeypatch, module) -> None:
     if hasattr(module, "_ref"):
         monkeypatch.setattr(module, "_ref", _raise_stop)
 
+    keep = {"main", "require_distinct_dirs", "escape_unencodable_stdout"}
     for attr_name, attr_val in vars(module).items():
-        # Keep startup directory validation real; stop at data loading or agent calls.
-        if callable(attr_val) and attr_name not in {"main", "require_distinct_dirs"}:
+        # Keep the startup steps real; stop at data loading or agent calls.
+        if callable(attr_val) and attr_name not in keep:
             try:
                 monkeypatch.setattr(module, attr_name, _raise_stop)
             except (AttributeError, TypeError):
