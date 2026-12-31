@@ -239,6 +239,13 @@ def test_drawing_masses_leaves_the_global_rng_alone(seed):
     assert np.random.random() == expected
 
 
+def test_the_recorded_rule_reproduces_a_mass():
+    # seed.json and the manifest must describe the draw the code actually makes.
+    rule = AXION_MASS_SEED_RULE.removeprefix("axion_mass = ")
+    names = {"numpy": np, "log10": math.log10, "seed": 7, "index": 1, "lo": RECIPE[0], "hi": RECIPE[1]}
+    assert eval(rule, names) == draw_axion_masses(RECIPE, 2, seed=7)[1]
+
+
 def test_masses_only_for_a_vortex_with_a_range():
     assert axion_masses_for(SimConfig(substructure_type=VORTEX, axion_mass=1e-23), 0) is None
     assert axion_masses_for(SimConfig(substructure_type=CDM, axion_mass_range=RECIPE), 0) is None
