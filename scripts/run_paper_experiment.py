@@ -23,10 +23,22 @@ import argparse
 import asyncio
 import json
 import os
+import sys
 import time
+import traceback
+from typing import Any
 
-from dlens.agents._architecture_search import ArchitectureGenerator, ArchitectureJudge, ArchitectureSearch
-from dlens.agents._experiment_loop import ExperimentLoop
+from dlens.agents._architecture_search import (
+    ArchitectureGenerator,
+    ArchitectureJudge,
+    ArchitectureSearch,
+    SearchCallError,
+)
+from dlens.agents._experiment_loop import (
+    ExperimentLoop,
+    ExperimentLoopError,
+    RunFailedError,
+)
 from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStrategy
 from dlens.config import _llm_model_id, build_llm
 from dlens.schemas._experiment import ExperimentState
@@ -39,6 +51,21 @@ from dlens.tools._training import require_distinct_dirs
 
 RULE = "=" * 78
 _ARMS_COMPLETE = {"done": False}  # set only after both tuning arms finish
+_TRAJECTORY_EXCLUDE = {
+    "runs": {"__all__": {"infer_result": {"predictions", "probabilities", "true_labels"}}}
+}
+
+
+def _save_partial(out: str, payload: dict[str, Any], error_class: str, message: str) -> int:
+    """Save finished work beside ``out`` without touching it, and return exit code 1."""
+    root, ext = os.path.splitext(out)
+    path = (root if ext.lower() == ".json" else out) + ".partial.json"
+    payload.update(completed=False, error_class=error_class)
+    with open(path, "w") as fh:
+        json.dump(payload, fh, indent=2)
+    print(f"{message}; the run is incomplete", file=sys.stderr)
+    print(f"  partial log -> {path}")
+    return 1
 
 
 def _best_val_run(state: ExperimentState):
@@ -177,7 +204,17 @@ async def main() -> int:
         f"Both underfitting and overfitting have been observed on this data depending "
         f"on configuration — judge capacity on the numbers, not by assumption."
     )
-    result = await search.search(task_description=task, train_ref=train_ref, val_ref=val_ref)
+    try:
+        result = await search.search(task_description=task, train_ref=train_ref, val_ref=val_ref)
+    except SearchCallError as exc:
+        timings["phase_a_s"] = round(time.monotonic() - t0, 1)
+        error_class = type(exc.__cause__ or exc).__name__
+        partial = {
+            "llm": llm_id,
+            "search": exc.result.model_dump(mode="json"),
+            "timings_s": timings,
+        }
+        return _save_partial(out, partial, error_class, str(exc))
     timings["phase_a_s"] = round(time.monotonic() - t0, 1)
 
     # ---------- Phase B: two tuning arms, same protocol ----------
@@ -200,12 +237,48 @@ async def main() -> int:
             strategy=ReActPlannerStrategy(ExperimentPlanner(model=llm)),
             train_backend=train_backend, infer_backend=infer_backend,
         )
-        state = await loop.run(
-            hypothesis=f"Tune '{spec.name}' to close any generalization gap (arm: {arm}).",
-            train_ref=train_ref, val_ref=val_ref,
-            architecture=spec, training_config=base_cfg,
-            max_iterations=args.tune_iterations,
-        )
+        try:
+            state = await loop.run(
+                hypothesis=f"Tune '{spec.name}' to close any generalization gap (arm: {arm}).",
+                train_ref=train_ref, val_ref=val_ref,
+                architecture=spec, training_config=base_cfg,
+                max_iterations=args.tune_iterations,
+            )
+        except Exception as exc:
+            timings[f"phase_b_{arm}_s"] = round(time.monotonic() - t0, 1)
+            # Use __cause__ only for wrapper errors (matching #1113); keep raw errors as-is.
+            if isinstance(exc, ExperimentLoopError):
+                error_class = type(exc.__cause__ or exc).__name__
+                message = str(exc)
+                if isinstance(exc, RunFailedError):
+                    traceback.print_exception(exc.__cause__)
+            else:
+                error_class = type(exc).__name__
+                message = f"tuning arm '{arm}' failed ({error_class})"
+                traceback.print_exception(exc)
+            arms_partial = {
+                done_arm: {
+                    "final": arms_final[done_arm],
+                    "trajectory": arm_states[done_arm].model_dump(
+                        mode="json", exclude=_TRAJECTORY_EXCLUDE
+                    ),
+                }
+                for done_arm in arms_final
+            }
+            if isinstance(exc, ExperimentLoopError):
+                arms_partial[arm] = {
+                    "trajectory": exc.state.model_dump(
+                        mode="json", exclude=_TRAJECTORY_EXCLUDE
+                    )
+                }
+            partial = {
+                "llm": llm_id,
+                "search": result.model_dump(mode="json"),
+                "arms": arms_partial,
+                "failed_arm": arm,
+                "timings_s": timings,
+            }
+            return _save_partial(out, partial, error_class, message)
         timings[f"phase_b_{arm}_s"] = round(time.monotonic() - t0, 1)
         arm_states[arm] = state
         best = _best_val_run(state)
