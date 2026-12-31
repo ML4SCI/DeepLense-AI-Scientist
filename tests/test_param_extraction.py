@@ -463,6 +463,201 @@ def test_validator_snr_of_equal_lenses_uses_the_one_closest_to_the_source():
     assert _snr_result(far, near).snr_estimate == expected
 
 
+def _epl(slope):
+    return "EPL", {"theta_E": 1.0, "gamma": slope, "e1": 0.0, "e2": 0.0}
+
+
+def _sersic(amp, offset=0.1):
+    return "SERSIC", {"amp": amp, "R_sersic": 0.1, "n_sersic": 1.0, "center_x": offset, "center_y": 0.0}
+
+
+def _gaussian(offset=0.1):
+    return "GAUSSIAN", {"amp": 0.5, "sigma": 0.05, "center_x": offset, "center_y": 0.0}
+
+
+_SIS_LENS = ("SIS", {"theta_E": 1.0})
+_SIE_LENS = ("SIE", {"theta_E": 1.0, "e1": 0.1, "e2": 0.0})
+_NFW_LENS = ("NFW", {"Rs": 5.0, "alpha_Rs": 1.65})  # Einstein radius 0.996"
+_SMALL_NFW = ("NFW", {"Rs": 1.0, "alpha_Rs": 0.1, "center_x": 1.5, "center_y": 0.0})
+
+
+def _lensed(lenses, source) -> LensParameterSet:
+    """GOOD_PARAMS' grid, noise and PSF with these (profile, kwargs) lenses and this source."""
+    return _params(lens_model_list=[name for name, _ in lenses], kwargs_lens=[dict(kw) for _, kw in lenses],
+                   source_model_list=[source[0]], kwargs_source=[dict(source[1])])
+
+
+def _stretch(lenses, offset=0.1, sigma=0.0678):  # GOOD_PARAMS' blur width
+    from dlens.tools._param_validator import _image_stretch
+
+    params = _lensed(lenses, _sersic(5.0, offset))
+    return _image_stretch(params, params.kwargs_source[0], sigma)
+
+
+# Reference SNRs: the brightest pixel of a noiseless lenstronomy 1.14.3 render of the same
+# parameters (64 px, 0.08"/px, Gaussian PSF, supersampling 3 with supersampled convolution),
+# put through the noise formula in _estimate_snr's docstring. Supersampling 5 agrees within 3%.
+@pytest.mark.parametrize("lenses, source, rendered", [
+    pytest.param([_SIS_LENS], _sersic(8.07), 18.005, id="sis"),
+    pytest.param([_epl(1.5)], _sersic(5.75), 18.000, id="epl-1.5"),
+    pytest.param([_NFW_LENS], _sersic(5.46), 18.027, id="nfw"),
+    pytest.param([_epl(2.5)], _sersic(10.0), 17.655, id="epl-2.5"),
+    pytest.param([_epl(2.9)], _sersic(10.0), 15.642, id="epl-2.9"),
+    pytest.param([_epl(1.1)], _sersic(5.0), 19.620, id="epl-1.1"),
+    pytest.param([_SIS_LENS], _gaussian(), 16.832, id="gaussian-sis"),
+    pytest.param([_epl(1.5)], _gaussian(), 22.009, id="gaussian-epl-1.5"),
+    pytest.param([_epl(2.5)], _gaussian(), 13.776, id="gaussian-epl-2.5"),
+    pytest.param([_NFW_LENS], _gaussian(), 22.732, id="gaussian-nfw"),
+    pytest.param([_SIE_LENS], _sersic(8.0), 18.138, id="sie"),
+    pytest.param([_SIE_LENS, _SMALL_NFW], _sersic(8.0), 18.186, id="sie-small-nfw"),
+    pytest.param([_NFW_LENS, ("SIS", {"theta_E": 0.12, "center_x": 1.5, "center_y": 0.0})], _sersic(5.46), 17.096,
+                 id="nfw-small-sis"),
+    pytest.param([_SIS_LENS], _sersic(8.0, 0.0), 18.636, id="aligned-sis"),
+    pytest.param([_epl(1.5)], _sersic(5.75, 0.0), 18.323, id="aligned-epl-1.5"),
+    pytest.param([_epl(2.5)], _sersic(10.0, 0.0), 18.352, id="aligned-epl-2.5"),
+    pytest.param([_NFW_LENS], _sersic(5.46, 0.0), 17.643, id="aligned-nfw"),
+])
+def test_validator_snr_matches_the_render(lenses, source, rendered):
+    res = validate_parameters(_lensed(lenses, source))
+    assert res.snr_estimate == pytest.approx(rendered, rel=0.15)
+    assert res.checks["snr"] is (rendered >= 14.0), res.messages
+
+
+# The estimates before EPL and NFW got their own magnification (commit 8e15fe2). The
+# tolerance only covers last-digit differences between platforms' math libraries.
+@pytest.mark.parametrize("lenses, source, before", [
+    pytest.param([_SIS_LENS], _sersic(8.07), 18.30107005223004, id="sis"),
+    pytest.param([_SIE_LENS], _sersic(8.0), 18.18466347205368, id="sie"),
+    pytest.param([_SIS_LENS], _gaussian(), 17.07011792139803, id="gaussian-sis"),
+    pytest.param([_SIS_LENS], _sersic(8.0, 0.0), 18.42156362162831, id="aligned-sis"),
+])
+def test_validator_snr_of_sis_and_sie_is_unchanged(lenses, source, before):
+    assert validate_parameters(_lensed(lenses, source)).snr_estimate == pytest.approx(before, rel=1e-12)
+
+
+def _peak_before(theta_e, offset, source, sigma):
+    """_source_peak of commit 8e15fe2 for one SIE or SIS, operation for operation."""
+    from dlens.tools._param_validator import _blurred_centre
+
+    name, kw = source
+    sigma_t = sigma / (min(1.0 + theta_e / offset, 1e4) if offset > 0 else 1e4)
+    if name == "GAUSSIAN":
+        s = kw["sigma"]
+        return kw["amp"] / (2.0 * math.pi * math.sqrt((s * s + sigma * sigma) * (s * s + sigma_t * sigma_t)))
+    amp, r_e, n = kw["amp"], kw["R_sersic"], kw["n_sersic"]
+    b_n = max(1.9992 * n - 0.3271, 1e-5)
+    return _blurred_centre(
+        lambda r: amp * math.exp(-b_n * (math.exp(min(math.log(max(r, 1e-3) / r_e) / n, 700.0)) - 1.0)),
+        sigma, sigma_t)
+
+
+@pytest.mark.parametrize("name", ["SIS", "SIE"])
+def test_source_peak_behind_an_sis_or_sie_is_bit_identical(name):
+    # Exact ==, unlike the stored constants above: both sides run on the same platform.
+    from dlens.tools._param_validator import _source_peak
+
+    ellipticity = {"e1": 0.1, "e2": 0.0} if name == "SIE" else {}
+    for theta_e, offset, sigma in itertools.product((0.12, 0.7, 1.3), (0.0, 1e-5, 0.1, 0.37, 2.0), (0.03, 0.0678)):
+        for source in (_sersic(8.07, offset), _gaussian(offset)):
+            params = _lensed([(name, {"theta_E": theta_e, **ellipticity})], source)
+            assert _source_peak(params, *source, sigma) == _peak_before(theta_e, offset, source, sigma)
+
+
+def test_validator_snr_main_lens_has_the_largest_einstein_radius():
+    alone = validate_parameters(_lensed([_SIE_LENS], _sersic(8.0))).snr_estimate
+    nfw = _stretch([_NFW_LENS])
+    larger, smaller = ("SIS", {"theta_E": 1.01}), ("SIS", {"theta_E": 0.98})  # the NFW's is 0.996"
+    for order in itertools.permutations([_SIE_LENS, _SMALL_NFW]):
+        assert validate_parameters(_lensed(order, _sersic(8.0))).snr_estimate == alone
+    for order in itertools.permutations([_NFW_LENS, smaller]):
+        assert _stretch(order) == nfw
+    for order in itertools.permutations([_NFW_LENS, larger]):
+        assert _stretch(order) == _stretch([larger])
+
+
+@pytest.mark.parametrize("rs, alpha_rs", [(5.0, 1.65), (1.0, 1.0), (0.2, 3.0), (10.0, 1.0), (1e-6, 1e6)])
+def test_nfw_einstein_radius_is_the_positive_root(rs, alpha_rs):
+    from dlens.tools._param_validator import _nfw_einstein_radius
+
+    theta_e = _nfw_einstein_radius(rs, alpha_rs)
+    assert theta_e > 1e-6 * rs
+    assert _nfw_deflection(theta_e, rs, alpha_rs) == pytest.approx(theta_e, rel=1e-6)
+
+
+def test_validator_snr_behind_an_nfw_with_an_unresolved_einstein_radius():
+    # Its Einstein radius is about 3e-13", so the search for it finds nothing. The lens still
+    # magnifies a source 0.1" away. Reference: a render as in the test above.
+    weak = ("NFW", {"Rs": 5.0, "alpha_Rs": 0.1})
+    res = validate_parameters(_lensed([weak], _sersic(5.46)))
+    assert res.snr_estimate == pytest.approx(10.044, rel=0.15)
+    assert res.checks["snr"] is False
+
+
+# Renders as above. The Einstein radius is 0.0002", far below the blur, so the magnification at
+# a point is far too large here: without the limit the estimates are 22 (n=1) and 47 (n=4).
+@pytest.mark.parametrize("offset", [0.0, 1e-4])
+@pytest.mark.parametrize("amp, n_sersic, rendered", [(5.46, 1.0, 12.482), (1.0, 4.0, 7.350)])
+def test_validator_snr_near_the_centre_of_a_weak_nfw(amp, n_sersic, rendered, offset):
+    name, source = _sersic(amp, offset)
+    params = _lensed([("NFW", {"Rs": 5.0, "alpha_Rs": 0.3})], (name, {**source, "n_sersic": n_sersic}))
+    res = validate_parameters(params)
+    assert res.snr_estimate == pytest.approx(rendered, rel=0.15)
+    assert res.checks["snr"] is False
+
+
+def test_image_stretch_limit_is_only_for_an_nfw_weaker_than_the_blur():
+    weak = ("NFW", {"Rs": 5.0, "alpha_Rs": 0.3})
+    for sigma in (0.01, 0.0678, 0.4):
+        limit = sigma / (sigma - _nfw_deflection(sigma, 5.0, 0.3))
+        assert _stretch([weak], 0.0, sigma) == (limit, limit)
+        assert _stretch([weak], 10.0, sigma) == _stretch([weak], 10.0, 1e-4)  # already below it
+    # The limit switches on where alpha(sigma) = sigma, at the Einstein radius of 0.996".
+    assert _stretch([_NFW_LENS], 0.0, 0.99) == _stretch([_NFW_LENS], 0.0, 0.01)
+    assert _stretch([_NFW_LENS], 0.0, 1.1)[0] < 100.0
+    # A theta_E lens has no limit, however wide the blur.
+    for lens in (_SIS_LENS, _SIE_LENS, _epl(1.5), _epl(2.5)):
+        for offset in (0.0, 0.1):
+            assert _stretch([lens], offset, 5.0) == _stretch([lens], offset, 0.01)
+
+
+@pytest.mark.parametrize("slope", [1.0, 1.0 + 1e-12, 1.0 + 1e-6, 1.001])
+def test_image_stretch_is_capped_near_epl_slope_one(slope):
+    # At slope 1 the lens is a uniform sheet that focuses perfectly, so both factors diverge.
+    for offset in (0.0, 1e-9, 0.1, 2.0):
+        stretch_t, stretch_r = _stretch([_epl(slope)], offset)
+        assert 100.0 < stretch_r <= stretch_t <= 1e4
+    snr = validate_parameters(_lensed([_epl(slope)], _sersic(5.0))).snr_estimate
+    assert snr is not None and math.isfinite(snr)
+
+
+@pytest.mark.parametrize("slope", [-400.0, 0.0, 0.999, 3.001, 400.0])
+def test_validator_snr_treats_an_unsupported_epl_slope_as_an_sis(slope):
+    for source in (_sersic(8.0), _sersic(8.0, 0.0), _gaussian()):
+        sis = validate_parameters(_lensed([_SIS_LENS], source)).snr_estimate
+        assert validate_parameters(_lensed([_epl(slope)], source)).snr_estimate == sis
+
+
+@pytest.mark.parametrize("rs, alpha_rs", [(0.0, 1.0), (-5.0, 1.0), (5.0, 0.0), (5.0, -1.0), (0.0, 0.0)])
+def test_validator_snr_ignores_an_nfw_without_positive_parameters(rs, alpha_rs):
+    nfw = ("NFW", {"Rs": rs, "alpha_Rs": alpha_rs})
+    shear = ("SHEAR", {"gamma1": 0.0, "gamma2": 0.0})
+    for offset in (0.0, 0.1):
+        assert _stretch([nfw], offset) == (1.0, 1.0)
+        assert _stretch([_SIE_LENS, nfw], offset) == _stretch([_SIE_LENS], offset)
+        unlensed = validate_parameters(_lensed([shear], _sersic(8.0, offset))).snr_estimate
+        assert validate_parameters(_lensed([nfw], _sersic(8.0, offset))).snr_estimate == unlensed
+
+
+def test_image_stretch_stays_finite_for_extreme_parameters():
+    sizes = (1e-300, 1e-12, 1e-3, 1.0, 1e3, 1e12, 1e150)
+    lenses = [("NFW", {"Rs": rs, "alpha_Rs": alpha_rs}) for rs in sizes for alpha_rs in sizes]
+    lenses += [("EPL", {**_epl(slope)[1], "theta_E": theta_e}) for slope in (1.0, 1.5, 2.5, 3.0) for theta_e in sizes]
+    for lens in lenses:
+        for offset in (0.0, *sizes):
+            stretch_t, stretch_r = _stretch([lens], offset)
+            assert 1.0 - 1e-12 <= stretch_t <= 1e4 and 0.0 < stretch_r <= stretch_t, (lens, offset)
+
+
 def test_blurred_centre_matches_the_gaussian_closed_form():
     from dlens.tools._param_validator import _blurred_centre
 
