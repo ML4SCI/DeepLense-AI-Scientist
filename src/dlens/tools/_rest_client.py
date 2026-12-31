@@ -94,37 +94,114 @@ _SENSITIVE_NAMES = frozenset(
         "key",
         "token",
         "access_token",
+        "refresh_token",
+        "id_token",
+        "auth_token",
+        "session_token",
         "password",
+        "passwd",
         "secret",
         "client_secret",
+        "private_key",
+        "authorization",
     }
 )
 
+# A name that ends in one of these is sensitive whatever prefix it carries,
+# so ``x-api-key``, ``refresh_token`` and ``client_secret`` are covered.
+_SENSITIVE_SUFFIXES = (
+    "_key",
+    "_token",
+    "_secret",
+    "_password",
+    "_signature",
+    "_credential",
+    "_credentials",
+)
+
+# The name of a credential, with the prefixes it is written with
+# (``x-``, ``auth_``, ``refresh_``, ``client_``, ...).
+_SENSITIVE_NAME = (
+    r"(?:[A-Za-z0-9]+[-_])*"
+    r"(?:api[-_]?key|key|token|password|passwd|secret|signature|"
+    r"credentials?|private[-_]?key|client[-_]?secret)"
+)
+
+# ``name=value`` in a query string, a form body or a log line, and
+# ``name: value`` in a header or a log line.
 _SENSITIVE_PAIR = re.compile(
-    r"(?<![\w-])(?P<name>api[-_]?key|key|token|access[-_]token|password|secret|client[-_]secret)"
-    r"=(?P<value>[^&\s'\"#]+)",
+    rf"(?<![\w-])(?P<name>{_SENSITIVE_NAME})(?P<sep>\s*[=:]\s*)"
+    r"(?P<value>[^&\s'\",;#]+)",
     re.IGNORECASE,
 )
+
+# ``"name": "value"`` in JSON, where both the name and the value are quoted.
+_SENSITIVE_JSON = re.compile(
+    rf'(?P<keyquote>["\'])(?P<name>{_SENSITIVE_NAME})(?P=keyquote)'
+    r"(?P<sep>\s*:\s*)"
+    r'(?P<valuequote>["\'])(?P<value>[^"\']*)(?P=valuequote)',
+    re.IGNORECASE,
+)
+
+# ``Authorization: Bearer <token>`` keeps the scheme and hides the credential.
+_AUTH_HEADER = re.compile(
+    r"(?<![\w-])(?P<name>authorization)(?P<sep>\s*[=:]\s*)"
+    r"(?:(?P<scheme>bearer|basic|token|digest)\s+)?"
+    r"(?P<value>[^\s,;'\"]+)",
+    re.IGNORECASE,
+)
+
+# A bare ``Bearer <token>`` with no header name in front of it.
+_BEARER = re.compile(
+    r"(?P<scheme>\b(?:bearer|basic)\s+)[A-Za-z0-9\-._~+/]+=*",
+    re.IGNORECASE,
+)
+
 _URL_USERINFO = re.compile(r"(?P<scheme>[a-zA-Z][a-zA-Z0-9+.-]*://)[^/?#\s]*@")
 
 
-def redact_secrets(text: str) -> str:
-    """Mask credentials in free text such as a URL or an exception message.
+def _is_sensitive_name(name: object) -> bool:
+    """True when a parameter name holds a credential."""
+    normalized = str(name).lower().replace("-", "_")
+    return normalized in _SENSITIVE_NAMES or normalized.endswith(_SENSITIVE_SUFFIXES)
 
-    Hides the value of sensitive query parameters (api_key, key, token,
-    access_token, password, ...) and the user:pass@ part of a URL.
+
+def _mask_json_pair(match: re.Match[str]) -> str:
+    quote = match.group("keyquote")
+    value_quote = match.group("valuequote")
+    return (
+        f"{quote}{match.group('name')}{quote}"
+        f"{match.group('sep')}{value_quote}{REDACTED}{value_quote}"
+    )
+
+
+def _mask_auth_header(match: re.Match[str]) -> str:
+    scheme = match.group("scheme")
+    prefix = f"{scheme} " if scheme else ""
+    return f"{match.group('name')}{match.group('sep')}{prefix}{REDACTED}"
+
+
+def redact_secrets(text: str) -> str:
+    """Mask credentials in free text such as a URL, a header or a JSON body.
+
+    Hides the value of sensitive parameters (api_key, token, auth_token,
+    refresh_token, x-api-key, password, secret, ...) written as
+    ``name=value``, ``name: value`` or ``"name": "value"``, the credential of
+    an ``Authorization`` header or of a bare ``Bearer`` token, and the
+    user:pass@ part of a URL.
     """
     text = _URL_USERINFO.sub(rf"\g<scheme>{REDACTED}@", text)
-    return _SENSITIVE_PAIR.sub(rf"\g<name>={REDACTED}", text)
+    text = _AUTH_HEADER.sub(_mask_auth_header, text)
+    text = _SENSITIVE_JSON.sub(_mask_json_pair, text)
+    text = _SENSITIVE_PAIR.sub(rf"\g<name>\g<sep>{REDACTED}", text)
+    return _BEARER.sub(rf"\g<scheme>{REDACTED}", text)
 
 
 def _redact_params(value: Any) -> Any:
     """Copy of request params or a body with sensitive values masked."""
     if isinstance(value, Mapping):
         return {
-            k: REDACTED
-            if str(k).lower().replace("-", "_") in _SENSITIVE_NAMES
-            else _redact_params(v)
+            k: REDACTED if _is_sensitive_name(k) else _redact_params(v)
             for k, v in value.items()
         }
     if isinstance(value, (list, tuple)):
