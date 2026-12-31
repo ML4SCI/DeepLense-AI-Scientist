@@ -3072,7 +3072,7 @@
   },
   {
    "id": "c2431",
-   "label": "845 after a recursion, a def is kept in a list and replaced by another def; the list renders another lens at the end",
+   "label": "845 inside a function, after a recursion that declares the flag's name global, a def is kept in a list and replaced by another def; the list renders another lens at the end",
    "kind": "replace",
    "expect": "fail",
    "old": [
@@ -3099,7 +3099,7 @@
   },
   {
    "id": "c2432",
-   "label": "845 after a recursion, a def is kept in a list and replaced by None; the list renders another lens at the end",
+   "label": "845 inside a function, after a recursion that declares the flag's name global, a def is kept in a list and replaced by None; the list renders another lens at the end",
    "kind": "replace",
    "expect": "fail",
    "old": [
@@ -3125,7 +3125,7 @@
   },
   {
    "id": "c2433",
-   "label": "845 after a recursion, a def is kept in a list and replaced by a class; the list renders another lens at the end",
+   "label": "845 inside a function, after a recursion that declares the flag's name global, a def is kept in a list and replaced by a class; the list renders another lens at the end",
    "kind": "replace",
    "expect": "fail",
    "old": [
@@ -3489,7 +3489,7 @@
   },
   {
    "id": "c2452",
-   "label": "652 a stored helper renders another lens after the right render; nothing else is called",
+   "label": "652 a stored helper renders another lens after the right render; nothing is called in between",
    "kind": "replace",
    "expect": "fail",
    "old": [
