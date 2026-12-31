@@ -24,7 +24,14 @@ from dlens.agents._scripted_param_extraction import (
 from dlens.agents._simulation_codegen import SimulationCodegenAgent
 from dlens.agents._two_stage_codegen import TwoStageSimulationAgent, params_to_codegen_notes
 from dlens.schemas._codegen import SimSpec
-from dlens.schemas._lens_params import InstrumentBlock, LensParameterSet, PSFBlock, TwoStageResult
+from dlens.schemas._lens_params import (
+    InstrumentBlock,
+    LensParameterSet,
+    ParamValidationResult,
+    PSFBlock,
+    TwoStageResult,
+)
+from dlens.schemas._simulation import SubstructureType
 from dlens.tools._param_validator import ValidationRanges, _epl_deflection, _nfw_deflection, validate_parameters
 from dlens.tools._sandbox import LocalSandbox
 
@@ -722,6 +729,7 @@ def test_two_stage_happy_path():
     assert res.codegen.validation.checks["matches_requested_size"] is True
     # The generated script verifiably used the validated parameters.
     assert res.code_param_comparison is not None and res.code_param_comparison.passed
+    assert res.unsupported_reason is None
     # The validated parameters are injected verbatim into the codegen spec seam.
     assert "theta_E" in params_to_codegen_notes(res.params)
 
@@ -888,6 +896,7 @@ def test_two_stage_gives_up_after_bounded_retries():
     assert not res.ok
     assert res.extraction_attempts == 2
     assert res.codegen is None  # codegen never ran on unvalidated parameters
+    assert res.unsupported_reason is None  # a failure, not a request the path can't handle
 
 
 @pytest.mark.parametrize("max_extraction_retries", [-1, True, False, 1.5, 2.0, "2", None])
@@ -1068,13 +1077,103 @@ def test_extraction_agent_retries_on_misspelled_field():
         payload = misspelled if len(calls) == 1 else GOOD_PARAMS
         return ModelResponse(parts=[ToolCallPart(
             info.output_tools[0].name,
-            {"reasoning": "scripted", "params": payload},
+            {"reasoning": "scripted", "substructure": "no_sub", "params": payload},
         )])
 
     agent = ParamExtractionAgent(model=FunctionModel(respond))
     out = asyncio.run(agent.extract("canonical DeepLense configuration")).output
     assert len(calls) == 2
     assert out.params.kwargs_data.exposure_time == 5400.0
+
+
+# --------------------------------------------------------------------------- #
+# Requests for substructure (#1262)
+# --------------------------------------------------------------------------- #
+
+
+def _scripted_extractions(*answers: dict) -> ParamExtractionAgent:
+    """An extraction agent whose model gives these answers, one per call."""
+    from pydantic_ai import ModelResponse, ToolCallPart
+    from pydantic_ai.models.function import FunctionModel
+
+    remaining = iter(answers)
+
+    def respond(messages, info):
+        return ModelResponse(parts=[ToolCallPart(
+            info.output_tools[0].name, {"reasoning": "scripted", **next(remaining)},
+        )])
+
+    return ParamExtractionAgent(model=FunctionModel(respond))
+
+
+def _codegen_that_must_not_run() -> SimulationCodegenAgent:
+    from pydantic_ai.models.function import FunctionModel
+
+    def fail_if_called(messages, info):
+        raise AssertionError("the code model should not be called")
+
+    return SimulationCodegenAgent(model=FunctionModel(fail_if_called), sandbox=LocalSandbox())
+
+
+@pytest.mark.parametrize("z_lens, valid", [(0.5, True), (2.0, False)], ids=["valid", "invalid"])
+@pytest.mark.parametrize("kind", ["cdm", "vortex"])
+def test_two_stage_stops_before_codegen_when_substructure_is_requested(kind, z_lens, valid):
+    # The code check used to reject a script that rendered the substructure, and a smooth lens
+    # then passed with ok=True. An invalid set stops as well: a second attempt would fail here,
+    # since the model has only one answer.
+    params = {**copy.deepcopy(GOOD_PARAMS), "z_lens": z_lens}
+    agent = TwoStageSimulationAgent(
+        extractor=_scripted_extractions({"substructure": kind, "params": params}),
+        codegen=_codegen_that_must_not_run(),
+    )
+    res = asyncio.run(agent.run(SimSpec(description="a lens with substructure")))
+    assert not res.ok
+    assert f"asks for '{kind}' substructure" in res.unsupported_reason
+    assert res.extraction_attempts == 1
+    assert res.params == LensParameterSet.model_validate(params)
+    assert res.param_validation == validate_parameters(res.params)
+    assert res.param_validation.passed is valid
+    assert res.codegen is None and res.codegen_passes == 0 and res.codegen_pass_log == []
+
+
+def test_two_stage_stops_when_a_retry_reports_substructure():
+    invalid = {**copy.deepcopy(GOOD_PARAMS), "z_lens": 2.0}
+    agent = TwoStageSimulationAgent(
+        extractor=_scripted_extractions(
+            {"substructure": "no_sub", "params": invalid},
+            {"substructure": "vortex", "params": GOOD_PARAMS},
+        ),
+        codegen=_codegen_that_must_not_run(),
+    )
+    res = asyncio.run(agent.run(SimSpec(description="a lens with a vortex")))
+    assert not res.ok
+    assert "asks for 'vortex' substructure" in res.unsupported_reason
+    assert res.extraction_attempts == 2
+
+
+@pytest.mark.parametrize("first", [{}, {"substructure": "axion"}], ids=["missing", "unknown"])
+def test_extraction_agent_refuses_an_answer_without_a_known_substructure(first):
+    # A default would let a model that leaves the field out pass as a smooth lens.
+    agent = _scripted_extractions(
+        {**first, "params": GOOD_PARAMS}, {"substructure": "cdm", "params": GOOD_PARAMS}
+    )
+    out = asyncio.run(agent.extract("a lens with CDM subhalos")).output
+    assert out.substructure is SubstructureType.CDM
+
+
+def test_extraction_prompt_names_every_substructure_type():
+    from dlens.prompts._param_extraction import PARAM_EXTRACTION_SYSTEM_PROMPT
+
+    for kind in SubstructureType:
+        assert f"'{kind.value}'" in PARAM_EXTRACTION_SYSTEM_PROMPT
+
+
+def test_two_stage_result_saved_without_the_reason_still_loads():
+    saved = TwoStageResult(
+        reasoning="r", spec=SimSpec(description="x"), extraction_attempts=1, ok=True,
+        param_validation=ParamValidationResult(passed=True),
+    ).model_dump(exclude={"unsupported_reason"})
+    assert TwoStageResult.model_validate(saved).unsupported_reason is None
 
 
 # --------------------------------------------------------------------------- #
