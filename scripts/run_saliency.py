@@ -18,8 +18,10 @@ offset from the caustic centre.
 
 Reading the sign. The shares use absolute values, so they say how much attribution
 sits in the annulus, not which way it points. ``ig_signed_sum`` is the plain sum of
-the IG map there, in logits: above zero, the annulus raises the true class's score
-relative to the blank image; below zero, it lowers it. The blank image is not
+the IG map there, in logit units: above zero means net positive attribution to the
+true-class logit in the annulus along the straight-line path from the blank image
+to this image; below zero means net negative attribution. It does not measure the
+effect of masking or isolating the annulus. The blank image is not
 neutral: the classifier puts it in one of the classes too, often with high
 confidence, and ``blank_image`` in the report shows which. A whole map adds up to
 ``score - baseline_score`` (plus the ``completeness_gap``), so a map of an image that

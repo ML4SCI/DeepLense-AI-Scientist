@@ -14,7 +14,7 @@ from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.models.test import TestModel
 
 from dlens.tools._inference import MockInferBackend
-from dlens.tools._training import MockTrainBackend
+from dlens.tools._training import MockTrainBackend, TrainingDivergedError
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/run_ai_scientist.py"
 SPEC = importlib.util.spec_from_file_location("run_ai_scientist", SCRIPT)
@@ -347,10 +347,14 @@ def test_unknown_planner_provider_is_rejected(tmp_path, monkeypatch):
 # --------------------------------------------------------------------------- #
 
 
-def _run_with_outage(monkeypatch, tmp_path, failing: str, out: Path, *extra: str) -> int:
+def _run_with_outage(
+    monkeypatch, tmp_path, failing: str, out: Path, *extra: str, error: BaseException | None = None
+) -> int:
     """Run main() on mock training; the second call that asks for ``failing`` gets a 429.
 
     ``failing="train"`` makes the second tuning run fail in training instead.
+    ``"first-train"`` and ``"first-infer"`` raise ``error`` in the first tuning run (with one
+    search round), and ``"invalid-action"`` makes every planner reply invalid.
     """
     candidate = {
         "name": "tiny", "family": "cnn", "input_shape": [4, 4],
@@ -369,17 +373,29 @@ def _run_with_outage(monkeypatch, tmp_path, failing: str, out: Path, *extra: str
         calls.append(field)
         if field == failing and calls.count(field) == 2:
             raise ModelHTTPError(status_code=429, model_name="fake", body="secret-request-detail")
-        return ModelResponse(parts=[ToolCallPart(tool.name, replies[field])])
+        invalid = failing == "invalid-action" and field == "action"
+        return ModelResponse(parts=[ToolCallPart(tool.name, {} if invalid else replies[field])])
 
     class TrainBackend(MockTrainBackend):
         def train(self, *args):
+            calls.append("train")
             if failing == "train" and "action" in calls:
                 raise OSError("local-training-detail")
+            # The search trains its one candidate first, so the second call is the first tuning run.
+            if failing == "first-train" and calls.count("train") == 2:
+                raise error
             return super().train(*args)
+
+    class InferBackend(MockInferBackend):
+        def infer(self, *args):
+            calls.append("infer")
+            if failing == "first-infer" and calls.count("infer") == 2:
+                raise error
+            return super().infer(*args)
 
     monkeypatch.setattr(MODULE, "build_llm", lambda *a, **kw: FunctionModel(rate_limited_llm))
     monkeypatch.setattr(MODULE, "TorchTrainBackend", lambda output_root: TrainBackend())
-    monkeypatch.setattr(MODULE, "TorchInferBackend", MockInferBackend)
+    monkeypatch.setattr(MODULE, "TorchInferBackend", InferBackend)
     _make_dataset_dir(tmp_path / "train_small")
     _make_dataset_dir(tmp_path / "val")
     out.write_bytes(b"earlier completed result")
@@ -438,3 +454,52 @@ def test_phase_b_failure_writes_partial_json_and_exits_1(
     assert ("Traceback" in captured.err) == (failing == "train")
     assert ("OSError: local-training-detail" in captured.err) == (failing == "train")
     assert "local-training-detail" not in text + captured.out
+
+
+@pytest.mark.parametrize(
+    ("failing", "error"),
+    [
+        ("first-train", OSError("local-detail")),
+        ("first-train", TrainingDivergedError("local-detail")),
+        ("first-infer", OSError("local-detail")),
+        ("invalid-action", None),
+    ],
+    ids=["training-failure", "training-diverged", "inference-failure", "invalid-planner-reply"],
+)
+def test_phase_b_failure_without_tuning_runs_saves_the_search(
+    tmp_path, monkeypatch, capsys, failing, error
+):
+    out = tmp_path / "ai_scientist_run.json"
+    # The invalid reply's __cause__ is a ValidationError, which must not be the saved class.
+    error_class = type(error).__name__ if error else "UnexpectedModelBehavior"
+
+    assert _run_with_outage(monkeypatch, tmp_path, failing, out, "--rounds", "1", error=error) == 1
+
+    assert out.read_bytes() == b"earlier completed result"
+    text = (tmp_path / "ai_scientist_run.partial.json").read_text()
+    written = json.loads(text)
+    assert written["completed"] is False
+    assert written["error_class"] == error_class
+    assert written["search"]["winner"]["name"] == "tiny"
+    assert written["tuning"] is None
+    assert written["best_iteration"] is None
+    assert set(written["runtime_s"]) == {"phase_a", "phase_b", "total"}
+
+    captured = capsys.readouterr()
+    # The full error is shown on stderr, but the short message and the file have only its class.
+    assert f"tuning failed ({error_class}); the run is incomplete" in captured.err.splitlines()
+    assert "Traceback" in captured.err
+    assert f"{error_class}: " in captured.err
+    assert "local-detail" not in text + captured.out
+
+
+def test_ctrl_c_in_the_first_tuning_run_saves_nothing(tmp_path, monkeypatch):
+    out = tmp_path / "ai_scientist_run.json"
+
+    with pytest.raises(KeyboardInterrupt):
+        _run_with_outage(
+            monkeypatch, tmp_path, "first-train", out, "--rounds", "1", error=KeyboardInterrupt()
+        )
+
+    assert out.read_bytes() == b"earlier completed result"
+    assert not list(tmp_path.glob("*.partial.json"))

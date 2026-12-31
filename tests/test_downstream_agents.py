@@ -188,6 +188,40 @@ def test_centroid_train_rejects_single_class_before_loading_or_writing(tmp_path:
     assert not output_root.exists()
 
 
+def test_centroid_train_rejects_std_overflow_before_writing(tmp_path: Path):
+    np.save(tmp_path / "a_0000.npy", np.full((4, 4), -1.5e154))
+    np.save(tmp_path / "b_0000.npy", np.full((4, 4), 1.5e154))
+    ds = DatasetRef(
+        root=str(tmp_path),
+        class_names=["a", "b"],
+        image_shape=(4, 4),
+        num_samples=2,
+    )
+    output_root = tmp_path / "models"
+
+    with pytest.raises(ValueError, match="Standardization std overflowed"):
+        CentroidTrainBackend(output_root=str(output_root)).train(ds, _arch(), _cfg())
+
+    assert not output_root.exists()
+
+
+def test_centroid_train_rejects_mean_overflow_before_writing(tmp_path: Path):
+    np.save(tmp_path / "a_0000.npy", np.full((4, 4), 1e308))
+    np.save(tmp_path / "b_0000.npy", np.full((4, 4), 1e308))
+    ds = DatasetRef(
+        root=str(tmp_path),
+        class_names=["a", "b"],
+        image_shape=(4, 4),
+        num_samples=2,
+    )
+    output_root = tmp_path / "models"
+
+    with pytest.raises(ValueError, match="Standardization mean overflowed"):
+        CentroidTrainBackend(output_root=str(output_root)).train(ds, _arch(), _cfg())
+
+    assert not output_root.exists()
+
+
 @pytest.mark.parametrize("dirname", ["runs[seed=0]", "data [v2]"])
 def test_load_dataset_root_with_glob_metacharacters(tmp_path: Path, dirname: str):
     # A dataset folder name is a literal path, not a glob pattern: brackets in it
@@ -1734,6 +1768,24 @@ def test_centroid_infer_checks_class_order(tmp_path: Path):
     old = np.load(trained.weights_path)
     np.savez(legacy_path, centroids=old["centroids"], mean=old["mean"], std=old["std"])
     assert infer.infer(legacy_path, train_ref).num_samples == 18
+
+
+def test_centroid_infer_stabilizes_probabilities_per_sample(tmp_path: Path):
+    weights = tmp_path / "centroids.npz"
+    np.savez(
+        weights, centroids=np.array([[0.0], [1.0]]), mean=np.zeros(1), std=np.ones(1),
+        class_names=["no_sub", "cdm"], image_shape=(1, 1),
+    )
+    np.save(tmp_path / "no_sub_0.npy", np.array([[-1000.0]]))
+    np.save(tmp_path / "cdm_0.npy", np.array([[2001.0]]))
+    dataset = DatasetRef(root=str(tmp_path), class_names=["no_sub", "cdm"], image_shape=(1, 1))
+
+    # Distances are (1000, 1001) and (2001, 2000). A single global shift
+    # still underflows both exponentials for the second sample.
+    result = CentroidInferBackend().infer(str(weights), dataset)
+    p = 1 / (1 + np.exp(-1.0))
+    assert result.predictions == [0, 1]
+    np.testing.assert_allclose(result.probabilities, [[p, 1 - p], [1 - p, p]])
 
 
 def test_centroid_infer_checks_image_shape(tmp_path: Path):

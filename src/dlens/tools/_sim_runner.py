@@ -26,7 +26,13 @@ import numpy as np
 
 from dlens.schemas import SimConfig, SimOutput
 from dlens.tools._hashing import sha256_file
-from dlens.tools._sim_backends import IMAGE_SEED_RULE, SimBackend, get_backend
+from dlens.tools._sim_backends import (
+    AXION_MASS_SEED_RULE,
+    IMAGE_SEED_RULE,
+    SimBackend,
+    axion_masses_for,
+    get_backend,
+)
 
 # 8-hex-char run ids are convenient to type but not collision-proof; a handful
 # of fresh draws is plenty (collisions are ~1-in-4e9 per draw).
@@ -58,6 +64,10 @@ def execute_simulation(
         hash_files: If True, record SHA-256 digests of serialized ``.npy`` files.
             Defaults to False; hashes cover the saved file bytes, including the
             NumPy header.
+
+    For a vortex with ``axion_mass_range`` (#1109), one mass per image is drawn
+    before rendering (see ``draw_axion_masses``), passed to the backend as
+    ``axion_masses`` and recorded in ``metadata.json``.
 
     Returns:
         A :class:`SimOutput` (also serialized to ``metadata.json``).
@@ -92,10 +102,13 @@ def execute_simulation(
         )
 
     try:
+        axion_masses = axion_masses_for(config, seed)
+        # Passed only in range mode, so backends without the keyword still work.
+        mass_kwargs = {} if axion_masses is None else {"axion_masses": axion_masses}
         if seed is None:
-            images = backend.generate(config)
+            images = backend.generate(config, **mass_kwargs)
         else:
-            images = backend.generate(config, seed=seed)
+            images = backend.generate(config, seed=seed, **mass_kwargs)
         if not images:
             raise RuntimeError("Backend returned no images.")
 
@@ -124,6 +137,9 @@ def execute_simulation(
             output_dir=str(output_dir),
             filenames=filenames,
             file_sha256s=file_sha256s,
+            axion_masses=(
+                None if axion_masses is None else dict(zip(filenames, axion_masses, strict=True))
+            ),
             backend=backend.name,
         )
 
@@ -132,10 +148,10 @@ def execute_simulation(
         if seed is not None:
             # Kept out of metadata.json, so unseeded runs write the same files
             # as before #422.
-            _write_json_atomic(
-                output_dir / "seed.json",
-                {"seed": seed, "image_seed": IMAGE_SEED_RULE},
-            )
+            seed_info = {"seed": seed, "image_seed": IMAGE_SEED_RULE}
+            if axion_masses is not None:
+                seed_info["axion_mass_seed"] = AXION_MASS_SEED_RULE
+            _write_json_atomic(output_dir / "seed.json", seed_info)
     except BaseException:
         try:
             shutil.rmtree(output_dir)

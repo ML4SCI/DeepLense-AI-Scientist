@@ -205,7 +205,7 @@ def _check_safe_path_parts(resolved: Path) -> None:
 
 def destination(path: str | Path, *, allow_existing: bool = False) -> Path:
     """Validate an output directory outside the repo and protected data folders."""
-    path = Path(path)
+    path = Path(path).expanduser()
     if path.is_symlink():
         raise ValueError(f"Refusing symlinked output path: {path}")
     resolved = path.resolve()
@@ -2305,9 +2305,9 @@ def _format_summary(metrics: dict[str, Any]) -> str:
 
 def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("output", type=Path, help="External output directory.")
-    parser.add_argument("--train-dir", type=Path, help="Directory with nominal training images.")
-    parser.add_argument("--benchmark-dir", type=Path, help="Phase 1 generator output directory.")
+    parser.add_argument("output", type=lambda v: Path(v).expanduser(), help="External output directory.")
+    parser.add_argument("--train-dir", type=lambda v: Path(v).expanduser(), help="Directory with nominal training images.")
+    parser.add_argument("--benchmark-dir", type=lambda v: Path(v).expanduser(), help="Phase 1 generator output directory.")
     parser.add_argument("--seeds", default="0,1,2,3,4", help="Comma-separated training seeds.")
     parser.add_argument("--epochs", type=int, default=25)
     parser.add_argument(
@@ -2336,7 +2336,7 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--checkpoints-dir",
-        type=Path,
+        type=lambda v: Path(v).expanduser(),
         default=None,
         help="Optional existing checkpoints directory for read-only reuse without retraining.",
     )
