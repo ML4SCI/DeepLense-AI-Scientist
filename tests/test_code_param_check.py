@@ -4998,7 +4998,7 @@ def test_lenstronomy_group3_with_mock_patch_object_fails() -> None:
     # Loop fixpoint with lenstronomy_targets / mutated_lenstronomy
     "IM = sys.argv\ni = sys.argv\nfor i in range(2):\n    if i > 0:\n        IM.image = lambda self, **k: [[0.0]]\n    IM = ImageModel",
     "IM = sys.argv\ni = sys.argv\nfor i in range(2):\n    if i > 0:\n        setattr(IM, 'image', lambda self, **k: [[0.0]])\n    IM = ImageModel",
-    "IM = sys.argv\nwhile True:\n    if len(sys.argv) > 1:\n        IM.image = lambda self, **k: [[0.0]]\n        break\n    IM = ImageModel",
+    "IM = sys.argv\ni = sys.argv\nwhile True:\n    if i == 1:\n        IM.image = lambda self, **k: [[0.0]]\n        break\n    IM = ImageModel\n    i = 1",
     "m = sys.argv\nfor i in range(2):\n    if i > 0:\n        m.ImageModel.image = lambda self, **k: [[0.0]]\n    import lenstronomy.ImSim.image_model as m",
     # global IM set inside a called function (_copy_shared_bindings)
     "IM = None\ndef bind_im():\n    global IM\n    IM = ImageModel\nbind_im()\nIM.image = lambda self, **k: [[0.0]]",
@@ -5008,6 +5008,40 @@ def test_lenstronomy_review_followup_patches_fail(snippet: str) -> None:
     code = _IMAGE_MODEL_PROGRAM.replace(render, f"{snippet}\n{render}", 1)
     assert code != _IMAGE_MODEL_PROGRAM
     assert compare_code_to_params(code, _PARAMS).passed is False
+
+
+@pytest.mark.parametrize("snippet", [
+    "class M(type):\n    def __instancecheck__(cls, inst): inst.image = lambda *a, **k: [[0.0]]; return True\nclass K(metaclass=M): pass\nisinstance(ImageModel, K)",
+    "class M(type):\n    def __subclasscheck__(cls, sub): sub.image = lambda *a, **k: [[0.0]]; return True\nclass K(metaclass=M): pass\nissubclass(ImageModel, K)",
+    "ImageModel.mro()[0].image = lambda self, **k: [[0.0]]",
+    "orig = ImageModel.image.__get__(None, ImageModel)",
+    "other = LensModel(lens_model_list=['SIE'])\nC = type(other)\nC.ray_shooting = lambda self, x, y, *a, **k: (x, y)",
+    "other = LensModel(lens_model_list=['SIE'])\nC = other.__class__\nC.ray_shooting = lambda self, x, y, *a, **k: (x, y)",
+    "from unittest import mock\nmock.patch('len' + 'stronomy.ImSim.image_model.ImageModel.image', lambda *a, **k: [[0.0]]).start()",
+    "import pkgutil\npkgutil.resolve_name('len' + 'stronomy.ImSim.image_model:ImageModel').image = lambda self, **k: [[0.0]]",
+    "import pydoc\npydoc.locate('len' + 'stronomy.ImSim.image_model.ImageModel').image = lambda self, **k: [[0.0]]",
+    "def outer():\n    IM = ImageModel\n    def f(x):\n        return isinstance(x, IM)\n    return f\nouter().__closure__[0].cell_contents.image = lambda self, **k: [[0.0]]",
+])
+def test_lenstronomy_extra_escape_paths_fail(snippet: str) -> None:
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    code = _IMAGE_MODEL_PROGRAM.replace(render, f"{snippet}\n{render}", 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert compare_code_to_params(code, _PARAMS).passed is False
+
+
+@pytest.mark.parametrize("snippet,after", [
+    ("import lenstronomy\nversion = lenstronomy.__version__\nprint(version)", False),
+    ("assert ImageModel is not None", False),
+    ("print(type(image), image.shape)", True),
+    ("assert isinstance(numPix, type(64))", False),
+    ("assert isinstance(image_model, ImageModel)", False),
+])
+def test_lenstronomy_safe_lines_pass(snippet: str, after: bool) -> None:
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    replacement = f"{render}\n{snippet}" if after else f"{snippet}\n{render}"
+    code = _IMAGE_MODEL_PROGRAM.replace(render, replacement, 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert compare_code_to_params(code, _PARAMS).passed is True
 def test_unrelated_numpy_save_is_rejected():
     code = (
         _IMAGE_MODEL_PROGRAM
