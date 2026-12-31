@@ -81,12 +81,15 @@ Where each field is looked for:
 * PSF kernel: ``PSFBlock`` has no kernel field, so a ``'PIXEL'`` PSF is rendered
   from a ``kernel_point_source`` the check cannot compare to anything. Whenever the
   rendering PSF is ``'PIXEL'``, ``psf_kernel`` is reported UNRESOLVED.
-* Builder arguments: ``data_configure_simple``, ``ImageData`` and ``PSF`` take more
-  arguments than the parameter set describes (``center_ra``, ``ra_shift``,
-  ``truncation``, ...). Each one the script passes, by keyword, by position or
-  through a ``**`` dict, must equal lenstronomy 1.9.2's default; otherwise it
-  diverges. A name the table does not know, a positional argument past the end of
-  the signature, or a value computed at runtime is UNRESOLVED, never skipped.
+* Builder arguments: ``data_configure_simple``, ``ImageData``, ``PSF``, ``LensModel``,
+  ``LightModel`` and ``ImageModel`` take more arguments than the parameter set
+  describes (``center_ra``, ``ra_shift``, ``truncation``, ``multi_plane``, ...), and
+  ``kwargs_numerics`` holds the arguments of ``Numerics``. Each one the script
+  passes, by keyword, by position or through a ``**`` dict, must equal lenstronomy
+  1.9.2's default; otherwise it diverges. A name the table does not know, a
+  positional argument past the end of the signature, or a value computed at
+  runtime is UNRESOLVED, never skipped. ``z_lens`` and ``z_source`` are described
+  by the parameter set and left to the redshift check.
 """
 
 from __future__ import annotations
@@ -130,6 +133,32 @@ _BUILDER_SIGNATURES = {
         ("ra_at_xy_0", 0), ("dec_at_xy_0", 0), ("transform_pix2angle", None),
         ("ra_shift", 0), ("dec_shift", 0),
     ),
+    "LensModel": (
+        ("lens_model_list", _NO_DEFAULT), ("z_lens", None), ("z_source", None),
+        ("lens_redshift_list", None), ("cosmo", None), ("multi_plane", False),
+        ("numerical_alpha_class", None), ("observed_convention_index", None),
+        ("z_source_convention", None), ("cosmo_interp", False), ("z_interp_stop", None),
+        ("num_z_interp", 100), ("kwargs_interp", None),
+    ),
+    "LightModel": (
+        ("light_model_list", _NO_DEFAULT), ("deflection_scaling_list", None),
+        ("source_redshift_list", None), ("smoothing", 0.001), ("sersic_major_axis", None),
+    ),
+    "ImageModel": (
+        ("data_class", _NO_DEFAULT), ("psf_class", _NO_DEFAULT), ("lens_model_class", None),
+        ("source_model_class", None), ("lens_light_model_class", None),
+        ("point_source_class", None), ("extinction_class", None),
+        ("kwargs_numerics", None), ("kwargs_pixelbased", None),
+    ),
+    # The keys kwargs_numerics may hold: Numerics.__init__ without pixel_grid and psf.
+    "kwargs_numerics": (
+        ("supersampling_factor", 1), ("compute_mode", "regular"),
+        ("supersampling_convolution", False), ("supersampling_kernel_size", 5),
+        ("flux_evaluate_indexes", None), ("supersampled_indexes", None),
+        ("compute_indexes", None), ("point_source_supersampling_factor", 1),
+        ("convolution_kernel_size", None), ("convolution_type", "fft_static"),
+        ("truncation", 4),
+    ),
 }
 # The arguments the field comparisons already judge. kernel_point_source is judged by
 # the PIXEL rule below; GAUSSIAN and NONE never read it.
@@ -137,8 +166,20 @@ _DESCRIBED_ARGUMENTS = {
     "data_configure_simple": frozenset({"numPix", "deltaPix", "exposure_time", "background_rms"}),
     "PSF": frozenset({"psf_type", "fwhm", "pixel_size", "kernel_point_source"}),
     "ImageData": frozenset(),
+    # z_lens and z_source are in the parameter set: the redshift check judges them, not these defaults.
+    "LensModel": frozenset({"lens_model_list", "z_lens", "z_source"}),
+    "LightModel": frozenset({"light_model_list"}),
+    # lens_light_model_class, point_source_class and extinction_class change the image only when
+    # image() also gets kwargs_lens_light, kwargs_ps or kwargs_extinction, which the extra-render-kwargs
+    # check already judges. kwargs_numerics is judged key by key.
+    "ImageModel": frozenset({
+        "data_class", "psf_class", "lens_model_class", "source_model_class", "kwargs_numerics",
+        "lens_light_model_class", "point_source_class", "extinction_class",
+    }),
+    "kwargs_numerics": frozenset(),
 }
 _EXTRA_POSITIONAL = "<positional>"  # stands for arguments past the end of a signature
+_OPAQUE_NUMERICS = "<kwargs_numerics>"  # stands for a kwargs_numerics the check cannot read
 # The keys of data_configure_simple's dict: ImageData(**kwargs_data, background_rms=None) gives
 # background_rms twice, and Python raises TypeError.
 _KWARGS_DATA_KEYS = frozenset({
@@ -147,10 +188,10 @@ _KWARGS_DATA_KEYS = frozenset({
 
 # The leading parameters of the calls the check follows (identical in 1.9.2 and 1.14).
 _PARAMETERS = {
-    "LensModel": ("lens_model_list",),
-    "LightModel": ("light_model_list",),
+    "LensModel": tuple(name for name, _ in _BUILDER_SIGNATURES["LensModel"]),
+    "LightModel": tuple(name for name, _ in _BUILDER_SIGNATURES["LightModel"]),
     "PSF": tuple(name for name, _ in _BUILDER_SIGNATURES["PSF"]),
-    "ImageModel": ("data_class", "psf_class", "lens_model_class", "source_model_class"),
+    "ImageModel": tuple(name for name, _ in _BUILDER_SIGNATURES["ImageModel"]),
     "data_configure_simple": tuple(name for name, _ in _BUILDER_SIGNATURES["data_configure_simple"]),
     "image": (
         "kwargs_lens", "kwargs_source", "kwargs_lens_light", "kwargs_ps",
@@ -2387,6 +2428,8 @@ def _arguments(
             for k, v in mapping.items():
                 if isinstance(k, str):
                     bind(k, v)
+                else:
+                    opaque = True  # Python raises TypeError: keywords must be strings
         else:
             opaque = True
     for name in twice:
@@ -2396,13 +2439,46 @@ def _arguments(
     if opaque:
         for name in names:
             out.setdefault(name, UNRESOLVED)
+        if extra_positional is not None:
+            out[extra_positional] = UNRESOLVED
     return out
 
 
 def _undescribed_arguments(builder: str, args: dict[str, Any]) -> dict[str, Any]:
-    """The arguments the call passes that the validated parameter set does not describe."""
-    described = _DESCRIBED_ARGUMENTS[builder]
-    return {k: v for k, v in args.items() if k not in described}
+    """The arguments the call passes that the validated parameter set does not describe.
+
+    One that equals its default is left out, so two builders that differ only in
+    writing a default out stay equal when their branches meet.
+    """
+    described, defaults = _DESCRIBED_ARGUMENTS[builder], dict(_BUILDER_SIGNATURES[builder])
+    return {
+        k: v
+        for k, v in args.items()
+        if k not in described
+        and not (defaults.get(k, _NO_DEFAULT) is not _NO_DEFAULT and _argument_is_default(defaults[k], v))
+    }
+
+
+def _undescribed_numerics(value: Any) -> dict[str, Any]:
+    """The keys of kwargs_numerics that are not at Numerics' default.
+
+    A kwargs_numerics the check cannot read (computed at runtime, not a dict, or with a
+    key that is not a string) is reported under ``_OPAQUE_NUMERICS``.
+    """
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        return {_OPAQUE_NUMERICS: UNRESOLVED}
+    defaults = dict(_BUILDER_SIGNATURES["kwargs_numerics"])
+    out: dict[str, Any] = {}
+    for key, item in value.items():
+        if not isinstance(key, str):
+            out[_OPAQUE_NUMERICS] = UNRESOLVED
+        elif key in defaults and item != UNRESOLVED and _argument_is_default(defaults[key], item):
+            continue
+        else:
+            out[key] = item
+    return out
 
 
 def _build(
@@ -2445,7 +2521,9 @@ def _build(
         }
         if call.args:
             extras[_EXTRA_POSITIONAL] = UNRESOLVED
-        return _Built("ImageData", {"config": snapshot, "extras": extras}, _new_ids(alloc))
+        return _Built(
+            "ImageData", {"config": snapshot, "extras": _undescribed_arguments("ImageData", extras)}, _new_ids(alloc)
+        )
     given_twice: set[str] = set()
     args = _arguments(
         call, symbols, _PARAMETERS[name], alloc, built, mutated, bound, given_twice,
@@ -2479,14 +2557,16 @@ def _build(
         return _Built(
             "ImageModel",
             {"data": args.get("data_class"), "psf": args.get("psf_class"),
-             "lens": args.get("lens_model_class"), "source": args.get("source_model_class")},
+             "lens": args.get("lens_model_class"), "source": args.get("source_model_class"),
+             "extras": _undescribed_arguments(name, args),
+             "numerics": _undescribed_numerics(args.get("kwargs_numerics"))},
             _new_ids(alloc),
         )
     # LensModel/LightModel read the model-name list at construction time, so snapshot it.
     models = args.get(_PARAMETERS[name][0], _MISSING)
     if isinstance(models, list):
         models = _TrackedList(models, _new_ids(alloc)) if alloc else list(models)
-    return _Built(name, {"models": models}, _new_ids(alloc))
+    return _Built(name, {"models": models, "extras": _undescribed_arguments(name, args)}, _new_ids(alloc))
 
 
 def _truth(node: ast.AST, symbols: dict[str, Any], bound: frozenset[str] = frozenset()) -> bool | None:
@@ -6837,10 +6917,15 @@ def extract_lenstronomy_inputs(code: str) -> _Extracted:
         model = _component(image_model, role, kind, f)
         if isinstance(model, _Built):
             setattr(found, attr, model.fields["models"])
+            found.builder_extras[kind] = model.fields["extras"]
         elif model == UNRESOLVED:
             setattr(found, attr, UNRESOLVED)
         elif model is None:
             setattr(found, attr, f.get(f"assigned:{attr}", _MISSING))
+
+    if isinstance(image_model, _Built) and image_model.kind == "ImageModel":
+        found.builder_extras["ImageModel"] = image_model.fields["extras"]
+        found.builder_extras["kwargs_numerics"] = image_model.fields["numerics"]
 
     psf = _component(image_model, "psf", "PSF", f)
     if isinstance(psf, _Built):
@@ -6899,6 +6984,8 @@ def _argument_is_default(default: Any, actual: Any) -> bool:
         return actual is None
     if isinstance(default, bool):
         return isinstance(actual, (bool, int)) and bool(actual) == default
+    if isinstance(default, str):
+        return isinstance(actual, str) and actual == default
     return _numbers_match(default, actual)
 
 
@@ -7048,14 +7135,17 @@ def compare_code_to_params(code: str, params: LensParameterSet) -> CodeParamComp
         defaults = dict(_BUILDER_SIGNATURES[builder])
         for name, actual in sorted(extras.items()):
             field = f"{builder}.{name}"
-            if name not in defaults:
+            if name == _OPAQUE_NUMERICS:
+                unresolved.append("ImageModel.kwargs_numerics")
+            elif name not in defaults:
                 unknown_argument_fields.add(field)
                 unresolved.append(field)
             elif actual == UNRESOLVED or defaults[name] is _NO_DEFAULT:
                 unresolved.append(field)
             elif not _argument_is_default(defaults[name], actual):
                 omitted_default_fields.add(field)
-                diverged.append(FieldComparison(field=field, expected=defaults[name], actual=actual))
+                shown = f"a {actual.kind} object" if isinstance(actual, _Built) else _unwrap(actual)
+                diverged.append(FieldComparison(field=field, expected=defaults[name], actual=shown))
 
     messages: list[str] = list(found.output_errors)
     for d in diverged:
@@ -7084,6 +7174,10 @@ def compare_code_to_params(code: str, params: LensParameterSet) -> CodeParamComp
             messages.append(
                 f"{f}: not an argument lenstronomy 1.9.2 documents for this call, so its "
                 "effect on the image cannot be verified — remove it."
+            )
+        elif f in {f"ImageData.{key}" for key in _KWARGS_DATA_KEYS}:
+            messages.append(
+                f"{f}: kwargs_data already holds it — build ImageData(**kwargs_data) and leave it out."
             )
         elif f == _PSF_KERNEL_FIELD:
             messages.append(
