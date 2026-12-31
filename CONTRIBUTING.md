@@ -4,7 +4,8 @@ Thanks for helping. This page covers how to pick up work and what a pull request
 
 ## Picking up an issue
 
-- Comment on the issue first and wait to be assigned before you start.
+- Comment on the issue first with a short plan, and wait to be assigned before you start.
+- Check the issue comments for a maintainer's scope before you push. If the scope differs from your plan, follow the maintainer's scope.
 - One assigned issue per person at a time.
 - An assigned issue with no activity for 2 weeks may be reassigned.
 
