@@ -87,6 +87,50 @@ def test_trim_never_starts_mid_turn():
     assert calls == returns
 
 
+def test_trim_does_not_start_at_mixed_tool_return_request():
+    messages = [
+        ModelRequest(
+            parts=[
+                SystemPromptPart("rules"),
+                UserPromptPart("question 1"),
+            ]
+        ),
+        ModelResponse(
+            parts=[ToolCallPart("lookup", {}, tool_call_id="c1")]
+        ),
+        ModelRequest(
+            parts=[
+                ToolReturnPart("lookup", "ok", tool_call_id="c1"),
+                UserPromptPart("continuation"),
+            ]
+        ),
+        ModelResponse(parts=[TextPart("answer")]),
+        ModelRequest(parts=[UserPromptPart("question 2")]),
+    ]
+
+    store = InMemorySessionStore(max_messages_per_session=3)
+    sid = store.create_session()
+    store.add_messages(sid, messages)
+
+    history = store.get_history(sid)
+
+    calls = {
+        p.tool_call_id
+        for m in history
+        for p in m.parts
+        if isinstance(p, ToolCallPart)
+    }
+    returns = {
+        p.tool_call_id
+        for m in history
+        for p in m.parts
+        if isinstance(p, ToolReturnPart)
+    }
+
+    assert returns <= calls
+    assert _has_system_prompt(history[0])
+    assert _first_user_prompt(history[0]) == "question 2"
+
 def test_a_single_turn_longer_than_the_limit_is_kept_whole():
     turns = [_turn(1, system=True), _turn(2, tool=True)]
     store, sid = _store_with(turns, max_messages=3)

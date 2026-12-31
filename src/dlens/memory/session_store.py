@@ -6,15 +6,17 @@ from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
     SystemPromptPart,
-    UserPromptPart,
 )
 
 
 def _starts_turn(message: ModelMessage) -> bool:
     """True for a request that carries a new user prompt."""
-    return isinstance(message, ModelRequest) and any(
-        isinstance(part, UserPromptPart) for part in message.parts
-    )
+    if not isinstance(message, ModelRequest):
+        return False
+
+    kinds = {part.part_kind for part in message.parts}
+
+    return "user-prompt" in kinds and "tool-return" not in kinds
 
 
 class InMemorySessionStore:
