@@ -2690,6 +2690,28 @@ def _same_snapshot(a: tuple[Any, ...], b: tuple[Any, ...]) -> bool:
     )
 
 
+class _Scope:
+    """The module, or one call of a function: which names are its own, and where its ``def`` stands."""
+
+    def __init__(
+        self,
+        fn: ast.FunctionDef | ast.AsyncFunctionDef | None = None,
+        parent: _Scope | None = None,
+        own: frozenset[str] = frozenset(),
+        declared_global: frozenset[str] = frozenset(),
+    ) -> None:
+        self.fn = fn
+        self.parent = parent  # the scope the def ran in; None for the module
+        self.own = own
+        self.declared_global = declared_global
+        # What names of this scope held at the last call made by code that sees them. Code that has
+        # its own variable of that name doesn't, and what it calls may.
+        self.kept = _State()
+        self.kept_defs: dict[str, tuple[Any, bool, dict[int, Any]]] = {}
+        self.stale: set[str] = set()  # names that may have been rebound since
+        self.bound_ids: dict[str, tuple[set[int], set[int]]] = {}  # the objects they were bound to
+
+
 class _State:
     """The names bound on one control-flow path, and what that path built and rendered."""
 
@@ -3127,6 +3149,11 @@ class _Walker:
         self._global_writes: list[set[str]] = []
         self._nonlocal_writes: list[set[tuple[str, int]]] = []
         self._frame_defs: list[list[ast.FunctionDef | ast.AsyncFunctionDef]] = []
+        self._module_scope = _Scope()
+        self._scopes: list[_Scope] = [self._module_scope]  # the module and every call in progress
+        self._home: dict[int, _Scope] = {}  # by id(def, lambda or class): the scope it last ran in
+        # Objects that names of finished calls held, by id(function) and name: a closure still sees them.
+        self._outlived: dict[tuple[int, str], tuple[set[int], set[int]]] = {}
 
     def _alloc(self) -> int:
         self._next_obj_id += 1
@@ -4162,6 +4189,7 @@ class _Walker:
                 if self.calls(expr, state):  # default values run when the def does
                     return True
             self._capture_defaults(node, state)
+            self._home[id(node)] = self._scopes[-1]
             self._replace_def(node.name, node, state)  # the body runs only where it is called
             if self._frame_defs:
                 self._frame_defs[-1].append(node)
@@ -4405,6 +4433,7 @@ class _Walker:
         for expr in (*node.bases, *(k.value for k in node.keywords)):
             if self.calls(expr, state):
                 return True
+        self._home[id(node)] = self._scopes[-1]
         saved, saved_maybe = dict(self.functions), set(self._maybe_rebound)
         body = state.copy()
         class_globals = _direct_globals(node.body)
@@ -4473,6 +4502,12 @@ class _Walker:
             if self._exc_scopes and not safe_literal_globals:
                 self._may_rebind(class_shared, state)
             else:
+                here = self._scopes[-1]
+                hidden = {n for n in class_globals if self._owner(here, n) is not self._module_scope}
+                for name in hidden:
+                    self._note_rebound(self._module_scope, name, body)
+                class_shared -= hidden
+                overwritten_shared -= hidden
                 self._copy_shared(class_shared - overwritten_shared, body, state)
                 self._may_rebind(overwritten_shared, state)
                 for name in overwritten_shared:
@@ -4554,7 +4589,10 @@ class _Walker:
         # evidence that its global assignments have already happened.
         self._may_rebind(shared, state)
         names = tuple(sorted(self.read_names(fn) - self.safe_rebound_names(fn)))
-        state.walked[id(fn)] = (names, _snapshot(state, names))
+        if self._sees_same(fn, names):
+            state.walked[id(fn)] = (names, _snapshot(state, names))
+        else:
+            state.walked.pop(id(fn), None)
         self._record_exc_point(state)
 
     def _default_target_ids(self, expr: ast.expr, state: _State, built: dict[int, Any] | None) -> set[int]:
@@ -4794,7 +4832,11 @@ class _Walker:
         if before is None or id(fn) in self._escaped_early:
             return False
         names = tuple(sorted(self.read_names(fn) - self.safe_rebound_names(fn)))
-        return before[0] == names and _same_snapshot(before[1], _snapshot(state, names))
+        return (
+            before[0] == names
+            and self._sees_same(fn, names)
+            and _same_snapshot(before[1], _snapshot(state, names))
+        )
 
     def run_escaped(self, state: _State) -> None:
         """A call the check cannot follow may run any function that escaped earlier.
@@ -5432,6 +5474,7 @@ class _Walker:
                 if self.calls(expr, state, built, walrus_state=walrus_state):
                     return True
             self._capture_defaults(self.lambda_def(node), state, built)
+            self._home[id(self.lambda_def(node))] = self._scopes[-1]
             # The body runs only when called, perhaps later or elsewhere: what it changes counts now.
             self.escape_function(self.lambda_def(node), state)
             return False
@@ -6149,6 +6192,147 @@ class _Walker:
             if value_ids:
                 state.value_aliases[name] = value_ids
 
+    def _owner(self, scope: _Scope, name: str) -> _Scope:
+        """The scope whose variable ``name`` is when code in ``scope`` reads it."""
+        while scope.parent is not None:
+            if name in scope.declared_global:
+                return self._module_scope
+            if name in scope.own:
+                return scope
+            scope = scope.parent
+        return scope
+
+    def _sees_same(self, fn: ast.FunctionDef | ast.AsyncFunctionDef, names: tuple[str, ...]) -> bool:
+        """Is each name the same variable where ``fn`` was defined as in the code running now?"""
+        here = self._scopes[-1]
+        home = self._home.get(id(fn), here)
+        return home is here or all(self._owner(home, n) is self._owner(here, n) for n in names)
+
+    def _note_rebound(self, owner: _Scope, name: str, state: _State) -> None:
+        """``name`` of ``owner`` may hold what ``state`` has for it now."""
+        owner.stale.add(name)
+        ids, value_ids = owner.bound_ids.setdefault(name, (set(), set()))
+        held = _held_ids(state, name)
+        ids |= held[0]
+        value_ids |= held[1]
+
+    def _enter_scope(self, scope: _Scope, state: _State, local: _State) -> _State:
+        """Turn ``local``, a copy of the caller's names, into what ``scope``'s body sees.
+
+        A free name is the variable of the scope the function was defined in, as it is now. The
+        caller's state has it, unless the caller sees another variable of that name. Then it is what
+        the name held when it was last seen, or unknown if it may have been rebound since.
+        Returns the names as they are where the function was defined, for its defaults.
+        """
+        here, home = self._scopes[-1], scope.parent
+        assert home is not None
+        names = set(scope.own).union(*(s.own for s in self._scopes))
+        outer: _Scope | None = home
+        while outer is not None:
+            names |= outer.own
+            outer = outer.parent
+        for name in names:
+            owner = self._owner(here, name)
+            _copy_shared_bindings({name}, state, owner.kept)
+            owner.kept_defs[name] = (
+                self.functions.get(name), name in self._maybe_rebound, dict(self._other_defs.get(name, {}))
+            )
+            owner.stale.discard(name)
+        for s in self._scopes:
+            self._invalidate_in_place(state.mutated, s.kept)
+        self.functions, self._maybe_rebound = dict(self.functions), set(self._maybe_rebound)
+        self._other_defs = {k: dict(v) for k, v in self._other_defs.items()}
+        defs_before = dict(self.functions)
+        for name in names:
+            owner = self._owner(home, name)
+            if owner is not self._owner(here, name):
+                self._switch_name(name, owner, local)
+        outside = local.copy()
+        for name in scope.declared_global:
+            if self._owner(home, name) is not self._module_scope:
+                self._switch_name(name, self._module_scope, local)
+        for name in scope.own:
+            self._drop_name(name, local)
+        if self.functions != defs_before:
+            self._defs += 1
+        for name in scope.declared_global:
+            self._module_scope.stale.add(name)
+        return outside
+
+    def _switch_name(self, name: str, owner: _Scope, local: _State) -> None:
+        """``name`` is ``owner``'s variable in ``local`` from here on."""
+        known = name not in owner.stale and any(s is owner for s in self._scopes)
+        self._drop_name(name, local)
+        if known:
+            self._copy_binding(name, owner.kept, local)
+        else:
+            ids, value_ids = _held_ids(owner.kept, name)
+            for more in (owner.bound_ids.get(name), self._outlived.get((id(owner.fn), name))):
+                if more:
+                    ids, value_ids = ids | more[0], value_ids | more[1]
+            local.symbols[name] = UNRESOLVED
+            local.render_values[name] = UNRESOLVED
+            if ids:
+                local.aliases[name] = ids
+            if value_ids:
+                local.value_aliases[name] = value_ids
+        fn, maybe, others = owner.kept_defs.get(name, (None, False, {}))
+        if fn is not None:
+            self.functions[name] = fn
+        if others:
+            self._other_defs[name] = dict(others)
+        if maybe or not known:
+            self._maybe_rebound.add(name)
+
+    def _drop_name(self, name: str, state: _State) -> None:
+        for table in (state.symbols, state.aliases, state.value_aliases, state.render_values):
+            table.pop(name, None)
+        self.functions.pop(name, None)
+        self._maybe_rebound.discard(name)
+        self._other_defs.pop(name, None)
+
+    @staticmethod
+    def _copy_binding(name: str, src: _State, dst: _State) -> None:
+        for attr in ("symbols", "render_values"):
+            if name in getattr(src, attr):
+                getattr(dst, attr)[name] = getattr(src, attr)[name]
+        for attr in ("aliases", "value_aliases"):
+            if name in getattr(src, attr):
+                getattr(dst, attr)[name] = set(getattr(src, attr)[name])
+
+    def _leave_scope(
+        self, scope: _Scope, end: _State, global_names: set[str], nonlocal_pairs: set[tuple[str, int]]
+    ) -> tuple[set[str], set[str]]:
+        """After a call: note what it may have rebound outside its own scope.
+
+        Returns the names the caller sees too: those to copy back, and those whose new value the
+        callee's own variable of that name hides.
+        """
+        here = self._scopes[-1]
+        writes = [(name, self._module_scope) for name in global_names]
+        writes += [
+            (name, self._owner(self._home[decl], name)) for name, decl in nonlocal_pairs if decl in self._home
+        ]
+        copied: set[str] = set()
+        unknown: set[str] = set()
+        for name, owner in writes:
+            seen = self._owner(scope, name) is owner
+            if seen:
+                self._note_rebound(owner, name, end)
+                owner.stale.add(name)
+            if self._owner(here, name) is owner:
+                (copied if seen else unknown).add(name)
+        for name in scope.own:
+            ids, value_ids = _held_ids(end, name)
+            if ids or value_ids:
+                old = self._outlived.setdefault((id(scope.fn), name), (set(), set()))
+                old[0].update(ids)
+                old[1].update(value_ids)
+            scope.kept_defs[name] = (
+                self.functions.get(name), name in self._maybe_rebound, dict(self._other_defs.get(name, {}))
+            )
+        return copied - unknown, unknown
+
     def run(
         self,
         fn: ast.FunctionDef | ast.AsyncFunctionDef,
@@ -6175,6 +6359,10 @@ class _Walker:
             for fn_id in cut_reached:
                 for ids in self._default_ids.get(fn_id, {}).values():
                     escaped_ids.update(ids)
+            for scope in self._scopes:
+                for name in cut_reads:
+                    escaped_ids.update(*_held_ids(scope.kept, name), *scope.bound_ids.get(name, ()))
+                scope.stale |= cut_globals | {n for n, _ in cut_nonlocals}
             if escaped_ids:
                 self._forgot_value = True
                 self.invalidate(escaped_ids, state)
@@ -6226,6 +6414,13 @@ class _Walker:
             save_events=state.save_events,
         )
         local.walked = dict(state.walked)  # what is already walked for these names stays walked
+        scope = _Scope(
+            fn, self._home.get(id(fn), self._scopes[-1]),
+            frozenset(_direct_local_bindings(fn)), frozenset(_direct_globals(fn.body)),
+        )
+        saved_functions, saved_maybe, saved_others = self.functions, self._maybe_rebound, self._other_defs
+        outside = self._enter_scope(scope, state, local)
+        entry_functions = dict(self.functions)
         defaults = dict(zip(positional[len(positional) - len(a.defaults):], a.defaults))
         defaults.update({p.arg: d for p, d in zip(a.kwonlyargs, a.kw_defaults) if d is not None})
         captured = self._default_ids.get(id(fn), {})
@@ -6305,7 +6500,7 @@ class _Walker:
             elif p in defaults and not escaped and (
                 p in captured_values
                 or p not in captured
-                or captured[p] == self._default_target_ids(defaults[p], state, built)
+                or captured[p] == self._default_target_ids(defaults[p], outside, built)
             ):
                 if p in captured_values:
                     # A scalar has no tracked objects, so the ids can't tell whether a name the
@@ -6314,7 +6509,7 @@ class _Walker:
                     default_val = captured_values[p]
                 else:
                     default_val = _resolve(
-                        defaults[p], state.symbols, self._alloc, built, state.mutated, self.bound_names
+                        defaults[p], outside.symbols, self._alloc, built, state.mutated, self.bound_names
                     )
                     self._record_built(default_val)
                 local.symbols[p] = default_val
@@ -6323,11 +6518,11 @@ class _Walker:
                     # through the parameter can still reach them.
                     d_ids = (
                         set(captured[p]) if p in captured
-                        else self._default_target_ids(defaults[p], state, built)
+                        else self._default_target_ids(defaults[p], outside, built)
                     )
                     if d_ids:
                         local.aliases[p] = d_ids
-                default_render = self._render_provenance(defaults[p], state, built)
+                default_render = self._render_provenance(defaults[p], outside, built)
                 if default_render is not None:
                     local.render_values[p] = default_render
             else:
@@ -6341,7 +6536,7 @@ class _Walker:
                     # may have been rebound since.
                     d_ids = (
                         set(captured[p]) if p in captured
-                        else self._default_target_ids(defaults[p], state, built)
+                        else self._default_target_ids(defaults[p], outside, built)
                     )
                     if d_ids:
                         local.aliases[p] = d_ids
@@ -6381,12 +6576,12 @@ class _Walker:
         fn_globals = frozenset(n for node in ast.walk(fn) if isinstance(node, ast.Global) for n in node.names)
         fn_nonlocal_pairs = _propagated_nonlocals(fn)
         fn_nonlocals = frozenset(name for name, _ in fn_nonlocal_pairs)
-        fn_locals = frozenset(_direct_local_bindings(fn))
+        fn_locals = scope.own
         shared = set(fn_globals | fn_nonlocals)
         self._nonlocal_writes.append(set(fn_nonlocal_pairs))
         self._frame_defs.append([])
-        saved_functions, saved_maybe = dict(self.functions), set(self._maybe_rebound)
         self.active.append(fn.name)
+        self._scopes.append(scope)
         self._call_frames.append((fn_globals, fn_nonlocals, fn_locals, self._isolated_scope_depth))
         self._global_writes.append(set(fn_globals))
         self.returns.append([])
@@ -6396,6 +6591,7 @@ class _Walker:
             propagated_globals = self._global_writes.pop()
             if self._global_writes:
                 self._global_writes[-1].update(propagated_globals)
+            self._scopes.pop()
         shared.update(propagated_globals)
         paths = self.returns.pop() + ([] if ended else [local])
         self._call_frames.pop()
@@ -6403,7 +6599,7 @@ class _Walker:
         frame_defs = self._frame_defs.pop()
         if self._frame_defs:
             self._frame_defs[-1].extend(frame_defs)
-        functions_changed = self.functions != saved_functions
+        functions_changed = self.functions != saved_functions or entry_functions != saved_functions
         propagated_nonlocals = self._nonlocal_writes.pop()
         nested_scopes = {
             id(n)
@@ -6418,7 +6614,15 @@ class _Walker:
         if self._nonlocal_writes:
             self._nonlocal_writes[-1].update(propagated_nonlocals)
         shared |= propagated_globals | {name for name, _ in propagated_nonlocals}
-        changed_shared = self._restore_functions(saved_functions, saved_maybe, shared)
+        final = _merge(paths) if paths else local
+        copied, unknown = self._leave_scope(scope, final, propagated_globals, propagated_nonlocals)
+        changed_shared = {
+            name for name in shared
+            if name in self._maybe_rebound or self.functions.get(name) is not entry_functions.get(name)
+        }
+        others = self._other_defs
+        self.functions, self._maybe_rebound = saved_functions, saved_maybe | (changed_shared & copied) | unknown
+        self._other_defs = {**saved_others, **{n: others[n] for n in copied if n in others}}
         if functions_changed:
             self._defs += 1
         if not paths:
@@ -6430,7 +6634,6 @@ class _Walker:
             self.invalidate(local.mutated, state)
             self._record_exc_point(state)
             return True
-        final = _merge(paths)
         state.walked = final.walked
         state.found = final.found
         state.last_render_ids = final.last_render_ids
@@ -6442,12 +6645,15 @@ class _Walker:
             returned_provenance = UNRESOLVED
         state.render_expr_values[id(call)] = returned_provenance
         self.invalidate(final.mutated, state)
-        overwritten_globals = (propagated_globals - fn_globals) & fn_locals
-        overwritten_nonlocals = {name for name, _ in propagated_nonlocals} & fn_locals
-        overwritten_shared = overwritten_globals | overwritten_nonlocals
-        self._copy_shared(shared - overwritten_shared, final, state)
-        self._may_rebind(overwritten_shared, state)
-        for name in overwritten_shared:
+        self._copy_shared(copied, final, state)
+        self._may_rebind(unknown, state)
+        for name in unknown:
+            for s in self._scopes:
+                ids, value_ids = s.bound_ids.get(name, (set(), set()))
+                if ids:
+                    state.aliases.setdefault(name, set()).update(ids)
+                if value_ids:
+                    state.value_aliases.setdefault(name, set()).update(value_ids)
             if name in _CONVENTIONAL:
                 state.found[f"assigned:{_CONVENTIONAL[name]}"] = UNRESOLVED
         self._escape_changed(frame_defs, changed_shared, state)
@@ -6477,6 +6683,15 @@ def _direct_globals(stmts: list[ast.stmt]) -> set[str]:
         else:
             stack.extend(ast.iter_child_nodes(current))
     return names
+
+
+def _held_ids(state: _State, name: str) -> tuple[set[int], set[int]]:
+    """The tracked objects ``name`` may hold, and those it may share values with."""
+    value = state.symbols.get(name)
+    return (
+        state.aliases.get(name, set()) | set(_obj_ids(value)),
+        state.value_aliases.get(name, set()) | set(_all_tracked_ids(value)),
+    )
 
 
 def _copy_shared_bindings(names: set[str], src: _State, dst: _State) -> None:
