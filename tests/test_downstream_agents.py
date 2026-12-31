@@ -299,6 +299,19 @@ def test_build_dataset_ref_rejects_non_2d_image_files_naming_the_first_file(
     assert str(raised.value) == f"{first_file}: expected a 2-D image, got shape {shape}"
 
 
+@pytest.mark.parametrize("shape", [(), (2, 2)])
+def test_build_dataset_ref_rejects_object_arrays_without_an_image(tmp_path: Path, shape):
+    np.save(tmp_path / "axion_0.npy", np.empty(shape, dtype=object), allow_pickle=True)
+
+    first_file = tmp_path / "axion_0.npy"
+    with pytest.raises(ValueError) as raised:
+        build_dataset_ref(str(tmp_path), ["axion"])
+
+    assert str(raised.value) == (
+        f"{first_file}: object array has no image (shape {shape})"
+    )
+
+
 def test_build_dataset_ref_rejects_empty_object_array_file(tmp_path: Path):
     np.save(tmp_path / "no_sub_0.npy", np.array([], dtype=object), allow_pickle=True)
     np.save(tmp_path / "cdm_0.npy", np.zeros((2, 2)))

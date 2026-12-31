@@ -34,8 +34,14 @@ def _iter_class_files(root: str, class_names: Sequence[str]) -> list[tuple[str, 
 
 def _load_image(fp: str) -> np.ndarray:
     item = load_npy(fp)
+    if 0 in item.shape:
+        raise ValueError(f"{fp}: image has zero size (shape {item.shape})")
     if item.dtype == object:
+        if item.ndim != 1 or item.shape[0] == 0:
+            raise ValueError(f"{fp}: object array has no image (shape {item.shape})")
         item = np.asarray(item[0])
+        if 0 in item.shape:
+            raise ValueError(f"{fp}: image has zero size (shape {item.shape})")
     return item
 
 
@@ -52,13 +58,7 @@ def build_dataset_ref(root: str, class_names: Sequence[str]) -> DatasetRef:
             f"(requested classes={classes})."
         )
     first_file = per_class[0][1][0]
-    sample = load_npy(first_file)
-    if 0 in sample.shape:
-        raise ValueError(f"{first_file}: image has zero size (shape {sample.shape})")
-    if sample.dtype == object:  # official axion files store [image, axion_mass]
-        sample = np.asarray(sample[0])
-        if 0 in sample.shape:
-            raise ValueError(f"{first_file}: image has zero size (shape {sample.shape})")
+    sample = _load_image(first_file)
     if sample.ndim != 2:
         raise ValueError(f"{first_file}: expected a 2-D image, got shape {sample.shape}")
     total = sum(len(files) for _, files in per_class)
