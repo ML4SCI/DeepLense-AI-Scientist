@@ -2,7 +2,9 @@
 
 `cases.json` holds programs for the lenstronomy code check
 (`dlens.tools._code_param_check.compare_code_to_params`), collected from the
-reviews of the code check pull requests since December 2026.
+reviews of the code check pull requests since December 2026. An
+`issue_<N>.json` file next to it adds the cases for issue #N. All files
+together are the corpus.
 
 - `expect: "fail"`: the check must not pass the program. Either it
   changes a parameter at run time, or it does something the check can't prove
@@ -35,7 +37,8 @@ case is missing from either run. Fixed false passes, new false failures and new
 crashes are listed too but don't fail it. With `--base-corpus` (the base
 branch's `cases.json`), `compare` also fails when a base case was removed or
 changed, when `program`, `params` or `anchor` changed, or when that file
-doesn't exist.
+doesn't exist. Both `--corpus` and `--base-corpus` take the path of a
+`cases.json` and read the issue files next to it, too.
 
 The `CI (code check corpus)` workflow runs both commands on every pull request
 that touches the code check, with the base branch as the base run and the base
@@ -56,6 +59,29 @@ Existing cases can only be added to: removing or changing one (including its
 the corpus. If an existing case really is mislabelled, a maintainer reviews
 that change by hand.
 
-Append to `cases` with the next free `id` (`c1183`, ...), a short `label`, the
-`kind` and `expect` fields, and the code. A pull request that closes a false
-pass should add the case it fixes, so the fix stays fixed.
+New cases go into `issue_<N>.json`, where N is the number of the issue that the
+pull request is for. Create the file if it isn't there yet:
+
+```json
+{
+ "cases": [
+  {
+   "id": "1213-01",
+   "label": "a short description of what the program does",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "kwargs_lens[0]['theta_E'] = 9.9"
+   ]
+  }
+ ]
+}
+```
+
+The `id` is the issue number and a counter (`1213-01`, `1213-02`, ...), so two
+pull requests for different issues never need the same id or change the same
+file. `program`, `params` and `anchor` stay in `cases.json`. A pull request that
+closes a false pass should add the case it fixes, so the fix stays fixed.
+
+A pull request that already adds its cases to `cases.json` (`c1183`, ...) can
+leave them there. Both ways are checked the same.

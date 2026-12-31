@@ -19,7 +19,6 @@ def corpus():
 def test_corpus_is_well_formed(corpus):
     ids = [case["id"] for case in corpus["cases"]]
     assert len(ids) == len(set(ids))
-    assert all(re.fullmatch(r"c\d{4}", cid) for cid in ids)
     for case in corpus["cases"]:
         assert case["kind"] in corpus_script.KINDS, case["id"]
         assert case["expect"] in corpus_script.EXPECTS, case["id"]
@@ -27,6 +26,68 @@ def test_corpus_is_well_formed(corpus):
         fields = ("old", "new") if case["kind"] == "replace" else ("code",)
         assert all(isinstance(case[f], list) and case[f] for f in fields), case["id"]
         assert corpus_script.build_program(corpus, case)
+
+
+def test_case_ids_match_their_file():
+    # Ids with the issue number in them can't clash between two open pull requests.
+    issue_files = corpus_script.issue_files()
+    # A JSON file with another name wouldn't be read, and its cases would never be checked.
+    names = {path.name for path in corpus_script.CORPUS.parent.glob("*.json")}
+    assert names == {"cases.json", *(path.name for path in issue_files.values())}
+    main_file = json.loads(corpus_script.CORPUS.read_text(encoding="utf-8"))
+    assert all(re.fullmatch(r"c\d{4}", case["id"]) for case in main_file["cases"])
+    for issue, path in issue_files.items():
+        extra = json.loads(path.read_text(encoding="utf-8"))
+        assert set(extra) == {"cases"}, path.name  # program, params and anchor are only in cases.json
+        assert extra["cases"], path.name
+        assert all(re.fullmatch(rf"{issue}-\d{{2,}}", case["id"]) for case in extra["cases"]), path.name
+
+
+def _write_cases(folder, name, *ids, **shared):
+    cases = [{"id": cid, "label": cid, "kind": "insert", "code": [f"x = '{cid}'"], "expect": "fail"} for cid in ids]
+    folder.mkdir(exist_ok=True)
+    (folder / name).write_text(json.dumps({**shared, "cases": cases}), encoding="utf-8")
+    return folder / name
+
+
+def test_load_corpus_reads_the_issue_files_next_to_it(tmp_path):
+    corpus_file = _write_cases(tmp_path, "cases.json", "c0001", "c0002", program=["p"], params={}, anchor="a")
+    assert [case["id"] for case in corpus_script.load_corpus(corpus_file)["cases"]] == ["c0001", "c0002"]
+    _write_cases(tmp_path, "issue_1213.json", "1213-01")
+    _write_cases(tmp_path, "issue_969.json", "969-01", "969-02")
+    for name in ("base.json", "issue_12.json.bak", "issue_x.json", "my_issue_7.json"):  # not case files
+        (tmp_path / name).write_text("{}", encoding="utf-8")
+    corpus = corpus_script.load_corpus(corpus_file)
+    assert [case["id"] for case in corpus["cases"]] == ["c0001", "c0002", "969-01", "969-02", "1213-01"]
+    assert (corpus["program"], corpus["params"], corpus["anchor"]) == (["p"], {}, "a")
+
+
+def test_compare_command_judges_issue_files_like_the_main_file(tmp_path, capsys):
+    shared = {"program": ["p"], "params": {}, "anchor": "a"}
+    base = _write_cases(tmp_path / "base", "cases.json", "c0001", **shared)
+    _write_cases(tmp_path / "base", "issue_969.json", "969-01")
+    head = _write_cases(tmp_path / "head", "cases.json", "c0001", **shared)
+    _write_cases(tmp_path / "head", "issue_969.json", "969-01", "969-02")
+    good, worse = tmp_path / "good.json", tmp_path / "worse.json"
+    good.write_text(json.dumps({"verdicts": {"c0001": "not_pass", "969-01": "not_pass", "969-02": "not_pass"}}))
+    worse.write_text(json.dumps({"verdicts": {"c0001": "not_pass", "969-01": "pass", "969-02": "not_pass"}}))
+
+    def compare(head_run):
+        return corpus_script.main(["--corpus", str(head), "compare", str(good), str(head_run), "--base-corpus", str(base)])
+
+    assert compare(good) == 0  # an added case is fine
+    assert compare(worse) == 1
+    assert "969-01 [insert] 969-01" in capsys.readouterr().out
+    # Moving a case into the main file changes nothing...
+    _write_cases(tmp_path / "head", "cases.json", "c0001", "969-01", **shared)
+    _write_cases(tmp_path / "head", "issue_969.json", "969-02")
+    assert compare(good) == 0
+    # ...but it can't be dropped, and neither can the whole file.
+    _write_cases(tmp_path / "head", "cases.json", "c0001", **shared)
+    assert compare(good) == 1
+    (tmp_path / "head" / "issue_969.json").unlink()
+    assert compare(good) == 1
+    assert capsys.readouterr().out.count("Base cases removed: 1 (969-01)") == 2
 
 
 def test_corpus_program_matches_the_tests(corpus):
