@@ -26,6 +26,7 @@ from dlens.agents._models import OpenAIModel, needs_responses_api
 from dlens.agents._simulation_codegen import SimulationCodegenAgent, validate_output
 from dlens.data import SYNTHETIC_PROMPTS
 from dlens.schemas._codegen import SimSpec
+from dlens.tools._dataset_plan import _write_text_atomic
 from dlens.tools._param_validator import ValidationRanges
 from dlens.tools._sandbox import get_sandbox
 
@@ -228,8 +229,7 @@ async def main() -> int:
             status = "PASS" if rec["ok"] else "FAIL"
             print(f"  {prompt['name']:<22} {status}  attempts={rec['n_attempts']}  wall={rec['wall_s']}s", flush=True)
         results["models"][model_id] = per_prompt
-        with open(args.out, "w") as fh:
-            json.dump(results, fh, indent=2)
+        _write_text_atomic(Path(args.out), json.dumps(results, indent=2))
 
     print(f"\nresults -> {args.out}")
     return 0

@@ -31,6 +31,7 @@ import os
 import sys
 import time
 import traceback
+from pathlib import Path
 from typing import Any
 
 from dlens.agents._architecture_search import (
@@ -49,6 +50,7 @@ from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStra
 from dlens.config import DEFAULT_LLM, OPEN_WEIGHT_PROVIDERS, _llm_model_id, build_llm
 from dlens.schemas._model_design import MAX_EPOCHS, TrainingConfig
 from dlens.tools._console import escape_unencodable_stdout
+from dlens.tools._dataset_plan import _write_text_atomic
 from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
 from dlens.tools._training import build_dataset_ref as _ref
 from dlens.tools._training import require_distinct_dirs
@@ -67,8 +69,7 @@ def _save_partial(out: str, payload: dict[str, Any], exc: Exception) -> int:
     wrapped = isinstance(exc, (SearchCallError, ExperimentLoopError))
     error_class = type(exc.__cause__ if wrapped else exc).__name__
     payload.update(completed=False, error_class=error_class)
-    with open(path, "w") as fh:
-        json.dump(payload, fh, indent=2)
+    _write_text_atomic(Path(path), json.dumps(payload, indent=2))
     message = exc if wrapped else f"tuning failed ({error_class})"
     print(f"{message}; the run is incomplete", file=sys.stderr)
     print(f"  partial log -> {path}")
@@ -325,8 +326,7 @@ async def main() -> int:
             "provider": args.planner_provider,
             "model": getattr(planner_llm, "model_name", None) or "",
         }
-    with open(out, "w") as fh:
-        json.dump(payload, fh, indent=2)
+    _write_text_atomic(Path(out), json.dumps(payload, indent=2))
     print(f"  full log -> {out}")
     return 0
 

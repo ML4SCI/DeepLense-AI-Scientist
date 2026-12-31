@@ -29,6 +29,8 @@ import os
 import time
 from pathlib import Path
 
+from dlens.tools._dataset_plan import _write_text_atomic
+
 # Round 3's shortlist, transcribed from docs/broader_search/run_partial.log.
 ROUND3 = [
     ("cnn_s4_mid_w224",      "cnn", [3, 3, 3, 2], [32, 64, 128, 224]),
@@ -204,16 +206,14 @@ async def main() -> int:
             auc_str = f"{ar.macro_auc:.4f}" if ar.macro_auc is not None else "n/a"
             print(f"  {name:<22}{fam:<8}{_params_m(spec):>7}M  val={va:.4f} "
                   f"gap={ta-va:+.4f} auc={auc_str}  {dt}s", flush=True)
-            with open(args.out, "w") as fh:
-                json.dump(out, fh, indent=2)
+            _write_text_atomic(Path(args.out), json.dumps(out, indent=2))
         best = max(out["results"], key=lambda r: r["val_accuracy"])
         out["round3_winner"] = best["name"]
         out["beats_incumbent"] = best["val_accuracy"] > INCUMBENT[4]
         print(f"\n  round-3 winner : {best['name']} ({best['val_accuracy']:.4f})")
         print(f"  incumbent      : {INCUMBENT[0]} ({INCUMBENT[4]:.4f})")
         print(f"  new global best: {'round 3' if out['beats_incumbent'] else INCUMBENT[0]}")
-        with open(args.out, "w") as fh:
-            json.dump(out, fh, indent=2)
+        _write_text_atomic(Path(args.out), json.dumps(out, indent=2))
         return 0
 
     # ---------------------------------------------------------------- tune --
@@ -296,8 +296,7 @@ async def main() -> int:
                  "test_macro_auc": ar.macro_auc, "per_class": ar.per_class,
                  "confusion_matrix": ar.confusion_matrix},
     }
-    with open(args.out, "w") as fh:
-        json.dump(out, fh, indent=2)
+    _write_text_atomic(Path(args.out), json.dumps(out, indent=2))
 
     print("\n  trajectory:")
     for r in out["trajectory"]:

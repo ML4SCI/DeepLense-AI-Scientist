@@ -28,6 +28,7 @@ import os
 import time
 from pathlib import Path
 
+from dlens.tools._dataset_plan import _write_text_atomic
 from dlens.tools._rank_validity import kendall_tau_b
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -167,13 +168,11 @@ def main() -> int:
         print(f"  {name:<22} {family:<12} {row['params_m']:>7}M  "
               f"{short_txt}@{args.epochs}ep {val_acc:.4f}  "
               f"{delta_txt}gap {row['gap']:+.4f}  {dt}s", flush=True)
-        with open(args.out, "w") as fh:
-            json.dump(out, fh, indent=2)
+        _write_text_atomic(Path(args.out), json.dumps(out, indent=2))
 
     res = out["results"]
     if any(r["short_val_accuracy"] is None for r in res):
-        with open(args.out, "w") as fh:
-            json.dump(out, fh, indent=2)
+        _write_text_atomic(Path(args.out), json.dumps(out, indent=2))
         print(f"\nartifacts -> {args.out}")
         return 0
     short_rank = [r["name"] for r in sorted(res, key=lambda r: -r["short_val_accuracy"])]
@@ -205,8 +204,7 @@ def main() -> int:
     if tie_at_top:
         out["comparison"]["winner_preserved"] = None
         out["comparison"]["tie_at_top"] = tie_at_top
-    with open(args.out, "w") as fh:
-        json.dump(out, fh, indent=2)
+    _write_text_atomic(Path(args.out), json.dumps(out, indent=2))
 
     c = out["comparison"]
     kendall = c["kendall_tau"]

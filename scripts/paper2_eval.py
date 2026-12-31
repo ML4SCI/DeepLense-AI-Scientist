@@ -19,10 +19,12 @@ import math
 import os
 import re
 import time
+from pathlib import Path
 
 from dlens.agents._models import OpenAIModel, needs_responses_api
 from dlens.agents._simulation_codegen import SimulationCodegenAgent, validate_output
 from dlens.schemas._codegen import SimSpec
+from dlens.tools._dataset_plan import _write_text_atomic
 from dlens.tools._sandbox import get_sandbox
 
 
@@ -164,8 +166,7 @@ async def main() -> int:
                       f"attempts={rec['n_attempts']} wall={rec['wall_s']}s", flush=True)
             arm_out[prompt["name"]] = {"category": prompt["category"], "runs": runs}
             results["arms"][arm] = arm_out
-            with open(args.out, "w") as fh:
-                json.dump(results, fh, indent=2)
+            _write_text_atomic(Path(args.out), json.dumps(results, indent=2))
     print(f"\nresults -> {args.out}")
     return 0
 

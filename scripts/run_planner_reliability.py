@@ -42,6 +42,7 @@ from pathlib import Path
 
 from dlens.config import _env
 from dlens.tools._console import escape_unencodable_stdout
+from dlens.tools._dataset_plan import _write_text_atomic
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BASE_STATE = REPO_ROOT / "docs" / "paper_run.json"
@@ -268,8 +269,7 @@ async def main() -> int:
                   f"{','.join(rec.get('knobs', [])) or '(none)':<46} [{tag}]", flush=True)
             out["states"][name] = {**{k: v for k, v in meta.items() if k != "state"},
                                    "trials": trials}
-            with open(args.out, "w") as fh:
-                json.dump(out, fh, indent=2)
+            _write_text_atomic(Path(args.out), json.dumps(out, indent=2))
 
         ok = [t for t in trials if "error" not in t]
         acts = Counter(t["action"] for t in ok)
@@ -288,12 +288,10 @@ async def main() -> int:
         print(f"  -> quality {dict(qual)}")
         print(f"  -> entropy: action {s['action_entropy_bits']} bits, "
               f"knob-set {s['knobset_entropy_bits']} bits")
-        with open(args.out, "w") as fh:
-            json.dump(out, fh, indent=2)
+        _write_text_atomic(Path(args.out), json.dumps(out, indent=2))
 
     out["finished_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    with open(args.out, "w") as fh:
-        json.dump(out, fh, indent=2)
+    _write_text_atomic(Path(args.out), json.dumps(out, indent=2))
     print(f"\nartifacts -> {args.out}")
     return 0
 

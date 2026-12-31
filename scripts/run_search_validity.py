@@ -41,6 +41,8 @@ import os
 import time
 from pathlib import Path
 
+from dlens.tools._dataset_plan import _write_text_atomic
+
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 PUBLISHED_ARTIFACTS = (
     _REPO_ROOT / "docs" / "agent_reliability" / "e3b_paper_run.json",
@@ -210,8 +212,7 @@ def main() -> int:
         auc_str = f"{ar.macro_auc:.4f}" if ar.macro_auc is not None else "n/a"
         print(f"    {spec.name:<24} {_rank_label(rank)} val={val_acc:.4f} "
               f"gap={row['gap']:+.4f} auc={auc_str} ({dt}s)", flush=True)
-        with open(args.out, "w") as fh:
-            json.dump(out, fh, indent=2)
+        _write_text_atomic(Path(args.out), json.dumps(out, indent=2))
 
     print("\n=== comparison ===")
     if args.mode == "e3b":
@@ -266,8 +267,7 @@ def main() -> int:
             print(f"  tie at the top: {tie_at_top}")
         print(f"  short winner == full winner? {out['comparison']['winner_preserved']}")
 
-    with open(args.out, "w") as fh:
-        json.dump(out, fh, indent=2)
+    _write_text_atomic(Path(args.out), json.dumps(out, indent=2))
     print(f"\nartifacts -> {args.out}")
     return 0
 

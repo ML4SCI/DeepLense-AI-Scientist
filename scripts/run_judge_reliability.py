@@ -34,6 +34,7 @@ from pathlib import Path
 
 from dlens.config import _env
 from dlens.tools._console import escape_unencodable_stdout
+from dlens.tools._dataset_plan import _write_text_atomic
 from dlens.tools._rank_validity import kendall_tau_b
 
 PILOT = os.path.expanduser(
@@ -152,8 +153,7 @@ async def main() -> int:
             row = {"trial": t + 1, "error": f"{type(exc).__name__}: {exc}"[:300]}
         out["runs"].append(row)
         print(f"   trial {t+1:>2}: {row.get('ranking', row.get('error'))}", flush=True)
-        with open(args.out, "w") as fh:
-            json.dump(out, fh, indent=2)
+        _write_text_atomic(Path(args.out), json.dumps(out, indent=2))
 
     taus = [kendall_tau(a, b) for a, b in itertools.combinations(rankings, 2)]
     topk = Counter(i for r in rankings for i in r[: args.top_k])
@@ -174,8 +174,7 @@ async def main() -> int:
         "rank1_frequency": {name[i]: f"{first[i]}/{len(rankings)}"
                             for i in sorted(first, key=lambda x: -first[x])},
     }
-    with open(args.out, "w") as fh:
-        json.dump(out, fh, indent=2)
+    _write_text_atomic(Path(args.out), json.dumps(out, indent=2))
     s = out["summary"]
     print(f"\n  distinct rankings: {s['identical_rankings']} of {s['n_rankings']}")
     print(f"  pairwise Kendall tau over {s['n_pairs']} pairs: mean {s['kendall_tau_mean']} "

@@ -43,6 +43,7 @@ import time
 
 from dlens.config import _env, needs_responses_api
 from dlens.tools._console import escape_unencodable_stdout
+from dlens.tools._dataset_plan import _write_text_atomic
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -250,8 +251,10 @@ async def main() -> int:
             print(f"  ERROR {error}", flush=True)
             per_prompt[name] = {"prompt": q, "error": error,
                                "wall_s": round(time.monotonic() - t0, 1)}
-            with open(os.path.join(args.out_dir, "two_stage_eval.json"), "w") as fh:
-                json.dump({"meta": meta, "runs": per_prompt}, fh, indent=2)
+            _write_text_atomic(
+                Path(args.out_dir, "two_stage_eval.json"),
+                json.dumps({"meta": meta, "runs": per_prompt}, indent=2),
+            )
             continue
         wall = round(time.monotonic() - t0, 1)
 
@@ -330,13 +333,16 @@ async def main() -> int:
             print(f"  reason        : {res.unsupported_reason}", flush=True)
         print(f"  RESULT        : {_verdict(record)} ({wall}s)", flush=True)
 
-        with open(os.path.join(args.out_dir, "two_stage_eval.json"), "w") as fh:
-            json.dump({"meta": meta, "runs": per_prompt}, fh, indent=2)
+        _write_text_atomic(
+            Path(args.out_dir, "two_stage_eval.json"),
+            json.dumps({"meta": meta, "runs": per_prompt}, indent=2),
+        )
 
     meta["finished_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     out = os.path.join(args.out_dir, "two_stage_eval.json")
-    with open(out, "w") as fh:
-        json.dump({"meta": meta, "runs": per_prompt}, fh, indent=2)
+    _write_text_atomic(
+        Path(out), json.dumps({"meta": meta, "runs": per_prompt}, indent=2)
+    )
 
     print("\n=== summary ===")
     for name, r in per_prompt.items():

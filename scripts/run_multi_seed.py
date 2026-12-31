@@ -61,6 +61,7 @@ from dlens.schemas._downstream import DatasetRef
 from dlens.schemas._model_design import MAX_EPOCHS, ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.tools._analysis import compute_analysis
 from dlens.tools._console import escape_unencodable_stdout
+from dlens.tools._dataset_plan import _write_text_atomic
 from dlens.tools._seed_intervals import (
     MIN_N_FOR_INTERVAL,
     SEED_METRICS,
@@ -185,8 +186,7 @@ def evaluate_on_test(run_id: str, weights_path: str, test_root: str,
 # --------------------------------------------------------------------------- #
 
 def write_json(path: str, payload) -> None:
-    with open(path, "w") as fh:
-        json.dump(payload, fh, indent=2, default=str)
+    _write_text_atomic(Path(path), json.dumps(payload, indent=2, default=str))
 
 
 def save_predictions(run_dir: str, name: str, result: dict) -> None:

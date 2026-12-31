@@ -26,6 +26,7 @@ import os
 import sys
 import time
 import traceback
+from pathlib import Path
 from typing import Any
 
 from dlens.agents._architecture_search import (
@@ -45,6 +46,7 @@ from dlens.schemas._experiment import ExperimentState
 from dlens.schemas._model_design import MAX_EPOCHS, ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.tools._analysis import compute_analysis
 from dlens.tools._console import escape_unencodable_stdout
+from dlens.tools._dataset_plan import _write_text_atomic
 from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
 from dlens.tools._training import build_dataset_ref as _ref
 from dlens.tools._training import require_distinct_dirs
@@ -61,8 +63,7 @@ def _save_partial(out: str, payload: dict[str, Any], error_class: str, message: 
     root, ext = os.path.splitext(out)
     path = (root if ext.lower() == ".json" else out) + ".partial.json"
     payload.update(completed=False, error_class=error_class)
-    with open(path, "w") as fh:
-        json.dump(payload, fh, indent=2)
+    _write_text_atomic(Path(path), json.dumps(payload, indent=2))
     print(f"{message}; the run is incomplete", file=sys.stderr)
     print(f"  partial log -> {path}")
     return 1
@@ -332,8 +333,7 @@ async def main() -> int:
         },
         "timings_s": timings,
     }
-    with open(out, "w") as fh:
-        json.dump(payload, fh, indent=2)
+    _write_text_atomic(Path(out), json.dumps(payload, indent=2))
     print(f"  full log -> {out}")
     for arm, st in arm_states.items():
         print(f"\n  trajectory [{arm}]:")

@@ -47,6 +47,7 @@ from dlens.schemas._model_design import (
 )
 from dlens.tools._calibration import validate_probabilities_payload
 from dlens.tools._console import escape_unencodable_stdout
+from dlens.tools._dataset_plan import _write_text_atomic
 from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
 from dlens.tools._training import _iter_class_files
 from dlens.tools._training import build_dataset_ref as _ref
@@ -255,8 +256,7 @@ def _save_probabilities_json(out_path: str | Path, payload: dict[str, Any]) -> P
     """Write validated probability artifact beside ``out_path``."""
     prob_path = _probabilities_output_path(out_path)
     prob_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(prob_path, "w", encoding="utf-8") as fh:
-        json.dump(payload, fh, indent=2, allow_nan=False)
+    _write_text_atomic(prob_path, json.dumps(payload, indent=2, allow_nan=False))
     return prob_path
 
 
@@ -374,8 +374,7 @@ async def main() -> int:
         "infer_summary": {"num_samples": ir.num_samples, "accuracy": ir.accuracy},
         "analysis": ar.model_dump(mode="json"),
     }
-    with open(out, "w", encoding="utf-8") as fh:
-        json.dump(payload, fh, indent=2)
+    _write_text_atomic(Path(out), json.dumps(payload, indent=2))
     print(f"\nresults -> {out}")
 
     if args.save_probabilities:

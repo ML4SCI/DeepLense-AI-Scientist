@@ -33,6 +33,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from dlens.tools._dataset_plan import _write_text_atomic
+
 ROOT = Path(__file__).resolve().parents[1]
 CORPUS = ROOT / "tests" / "code_check_corpus" / "cases.json"
 KINDS = ("insert", "program", "replace")
@@ -191,8 +193,10 @@ def main(argv: list[str] | None = None) -> int:
               f"{len(groups['false_pass'])} false passes, {len(groups['false_failure'])} false failures, "
               f"{len(groups['crash'])} crashes")
         if args.out:
-            with open(args.out, "w", encoding="utf-8") as f:
-                json.dump({"verdicts": verdicts, "summary": groups}, f, indent=1, sort_keys=True)
+            _write_text_atomic(
+                Path(args.out),
+                json.dumps({"verdicts": verdicts, "summary": groups}, indent=1, sort_keys=True),
+            )
         return 0
 
     edited = False
