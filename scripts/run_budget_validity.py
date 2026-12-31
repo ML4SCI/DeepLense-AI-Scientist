@@ -71,14 +71,53 @@ def _ref(root: str, classes: list[str]):
 
 
 def main() -> int:
-    p = argparse.ArgumentParser()
-    p.add_argument("--data-root", required=True)
-    p.add_argument("--train-dir", default="train")
-    p.add_argument("--val-dir", default="val")
-    p.add_argument("--classes", default="no_sub,cdm,axion")
-    p.add_argument("--epochs", type=int, default=25)
-    p.add_argument("--set", choices=["shortlist", "rejected"], default="shortlist")
-    p.add_argument("--out", type=os.path.expanduser, required=True)
+    p = argparse.ArgumentParser(
+        description="Check whether the 10-epoch proxy budget ranks model families fairly."
+    )
+    p.add_argument(
+        "--data-root",
+        required=True,
+        help="Folder containing the training and validation splits.",
+    )
+    p.add_argument(
+        "--train-dir",
+        default="train",
+        help="Training split subfolder inside --data-root (default: %(default)s).",
+    )
+    p.add_argument(
+        "--val-dir",
+        default="val",
+        help="Validation split subfolder inside --data-root (default: %(default)s).",
+    )
+    p.add_argument(
+        "--classes",
+        default="no_sub,cdm,axion",
+        help="Comma-separated unique class names (default: %(default)s).",
+    )
+    p.add_argument(
+        "--epochs",
+        type=int,
+        default=25,
+        help="Training epochs per model, from 1 to 1000 (default: %(default)s).",
+    )
+    p.add_argument(
+        "--set",
+        choices=["shortlist", "rejected"],
+        default="shortlist",
+        help=(
+            "Model set to retrain: shortlist (4 promoted models) or "
+            "rejected (3 non-conv models) (default: %(default)s)."
+        ),
+    )
+    p.add_argument(
+        "--out",
+        type=os.path.expanduser,
+        required=True,
+        help=(
+            "JSON output path; overwrites an existing file unless it is a "
+            "published E4 artifact."
+        ),
+    )
     args = p.parse_args()
 
     if not 1 <= args.epochs <= 1000:

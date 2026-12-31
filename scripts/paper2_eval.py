@@ -99,13 +99,42 @@ async def eval_one(agent: SimulationCodegenAgent, prompt: dict, max_retries: int
 
 async def main() -> int:
     p = argparse.ArgumentParser(description="Paper-2 evaluation harness")
-    p.add_argument("--prompts", choices=["canonical", "expanded"], required=True)
+    p.add_argument(
+        "--prompts",
+        choices=["canonical", "expanded"],
+        required=True,
+        help="Prompt suite to evaluate: canonical (9 prompts) or expanded.",
+    )
     p.add_argument("--arms", default="grounded", help="Comma list: grounded,ungrounded")
-    p.add_argument("--repeats", type=int, default=1)
-    p.add_argument("--model", default="gpt-5.2")
-    p.add_argument("--max-retries", type=int, default=3)
-    p.add_argument("--timeout", type=float, default=240.0)
-    p.add_argument("--out", type=os.path.expanduser, required=True)
+    p.add_argument(
+        "--repeats",
+        type=int,
+        default=1,
+        help="Number of times each prompt runs per arm (default: %(default)s).",
+    )
+    p.add_argument(
+        "--model",
+        default="gpt-5.2",
+        help="OpenAI model id; requires OPENAI_API_KEY (default: %(default)s).",
+    )
+    p.add_argument(
+        "--max-retries",
+        type=int,
+        default=3,
+        help="Total attempts per prompt, so 1 means no retry (default: %(default)s).",
+    )
+    p.add_argument(
+        "--timeout",
+        type=float,
+        default=240.0,
+        help="Maximum runtime in seconds for one generated program (default: %(default)s).",
+    )
+    p.add_argument(
+        "--out",
+        type=os.path.expanduser,
+        required=True,
+        help="JSON output path; saved after each prompt and overwrites any existing file.",
+    )
     args = p.parse_args()
 
     if args.repeats < 1:

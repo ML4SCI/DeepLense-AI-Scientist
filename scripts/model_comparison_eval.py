@@ -154,10 +154,33 @@ async def eval_prompt(
 async def main() -> int:
     p = argparse.ArgumentParser(description="V2 code-gen model comparison")
     p.add_argument("--models", required=True, help="Comma-separated OpenAI model ids.")
-    p.add_argument("--sandbox", default="docker", choices=["docker"])
-    p.add_argument("--out", type=os.path.expanduser, required=True)
-    p.add_argument("--max-retries", type=int, default=3)
-    p.add_argument("--timeout", type=float, default=240.0)
+    p.add_argument(
+        "--sandbox",
+        default="docker",
+        choices=["docker"],
+        help="Execution sandbox for generated programs (default: %(default)s).",
+    )
+    p.add_argument(
+        "--out",
+        type=os.path.expanduser,
+        required=True,
+        help=(
+            "JSON output path; saved after each model and overwrites any "
+            "existing file unless it is the published result."
+        ),
+    )
+    p.add_argument(
+        "--max-retries",
+        type=int,
+        default=3,
+        help="Total attempts per prompt, so 1 means no retry (default: %(default)s).",
+    )
+    p.add_argument(
+        "--timeout",
+        type=float,
+        default=240.0,
+        help="Maximum runtime in seconds for one generated program (default: %(default)s).",
+    )
     args = p.parse_args()
 
     if args.max_retries < 1:
