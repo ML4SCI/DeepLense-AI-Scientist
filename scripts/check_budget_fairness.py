@@ -246,7 +246,7 @@ def _published_figures(path: Path) -> dict[str, str]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--docs", type=Path, default=Path(__file__).resolve().parents[1] / "docs")
+    parser.add_argument("--docs", type=lambda v: Path(v).expanduser(), default=Path(__file__).resolve().parents[1] / "docs")
     args = parser.parse_args(argv)
     try:
         published = _published_figures(args.docs / "BUDGET_FAIRNESS.md")
