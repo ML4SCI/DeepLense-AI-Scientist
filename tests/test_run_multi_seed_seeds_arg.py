@@ -23,6 +23,7 @@ def _run_main(monkeypatch, tmp_path, seeds_arg):
     def stop(root, classes):
         raise _Parsed(module)
 
+    (tmp_path / "test").mkdir()
     monkeypatch.setattr(module, "dataset_ref", stop)
     monkeypatch.setattr(
         sys,
@@ -32,7 +33,7 @@ def _run_main(monkeypatch, tmp_path, seeds_arg):
             "--data-root",
             str(tmp_path),
             "--test-root",
-            "t",
+            str(tmp_path / "test"),
             "--artifact-root",
             str(tmp_path / "artifacts"),
             f"--seeds={seeds_arg}",
@@ -141,9 +142,10 @@ def test_run_multi_seed_accepts_epochs_at_the_training_config_limit(monkeypatch,
     def stop(root, classes):
         raise _Parsed(module)
 
+    (tmp_path / "test").mkdir()
     monkeypatch.setattr(module, "dataset_ref", stop)  # the first data step after the flag checks
     monkeypatch.setattr(sys, "argv", [
-        SCRIPT_PATH.name, "--data-root", str(tmp_path), "--test-root", "t",
+        SCRIPT_PATH.name, "--data-root", str(tmp_path), "--test-root", str(tmp_path / "test"),
         "--artifact-root", "a", flag, "1000",
     ])
     with pytest.raises(_Parsed):
