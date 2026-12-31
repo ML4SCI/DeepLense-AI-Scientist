@@ -91,8 +91,16 @@ def main() -> None:
                 if not os.path.isfile(source):
                     p.error(f"input {fp} is not a regular file")
                 identity = (stat.st_dev, stat.st_ino)
-                if membership.setdefault(identity, split) != split:
-                    p.error(f"{fp} would appear in both train and val")
+                previous = membership.setdefault(identity, (split, fp))
+                if previous != (split, fp):
+                    previous_split, previous_fp = previous
+                    if previous_split != split:
+                        p.error(f"{fp} would appear in both train and val "
+                                f"(same file as {previous_fp})")
+                    p.error(
+                        f"{fp} is the same file as {previous_fp}; "
+                        "one file cannot be used under two names"
+                    )
                 links.append((source, out / split / f"{cls}_{i:05d}.npy"))
 
     if not args.dry_run:
@@ -140,3 +148,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+    
