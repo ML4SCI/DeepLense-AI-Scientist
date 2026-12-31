@@ -417,6 +417,8 @@ class LocalSandbox:
                 key, value = item.split("=", 1)
                 env[key] = value
             env["DLENS_OUTPUT"] = out
+            # _read_capped_stream reads the output as UTF-8; Windows defaults to cp1252.
+            env["PYTHONIOENCODING"] = "utf-8"
             stdout_path = os.path.join(workdir, "stdout.txt")
             stderr_path = os.path.join(workdir, "stderr.txt")
             # Redirect to files in the job dir instead of capturing pipes: a run
