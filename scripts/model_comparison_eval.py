@@ -154,10 +154,10 @@ async def eval_prompt(
 async def main() -> int:
     p = argparse.ArgumentParser(description="V2 code-gen model comparison")
     p.add_argument("--models", required=True, help="Comma-separated OpenAI model ids.")
-    p.add_argument("--sandbox", default="docker", choices=["docker"])
-    p.add_argument("--out", type=os.path.expanduser, required=True)
-    p.add_argument("--max-retries", type=int, default=3)
-    p.add_argument("--timeout", type=float, default=240.0)
+    p.add_argument("--sandbox", default="docker", choices=["docker"],help="Where the generated programs run; docker is the only choice")
+    p.add_argument("--out", type=os.path.expanduser, required=True, help="The JSON file with the results, saved after each model; an existing file is replaced")
+    p.add_argument("--max-retries", type=int, default=3,help="The number of tries in total, so 1 means no second try")
+    p.add_argument("--timeout", type=float, default=240.0,help="How many seconds one generated program may run; it doesn't limit the model's answer.")
     args = p.parse_args()
 
     if args.max_retries < 1:

@@ -71,14 +71,14 @@ def _ref(root: str, classes: list[str]):
 
 
 def main() -> int:
-    p = argparse.ArgumentParser()
-    p.add_argument("--data-root", required=True)
-    p.add_argument("--train-dir", default="train")
-    p.add_argument("--val-dir", default="val")
-    p.add_argument("--classes", default="no_sub,cdm,axion")
-    p.add_argument("--epochs", type=int, default=25)
-    p.add_argument("--set", choices=["shortlist", "rejected"], default="shortlist")
-    p.add_argument("--out", type=os.path.expanduser, required=True)
+    p = argparse.ArgumentParser(description="Train Model and the check your Validity.")
+    p.add_argument("--data-root", required=True,help="the folder that holds the training and the validation folder; the trained models are saved there too, in e4_runs/")
+    p.add_argument("--train-dir", default="train",help="names of folders inside --data-root, not full paths")
+    p.add_argument("--val-dir", default="val",help="names of folders inside --data-root, not full paths")
+    p.add_argument("--classes", default="no_sub,cdm,axion",help="class names separated by commas;the images are called <class>_*.npy")
+    p.add_argument("--epochs", type=int, default=25,help="epochs per model, from 1 to 1000")
+    p.add_argument("--set", choices=["shortlist", "rejected"], default="shortlist",help="shortlist trains 4 models that have a 10-epoch result to compare with rejected trains 3 models that have none")
+    p.add_argument("--out", type=os.path.expanduser, required=True,help="The JSON file with the results, saved after each model; an existing file is replaced")
     args = p.parse_args()
 
     if not 1 <= args.epochs <= 1000:

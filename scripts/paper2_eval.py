@@ -99,13 +99,13 @@ async def eval_one(agent: SimulationCodegenAgent, prompt: dict, max_retries: int
 
 async def main() -> int:
     p = argparse.ArgumentParser(description="Paper-2 evaluation harness")
-    p.add_argument("--prompts", choices=["canonical", "expanded"], required=True)
+    p.add_argument("--prompts", choices=["canonical", "expanded"], required=True,help="canonical is 9 prompts; expanded is the same 9 and 19 more")
     p.add_argument("--arms", default="grounded", help="Comma list: grounded,ungrounded")
-    p.add_argument("--repeats", type=int, default=1)
-    p.add_argument("--model", default="gpt-5.2")
-    p.add_argument("--max-retries", type=int, default=3)
-    p.add_argument("--timeout", type=float, default=240.0)
-    p.add_argument("--out", type=os.path.expanduser, required=True)
+    p.add_argument("--repeats", type=int, default=1,help="how often each prompt runs, for each arm")
+    p.add_argument("--model", default="gpt-5.2",help="an OpenAI model id; the script needs OPENAI_API_KEY")
+    p.add_argument("--max-retries", type=int, default=3,help="The number of times to retry the script,so 1 means no second try")
+    p.add_argument("--timeout", type=float, default=240.0,help="The amount of time in seconds to wait before giving up,it doesn't limit the model's answer")
+    p.add_argument("--out", type=os.path.expanduser, required=True,help="the JSON file with the results, saved after each prompt; an existing file is replaced")
     args = p.parse_args()
 
     if args.repeats < 1:
