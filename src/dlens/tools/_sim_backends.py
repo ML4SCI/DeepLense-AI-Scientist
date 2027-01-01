@@ -258,6 +258,10 @@ class DeepLensBackend:
     ``kwargs_single_band`` directly from lenstronomy's HST ObservationConfig —
     which is what the Model_III README describes ("HST observation
     characteristics as done by default in lenstronomy").
+
+    Model_II and Model_III note: upstream's ``simple_sim_2()`` computes the noise
+    but doesn't add it, and returns ``image_model + image_model`` as
+    ``image_real``. So the images have no noise and twice the model's flux (#427).
     """
 
     name = "deeplense"
