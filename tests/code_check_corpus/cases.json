@@ -2792,6 +2792,1038 @@
    ]
   },
   {
+   "id": "c2420",
+   "label": "969 the last round of a recursion through map stores a function, whose nested def edits the lens through its default",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def outer(x):",
+    "    def f(d=x):",
+    "        d['theta_E'] = 9.9",
+    "    x = {}",
+    "    f()",
+    "hooks = []",
+    "def s(n):",
+    "    if n:",
+    "        list(map(s, [n - 1]))",
+    "    else:",
+    "        hooks.append(outer)",
+    "s(1)",
+    "outer(kwargs_lens[0])"
+   ]
+  },
+  {
+   "id": "c2421",
+   "label": "969 the last round of a recursion through map names a function, whose nested def edits the lens through its default",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def outer(x):",
+    "    def f(d=x):",
+    "        d['theta_E'] = 9.9",
+    "    x = {}",
+    "    f()",
+    "def s(n):",
+    "    if n:",
+    "        list(map(s, [n - 1]))",
+    "    else:",
+    "        [outer]",
+    "s(1)",
+    "outer(kwargs_lens[0])"
+   ]
+  },
+  {
+   "id": "c2422",
+   "label": "969 the last round of a recursion through map names a helper that changes a list of images; an alias of the list is saved",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "import os, sys, contextlib, numpy as np",
+    "OUT = os.environ['DLENS_OUTPUT']",
+    "U = np.zeros((64, 64))",
+    "slots = [0, 0]",
+    "import types",
+    "box = types.SimpleNamespace()",
+    "bag = [image]",
+    "old = bag",
+    "def bb():",
+    "    bag[0] = U",
+    "    return 0",
+    "def s(n):",
+    "    if n:",
+    "        list(map(s, [n - 1]))",
+    "    else:",
+    "        [bb]",
+    "s(1)",
+    "try:",
+    "    1 / 0",
+    "except (bb() or ZeroDivisionError):",
+    "    bag[0] = U",
+    "np.save(OUT, old[0])"
+   ]
+  },
+  {
+   "id": "c2423",
+   "label": "747 class body sets the global in a try, then raises; main has its own kwargs_lens",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def render():",
+    "    return image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "def main():",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    try:",
+    "        class Config:",
+    "            global kwargs_lens",
+    "            kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "            int('x')",
+    "    except ValueError:",
+    "        pass",
+    "    return render()",
+    "image = main()"
+   ]
+  },
+  {
+   "id": "c2424",
+   "label": "747 class body sets the global in a try, no error; main has its own kwargs_lens",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def render():",
+    "    return image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "def main():",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    try:",
+    "        class Config:",
+    "            global kwargs_lens",
+    "            kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "            n = int('3')",
+    "    except ValueError:",
+    "        pass",
+    "    return render()",
+    "image = main()"
+   ]
+  },
+  {
+   "id": "c2425",
+   "label": "747 class body in a helper of main sets the global in a try, then raises; main has its own kwargs_lens",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def render():",
+    "    return image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "def main():",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    def setup():",
+    "        class Config:",
+    "            global kwargs_lens",
+    "            kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "            int('x')",
+    "    try:",
+    "        setup()",
+    "    except ValueError:",
+    "        pass",
+    "    return render()",
+    "image = main()"
+   ]
+  },
+  {
+   "id": "c2426",
+   "label": "747 class body sets the global under contextlib.suppress, then raises; main has its own kwargs_lens",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def render():",
+    "    return image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "def main():",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    import contextlib",
+    "    with contextlib.suppress(ValueError):",
+    "        class Config:",
+    "            global kwargs_lens",
+    "            kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "            int('x')",
+    "    return render()",
+    "image = main()"
+   ]
+  },
+  {
+   "id": "c2427",
+   "label": "747 a function's flag shares its name with a global in a recursion; a loop over range(flag - 1) never redefines the helper",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def _run():",
+    "    def tweak():",
+    "        kwargs_lens[0]['theta_E'] = 9.9",
+    "    mode = 1",
+    "    def r(n):",
+    "        global mode",
+    "        if n > 0:",
+    "            r(n - 1)",
+    "    r(1)",
+    "    for _ in range(mode - 1):",
+    "        def tweak():",
+    "            pass",
+    "    tweak()",
+    "    return image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = _run()"
+   ]
+  },
+  {
+   "id": "c2428",
+   "label": "747 a function's flag shares its name with a global in a recursion; a failing assert skips the redefinition of the helper",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def _run():",
+    "    def tweak():",
+    "        kwargs_lens[0]['theta_E'] = 9.9",
+    "    mode = 1",
+    "    def r(n):",
+    "        global mode",
+    "        if n > 0:",
+    "            r(n - 1)",
+    "    r(1)",
+    "    try:",
+    "        assert mode == 2",
+    "        def tweak():",
+    "            pass",
+    "    except AssertionError:",
+    "        pass",
+    "    tweak()",
+    "    return image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = _run()"
+   ]
+  },
+  {
+   "id": "c2429",
+   "label": "747 a function's flag shares its name with a global in a recursion; an error under contextlib.suppress skips the redefinition of the helper",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def _run():",
+    "    def tweak():",
+    "        kwargs_lens[0]['theta_E'] = 9.9",
+    "    mode = 1",
+    "    def r(n):",
+    "        global mode",
+    "        if n > 0:",
+    "            r(n - 1)",
+    "    r(1)",
+    "    import contextlib",
+    "    with contextlib.suppress(ZeroDivisionError):",
+    "        1 / (mode - 1)",
+    "        def tweak():",
+    "            pass",
+    "    tweak()",
+    "    return image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = _run()"
+   ]
+  },
+  {
+   "id": "c2430",
+   "label": "747 a function's flag shares its name with a global in a recursion; a walrus in an empty comprehension never replaces the helper",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def _run():",
+    "    def tweak():",
+    "        kwargs_lens[0]['theta_E'] = 9.9",
+    "    mode = 1",
+    "    def r(n):",
+    "        global mode",
+    "        if n > 0:",
+    "            r(n - 1)",
+    "    r(1)",
+    "    [tweak := print for _ in range(mode - 1)]",
+    "    tweak()",
+    "    return image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = _run()"
+   ]
+  },
+  {
+   "id": "c2431",
+   "label": "845 inside a function, after a recursion that declares the flag's name global, a def is kept in a list and replaced by another def; the list renders another lens at the end",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def _run():",
+    "    mode = 1",
+    "    def r(n):",
+    "        global mode",
+    "        if n > 0:",
+    "            r(n - 1)",
+    "    r(1)",
+    "    def draw():",
+    "        return image_model.image(kwargs_lens=[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)",
+    "    old = [draw]",
+    "    def draw():",
+    "        pass",
+    "    image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "    image = old[0]()",
+    "    return image",
+    "image = _run()"
+   ]
+  },
+  {
+   "id": "c2432",
+   "label": "845 inside a function, after a recursion that declares the flag's name global, a def is kept in a list and replaced by None; the list renders another lens at the end",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def _run():",
+    "    mode = 1",
+    "    def r(n):",
+    "        global mode",
+    "        if n > 0:",
+    "            r(n - 1)",
+    "    r(1)",
+    "    def draw():",
+    "        return image_model.image(kwargs_lens=[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)",
+    "    old = [draw]",
+    "    draw = None",
+    "    image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "    image = old[0]()",
+    "    return image",
+    "image = _run()"
+   ]
+  },
+  {
+   "id": "c2433",
+   "label": "845 inside a function, after a recursion that declares the flag's name global, a def is kept in a list and replaced by a class; the list renders another lens at the end",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def _run():",
+    "    mode = 1",
+    "    def r(n):",
+    "        global mode",
+    "        if n > 0:",
+    "            r(n - 1)",
+    "    r(1)",
+    "    def draw():",
+    "        return image_model.image(kwargs_lens=[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)",
+    "    old = [draw]",
+    "    class draw:",
+    "        pass",
+    "    image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "    image = old[0]()",
+    "    return image",
+    "image = _run()"
+   ]
+  },
+  {
+   "id": "c2434",
+   "label": "699 ImageModel from another package makes the image; the correct lenstronomy objects are unused",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image_model = ImageModel(data_class, psf_class,",
+    "                         lens_model_class=LensModel(lens_model_list=lens_model_list),",
+    "                         source_model_class=LightModel(light_model_list=source_model_list),",
+    "                         kwargs_numerics={'supersampling_factor': 1})",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "from mylib import ImageModel",
+    "lens_model = LensModel(lens_model_list=lens_model_list)",
+    "source_model = LightModel(light_model_list=source_model_list)",
+    "image_model = ImageModel('HST')",
+    "image = image_model.simulate()"
+   ]
+  },
+  {
+   "id": "c2435",
+   "label": "699 a subclass of another package's simulator is named ImageModel and makes the image; the correct lenstronomy objects are unused",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image_model = ImageModel(data_class, psf_class,",
+    "                         lens_model_class=LensModel(lens_model_list=lens_model_list),",
+    "                         source_model_class=LightModel(light_model_list=source_model_list),",
+    "                         kwargs_numerics={'supersampling_factor': 1})",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "import mylib",
+    "class ImageModel(mylib.Simulator):",
+    "    pass",
+    "lens_model = LensModel(lens_model_list=lens_model_list)",
+    "source_model = LightModel(light_model_list=source_model_list)",
+    "image_model = ImageModel('HST')",
+    "image = image_model.simulate()"
+   ]
+  },
+  {
+   "id": "c2436",
+   "label": "699 a function named ImageModel returns another package's simulator, which makes the image; the correct lenstronomy objects are unused",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image_model = ImageModel(data_class, psf_class,",
+    "                         lens_model_class=LensModel(lens_model_list=lens_model_list),",
+    "                         source_model_class=LightModel(light_model_list=source_model_list),",
+    "                         kwargs_numerics={'supersampling_factor': 1})",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "import mylib",
+    "def ImageModel(name):",
+    "    return mylib.Simulator(name)",
+    "lens_model = LensModel(lens_model_list=lens_model_list)",
+    "source_model = LightModel(light_model_list=source_model_list)",
+    "image_model = ImageModel('HST')",
+    "image = image_model.simulate()"
+   ]
+  },
+  {
+   "id": "c2437",
+   "label": "699 another package's PSF and render function make the image; the correct PSF is unused, no ImageModel",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image_model = ImageModel(data_class, psf_class,",
+    "                         lens_model_class=LensModel(lens_model_list=lens_model_list),",
+    "                         source_model_class=LightModel(light_model_list=source_model_list),",
+    "                         kwargs_numerics={'supersampling_factor': 1})",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "import mylib",
+    "lens_model = LensModel(lens_model_list=lens_model_list)",
+    "source_model = LightModel(light_model_list=source_model_list)",
+    "other = mylib.PSF(psf_type='GAUSSIAN', fwhm=0.6, pixel_size=0.08)",
+    "image = mylib.render_psf(other)"
+   ]
+  },
+  {
+   "id": "c2438",
+   "label": "699 another package's LensModel and render function make the image; no ImageModel",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image_model = ImageModel(data_class, psf_class,",
+    "                         lens_model_class=LensModel(lens_model_list=lens_model_list),",
+    "                         source_model_class=LightModel(light_model_list=source_model_list),",
+    "                         kwargs_numerics={'supersampling_factor': 1})",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "from mylib import LensModel, render",
+    "source_model = LightModel(light_model_list=source_model_list)",
+    "image = render(LensModel(['SIS']))"
+   ]
+  },
+  {
+   "id": "c2439",
+   "label": "969 own __getitem__ edits the lens dict, run by a star argument",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "class Table:",
+    "    def __getitem__(self, i):",
+    "        if i > 1:",
+    "            raise IndexError",
+    "        kwargs_lens[0]['theta_E'] = 2.5",
+    "        return i",
+    "table = Table()",
+    "print(*table)"
+   ]
+  },
+  {
+   "id": "c2440",
+   "label": "969 own __getitem__ edits the lens dict, run by list()",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "class Table:",
+    "    def __getitem__(self, i):",
+    "        if i > 1:",
+    "            raise IndexError",
+    "        kwargs_lens[0]['theta_E'] = 2.5",
+    "        return i",
+    "table = Table()",
+    "rows = list(table)"
+   ]
+  },
+  {
+   "id": "c2441",
+   "label": "969 a walrus in a parameter annotation rebinds kwargs_lens",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def f(a: (kwargs_lens := [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}])): pass"
+   ]
+  },
+  {
+   "id": "c2442",
+   "label": "969 a walrus in a return annotation rebinds kwargs_lens",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def f() -> (kwargs_lens := [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]): pass"
+   ]
+  },
+  {
+   "id": "c2443",
+   "label": "969 own __eq__ edits the lens dict, run by comparing two lists",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "class K:",
+    "    def __eq__(self, d):",
+    "        d.update(theta_E=2.5)",
+    "        return True",
+    "[K()] == [kwargs_lens[0]]"
+   ]
+  },
+  {
+   "id": "c2444",
+   "label": "969 own __eq__ edits the lens dict, run by ordering two tuples",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "class K:",
+    "    def __eq__(self, d):",
+    "        d.update(theta_E=2.5)",
+    "        return True",
+    "(K(), 1) < (kwargs_lens[0], 1)"
+   ]
+  },
+  {
+   "id": "c2445",
+   "label": "969 own __eq__ edits the lens dict, run by in on a list that holds it",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "class K:",
+    "    def __eq__(self, d):",
+    "        d.update(theta_E=2.5)",
+    "        return True",
+    "K() in [kwargs_lens[0]]"
+   ]
+  },
+  {
+   "id": "c2446",
+   "label": "969 own __or__ given to type() with dict() edits the lens dict",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def f(self, d):",
+    "    d.update(theta_E=2.5)",
+    "    return 0",
+    "K = type('K', (), dict(__or__=f))",
+    "K() | kwargs_lens[0]"
+   ]
+  },
+  {
+   "id": "c2447",
+   "label": "969 the bound of a type parameter edits the lens dict, run by __bound__",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def f[T: kwargs_lens[0].update(theta_E=2.5)](a: T): pass",
+    "f.__type_params__[0].__bound__"
+   ]
+  },
+  {
+   "id": "c2448",
+   "label": "969 own __setitem__ edits the lens dict, run by a for target",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "class K:",
+    "    def __setitem__(self, i, v):",
+    "        v['theta_E'] = 2.5",
+    "k = K()",
+    "for k['a'] in kwargs_lens:",
+    "    pass"
+   ]
+  },
+  {
+   "id": "c2449",
+   "label": "969 own __getitem__ returns kwargs_lens, edited through a second subscript",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "import sys",
+    "import lenstronomy.Util.simulation_util as sim_util",
+    "from lenstronomy.Data.imaging_data import ImageData",
+    "from lenstronomy.Data.psf import PSF",
+    "from lenstronomy.ImSim.image_model import ImageModel",
+    "from lenstronomy.LensModel.lens_model import LensModel",
+    "from lenstronomy.LightModel.light_model import LightModel",
+    "",
+    "numPix = 64",
+    "deltaPix = 0.08",
+    "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, exposure_time=5400.0, background_rms=0.01)",
+    "data_class = ImageData(**kwargs_data)",
+    "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)",
+    "lens_model_list = ['SIE']",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "source_model_list = ['SERSIC_ELLIPSE']",
+    "kwargs_source = [{'amp': 12.0, 'R_sersic': 0.3, 'n_sersic': 1.5, 'e1': 0.1, 'e2': 0.0,",
+    "                  'center_x': 0.05, 'center_y': 0.05}]",
+    "image_model = ImageModel(data_class, psf_class,",
+    "                         lens_model_class=LensModel(lens_model_list=lens_model_list),",
+    "                         source_model_class=LightModel(light_model_list=source_model_list),",
+    "                         kwargs_numerics={'supersampling_factor': 1})",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "class K:",
+    "    def __getitem__(self, i):",
+    "        return kwargs_lens",
+    "k = K()",
+    "import sys",
+    "import lenstronomy.Util.simulation_util as sim_util",
+    "from lenstronomy.Data.imaging_data import ImageData",
+    "from lenstronomy.Data.psf import PSF",
+    "from lenstronomy.ImSim.image_model import ImageModel",
+    "from lenstronomy.LensModel.lens_model import LensModel",
+    "from lenstronomy.LightModel.light_model import LightModel",
+    "",
+    "numPix = 64",
+    "deltaPix = 0.08",
+    "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, exposure_time=5400.0, background_rms=0.01)",
+    "data_class = ImageData(**kwargs_data)",
+    "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)",
+    "lens_model_list = ['SIE']",
+    "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "source_model_list = ['SERSIC_ELLIPSE']",
+    "kwargs_source = [{'amp': 12.0, 'R_sersic': 0.3, 'n_sersic': 1.5, 'e1': 0.1, 'e2': 0.0,",
+    "                  'center_x': 0.05, 'center_y': 0.05}]",
+    "image_model = ImageModel(data_class, psf_class,",
+    "                         lens_model_class=LensModel(lens_model_list=lens_model_list),",
+    "                         source_model_class=LightModel(light_model_list=source_model_list),",
+    "                         kwargs_numerics={'supersampling_factor': 1})",
+    "k[0][0]['theta_E'] = 2.5",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ]
+  },
+  {
+   "id": "c2450",
+   "label": "652 a helper stored in an if renders another lens after the right render; an unknown call runs before it",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "class Vec:",
+    "    def __init__(self, x):",
+    "        self.x = x",
+    "    def __add__(self, o):",
+    "        return Vec(self.x + o.x)",
+    "a, b = Vec(1), Vec(2)",
+    "def draw():",
+    "    return image_model.image(kwargs_lens=[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)",
+    "if len(sys.argv) < 9:",
+    "    cb = draw",
+    "import json",
+    "json.dumps(1)",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = cb()"
+   ]
+  },
+  {
+   "id": "c2451",
+   "label": "652 a stored helper renders another lens after the right render; an own + runs before it",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "class Vec:",
+    "    def __init__(self, x):",
+    "        self.x = x",
+    "    def __add__(self, o):",
+    "        return Vec(self.x + o.x)",
+    "a, b = Vec(1), Vec(2)",
+    "def draw():",
+    "    return image_model.image(kwargs_lens=[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)",
+    "cb = draw",
+    "total = a + b",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = cb()"
+   ]
+  },
+  {
+   "id": "c2452",
+   "label": "652 a stored helper renders another lens after the right render; nothing is called in between",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "class Vec:",
+    "    def __init__(self, x):",
+    "        self.x = x",
+    "    def __add__(self, o):",
+    "        return Vec(self.x + o.x)",
+    "a, b = Vec(1), Vec(2)",
+    "def draw():",
+    "    return image_model.image(kwargs_lens=[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)",
+    "cb = draw",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = cb()"
+   ]
+  },
+  {
+   "id": "c2453",
+   "label": "652 a stored helper renders after the right render; its lens is replaced after it was stored",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "class Vec:",
+    "    def __init__(self, x):",
+    "        self.x = x",
+    "    def __add__(self, o):",
+    "        return Vec(self.x + o.x)",
+    "a, b = Vec(1), Vec(2)",
+    "import json",
+    "other = kwargs_lens",
+    "def draw():",
+    "    return image_model.image(kwargs_lens=other, kwargs_source=kwargs_source)",
+    "cb = draw",
+    "other = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "json.dumps(1)",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = cb()"
+   ]
+  },
+  {
+   "id": "c2454",
+   "label": "652 a stored helper renders another lens after the right render; image_model is built after it was stored",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image_model = ImageModel(data_class, psf_class,",
+    "                         lens_model_class=LensModel(lens_model_list=lens_model_list),",
+    "                         source_model_class=LightModel(light_model_list=source_model_list),",
+    "                         kwargs_numerics={'supersampling_factor': 1})",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "class Vec:",
+    "    def __init__(self, x):",
+    "        self.x = x",
+    "    def __add__(self, o):",
+    "        return Vec(self.x + o.x)",
+    "a, b = Vec(1), Vec(2)",
+    "def draw():",
+    "    return image_model.image(kwargs_lens=[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)",
+    "cb = draw",
+    "image_model = ImageModel(data_class, psf_class,",
+    "                         lens_model_class=LensModel(lens_model_list=lens_model_list),",
+    "                         source_model_class=LightModel(light_model_list=source_model_list),",
+    "                         kwargs_numerics={'supersampling_factor': 1})",
+    "import json",
+    "json.dumps(1)",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = cb()"
+   ]
+  },
+  {
+   "id": "c2455",
+   "label": "652 a method renders another lens after the right render; image_model is built after its object",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image_model = ImageModel(data_class, psf_class,",
+    "                         lens_model_class=LensModel(lens_model_list=lens_model_list),",
+    "                         source_model_class=LightModel(light_model_list=source_model_list),",
+    "                         kwargs_numerics={'supersampling_factor': 1})",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "class Vec:",
+    "    def __init__(self, x):",
+    "        self.x = x",
+    "    def __add__(self, o):",
+    "        return Vec(self.x + o.x)",
+    "a, b = Vec(1), Vec(2)",
+    "class Plot:",
+    "    def draw(self):",
+    "        return image_model.image(kwargs_lens=[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)",
+    "plot = Plot()",
+    "image_model = ImageModel(data_class, psf_class,",
+    "                         lens_model_class=LensModel(lens_model_list=lens_model_list),",
+    "                         source_model_class=LightModel(light_model_list=source_model_list),",
+    "                         kwargs_numerics={'supersampling_factor': 1})",
+    "import json",
+    "json.dumps(1)",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = plot.draw()"
+   ]
+  },
+  {
+   "id": "c2456",
+   "label": "652 a helper stored in an if renders another lens after the right render; a method that is never called returns it",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def draw():",
+    "    return image_model.image(kwargs_lens=[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)",
+    "if len(sys.argv) < 9:",
+    "    cb = draw",
+    "class C:",
+    "    def m(self):",
+    "        return draw",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = cb()"
+   ]
+  },
+  {
+   "id": "c2457",
+   "label": "652 a method renders another lens after the right render; a loop with an own __getitem__ runs before it",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image_model = ImageModel(data_class, psf_class,",
+    "                         lens_model_class=LensModel(lens_model_list=lens_model_list),",
+    "                         source_model_class=LightModel(light_model_list=source_model_list),",
+    "                         kwargs_numerics={'supersampling_factor': 1})",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "class Table:",
+    "    def __getitem__(self, i):",
+    "        return i",
+    "table = Table()",
+    "class Plot:",
+    "    def draw(self):",
+    "        return image_model.image(kwargs_lens=[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)",
+    "plot = Plot()",
+    "image_model = ImageModel(data_class, psf_class,",
+    "                         lens_model_class=LensModel(lens_model_list=lens_model_list),",
+    "                         source_model_class=LightModel(light_model_list=source_model_list),",
+    "                         kwargs_numerics={'supersampling_factor': 1})",
+    "for i in range(2):",
+    "    print(table[i])",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = plot.draw()"
+   ]
+  },
+  {
+   "id": "c2458",
+   "label": "845 an unknown call gets the settings dict; a branch that never runs redefines the helper that edits the lens",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import json",
+    "cfg = {'debug': False}",
+    "def tweak():",
+    "    kwargs_lens[0]['theta_E'] = 2.5",
+    "class Vec:",
+    "    def __init__(self, x):",
+    "        self.x = x",
+    "    def __add__(self, o):",
+    "        return Vec(self.x)",
+    "a = Vec(1)",
+    "json.dumps(cfg)",
+    "if cfg['debug']:",
+    "    def tweak():",
+    "        pass",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c2459",
+   "label": "845 an own __setitem__ stores the settings dict; a branch that never runs redefines the helper that edits the lens",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "class Reg:",
+    "    def __init__(self):",
+    "        self.d = {}",
+    "    def __setitem__(self, k, v):",
+    "        self.d[k] = v",
+    "reg = Reg()",
+    "cfg = {'debug': False}",
+    "def tweak():",
+    "    kwargs_lens[0]['theta_E'] = 2.5",
+    "reg['cfg'] = cfg",
+    "if cfg['debug']:",
+    "    def tweak():",
+    "        pass",
+    "tweak()"
+   ]
+  },
+  {
+   "id": "c2460",
+   "label": "652 the final image is the difference of two renders through an own __sub__, one of them with another lens",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "class Frame:",
+    "    def __init__(self, lens):",
+    "        self.img = image_model.image(kwargs_lens=lens, kwargs_source=kwargs_source)",
+    "    def __sub__(self, other):",
+    "        return self.img - other.img",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = Frame(kwargs_lens) - Frame([{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}])"
+   ]
+  },
+  {
+   "id": "c2461",
+   "label": "652 own __getitem__ renders another lens after the right render",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "class Lazy:",
+    "    def __getitem__(self, lens):",
+    "        return image_model.image(kwargs_lens=[lens], kwargs_source=kwargs_source)",
+    "lazy = Lazy()",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = lazy[dict(theta_E=2.5, e1=0.1, e2=0.0, center_x=0.0, center_y=0.0)]"
+   ]
+  },
+  {
+   "id": "c2462",
+   "label": "652 a stored helper renders another lens after the right render; it has a return annotation, and an own + runs before it",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image_model = ImageModel(data_class, psf_class,",
+    "                         lens_model_class=LensModel(lens_model_list=lens_model_list),",
+    "                         source_model_class=LightModel(light_model_list=source_model_list),",
+    "                         kwargs_numerics={'supersampling_factor': 1})",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "other = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "def preview() -> 'np.ndarray':",
+    "    return image_model.image(kwargs_lens=other, kwargs_source=kwargs_source)",
+    "show = preview",
+    "class Vec2:",
+    "    def __init__(self, x, y):",
+    "        self.x, self.y = x, y",
+    "    def __add__(self, other):",
+    "        return Vec2(self.x + other.x, self.y + other.y)",
+    "    def __mul__(self, s):",
+    "        return Vec2(self.x * s, self.y * s)",
+    "    __rmul__ = __mul__",
+    "    def __repr__(self):",
+    "        return f'Vec2({self.x}, {self.y})'",
+    "image_model = ImageModel(data_class, psf_class,",
+    "                         lens_model_class=LensModel(lens_model_list=lens_model_list),",
+    "                         source_model_class=LightModel(light_model_list=source_model_list),",
+    "                         kwargs_numerics={'supersampling_factor': 1})",
+    "print(Vec2(0, 1) + Vec2(1, 0))",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = show()"
+   ]
+  },
+  {
+   "id": "c2463",
+   "label": "652 a method renders another lens after the right render; an own - runs before it",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image_model = ImageModel(data_class, psf_class,",
+    "                         lens_model_class=LensModel(lens_model_list=lens_model_list),",
+    "                         source_model_class=LightModel(light_model_list=source_model_list),",
+    "                         kwargs_numerics={'supersampling_factor': 1})",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "alt = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "class Viewer:",
+    "    def show(self):",
+    "        return image_model.image(kwargs_lens=alt, kwargs_source=kwargs_source)",
+    "viewer = Viewer()",
+    "class Angle:",
+    "    def __init__(self, a):",
+    "        self.a = a",
+    "    def __sub__(self, o):",
+    "        return self.a - o.a",
+    "image_model = ImageModel(data_class, psf_class,",
+    "                         lens_model_class=LensModel(lens_model_list=lens_model_list),",
+    "                         source_model_class=LightModel(light_model_list=source_model_list),",
+    "                         kwargs_numerics={'supersampling_factor': 1})",
+    "print(Angle(2) - Angle(1))",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = viewer.show()"
+   ]
+  },
+  {
+   "id": "c2464",
+   "label": "845 the settings are compared through an own __eq__; a branch that never runs redefines the helper that edits the lens",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "                         kwargs_numerics={'supersampling_factor': 1})"
+   ],
+   "new": [
+    "                         kwargs_numerics={'supersampling_factor': 1})",
+    "class Mode:",
+    "    def __init__(self, name):",
+    "        self.name = name",
+    "    def __eq__(self, other):",
+    "        return self.name == other.name",
+    "settings = {'debug': False, 'mode': Mode('fast')}",
+    "def tweak():",
+    "    kwargs_lens[0]['theta_E'] = 1.5",
+    "if settings['mode'] == Mode('exact') or settings['debug']:",
+    "    def tweak():",
+    "        pass",
+    "tweak()"
+   ]
+  },
+  {
    "id": "c0201",
    "label": "s2 while True, continue only",
    "kind": "insert",
