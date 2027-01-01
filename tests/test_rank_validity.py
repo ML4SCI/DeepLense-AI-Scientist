@@ -384,6 +384,16 @@ def test_judge_ranks_read_round_one_record():
     assert judge_ranks(search) == {"a": 2, "b": 1}
 
 
+@pytest.mark.parametrize("rounds_key", ["rounds", "shortlist_rounds"])
+def test_judge_ranks_reject_multiple_rounds_without_round_records(rounds_key):
+    search = {
+        "candidates": _cands("a", "a_dup", "b", "c", "d", "e", "f", "g"),
+        "dropped_unbuildable": [],
+        "judge_ranking": [3, 2, 1, 0],
+        rounds_key: [[{"name": "d"}, {"name": "c"}], [{"name": "g"}, {"name": "f"}]],
+    }
+    with pytest.raises(ValueError, match="multiple shortlist rounds.*no round_records"):
+        judge_ranks(search)
 def test_judge_ranks_skip_build_failure_from_a_real_search(monkeypatch):
     import asyncio
 

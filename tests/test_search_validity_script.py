@@ -91,9 +91,7 @@ def test_paper_run_output_is_byte_identical(mode, tmp_path, monkeypatch, capsys)
 def test_paper_run_selection_matches_published_artifacts(mode, tmp_path, monkeypatch, capsys):
     """Same candidates, order and judge ranks as the committed docs/agent_reliability runs."""
     _, _, out = _run(mode, "docs/paper_run.json", tmp_path, monkeypatch, capsys)
-    published = json.loads(
-        (REPO / "docs" / "agent_reliability" / f"{mode}_paper_run.json").read_text(encoding="utf-8")
-    )
+    published = json.loads((REPO / "docs" / "agent_reliability" / f"{mode}_paper_run.json").read_text(encoding="utf-8"))
     assert _rows(out) == [(r["name"], r["judge_rank"]) for r in published["results"]]
 
 
@@ -164,6 +162,58 @@ def test_two_round_record_e4_retrains_round_one_shortlist(tmp_path, monkeypatch,
     assert sorted(comparison["short_epoch_ranking"]) == ["c", "d"]
 
 
+def test_legacy_multi_round_metrics_fail_with_clear_error(tmp_path, monkeypatch, capsys):
+    """Do not guess round-1 ranks when old metrics flattened several rounds."""
+    full_source = _two_round_record(tmp_path)
+    full_search = json.loads(full_source.read_text())["search"]
+    metrics = {
+        "candidates": full_search["proposed"],
+        "dropped_unbuildable": full_search["dropped_unbuildable"],
+        "judge_ranking": full_search["judge_ranking"],
+        "shortlist_rounds": full_search["rounds"],
+    }
+    source = tmp_path / "legacy_metrics.json"
+    source.write_text(json.dumps(metrics))
+
+    from scripts import run_search_validity as script
+
+    monkeypatch.chdir(REPO)
+    monkeypatch.setattr("sys.argv", [
+        "run_search_validity.py", "--mode", "e3b", "--source", str(source),
+        "--data-root", str(tmp_path), "--epochs", "1", "--out", str(tmp_path / "out.json"),
+    ])
+    with pytest.raises(SystemExit) as error:
+        script.main()
+
+    assert error.value.code == 2
+    stderr = capsys.readouterr().err
+    assert "multiple shortlist rounds" in stderr
+    assert "search_trajectory.json" in stderr
+
+
+def test_multi_round_metrics_with_round_records_use_only_round_one(
+    tmp_path, monkeypatch, capsys
+):
+    full_source = _two_round_record(tmp_path)
+    full_search = json.loads(full_source.read_text())["search"]
+    metrics = {
+        "candidates": full_search["proposed"],
+        "dropped_unbuildable": full_search["dropped_unbuildable"],
+        "judge_ranking": full_search["judge_ranking"],
+        "shortlist_rounds": full_search["rounds"],
+        "round_records": full_search["round_records"],
+    }
+    source = tmp_path / "metrics_with_round_records.json"
+    source.write_text(json.dumps(metrics))
+
+    code, stdout, out = _run("e3b", source, tmp_path, monkeypatch, capsys)
+
+    assert code == 0
+    assert _rows(out) == [("a", 4), ("b", 3)]
+    assert json.loads(out)["left_out"] == {
+        "dropped_before_judging": ["a_dup"], "later_rounds": ["e", "f", "g"],
+    }
+    assert "left out (later rounds): ['e', 'f', 'g']" in stdout
 def _record_with_failed_picks(tmp_path, fail, explore_k, explored_accuracy=0.9):
     """A current-format 1-round search: the judge picks a and b out of a, b, c, d.
 
