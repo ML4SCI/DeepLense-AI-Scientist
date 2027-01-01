@@ -21,6 +21,11 @@ shortlisted candidates that failed in training and candidates trained only by
 exploration: neither is retrained or compared. A candidate the judge left out of
 its ranking is still trained, labelled "unranked", with judge_rank null.
 
+A shortlisted candidate that the time cap stopped is left out too, because its score
+comes from fewer epochs than the others. After a search with successive halving the
+recorded scores are those of the first rung, the only budget all the picks share, so
+E3b then needs --epochs equal to the first rung.
+
 Protocol is copied from ArchitectureSearch._evaluate so the numbers are
 comparable to the recorded ones: TrainingConfig(cross_entropy, batch_size=32),
 epochs from --epochs, torch backend, seed 0, val accuracy from a fresh inference
@@ -135,18 +140,26 @@ def main() -> int:
     # explored candidates and lack the picks that failed in training.
     picked = records[0]["shortlist"] if records else list(finished)
     explored = (records[0].get("explored") or []) if records else []
-    shortlist = {n: finished[n] for n in picked if n in finished}
+    # After successive halving, round 1's results hold each candidate's last rung, so they
+    # mix epoch budgets. Every pick was trained for the first rung.
+    if records and records[0].get("rung_evals"):
+        finished = {e["name"]: e for e in records[0]["rung_evals"][0]}
+    # Read from the same entry as the score: a pick stopped only in a later rung stays in.
+    timed_out = [n for n in picked if n in finished and finished[n].get("timed_out")]
+    shortlist = {n: finished[n] for n in picked if n in finished and n not in timed_out}
     left_out = {
         "dropped_before_judging": [n for n in round1 if n not in ranks],
         "later_rounds": [c["name"] for c in proposed if c["name"] not in round1],
     }
     # Listed only when present, so a run without them reports as before.
     for why, names in (("shortlisted_but_failed", [n for n in picked if n not in finished]),
+                       ("shortlisted_but_timed_out", timed_out),
                        ("explored", list(explored))):
         if names:
             left_out[why] = names
     if not shortlist:
-        p.error(f"no shortlisted candidate finished round 1 (failed: {', '.join(picked)}), "
+        p.error("no shortlisted candidate finished round 1 "
+                f"(failed or timed out: {', '.join(picked)}), "
                 "so there is nothing to compare against")
 
     if args.mode == "e3b":

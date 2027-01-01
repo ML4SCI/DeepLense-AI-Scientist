@@ -263,8 +263,159 @@ def test_no_finished_pick_stops_before_training(mode, tmp_path, monkeypatch, cap
     with pytest.raises(SystemExit) as exc:
         _run(mode, source, tmp_path, monkeypatch, capsys)
     assert exc.value.code == 2
-    assert "no shortlisted candidate finished round 1 (failed: a, b)" in capsys.readouterr().err
+    assert "no shortlisted candidate finished round 1 (failed or timed out: a, b)" in capsys.readouterr().err
     assert not (tmp_path / f"{mode}.json").exists()
+
+
+def _record_with_budgets(tmp_path, accuracies, **search_kwargs):
+    """A 1-round search over a to e that shortlists a to d, saved by the search itself.
+
+    ``accuracies[name][epochs]`` is the score after that many epochs. A candidate with a
+    score for 1 epoch is stopped there by the time cap.
+    """
+    import asyncio
+
+    from dlens.agents._architecture_search import (
+        ArchitectureGenerator,
+        ArchitectureJudge,
+        ArchitectureSearch,
+    )
+    from dlens.agents._scripted_search import make_scripted_generator, make_scripted_judge
+    from dlens.schemas._downstream import DatasetRef
+
+    class _Train(MockTrainBackend):
+        def train(self, dataset, architecture, config, *, deadline=None):
+            result = super().train(dataset, architecture, config)
+            capped = deadline is not None and 1 in accuracies[architecture.name]
+            epochs = 1 if capped else config.epochs
+            return result.model_copy(update={
+                "weights_path": f"{architecture.name}@{epochs}",
+                "epochs_run": epochs,
+                "metrics": {"train_accuracy": 0.9, **({"timed_out": 1.0} if capped else {})},
+            })
+
+    class _Infer(MockInferBackend):
+        def infer(self, weights_path, dataset):
+            name, epochs = weights_path.split("@")
+            correct = round(100 * accuracies[name][int(epochs)])
+            return super().infer(weights_path, dataset).model_copy(update={
+                "num_samples": 100, "true_labels": [0] * 100, "probabilities": None,
+                "predictions": [0] * correct + [1] * (100 - correct),
+                "accuracy": correct / 100,
+            })
+
+    pool = [
+        {"name": name, "family": "cnn", "input_shape": (150, 150), "channels": 1,
+         "num_classes": 3, "depths": [1, 1], "widths": [8, 8 * (i + 1)], "rationale": "x"}
+        for i, name in enumerate("abcde")
+    ]
+    ref = DatasetRef(root=str(tmp_path), class_names=list(CLASSES), image_shape=(150, 150),
+                     num_samples=3)
+    result = asyncio.run(ArchitectureSearch(
+        generator=ArchitectureGenerator(model=make_scripted_generator([pool])),
+        judge=ArchitectureJudge(model=make_scripted_judge([0, 1, 2, 3, 4])),
+        train_backend=_Train(), infer_backend=_Infer(),
+        num_candidates=5, top_k=4, rounds=1, candidate_epochs=4, **search_kwargs,
+    ).search(task_description="t", train_ref=ref, val_ref=ref))
+    source = tmp_path / "search.json"
+    source.write_text(json.dumps({"search": result.model_dump(mode="json")}), encoding="utf-8")
+    return source, result
+
+
+_CAPPED = {"a": {1: 0.70}, "b": {4: 0.65}, "c": {4: 0.55}, "d": {4: 0.50}}
+_HALVED = {"a": {2: 0.55, 4: 0.60}, "b": {2: 0.54, 4: 0.48}, "c": {2: 0.53}, "d": {2: 0.33}}
+
+
+def test_e4_leaves_out_a_shortlisted_candidate_stopped_by_the_time_cap(
+    tmp_path, monkeypatch, capsys
+):
+    """a scores highest after 1 of 4 epochs, which is not a short-budget result."""
+    source, search = _record_with_budgets(tmp_path, _CAPPED, time_cap_s=60.0)
+    assert search.round_records[0].round_winner == "b"
+    code, stdout, out = _run("e4", source, tmp_path, monkeypatch, capsys)
+    assert code == 0
+    report = json.loads(out)
+    assert report["comparison"]["short_winner"] == "b"
+    assert report["comparison"]["short_epoch_ranking"] == ["b", "c", "d"]
+    assert [n for n, _ in _rows(out)] == ["b", "c", "d"]
+    assert report["left_out"] == {"dropped_before_judging": [], "later_rounds": [],
+                                  "shortlisted_but_timed_out": ["a"]}
+    assert "left out (shortlisted but timed out): ['a']" in stdout
+
+
+def test_e3b_does_not_compare_with_a_candidate_stopped_by_the_time_cap(
+    tmp_path, monkeypatch, capsys
+):
+    """The timed-out pick is neither the best shortlisted score nor a rejected candidate."""
+    source, _ = _record_with_budgets(tmp_path, _CAPPED, time_cap_s=60.0)
+    _, _, out = _run("e3b", source, tmp_path, monkeypatch, capsys)
+    report = json.loads(out)
+    assert report["comparison"]["best_shortlisted"] == {"name": "b", "val_accuracy": 0.65}
+    assert _rows(out) == [("e", 5)]
+
+
+def test_e4_ranks_a_halving_search_at_its_first_rung(tmp_path, monkeypatch, capsys):
+    """b leads c after 2 epochs; its lower 4-epoch score must not put it behind c."""
+    source, search = _record_with_budgets(
+        tmp_path, _HALVED, strategy="halving", halving_rungs=[2, 4]
+    )
+    assert {e.epochs_completed for e in search.rounds[0]} == {2, 4}  # the mixed list
+    _, _, out = _run("e4", source, tmp_path, monkeypatch, capsys)
+    report = json.loads(out)
+    assert report["comparison"]["short_epoch_ranking"] == ["a", "b", "c", "d"]
+    assert {e["epochs_completed"] for e in report["shortlist_recorded"]} == {2}
+    assert {r["name"]: r["recorded_short_val"] for r in report["results"]} == {
+        "a": 0.55, "b": 0.54, "c": 0.53, "d": 0.33
+    }
+
+
+def test_e3b_compares_with_the_first_rung_of_a_halving_search(tmp_path, monkeypatch, capsys):
+    """The best shortlisted score is a's after 2 epochs, not its 4-epoch one."""
+    source, _ = _record_with_budgets(
+        tmp_path, _HALVED, strategy="halving", halving_rungs=[2, 4]
+    )
+    _, _, out = _run("e3b", source, tmp_path, monkeypatch, capsys)
+    report = json.loads(out)
+    assert report["comparison"]["best_shortlisted"] == {"name": "a", "val_accuracy": 0.55}
+    assert {e["epochs_completed"] for e in report["shortlist_recorded"]} == {2}
+    assert _rows(out) == [("e", 5)]
+
+
+@pytest.mark.parametrize("mode", ["e3b", "e4"])
+def test_a_pick_stopped_only_in_the_second_rung_stays_in(mode, tmp_path, monkeypatch, capsys):
+    """b finished the first rung, so its first score is as good as the others'."""
+    source, _ = _record_with_budgets(
+        tmp_path, _HALVED, strategy="halving", halving_rungs=[2, 4]
+    )
+    saved = json.loads(source.read_text(encoding="utf-8"))
+    first, second = saved["search"]["round_records"][0]["rung_evals"]
+    stopped = [e for evals in (second, saved["search"]["rounds"][0])
+               for e in evals if e["name"] == "b"]
+    assert len(stopped) == 2
+    for e in stopped:
+        e["timed_out"] = True
+    assert not any(e.get("timed_out") for e in first)
+    source.write_text(json.dumps(saved), encoding="utf-8")
+    _, _, out = _run(mode, source, tmp_path, monkeypatch, capsys)
+    report = json.loads(out)
+    assert {e["name"]: e["val_accuracy"] for e in report["shortlist_recorded"]} == {
+        "a": 0.55, "b": 0.54, "c": 0.53, "d": 0.33
+    }
+    assert "shortlisted_but_timed_out" not in report.get("left_out", {})
+
+
+@pytest.mark.parametrize("mode", ["e3b", "e4"])
+def test_every_pick_timed_out_stops_before_training(mode, tmp_path, monkeypatch, capsys):
+    source, _ = _record_with_budgets(tmp_path, _CAPPED, time_cap_s=60.0)
+    saved = json.loads(source.read_text(encoding="utf-8"))
+    for e in saved["search"]["rounds"][0]:
+        e["timed_out"] = True
+    source.write_text(json.dumps(saved), encoding="utf-8")
+    monkeypatch.setattr(_StubTrain, "train", lambda *a, **k: pytest.fail("trained a candidate"))
+    with pytest.raises(SystemExit) as exc:
+        _run(mode, source, tmp_path, monkeypatch, capsys)
+    assert exc.value.code == 2
+    assert "(failed or timed out: a, b, c, d)" in capsys.readouterr().err
 
 
 def _e4_with_accuracies(short, full, tmp_path, monkeypatch, reverse=False):
