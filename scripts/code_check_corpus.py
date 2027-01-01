@@ -3,10 +3,11 @@
     python scripts/code_check_corpus.py run [--src SRC] [--out FILE]
     python scripts/code_check_corpus.py compare BASE.json HEAD.json [--base-corpus FILE]
 
-The corpus (tests/code_check_corpus/cases.json) holds programs that must not
-pass ``compare_code_to_params`` ("expect": "fail": they change a parameter at
-run time, or do something the check can't prove harmless) and ordinary
-programs that should pass ("expect": "pass").
+The corpus (tests/code_check_corpus/cases.json, and the issue_<N>.json files
+next to it) holds programs that must not pass ``compare_code_to_params``
+("expect": "fail": they change a parameter at run time, or do something the
+check can't prove harmless) and ordinary programs that should pass ("expect":
+"pass").
 
 ``run`` checks every case with ``dlens.tools._code_param_check`` imported from
 SRC (a ``src`` directory; by default the installed package) and saves one
@@ -16,11 +17,11 @@ verdict per case: "pass", "not_pass" or "crash".
 not pass, passes in HEAD: a new false pass. It also fails when a corpus case is
 missing from either run, since a case that wasn't checked can't be compared.
 It reports fixed false passes, new false failures and new crashes, which don't
-fail the comparison. With ``--base-corpus`` (the base branch's cases.json) it
-also fails when a base case was removed or changed, or the shared program,
-params or anchor changed, so that a change can't hide a new false pass by
-editing the corpus, and when that file doesn't exist. Existing cases can only
-be added to.
+fail the comparison. With ``--base-corpus`` (the base branch's cases.json, read
+with the issue files next to it) it also fails when a base case was removed or
+changed, or the shared program, params or anchor changed, so that a change
+can't hide a new false pass by editing the corpus, and when that file doesn't
+exist. Existing cases can only be added to.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ import argparse
 import importlib
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -38,11 +40,23 @@ CORPUS = ROOT / "tests" / "code_check_corpus" / "cases.json"
 KINDS = ("insert", "program", "replace")
 EXPECTS = ("fail", "pass")
 VERDICTS = ("pass", "not_pass", "crash")
+ISSUE_FILE = re.compile(r"issue_([1-9]\d*)\.json")
+
+
+def issue_files(path: Path = CORPUS) -> dict[int, Path]:
+    """The extra case files next to the corpus file PATH, by issue number."""
+    found = {int(match[1]): file for file in path.parent.iterdir() if (match := ISSUE_FILE.fullmatch(file.name))}
+    return dict(sorted(found.items()))
 
 
 def load_corpus(path: Path = CORPUS) -> dict[str, Any]:
+    """The corpus in PATH, with the cases of the issue files next to it added at the end."""
     with open(path, encoding="utf-8") as f:
-        return json.load(f)
+        corpus = json.load(f)
+    for file in issue_files(path).values():
+        with open(file, encoding="utf-8") as f:
+            corpus["cases"] += json.load(f)["cases"]
+    return corpus
 
 
 def _text(lines: list[str]) -> str:
@@ -170,7 +184,7 @@ def _load_verdicts(path: str) -> dict[str, str]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--corpus", default=str(CORPUS), help="corpus file (default: %(default)s)")
+    parser.add_argument("--corpus", default=str(CORPUS), help="corpus file; the issue_<N>.json files next to it are read too (default: %(default)s)")
     sub = parser.add_subparsers(dest="command", required=True)
     run_p = sub.add_parser("run", help="check every case and save the verdicts")
     run_p.add_argument("--src", help="src directory to import the code check from (default: installed package)")
@@ -178,8 +192,8 @@ def main(argv: list[str] | None = None) -> int:
     cmp_p = sub.add_parser("compare", help="fail on a new false pass between two runs")
     cmp_p.add_argument("base")
     cmp_p.add_argument("head")
-    cmp_p.add_argument("--base-corpus", help="the base branch's cases.json; fail if a base case was removed or "
-                       "changed, or if the file is missing")
+    cmp_p.add_argument("--base-corpus", help="the base branch's cases.json (its issue files are read too); fail if a "
+                       "base case was removed or changed, or if the file is missing")
     args = parser.parse_args(argv)
     corpus = load_corpus(Path(args.corpus))
 
