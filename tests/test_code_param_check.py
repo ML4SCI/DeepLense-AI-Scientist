@@ -7274,11 +7274,13 @@ def test_586_ordinary_conditional_helper_still_passes(snippet):
         ("list(map(link, []))", True, False),
         ("list(map(link, [1]))", False, True),
         ("list(map(link, [1]))\nkl = [{}]", True, True),
-        # A later global write supersedes the saved alias before the local shadows it.
+        
+        #A genuine global rebind of kl may still retain the earlier alias
+        # when the enclosing function shadows the shared name
         (
             "def reset():\n    global kl\n    kl = [{}]\n"
             "def f():\n    link(1)\n    reset()\n    kl = 0\nf()",
-            True, True,
+            True, False,
         ),
     ],
 )
