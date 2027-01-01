@@ -6871,7 +6871,6 @@ def _call_arguments(call: ast.Call) -> list[ast.expr]:
 
 
 def _value_bindings(node: ast.AST) -> Iterator[tuple[ast.AST, ast.expr]]:
-    """The (target, value) pairs that ``node`` binds."""
     if isinstance(node, _FUNCTION_NODES):
         a = node.args
         positional = [*a.posonlyargs, *a.args]
@@ -6902,18 +6901,16 @@ def _value_bindings(node: ast.AST) -> Iterator[tuple[ast.AST, ast.expr]]:
 
 
 class _RenderNames:
-    """Names that may hold a function that renders, such as ``draw`` or ``show = draw``.
-
-    Scopes are not told apart: a name counts if it holds one anywhere in the script.
-    """
+    """Names that may hold a function that renders, in any scope of the script."""
 
     def __init__(self, tree: ast.Module, bound_names: frozenset[str] = frozenset()) -> None:
         self.bound_names = bound_names
         self.held: set[str] = set()
-        self.assigned: set[str] = set()  # held, but not through a def
+        self.assigned: set[str] = set()  # held, but not by a def
         self.attrs: set[str] = set()
-        self.makers: set[str] = set()  # calling one may return a function that renders
+        self.makers: set[str] = set()  # calls that may return a held function
         self.properties: set[str] = set()
+        self.methods: set[str] = set()
         self._functions: dict[str, list[Any]] = {}
         self._owners: dict[int, ast.ClassDef] = {}
         self._receivers: set[str] = set()  # self, cls
@@ -6927,7 +6924,6 @@ class _RenderNames:
 
     @staticmethod
     def _read_by(scope: ast.AST) -> tuple[bool, set[str], set[str]]:
-        """Whether ``scope`` calls image(), and the names and attributes it reads."""
         renders, names, attrs = False, set(), set()
         for node in ast.walk(scope):
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
@@ -6959,7 +6955,7 @@ class _RenderNames:
     def _propagate(self, nodes: list[ast.AST]) -> None:
         bindings = [pair for node in nodes for pair in _value_bindings(node)]
         size = -1
-        while size != (size := sum(map(len, (self.held, self.assigned, self.attrs, self.makers)))):
+        while size != (size := sum(map(len, (self.held, self.assigned, self.attrs, self.makers, self.methods)))):
             for node in nodes:
                 if isinstance(node, ast.ClassDef) and self._renders(node):
                     self.held.add(node.name)
@@ -6967,7 +6963,7 @@ class _RenderNames:
                 elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                     self._mark_def(node)
                 elif isinstance(node, ast.Call) and any(map(self.holds, _call_arguments(node))):
-                    self._mark_parameters(node.func)
+                    self._mark_parameters(node)
             for target, value in bindings:
                 self._mark_target(target, self.holds(value), self.makes(value))
 
@@ -6976,22 +6972,48 @@ class _RenderNames:
         if self._renders(fn):
             if owner is None:
                 self.held.add(fn.name)
-            elif fn.decorator_list:
-                self.properties.add(fn.name)
+            else:
+                self.methods.add(fn.name)
+                if fn.decorator_list:
+                    self.properties.add(fn.name)
             if _runs_later(fn):
                 self.makers.add(fn.name)
+
         returned = [n.value for n in ast.walk(fn) if isinstance(n, ast.Return) and n.value is not None]
-        returns_self = owner is not None and self._renders(owner) and any(
-            isinstance(value, ast.Name) and value.id in _parameter_names(fn)[:1] for value in returned
-        )
-        if returns_self or any(map(self.holds, returned)):
+        if owner is not None and self._renders(owner):
+            receiver = _parameter_names(fn)[:1]
+            if any(isinstance(d, ast.Name) and d.id == "classmethod" for d in fn.decorator_list):
+                self.held.update(receiver)
+                self.makers.update(receiver)
+            if any(isinstance(value, ast.Name) and value.id in receiver for value in returned):
+                self.makers.add(fn.name)
+        if any(map(self.holds, returned)):
             self.makers.add(fn.name)
 
-    def _mark_parameters(self, func: ast.expr) -> None:
+    def _mark_parameters(self, call: ast.Call) -> None:
+        """Mark the parameters that may receive a function that renders."""
+        func = call.func
         name = getattr(func, "id", getattr(func, "attr", ""))
+        unpacks = any(isinstance(arg, ast.Starred) for arg in call.args) or any(k.arg is None for k in call.keywords)
+        indexes = [i for i, arg in enumerate(call.args) if self.holds(arg)]
+        keywords = {k.arg for k in call.keywords if self.holds(k.value)}
+
         for fn in [func] if isinstance(func, ast.Lambda) else self._functions.get(name, ()):
-            self.held.update(_parameter_names(fn))
-            self.assigned.update(_parameter_names(fn))
+            a = fn.args
+            positional = [p.arg for p in (*a.posonlyargs, *a.args)]
+            named = {*positional, *(p.arg for p in a.kwonlyargs)}
+            slots = {*indexes, *(i + 1 for i in indexes)} if id(fn) in self._owners else set(indexes)
+            if unpacks:
+                given = set(_parameter_names(fn))
+            else:
+                given = {positional[i] for i in slots if i < len(positional)} | (keywords & named)
+                if a.vararg and any(i >= len(positional) for i in slots):
+                    given.add(a.vararg.arg)
+                if a.kwarg and keywords - named:
+                    given.add(a.kwarg.arg)
+            given -= {"self", "cls"}
+            self.held |= given
+            self.assigned |= given
 
     def _mark_target(self, target: ast.AST, held: bool, makes: bool) -> None:
         if not (held or makes):
@@ -7015,7 +7037,7 @@ class _RenderNames:
 
     def _renders(self, scope: ast.AST) -> bool:
         renders, names, attrs = self._reads[id(scope)]
-        return renders or bool(names & self.held or attrs & self.attrs)
+        return renders or bool(names & self.held or attrs & (self.attrs | self.methods))
 
     def holds(self, expr: ast.AST) -> bool:
         """Could ``expr`` be, or contain, a function that renders?"""
@@ -7057,7 +7079,6 @@ class _RenderNames:
 
     @staticmethod
     def _parts(node: ast.AST) -> list[ast.AST]:
-        """The operands whose value may end up in the value of ``node``."""
         if isinstance(node, (ast.Compare, ast.JoinedStr)):
             return []
         if isinstance(node, ast.Subscript):
@@ -7077,7 +7098,6 @@ class _RenderNames:
         return self.holds(func) or any(map(self.holds, _call_arguments(call)))
 
     def may_run_operator(self, node: ast.AST, own_methods: frozenset[str]) -> bool:
-        """Could an operator, a loop or an unpacking run a function that renders?"""
         methods, operands = _operator_use(node)
         if isinstance(node, ast.Call) or not any(map(self.holds, operands)):
             return False
