@@ -27526,7 +27526,7 @@
    ]
   },
   {
-   "id": "c1628",
+   "id": "c2394",
    "label": "nested nonlocal mutates recursive function's own local kwargs_lens",
    "kind": "insert",
    "expect": "pass",
@@ -27543,7 +27543,7 @@
    ]
   },
   {
-   "id": "c1629",
+   "id": "c2395",
    "label": "two-level nested nonlocal mutates recursive function's parameter kwargs_lens",
    "kind": "insert",
    "expect": "pass",
@@ -27561,7 +27561,7 @@
    ]
   },
   {
-   "id": "c1630",
+   "id": "c2396",
    "label": "nested nonlocal inside recursive function mutates outer kwargs_lens",
    "kind": "replace",
    "expect": "fail",
@@ -27585,7 +27585,7 @@
    ]
   },
   {
-   "id": "c1631",
+   "id": "c2397",
    "label": "class body after recursion cutoff mutates outer kwargs_lens via nonlocal",
    "kind": "replace",
    "expect": "fail",
