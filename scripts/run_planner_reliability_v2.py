@@ -457,6 +457,12 @@ async def main() -> int:
         include_diagnostics=args.planner_diagnostics,
     )
 
+    if out_path.is_dir():
+        p.error(
+            f"argument --out: {out_path} is a directory; "
+            f"pass a file path such as {out_path / 'results.json'}"
+        )
+
     from dlens.agents._experiment_planner import ExperimentPlanner
     from dlens.schemas._experiment import ExperimentState
 
