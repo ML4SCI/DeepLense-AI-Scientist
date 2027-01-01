@@ -105,6 +105,31 @@ def _validate_source_redshift(config: dict[str, Any]) -> None:
         )
 
 
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _validate_render_limits(config: dict[str, Any]) -> None:
+    """Reject a source behind z=4.0 or an Om0 above 1.0 before rendering (#1291).
+
+    Duplicate of _validate_render_limits in src/dlens/tools/_sim_backends.py
+    (no dlens package in the container); keep the messages in sync.
+    """
+    z_source = config.get("z_source")
+    if _is_number(z_source) and z_source > 4.0:
+        raise ValueError(
+            "z_source must be <= 4.0 (pyHalo, used by DeepLenseSim, has redshift "
+            f"tables up to z = 4); got z_source={z_source}"
+        )
+    cosmology = config.get("cosmology")
+    om0 = cosmology.get("Om0") if isinstance(cosmology, dict) else None
+    if _is_number(om0) and om0 > 1.0:
+        raise ValueError(
+            "cosmology.Om0 must be <= 1.0 (DeepLenseSim's Einstein radius is "
+            f"complex above it); got Om0={om0}"
+        )
+
+
 def _render_one(
     config: dict[str, Any], DeepLens: type, *, axion_mass: float | None = None
 ) -> np.ndarray:
@@ -177,6 +202,7 @@ def render_stack(config: dict[str, Any]) -> np.ndarray:
 
     seed = _validate_seed(config.get("seed"))
     _validate_source_redshift(config)
+    _validate_render_limits(config)
     masses = _validate_axion_masses(config, num_images)
 
     from deeplense.lens import DeepLens

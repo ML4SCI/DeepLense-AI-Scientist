@@ -281,3 +281,50 @@ def test_host_and_container_reject_z_source_above_1_identical_message(model, z_s
         )
 
     assert str(container_exc.value) == str(host_exc.value)
+
+
+_OM0_1_2 = {"H0": 70.0, "Om0": 1.2, "Ob0": 0.05}
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"z_source": 4.03},
+        {"z_source": 6.0},
+        {"z_source": math.nextafter(4.0, 5.0)},
+        {"cosmology": _OM0_1_2},
+        {"cosmology": {"H0": 70.0, "Om0": math.nextafter(1.0, 2.0), "Ob0": 0.05}},
+        {"model_config_name": "Model_III", "cosmology": _OM0_1_2},
+    ],
+)
+def test_host_and_container_reject_z_source_above_4_and_om0_above_1_identically(overrides):
+    """Both backends refuse these before rendering, with the same message (#1291)."""
+    host_config = SimConfig(substructure_type=SubstructureType.NO_SUBSTRUCTURE, **overrides)
+    with pytest.raises(ValueError) as host_exc:
+        _sim_backends._validate_render_limits(host_config)
+
+    # No fake deeplense installed: rejection must happen before its import.
+    with pytest.raises(ValueError) as container_exc:
+        render_deeplense.render_stack(_base_payload(**overrides))
+
+    assert str(container_exc.value) == str(host_exc.value)
+    assert str(host_exc.value).startswith(("z_source must be <= 4.0", "cosmology.Om0 must be <= 1.0"))
+
+
+def test_render_stack_model_ii_source_above_4_keeps_the_model_ii_message():
+    with pytest.raises(ValueError, match="Model_II supports z_source <= 1.0 only"):
+        render_deeplense.render_stack(_base_payload(model_config_name="Model_II", z_source=6.0))
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [{"z_source": 4.0}, {"cosmology": {"H0": 70.0, "Om0": 1.0, "Ob0": 0.05}}],
+)
+def test_render_stack_z_source_4_and_om0_1_reach_the_simulator(monkeypatch, overrides):
+    calls: list[tuple[str, object]] = []
+    _install_fake_deeplense(monkeypatch, calls=calls)
+    payload = _base_payload(num_images=1, **overrides)
+    assert render_deeplense.render_stack(payload).shape == (1, 150, 150)
+    init_kwargs = calls[0][1]
+    assert init_kwargs["z_gal"] == payload["z_source"]
+    assert init_kwargs["Om0"] == payload["cosmology"]["Om0"]
