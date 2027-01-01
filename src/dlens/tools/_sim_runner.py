@@ -26,7 +26,13 @@ import numpy as np
 
 from dlens.schemas import SimConfig, SimOutput
 from dlens.tools._hashing import sha256_file
-from dlens.tools._sim_backends import IMAGE_SEED_RULE, SimBackend, get_backend
+from dlens.tools._sim_backends import (
+    AXION_MASS_SEED_RULE,
+    IMAGE_SEED_RULE,
+    SimBackend,
+    axion_masses_for,
+    get_backend,
+)
 
 # 8-hex-char run ids are convenient to type but not collision-proof; a handful
 # of fresh draws is plenty (collisions are ~1-in-4e9 per draw).
@@ -59,8 +65,18 @@ def execute_simulation(
             Defaults to False; hashes cover the saved file bytes, including the
             NumPy header.
 
+    For a vortex with ``axion_mass_range`` (#1109), one mass per image is drawn
+    before rendering (see ``draw_axion_masses``), passed to the backend as
+    ``axion_masses`` and recorded in ``metadata.json``.
+
     Returns:
         A :class:`SimOutput` (also serialized to ``metadata.json``).
+
+    Raises:
+        ValueError: If the metadata contains a non-finite float (``NaN`` or
+            ``±Infinity``); ``metadata.json`` is written as strict JSON and
+            atomically (see :func:`_write_json_atomic`), and the run directory
+            is removed.
     """
     # Before anything is rendered: an unusable seed used to surface only when
     # seed.json was written, and the cleanup below then deleted the whole run.
@@ -86,10 +102,13 @@ def execute_simulation(
         )
 
     try:
+        axion_masses = axion_masses_for(config, seed)
+        # Passed only in range mode, so backends without the keyword still work.
+        mass_kwargs = {} if axion_masses is None else {"axion_masses": axion_masses}
         if seed is None:
-            images = backend.generate(config)
+            images = backend.generate(config, **mass_kwargs)
         else:
-            images = backend.generate(config, seed=seed)
+            images = backend.generate(config, seed=seed, **mass_kwargs)
         if not images:
             raise RuntimeError("Backend returned no images.")
 
@@ -118,17 +137,21 @@ def execute_simulation(
             output_dir=str(output_dir),
             filenames=filenames,
             file_sha256s=file_sha256s,
+            axion_masses=(
+                None if axion_masses is None else dict(zip(filenames, axion_masses, strict=True))
+            ),
             backend=backend.name,
         )
 
         metadata = output.model_dump(mode="json")
-        (output_dir / "metadata.json").write_text(json.dumps(metadata, indent=2, default=str))
+        _write_json_atomic(output_dir / "metadata.json", metadata)
         if seed is not None:
             # Kept out of metadata.json, so unseeded runs write the same files
             # as before #422.
-            (output_dir / "seed.json").write_text(
-                json.dumps({"seed": seed, "image_seed": IMAGE_SEED_RULE}, indent=2)
-            )
+            seed_info = {"seed": seed, "image_seed": IMAGE_SEED_RULE}
+            if axion_masses is not None:
+                seed_info["axion_mass_seed"] = AXION_MASS_SEED_RULE
+            _write_json_atomic(output_dir / "seed.json", seed_info)
     except BaseException:
         try:
             shutil.rmtree(output_dir)
@@ -140,6 +163,31 @@ def execute_simulation(
         _write_preview(images, output, output_dir / "preview.png")
 
     return output
+
+
+def _write_json_atomic(path: Path, data: Any) -> None:
+    """Write ``data`` to ``path`` as strict JSON, atomically (#260).
+
+    Serialization uses ``allow_nan=False`` so ``NaN``/``Infinity`` raise
+    ``ValueError`` instead of producing non-standard JSON. The payload is fully
+    serialized before touching disk, written to a temporary file in the same
+    directory, then moved into place with :func:`os.replace`. On any failure the
+    temporary file is removed and an existing ``path`` is left untouched.
+    """
+    text = json.dumps(data, indent=2, default=str, allow_nan=False)
+
+    tmp_path = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}.tmp")
+    # Open outside the try block so a name clash does not delete an existing file.
+    fh = open(tmp_path, "x", encoding="utf-8")
+    try:
+        with fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def validate_seed(seed: Any) -> int:

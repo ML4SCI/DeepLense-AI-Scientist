@@ -506,6 +506,111 @@ def test_comparison_script_refuses_docs_and_existing_files_and_mismatched_n(tmp_
         )
 
 
+@pytest.mark.parametrize(
+    ("e4_results", "e3b_results", "expected_message"),
+    [
+        (
+            [{"name": "duplicate_candidate", "val_accuracy": 0.90}],
+            [{"name": "duplicate_candidate", "val_accuracy": 0.40}],
+            "appears in both the shortlisted and rejected pools",
+        ),
+        (
+            [
+                {"name": "duplicate_candidate", "val_accuracy": 0.90},
+                {"name": "duplicate_candidate", "val_accuracy": 0.80},
+            ],
+            [],
+            "appears more than once in the e4 JSON",
+        ),
+        (
+            [],
+            [
+                {"name": "duplicate_candidate", "val_accuracy": 0.90},
+                {"name": "duplicate_candidate", "val_accuracy": 0.80},
+            ],
+            "appears more than once in the e3b JSON",
+        ),
+    ],
+)
+def test_pool_validity_rejects_duplicate_candidate_names(
+    tmp_path, e4_results, e3b_results, expected_message
+):
+    from scripts import run_recovery_search_comparison as script
+
+    e4_json = tmp_path / "e4.json"
+    e3b_json = tmp_path / "e3b.json"
+
+    e4_json.write_text(
+        json.dumps({"results": e4_results}),
+        encoding="utf-8",
+    )
+    e3b_json.write_text(
+        json.dumps({"results": e3b_results}),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError) as exc_info:
+        script._load_pool_validity(str(e4_json), str(e3b_json))
+
+    assert expected_message in str(exc_info.value)
+
+
+def test_pool_validity_rejects_swapped_pool_files(tmp_path):
+    from scripts import run_recovery_search_comparison as script
+
+    e4_json = tmp_path / "e4.json"
+    e3b_json = tmp_path / "e3b.json"
+
+    e4_json.write_text(
+        json.dumps({"mode": "e3b", "results": []}),
+        encoding="utf-8",
+    )
+    e3b_json.write_text(
+        json.dumps({"mode": "e4", "results": []}),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="e4 JSON.*expected 'e4'"):
+        script._load_pool_validity(str(e4_json), str(e3b_json))
+
+
+def test_pool_validity_rejects_same_file_for_both_pools(tmp_path):
+    from scripts import run_recovery_search_comparison as script
+
+    pool_json = tmp_path / "pool.json"
+    pool_json.write_text(
+        json.dumps({"mode": "e4", "results": []}),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="same JSON file"):
+        script._load_pool_validity(str(pool_json), str(pool_json))
+
+
+def test_pool_validity_accepts_files_without_mode(tmp_path):
+    from scripts import run_recovery_search_comparison as script
+
+    e4_json = tmp_path / "e4.json"
+    e3b_json = tmp_path / "e3b.json"
+
+    e4_json.write_text(
+        json.dumps({"results": []}),
+        encoding="utf-8",
+    )
+    e3b_json.write_text(
+        json.dumps({"results": []}),
+        encoding="utf-8",
+    )
+
+    rows, provenance = script._load_pool_validity(
+        str(e4_json), str(e3b_json)
+    )
+
+    assert rows == []
+    assert provenance["e4"]["mode"] is None
+    assert provenance["e3b"]["mode"] is None
+
+
 def test_pool_validity_regret_and_provenance_checks(tmp_path, monkeypatch):
     import dlens.tools._torch_backends as torch_backends
     from scripts import run_recovery_search_comparison as script
@@ -1722,3 +1827,236 @@ def test_timed_out_recheck_keeps_finished_winner_checkpoint(tmp_path, monkeypatc
     assert report["recovery"]["winner"]["name"] == "cand_a"
     assert _saved_val_correct(report, "baseline") == 5
     assert _saved_val_correct(report, "recovery") == 5
+
+
+@pytest.mark.parametrize("flag", ["--out", "--md-out"])
+@pytest.mark.parametrize("overwrite", [False, True])
+def test_output_directory_rejected_before_work(tmp_path, monkeypatch, flag, overwrite):
+    import dlens.agents._architecture_search as arch_search
+    import dlens.tools._torch_backends as torch_backends
+    from scripts import run_recovery_search_comparison as script
+
+    _write_tiny_dataset(tmp_path, splits=("train_small", "val"))
+    target_dir = tmp_path / "existing_dir"
+    target_dir.mkdir()
+    other_out = tmp_path / "report.json"
+
+    called = []
+    monkeypatch.setattr(
+        script,
+        "_dir_filelist_sha256",
+        lambda path: called.append(("hash", path)),
+    )
+    monkeypatch.setattr(
+        arch_search,
+        "ArchitectureGenerator",
+        lambda: called.append("generator"),
+    )
+    monkeypatch.setattr(
+        arch_search,
+        "ArchitectureJudge",
+        lambda: called.append("judge"),
+    )
+    monkeypatch.setattr(
+        torch_backends,
+        "TorchTrainBackend",
+        lambda *args, **kwargs: called.append("train"),
+    )
+
+    argv = [
+        "--live-llm",
+        "--data-root",
+        str(tmp_path),
+        "--out",
+        str(target_dir if flag == "--out" else other_out),
+    ]
+    if flag == "--md-out":
+        argv.extend(["--md-out", str(target_dir)])
+    if overwrite:
+        argv.append("--overwrite")
+
+    with pytest.raises(SystemExit) as exc_info:
+        script.main(argv)
+
+    assert exc_info.value.code == 2
+    assert called == []
+
+
+def test_equal_budget_baseline_requires_recheck_top_n(tmp_path, monkeypatch):
+    import dlens.agents._architecture_search as arch_search
+    import dlens.tools._torch_backends as torch_backends
+    from scripts import run_recovery_search_comparison as script
+
+    _write_tiny_dataset(tmp_path, splits=("train_small", "val"))
+    out_json = tmp_path / "report.json"
+
+    called = []
+    monkeypatch.setattr(
+        script,
+        "_dir_filelist_sha256",
+        lambda path: called.append(("hash", path)),
+    )
+    monkeypatch.setattr(
+        arch_search,
+        "ArchitectureGenerator",
+        lambda: called.append("generator"),
+    )
+    monkeypatch.setattr(
+        arch_search,
+        "ArchitectureJudge",
+        lambda: called.append("judge"),
+    )
+    monkeypatch.setattr(
+        torch_backends,
+        "TorchTrainBackend",
+        lambda *args, **kwargs: called.append("train"),
+    )
+
+    with pytest.raises(SystemExit) as exc_info:
+        script.main(
+            [
+                "--live-llm",
+                "--data-root",
+                str(tmp_path),
+                "--recheck-top-n",
+                "0",
+                "--equal-budget-baseline",
+                "--out",
+                str(out_json),
+            ]
+        )
+
+    assert exc_info.value.code == 2
+    assert called == []
+
+
+def test_pool_validity_error_stops_before_hashing_and_llm(tmp_path, monkeypatch):
+    import dlens.agents._architecture_search as arch_search
+    import dlens.tools._torch_backends as torch_backends
+    from scripts import run_recovery_search_comparison as script
+
+    _write_tiny_dataset(tmp_path, splits=("train_small", "val"))
+    e4_path = tmp_path / "e4.json"
+    e4_path.write_text(
+        json.dumps(
+            {
+                "seed": 999,
+                "train_dir": "train_small",
+                "val_dir": "val",
+                "n_train": 6,
+                "n_val": 6,
+                "epochs": 4,
+                "results": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    out_json = tmp_path / "report.json"
+
+    called = []
+    monkeypatch.setattr(
+        script,
+        "_dir_filelist_sha256",
+        lambda path: called.append(("hash", path)),
+    )
+    monkeypatch.setattr(
+        arch_search,
+        "ArchitectureGenerator",
+        lambda: called.append("generator"),
+    )
+    monkeypatch.setattr(
+        arch_search,
+        "ArchitectureJudge",
+        lambda: called.append("judge"),
+    )
+    monkeypatch.setattr(
+        torch_backends,
+        "TorchTrainBackend",
+        lambda *args, **kwargs: called.append("train"),
+    )
+
+    with pytest.raises(SystemExit) as exc_info:
+        script.main(
+            [
+                "--live-llm",
+                "--data-root",
+                str(tmp_path),
+                "--seed",
+                "0",
+                "--top-k",
+                "1",
+                "--candidate-epochs",
+                "1",
+                "--recheck-top-n",
+                "0",
+                "--e4-json",
+                str(e4_path),
+                "--out",
+                str(out_json),
+            ]
+        )
+
+    assert exc_info.value.code == 2
+    assert called == []
+
+
+def test_source_validation_error_stops_before_hashing(tmp_path, monkeypatch):
+    import dlens.tools._torch_backends as torch_backends
+    from scripts import run_recovery_search_comparison as script
+
+    _write_tiny_dataset(tmp_path, splits=("train_small", "val"))
+    source_path = tmp_path / "source.json"
+    source_path.write_text(
+        json.dumps(
+            {
+                "proposed": [
+                    {
+                        "name": "resnet18",
+                        "family": "resnet",
+                        "input_shape": [8, 8],
+                        "channels": 1,
+                        "num_classes": 3,
+                    }
+                ],
+                "dropped_unbuildable": [],
+                "judge_ranking": [0],
+            }
+        ),
+        encoding="utf-8",
+    )
+    out_json = tmp_path / "report.json"
+
+    called = []
+    monkeypatch.setattr(
+        script,
+        "_dir_filelist_sha256",
+        lambda path: called.append(("hash", path)),
+    )
+    monkeypatch.setattr(
+        torch_backends,
+        "TorchTrainBackend",
+        lambda *args, **kwargs: called.append("train"),
+    )
+
+    with pytest.raises(SystemExit) as exc_info:
+        script.main(
+            [
+                "--source",
+                str(source_path),
+                "--data-root",
+                str(tmp_path),
+                "--n-candidates",
+                "5",
+                "--top-k",
+                "1",
+                "--candidate-epochs",
+                "1",
+                "--recheck-top-n",
+                "0",
+                "--out",
+                str(out_json),
+            ]
+        )
+
+    assert exc_info.value.code == 2
+    assert called == []

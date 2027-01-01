@@ -363,14 +363,33 @@ def _load_pool_validity(
     """Combine E4/E3b pool measurements and verify provenance matches the run."""
     rows: list[dict[str, Any]] = []
     provenance: dict[str, dict[str, Any]] = {}
+    seen_names: dict[str, tuple[str, str]] = {}
+    seen_paths: set[Path] = set()
     for label, status_label, raw_path in (
         ("e4", "shortlisted", e4_path),
         ("e3b", "rejected", e3b_path),
     ):
         if not raw_path:
             continue
-        with open(os.path.expanduser(raw_path), encoding="utf-8") as fh:
+        resolved_path = Path(raw_path).expanduser().resolve()
+
+        if resolved_path in seen_paths:
+            raise ValueError(
+                f"The same JSON file was provided for both E4 and E3b pools: "
+                f"{raw_path!r}"
+            )
+
+        seen_paths.add(resolved_path)
+
+        with open(resolved_path, encoding="utf-8") as fh:
             data = json.load(fh)
+
+        file_mode = data.get("mode")
+        if file_mode is not None and file_mode != label:
+            raise ValueError(
+                f"{label} JSON {raw_path!r} has mode {file_mode!r}; "
+                f"expected {label!r}"
+            )
         src_val = data.get("source")
         src_norm = None
         if src_val:
@@ -404,6 +423,22 @@ def _load_pool_validity(
                     f"{label} JSON {key}={actual!r} does not match comparison {key}={expected!r}"
                 )
         for item in data.get("results", []):
+            name = item["name"]
+
+            if name in seen_names:
+                first_label, first_status = seen_names[name]
+
+                if first_status != status_label:
+                    raise ValueError(
+                        f"Candidate {name!r} appears in both the shortlisted and "
+                        f"rejected pools ({first_label} and {label} JSON)"
+                    )
+
+                raise ValueError(
+                    f"Candidate {name!r} appears more than once in the {label} JSON"
+                )
+
+            seen_names[name] = (label, status_label)
             rows.append(
                 {
                     "name": item["name"],
@@ -444,6 +479,8 @@ def _guard_output_path(
             f"argument {flag}: refusing to write inside docs/ ({resolved}); "
             "pass a path outside docs/ or set --allow-docs-new for a new file"
         )
+    if resolved.is_dir():
+        p.error(f"argument {flag}: {resolved} is a directory; pass a file path")
     if resolved.exists() and (in_docs or not overwrite):
         p.error(
             f"argument {flag}: refusing to overwrite existing file {resolved}; "
@@ -1288,6 +1325,9 @@ def _run_resummarize(
 
 
 def main(argv: Optional[list[str]] = None) -> int:
+    from dlens.tools._console import escape_unencodable_stdout
+
+    escape_unencodable_stdout()
     p = argparse.ArgumentParser(description=__doc__)
     mode_group = p.add_mutually_exclusive_group(required=True)
     mode_group.add_argument("--source", help="Saved search JSON to replay candidates/judge")
@@ -1401,6 +1441,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         args.recheck_epochs = max(args.candidate_epochs * 2, 1)
     if args.recheck_top_n == 0 and args.recheck_epochs is not None:
         p.error("--recheck-epochs requires --recheck-top-n > 0")
+    if args.recheck_top_n == 0 and args.equal_budget_baseline:
+        p.error("--equal-budget-baseline requires --recheck-top-n > 0")
     try:
         halving_rungs = _parse_rungs(args.halving_rungs, args.candidate_epochs)
     except ValueError as exc:
@@ -1464,21 +1506,21 @@ def main(argv: Optional[list[str]] = None) -> int:
     train_ref = build_dataset_ref(train_path, classes)
     val_ref = build_dataset_ref(val_path, classes)
     test_ref = None
-    split_sha256: dict[str, str] = {
-        args.train_dir: _dir_filelist_sha256(Path(train_path)),
-        args.val_dir: _dir_filelist_sha256(Path(val_path)),
-    }
+    test_path = None
     if args.test_dir:
         test_path = os.path.join(root, args.test_dir)
         require_distinct_dirs(p, "--train-dir", train_path, "--test-dir", test_path)
         require_distinct_dirs(p, "--val-dir", val_path, "--test-dir", test_path)
         test_ref = build_dataset_ref(test_path, classes)
-        split_sha256[args.test_dir] = _dir_filelist_sha256(Path(test_path))
 
-    task_description = (
-        f"Classify {len(classes)}-class gravitational lensing images "
-        f"({', '.join(classes)})."
-    )
+    source_label = args.source
+    if args.source:
+        try:
+            source_label = (
+                Path(args.source).expanduser().resolve().relative_to(_REPO_ROOT).as_posix()
+            )
+        except ValueError:
+            source_label = args.source
 
     if args.source:
         mode = "replay-source"
@@ -1490,10 +1532,40 @@ def main(argv: Optional[list[str]] = None) -> int:
             p.error(
                 f"--n-candidates ({args.n_candidates}) does not match source pool size ({len(specs)})"
             )
+    else:
+        mode = "live-llm-paired"
+
+    try:
+        pool_rows, pool_provenance = _load_pool_validity(
+            args.e4_json,
+            args.e3b_json,
+            expected_source=source_label if args.source else None,
+            expected_seed=args.seed,
+            expected_train_dir=args.train_dir,
+            expected_val_dir=args.val_dir,
+            expected_n_train=train_ref.num_samples,
+            expected_n_val=val_ref.num_samples,
+            expected_epochs=args.recheck_epochs,
+        )
+    except ValueError as exc:
+        p.error(str(exc))
+
+    split_sha256: dict[str, str] = {
+        args.train_dir: _dir_filelist_sha256(Path(train_path)),
+        args.val_dir: _dir_filelist_sha256(Path(val_path)),
+    }
+    if test_path is not None:
+        split_sha256[args.test_dir] = _dir_filelist_sha256(Path(test_path))
+
+    task_description = (
+        f"Classify {len(classes)}-class gravitational lensing images "
+        f"({', '.join(classes)})."
+    )
+
+    if args.source:
         generator = _ReplayGenerator(specs)
         judge = _ReplayJudge(ranked)
     else:
-        mode = "live-llm-paired"
         if args.n_candidates is None:
             args.n_candidates = 10
         live_gen = ArchitectureGenerator()
@@ -1600,30 +1672,6 @@ def main(argv: Optional[list[str]] = None) -> int:
             "wall_s": wall_s,
             **scored,
         }
-
-    source_label = args.source
-    if args.source:
-        try:
-            source_label = (
-                Path(args.source).expanduser().resolve().relative_to(_REPO_ROOT).as_posix()
-            )
-        except ValueError:
-            source_label = args.source
-
-    try:
-        pool_rows, pool_provenance = _load_pool_validity(
-            args.e4_json,
-            args.e3b_json,
-            expected_source=source_label if args.source else None,
-            expected_seed=args.seed,
-            expected_train_dir=args.train_dir,
-            expected_val_dir=args.val_dir,
-            expected_n_train=train_ref.num_samples,
-            expected_n_val=val_ref.num_samples,
-            expected_epochs=args.recheck_epochs,
-        )
-    except ValueError as exc:
-        p.error(str(exc))
 
     base_arm = _run_arm("baseline")
     rec_arm = _run_arm("recovery", **recovery_kwargs)

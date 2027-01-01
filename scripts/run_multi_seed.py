@@ -32,6 +32,7 @@ import json
 import math
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -45,15 +46,21 @@ from dlens.agents._architecture_search import (
     ArchitectureGenerator,
     ArchitectureJudge,
     ArchitectureSearch,
+    SearchCallError,
     _params_m,
     _structure_key,
 )
-from dlens.agents._experiment_loop import ExperimentLoop, best_run_by_val_accuracy
+from dlens.agents._experiment_loop import (
+    ExperimentLoop,
+    ExperimentLoopError,
+    best_run_by_val_accuracy,
+)
 from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStrategy
 from dlens.config import _llm_model_id, build_llm
 from dlens.schemas._downstream import DatasetRef
 from dlens.schemas._model_design import MAX_EPOCHS, ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.tools._analysis import compute_analysis
+from dlens.tools._console import escape_unencodable_stdout
 from dlens.tools._seed_intervals import (
     MIN_N_FOR_INTERVAL,
     SEED_METRICS,
@@ -195,7 +202,7 @@ def collect_checkpoints(run_dir: str, backend_root: str) -> list[dict]:
     dest = os.path.join(run_dir, "checkpoints")
     os.makedirs(dest, exist_ok=True)
     out = []
-    for src in sorted(glob.glob(os.path.join(backend_root, "*", "model.pt"))):
+    for src in sorted(glob.glob(os.path.join(glob.escape(backend_root), "*", "model.pt"))):
         tag = os.path.basename(os.path.dirname(src))
         target = os.path.join(dest, f"{tag}.pt")
         shutil.copy2(src, target)
@@ -277,12 +284,16 @@ async def tune_and_test(*, run_id: str, run_dir: str, arch: ArchitectureSpec,
                          batch_size=32, epochs=tune_epochs, weight_decay=1e-4,
                          lr_scheduler="cosine")
     t0 = time.monotonic()
-    state = await loop.run(
-        hypothesis=(f"Tune '{arch.name}' (seed {seed}) to close any generalization "
-                    "gap on DeepLense Model_I."),
-        train_ref=train_ref, val_ref=val_ref, architecture=arch, training_config=cfg,
-        max_iterations=tune_iterations,
-    )
+    try:
+        state = await loop.run(
+            hypothesis=(f"Tune '{arch.name}' (seed {seed}) to close any generalization "
+                        "gap on DeepLense Model_I."),
+            train_ref=train_ref, val_ref=val_ref, architecture=arch, training_config=cfg,
+            max_iterations=tune_iterations,
+        )
+    except ExperimentLoopError as exc:
+        write_json(os.path.join(run_dir, "trajectory.partial.json"), trajectory_json(exc.state))
+        raise
     tune_s = time.monotonic() - t0
 
     best = best_run_by_val_accuracy(state)
@@ -719,11 +730,82 @@ silently leaking. `manifest.json -> test_evaluations` records the total count fo
 """
 
 
+def campaign_manifest(args, train_ref, val_ref, llm_id, total_s, rows_a, rows_b) -> dict:
+    """The index of every finished run, with its headline metrics."""
+    return {
+        "generated": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "environment": environment_info(llm_id),
+        "protocol": vars(args) | {"seeds": args.seeds},
+        "dataset": {"n_train": train_ref.num_samples, "n_val": val_ref.num_samples,
+                    "train_dir": args.train_dir, "test_root": args.test_root},
+        "total_seconds": round(total_s, 1),
+        "test_evaluations": GUARD.evaluations,
+        "experiment_a": [
+            {k: r.get(k) for k in ("run_id", "architecture", "best_architecture",
+                                   "architecture_changed", "seed", "iterations",
+                                   "best_iteration", "val_accuracy", "val_macro_auc",
+                                   "gap", "stop_reason", "tuning_seconds")}
+            | {"test_accuracy": r["test"]["test_accuracy"],
+               "test_macro_auc": r["test"]["test_macro_auc"]}
+            for r in rows_a
+        ],
+        "experiment_b": [
+            {k: r.get(k) for k in ("run_id", "architecture", "best_architecture",
+                                   "architecture_changed", "winner_params_m", "seed",
+                                   "iterations", "best_iteration", "val_accuracy",
+                                   "val_macro_auc", "gap", "stop_reason",
+                                   "search_seconds", "tuning_seconds")}
+            | {"test_accuracy": r["test"]["test_accuracy"],
+               "test_macro_auc": r["test"]["test_macro_auc"]}
+            for r in rows_b
+        ],
+    }
+
+
+def finished_runs(art_root: str, experiment: str) -> tuple[list[dict], Optional[str]]:
+    """The metrics of the finished runs on disk, and the ID of the run that has none."""
+    folder = Path(art_root, experiment)
+    # The numbers in a run ID (architecture, seed) follow the order of the runs.
+    run_dirs = sorted(
+        folder.iterdir() if folder.is_dir() else [],
+        key=lambda run_dir: [int(n) for n in re.findall(r"\d+", run_dir.name)],
+    )
+    rows, failed_run_id = [], None
+    for run_dir in run_dirs:
+        metrics = run_dir / "metrics.json"
+        if metrics.is_file():
+            rows.append(json.loads(metrics.read_text()))
+        else:
+            failed_run_id = run_dir.name
+    return rows, failed_run_id
+
+
+def save_partial_campaign(args, train_ref, val_ref, llm_id, total_s, art_root: str,
+                          exc: Exception) -> None:
+    """Save the manifest and the seed summary of the runs that finished before ``exc``."""
+    rows_a, failed_a = finished_runs(art_root, "experiment_a")
+    rows_b, failed_b = finished_runs(art_root, "experiment_b")
+    wrapped = isinstance(exc, (ExperimentLoopError, SearchCallError))
+    manifest = campaign_manifest(
+        args, train_ref, val_ref, llm_id, total_s, rows_a, rows_b
+    ) | {
+        "completed": False,
+        "error_class": type(exc.__cause__ if wrapped else exc).__name__,
+        "failed_run_id": failed_a or failed_b,
+    }
+    write_json(os.path.join(art_root, "manifest.partial.json"), manifest)
+    write_json(os.path.join(art_root, "seed_summary.partial.json"),
+               seed_summary(manifest) | {"completed": False})
+    print(f"\n  campaign stopped; {len(rows_a) + len(rows_b)} finished runs saved -> "
+          f"{os.path.join(art_root, 'manifest.partial.json')}", flush=True)
+
+
 async def main() -> int:
+    escape_unencodable_stdout()
     GUARD.reset()
     p = argparse.ArgumentParser(description="Multi-seed replication + artifact capture")
-    p.add_argument("--data-root", required=True)
-    p.add_argument("--test-root", required=True)
+    p.add_argument("--data-root", type=os.path.expanduser, required=True)
+    p.add_argument("--test-root", type=os.path.expanduser, required=True)
     p.add_argument("--artifact-root", required=True)
     p.add_argument("--train-dir", default="train")
     p.add_argument("--val-dir", default="val")
@@ -779,6 +861,8 @@ async def main() -> int:
     require_distinct_dirs(p, "--train-dir", train_path, "--val-dir", val_path)
     require_distinct_dirs(p, "--test-root", args.test_root, "--train-dir", train_path)
     require_distinct_dirs(p, "--test-root", args.test_root, "--val-dir", val_path)
+    if not os.path.isdir(args.test_root):
+        p.error(f"--test-root does not exist or is not a directory: {args.test_root}")
     train_ref = dataset_ref(train_path, classes)
     val_ref = dataset_ref(val_path, classes)
 
@@ -820,42 +904,20 @@ async def main() -> int:
         raise SystemExit("refusing to run: Luna detected. Set DLENS_LLM=gpt-5.2.")
 
     t_start = time.monotonic()
-    rows_a = [] if args.skip_a else await experiment_a(
-        args, classes, train_ref, val_ref, llm, llm_id, art_root)
-    rows_b = [] if args.skip_b else await experiment_b(
-        args, classes, train_ref, val_ref, llm, llm_id, art_root)
+    try:
+        rows_a = [] if args.skip_a else await experiment_a(
+            args, classes, train_ref, val_ref, llm, llm_id, art_root)
+        rows_b = [] if args.skip_b else await experiment_b(
+            args, classes, train_ref, val_ref, llm, llm_id, art_root)
+    except Exception as exc:
+        save_partial_campaign(args, train_ref, val_ref, llm_id, time.monotonic() - t_start,
+                              art_root, exc)
+        raise
     if not args.skip_b:
         _note_repeated_experiment_b_seeds(rows_b)
     total_s = time.monotonic() - t_start
 
-    manifest = {
-        "generated": time.strftime("%Y-%m-%dT%H:%M:%S"),
-        "environment": environment_info(llm_id),
-        "protocol": vars(args) | {"seeds": args.seeds},
-        "dataset": {"n_train": train_ref.num_samples, "n_val": val_ref.num_samples,
-                    "train_dir": args.train_dir, "test_root": args.test_root},
-        "total_seconds": round(total_s, 1),
-        "test_evaluations": GUARD.evaluations,
-        "experiment_a": [
-            {k: r.get(k) for k in ("run_id", "architecture", "best_architecture",
-                                   "architecture_changed", "seed", "iterations",
-                                   "best_iteration", "val_accuracy", "val_macro_auc",
-                                   "gap", "stop_reason", "tuning_seconds")}
-            | {"test_accuracy": r["test"]["test_accuracy"],
-               "test_macro_auc": r["test"]["test_macro_auc"]}
-            for r in rows_a
-        ],
-        "experiment_b": [
-            {k: r.get(k) for k in ("run_id", "architecture", "best_architecture",
-                                   "architecture_changed", "winner_params_m", "seed",
-                                   "iterations", "best_iteration", "val_accuracy",
-                                   "val_macro_auc", "gap", "stop_reason",
-                                   "search_seconds", "tuning_seconds")}
-            | {"test_accuracy": r["test"]["test_accuracy"],
-               "test_macro_auc": r["test"]["test_macro_auc"]}
-            for r in rows_b
-        ],
-    }
+    manifest = campaign_manifest(args, train_ref, val_ref, llm_id, total_s, rows_a, rows_b)
     write_json(os.path.join(art_root, "manifest.json"), manifest)
     with open(os.path.join(art_root, "README.md"), "w") as fh:
         fh.write(MANIFEST_README)

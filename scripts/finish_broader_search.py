@@ -95,6 +95,9 @@ def trajectory_json(state) -> list[dict]:
 
 
 async def main() -> int:
+    from dlens.tools._console import escape_unencodable_stdout
+
+    escape_unencodable_stdout()
     p = argparse.ArgumentParser()
     p.add_argument("--stage", choices=["round3", "tune"], required=True)
     p.add_argument("--data-root", required=True)

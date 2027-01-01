@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -159,7 +160,9 @@ def test_provenance_rejects_non_commit_output(monkeypatch):
     assert "TOKEN" not in record.model_dump_json()
 
 
-def _init_git_checkout(tmp_path: Path, monkeypatch) -> tuple[Path, Path]:
+def _init_git_checkout(
+    tmp_path: Path, monkeypatch, *, commit_env: dict[str, str] | None = None
+) -> tuple[Path, Path]:
     repo = tmp_path / "repo"
     repo.mkdir()
     subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
@@ -173,6 +176,7 @@ def _init_git_checkout(tmp_path: Path, monkeypatch) -> tuple[Path, Path]:
          "-c", "commit.gpgsign=false",
          "commit", "--no-verify", "-qm", "initial"],
         cwd=repo,
+        env=commit_env,
         check=True,
     )
     monkeypatch.setattr(_provenance, "__file__", str(source))
@@ -200,17 +204,24 @@ def test_init_git_checkout_ignores_global_commit_signing(tmp_path, monkeypatch):
     # A global config that turns on commit signing, and signing that always
     # fails, must not stop the fixture's commit. gpg.format=openpgp makes
     # gpg.program apply even on machines whose global config signs with SSH.
-    monkeypatch.setenv("GIT_CONFIG_COUNT", "3")
-    monkeypatch.setenv("GIT_CONFIG_KEY_0", "commit.gpgsign")
-    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "true")
-    monkeypatch.setenv("GIT_CONFIG_KEY_1", "gpg.format")
-    monkeypatch.setenv("GIT_CONFIG_VALUE_1", "openpgp")
-    monkeypatch.setenv("GIT_CONFIG_KEY_2", "gpg.program")
-    monkeypatch.setenv("GIT_CONFIG_VALUE_2", "false")
+    # Keep the overrides local to git commit. On Windows, restoring an empty
+    # GIT_CONFIG_VALUE_0 via os.environ can remove it from child processes.
+    commit_env = {
+        **os.environ,
+        "GIT_CONFIG_COUNT": "3",
+        "GIT_CONFIG_KEY_0": "commit.gpgsign",
+        "GIT_CONFIG_VALUE_0": "true",
+        "GIT_CONFIG_KEY_1": "gpg.format",
+        "GIT_CONFIG_VALUE_1": "openpgp",
+        "GIT_CONFIG_KEY_2": "gpg.program",
+        "GIT_CONFIG_VALUE_2": "false",
+    }
+    with monkeypatch.context() as patch:
+        repo, _ = _init_git_checkout(tmp_path, patch, commit_env=commit_env)
+        assert _provenance._git_commit() is not None
 
-    _init_git_checkout(tmp_path, monkeypatch)
-
-    assert _provenance._git_commit() is not None
+    # A fresh Git process must still be able to parse the caller's config.
+    subprocess.run(["git", "rev-parse", "--verify", "HEAD"], cwd=repo, check=True)
 
 
 def test_automatic_device_selection_uses_mps_when_available():

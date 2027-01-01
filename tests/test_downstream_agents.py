@@ -36,6 +36,7 @@ from dlens.tools._torch_backends import _load_images
 from dlens.tools._training import (
     CentroidTrainBackend,
     MockTrainBackend,
+    _normalize_centroid_images,
     _standardize,
     build_dataset_ref,
     get_train_backend,
@@ -182,6 +183,40 @@ def test_centroid_train_rejects_single_class_before_loading_or_writing(tmp_path:
     with pytest.raises(
         ValueError, match=r"at least two classes; got 1"
     ):
+        CentroidTrainBackend(output_root=str(output_root)).train(ds, _arch(), _cfg())
+
+    assert not output_root.exists()
+
+
+def test_centroid_train_rejects_std_overflow_before_writing(tmp_path: Path):
+    np.save(tmp_path / "a_0000.npy", np.full((4, 4), -1.5e154))
+    np.save(tmp_path / "b_0000.npy", np.full((4, 4), 1.5e154))
+    ds = DatasetRef(
+        root=str(tmp_path),
+        class_names=["a", "b"],
+        image_shape=(4, 4),
+        num_samples=2,
+    )
+    output_root = tmp_path / "models"
+
+    with pytest.raises(ValueError, match="Standardization std overflowed"):
+        CentroidTrainBackend(output_root=str(output_root)).train(ds, _arch(), _cfg())
+
+    assert not output_root.exists()
+
+
+def test_centroid_train_rejects_mean_overflow_before_writing(tmp_path: Path):
+    np.save(tmp_path / "a_0000.npy", np.full((4, 4), 1e308))
+    np.save(tmp_path / "b_0000.npy", np.full((4, 4), 1e308))
+    ds = DatasetRef(
+        root=str(tmp_path),
+        class_names=["a", "b"],
+        image_shape=(4, 4),
+        num_samples=2,
+    )
+    output_root = tmp_path / "models"
+
+    with pytest.raises(ValueError, match="Standardization mean overflowed"):
         CentroidTrainBackend(output_root=str(output_root)).train(ds, _arch(), _cfg())
 
     assert not output_root.exists()
@@ -551,14 +586,89 @@ def test_build_dataset_ref_requires_exact_class_prefix(case_insensitive_dataset:
 def test_loader_requires_exact_class_prefix(case_insensitive_dataset: Path, loader):
     ref = DatasetRef(root=str(case_insensitive_dataset), class_names=["no_sub", "CDM"],
                      image_shape=(2, 2))
-    images, labels = loader(ref)
-    assert labels.tolist() == [0]
-    np.testing.assert_array_equal(images.reshape(-1, 2, 2), np.zeros((1, 2, 2)))
+    # CDM has no file under its exact-case prefix, so the load must refuse
+    # before reading anything (#1086), naming the empty class.
+    with pytest.raises(RuntimeError, match=r"No samples found.*for class\(es\) \['CDM'\]"):
+        loader(ref)
 
     ref = build_dataset_ref(ref.root, ["no_sub", "cdm"])
     images, labels = loader(ref)
     assert labels.tolist() == [0, 1]
     np.testing.assert_array_equal(images.reshape(-1, 2, 2), [np.zeros((2, 2)), np.ones((2, 2))])
+
+
+@pytest.mark.parametrize("loader", [load_dataset, _load_images])
+def test_loader_rejects_empty_class_and_names_it(tmp_path: Path, loader):
+    np.save(tmp_path / "a_0.npy", np.zeros((2, 2)))
+    ref = DatasetRef(root=str(tmp_path), class_names=["a", "absent"], image_shape=(2, 2))
+
+    with pytest.raises(RuntimeError, match=r"No samples found.*for class\(es\) \['absent'\]"):
+        loader(ref)
+
+
+@pytest.mark.parametrize("loader", [load_dataset, _load_images])
+@pytest.mark.parametrize(
+    ("declared", "should_pass"),
+    [(None, True), (2, True), (99, False), (1, False)],
+    ids=["unset", "exact", "too-high", "too-low"],
+)
+def test_loader_checks_declared_num_samples(tmp_path: Path, loader, declared, should_pass):
+    np.save(tmp_path / "a_0.npy", np.zeros((2, 2)))
+    np.save(tmp_path / "b_0.npy", np.ones((2, 2)))
+    ref = DatasetRef(
+        root=str(tmp_path), class_names=["a", "b"], image_shape=(2, 2), num_samples=declared
+    )
+
+    if should_pass:
+        images, labels = loader(ref)
+        assert labels.tolist() == [0, 1]
+    else:
+        with pytest.raises(ValueError, match=rf"num_samples={declared}.*loaded 2"):
+            loader(ref)
+
+
+@pytest.mark.parametrize("loader", [load_dataset, _load_images])
+def test_loaders_keep_all_empty_message_when_no_class_has_files(tmp_path: Path, loader):
+    ref = DatasetRef(root=str(tmp_path), class_names=["a", "b"], image_shape=(2, 2))
+
+    with pytest.raises(RuntimeError, match=r"No \.npy samples"):
+        loader(ref)
+
+
+def test_torch_inference_backend_stops_when_a_class_has_no_files(tmp_path: Path):
+    pytest.importorskip("torch")
+    from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
+
+    dataset = _make_dataset(tmp_path, n_per=2)
+    arch = ArchitectureSpec(
+        name="resnet18", family=ArchFamily.RESNET, input_shape=(4, 4), channels=1, num_classes=2
+    )
+    cfg = TrainingConfig(loss="cross_entropy", epochs=1)
+    trained = TorchTrainBackend(output_root=str(tmp_path / "torch-out"), device="cpu").train(
+        dataset, arch, cfg
+    )
+    scored_root = tmp_path / "scored"
+    scored_root.mkdir()
+    np.save(scored_root / "a_0.npy", np.zeros((4, 4)))
+    scored = DatasetRef(root=str(scored_root), class_names=["a", "b"], image_shape=(4, 4))
+
+    with pytest.raises(RuntimeError, match=r"No samples found.*for class\(es\) \['b'\]"):
+        TorchInferBackend(device="cpu").infer(trained.weights_path, scored)
+
+
+def test_inference_backends_stop_when_a_class_has_no_files(tmp_path: Path):
+    dataset = _make_dataset(tmp_path, n_per=2)
+    train = CentroidTrainBackend(output_root=str(tmp_path / "out"))
+    result = train.train(dataset, _arch(), _cfg())
+    # Score a folder that lacks class b entirely: inference must refuse
+    # instead of returning an accuracy over the remaining class.
+    scored_root = tmp_path / "scored"
+    scored_root.mkdir()
+    np.save(scored_root / "a_0.npy", np.zeros((4, 4)))
+    scored = DatasetRef(root=str(scored_root), class_names=["a", "b"], image_shape=(4, 4))
+
+    with pytest.raises(RuntimeError, match=r"No samples found.*for class\(es\) \['b'\]"):
+        CentroidInferBackend().infer(result.weights_path, scored)
 
 
 @pytest.mark.parametrize("loader", [load_dataset, _load_images])
@@ -711,6 +821,21 @@ def test_centroid_val_accuracy_does_not_depend_on_constant_pixel_value(tmp_path:
         accuracy[pixel] = CentroidInferBackend().infer(trained.weights_path, val).accuracy
     assert accuracy[0.5] == 1.0
     assert accuracy[0.1] == accuracy[0.5]
+
+
+# Older checkpoints can supply float32 statistics even though images are loaded as float64.
+@pytest.mark.parametrize("stats_dtype", [np.float32, np.float64])
+def test_centroid_normalization_preserves_values_and_input(stats_dtype):
+    x = np.array([[0.1, -2.0, 4.0], [0.1, 7.0, 1.0]], dtype=np.float64)
+    original = x.copy()
+    mu = np.array([0.1, 0.5, 2.0], dtype=stats_dtype)
+    sd = np.array([1.0, 3.0, 0.75], dtype=stats_dtype)
+    expected = (x - mu) / sd
+
+    normalized = _normalize_centroid_images(x, mu, sd)
+
+    np.testing.assert_array_equal(normalized, expected, strict=True)
+    np.testing.assert_array_equal(x, original, strict=True)
 
 
 @pytest.mark.parametrize("scale", [1.0, 1e-20])
@@ -1450,6 +1575,84 @@ def test_compute_analysis_non_finite_contradiction_keeps_warning_path():
     assert analysis.accuracy == pytest.approx(0.0)
 
 
+@pytest.mark.parametrize(
+    ("probabilities", "message"),
+    [
+        (
+            [[2.0, -1.0], [-0.5, 1.5]],
+            r"probabilities row 0 contains values outside",
+        ),
+        (
+            [[0.18, 0.02], [0.02, 0.18]],
+            r"probabilities row 0 sums to 0\.200000, expected ~1\.0",
+        ),
+        (
+            [[1.8, 0.2], [0.2, 1.8]],
+            r"probabilities row 0 contains values outside",
+        ),
+        (
+            [[0.0, 0.0], [0.0, 0.0]],
+            r"probabilities row 0 sums to 0\.000000, expected ~1\.0",
+        ),
+    ],
+)
+def test_compute_analysis_rejects_probability_rows_that_are_not_probabilities(
+    probabilities, message
+):
+    result = InferResult(
+        run_id="bad-prob-rows",
+        num_samples=2,
+        num_classes=2,
+        predictions=[0, 1],
+        probabilities=probabilities,
+        true_labels=[0, 1],
+        backend="test",
+    )
+    with pytest.raises(ValueError, match=message):
+        compute_analysis(result, ["a", "b"])
+
+
+def test_compute_analysis_non_finite_row_beside_out_of_range_keeps_warning_path():
+    # Row 0 is outside [0, 1] and row 1 is NaN; the existing non-finite
+    # warning path wins and the row-validity check does not run.
+    result = InferResult(
+        run_id="non-finite-beside-out-of-range",
+        num_samples=2,
+        num_classes=2,
+        predictions=[0, 1],
+        probabilities=[[2.0, -1.0], [float("nan"), 0.9]],
+        true_labels=[0, 1],
+        backend="test",
+    )
+
+    with pytest.warns(RuntimeWarning, match="first bad row: 1"):
+        analysis = compute_analysis(result, ["a", "b"])
+
+    assert analysis.macro_auc is None
+    assert analysis.accuracy == pytest.approx(1.0)
+
+
+def test_compute_analysis_accepts_float32_softmax_rows():
+    logits = np.array([[2.0, 0.5, -1.0], [0.1, 1.5, 0.2]], dtype=np.float32)
+    shifted = logits - logits.max(axis=1, keepdims=True)
+    exp = np.exp(shifted, dtype=np.float32)
+    probabilities = (exp / exp.sum(axis=1, keepdims=True)).astype(np.float32)
+    result = InferResult(
+        run_id="float32-softmax",
+        num_samples=2,
+        num_classes=3,
+        predictions=[0, 1],
+        probabilities=probabilities.tolist(),
+        true_labels=[0, 1],
+        backend="test",
+    )
+
+    analysis = compute_analysis(result, ["a", "b", "c"])
+
+    assert analysis.accuracy == pytest.approx(1.0)
+    assert analysis.macro_auc == pytest.approx(1.0)
+
+
 def test_experiment_run_assembly(tmp_path: Path):
     ds, arch, cfg = _make_dataset(tmp_path), _arch(), _cfg()
     tr = CentroidTrainBackend(output_root=str(tmp_path / "m")).train(ds, arch, cfg)
@@ -1567,6 +1770,24 @@ def test_centroid_infer_checks_class_order(tmp_path: Path):
     assert infer.infer(legacy_path, train_ref).num_samples == 18
 
 
+def test_centroid_infer_stabilizes_probabilities_per_sample(tmp_path: Path):
+    weights = tmp_path / "centroids.npz"
+    np.savez(
+        weights, centroids=np.array([[0.0], [1.0]]), mean=np.zeros(1), std=np.ones(1),
+        class_names=["no_sub", "cdm"], image_shape=(1, 1),
+    )
+    np.save(tmp_path / "no_sub_0.npy", np.array([[-1000.0]]))
+    np.save(tmp_path / "cdm_0.npy", np.array([[2001.0]]))
+    dataset = DatasetRef(root=str(tmp_path), class_names=["no_sub", "cdm"], image_shape=(1, 1))
+
+    # Distances are (1000, 1001) and (2001, 2000). A single global shift
+    # still underflows both exponentials for the second sample.
+    result = CentroidInferBackend().infer(str(weights), dataset)
+    p = 1 / (1 + np.exp(-1.0))
+    assert result.predictions == [0, 1]
+    np.testing.assert_allclose(result.probabilities, [[p, 1 - p], [1 - p, p]])
+
+
 def test_centroid_infer_checks_image_shape(tmp_path: Path):
     rng = np.random.default_rng(0)
 
@@ -1644,3 +1865,48 @@ def test_load_images_names_the_truncated_second_file(tmp_path: Path):
     ref = _ref(root=str(tmp_path), class_names=["cdm"], image_shape=(4, 4), num_samples=2)
     with pytest.raises(ValueError, match=bad_file.name):
         _load_images(ref)
+
+
+def test_centroid_pipeline_handles_axion_object_arrays(tmp_path: Path):
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    rng = np.random.default_rng(42)
+
+    axion_images = []
+    for i in range(4):
+        img = rng.normal(loc=1.0, scale=0.1, size=(16, 16)).astype(np.float32)
+        axion_images.append(img)
+        packed = np.empty(2, dtype=object)
+        packed[:] = [img, 1e-23]
+        np.save(data_dir / f"axion_{i:04d}.npy", packed, allow_pickle=True)
+
+    cdm_images = []
+    for i in range(4):
+        img = rng.normal(loc=0.0, scale=0.1, size=(16, 16)).astype(np.float32)
+        cdm_images.append(img)
+        np.save(data_dir / f"cdm_{i:04d}.npy", img)
+
+    ref = build_dataset_ref(str(data_dir), ["axion", "cdm"])
+    assert ref.image_shape == (16, 16)
+    assert ref.num_samples == 8
+
+    x, y = load_dataset(ref)
+    assert x.shape == (8, 256)
+    assert x.dtype == np.float64
+    assert y.tolist() == [0, 0, 0, 0, 1, 1, 1, 1]
+    assert np.allclose(x[0], axion_images[0].astype(np.float64).ravel())
+    assert np.allclose(x[4], cdm_images[0].astype(np.float64).ravel())
+
+    arch = ArchitectureSpec(
+        name="centroid_axion_test",
+        family=ArchFamily.CNN,
+        input_shape=(16, 16),
+        num_classes=2,
+        depths=[1, 1],
+        widths=[8, 8],
+    )
+    cfg = TrainingConfig(loss="cross_entropy", epochs=1, batch_size=4)
+    trained = CentroidTrainBackend(output_root=str(tmp_path / "models")).train(ref, arch, cfg)
+    inferred = CentroidInferBackend().infer(trained.weights_path, ref)
+    assert inferred.num_samples == 8
+    assert len(inferred.probabilities) == 8

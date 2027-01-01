@@ -73,6 +73,7 @@ from pathlib import Path
 from typing import Any
 
 from dlens.config import _env, needs_responses_api
+from dlens.tools._console import escape_unencodable_stdout
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BASE_STATE = REPO_ROOT / "docs" / "paper_run.json"
@@ -416,6 +417,7 @@ def _resolve_out_path(
 
 
 async def main() -> int:
+    escape_unencodable_stdout()
     p = argparse.ArgumentParser(description="E1 v2 planner decision reliability harness")
     p.add_argument("--out", default=None)
     p.add_argument("--trials", type=int, default=20)

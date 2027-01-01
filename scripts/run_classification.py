@@ -45,6 +45,8 @@ from dlens.schemas._model_design import (
     TaskType,
     TrainingConfig,
 )
+from dlens.tools._calibration import validate_probabilities_payload
+from dlens.tools._console import escape_unencodable_stdout
 from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
 from dlens.tools._training import _iter_class_files
 from dlens.tools._training import build_dataset_ref as _ref
@@ -221,7 +223,7 @@ def _build_probabilities_payload(
             )
         validated_filenames.append(name)
 
-    return {
+    payload = {
         "schema_version": 2,
         "run_metadata": {
             "training_run_id": train_result.run_id,
@@ -245,6 +247,8 @@ def _build_probabilities_payload(
         "predictions": [int(p) for p in infer_result.predictions],
         "true_labels": validated_labels,
     }
+    validate_probabilities_payload(payload)
+    return payload
 
 
 def _save_probabilities_json(out_path: str | Path, payload: dict[str, Any]) -> Path:
@@ -274,6 +278,7 @@ def _require_result(
     
 
 async def main() -> int:
+    escape_unencodable_stdout()
     p = argparse.ArgumentParser(description="Real DeepLense classification pipeline")
     p.add_argument("--data-root", type=os.path.expanduser, required=True, help="Dir containing train/ and val/.")
     p.add_argument("--classes", default="no_sub,cdm,axion")

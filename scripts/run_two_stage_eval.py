@@ -16,6 +16,7 @@ Per prompt it persists:
   * the complete field-by-field AST comparison: matched / diverged / missing /
     unresolved, with expected-vs-actual for every divergence
   * extraction attempts and codegen passes, and per-phase wall time
+  * the reason, when a request isn't supported because it asks for substructure
 
     DLENS_LLM=gpt-5.2 OPENAI_API_KEY=... .venv/bin/python scripts/run_two_stage_eval.py \\
         --out-dir docs/two_stage --prompts Model_I_no_sub,var_redshifts_1,var_hst_cdm_z
@@ -41,6 +42,7 @@ import sys
 import time
 
 from dlens.config import _env, needs_responses_api
+from dlens.tools._console import escape_unencodable_stdout
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -115,9 +117,17 @@ def _comparison_summary(cmp_) -> dict:
     }
 
 
+def _verdict(run: dict) -> str:
+    """A request the path can't handle isn't a failure of the model (#1262)."""
+    if run["ok"]:
+        return "PASSED"
+    return "NOT SUPPORTED" if run["unsupported_reason"] else "FAILED"
+
+
 async def main() -> int:
+    escape_unencodable_stdout()
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--out-dir", required=True,
+    p.add_argument("--out-dir", type=os.path.expanduser, required=True,
                    help="Folder for the results; each run needs a new or empty folder.")
     p.add_argument("--prompts", required=True,
                    help="Comma list of prompt names (see dlens.data.sim_prompts / eval_prompts)")
@@ -250,6 +260,7 @@ async def main() -> int:
         record = {
             "prompt": q,
             "ok": res.ok,
+            "unsupported_reason": res.unsupported_reason,
             "wall_s": wall,
             "extraction_attempts": res.extraction_attempts,
             "codegen_passes": res.codegen_passes,
@@ -315,7 +326,9 @@ async def main() -> int:
                           f"validated={d.expected!r}", flush=True)
                 for f in c.missing + c.unresolved:
                     print(f"        unmatched {f}", flush=True)
-        print(f"  RESULT        : {'PASSED' if res.ok else 'FAILED'} ({wall}s)", flush=True)
+        if res.unsupported_reason:
+            print(f"  reason        : {res.unsupported_reason}", flush=True)
+        print(f"  RESULT        : {_verdict(record)} ({wall}s)", flush=True)
 
         with open(os.path.join(args.out_dir, "two_stage_eval.json"), "w") as fh:
             json.dump({"meta": meta, "runs": per_prompt}, fh, indent=2)
@@ -332,7 +345,7 @@ async def main() -> int:
             continue
         c = r["code_param_comparison"]
         matched = f"{c['n_matched']}/{c['n_fields_compared']}" if c.get("ran") else "n/a"
-        print(f"  {name:<22} {'PASSED' if r['ok'] else 'FAILED':<7} "
+        print(f"  {name:<22} {_verdict(r):<13} "
               f"fields {matched:<8} extraction={r['extraction_attempts']} "
               f"codegen_passes={r['codegen_passes']} codegen_attempts={r['codegen_attempts']}")
     print(f"\nartifacts -> {out}")

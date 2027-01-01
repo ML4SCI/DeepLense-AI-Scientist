@@ -23,7 +23,9 @@ Range provenance is cited per field below. Sources, strongest first:
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import partial
 
 from dlens.schemas._lens_params import LensParameterSet, ParamValidationResult
 
@@ -89,8 +91,8 @@ class ValidationRanges:
     # theta_E ~ 0.66 +/- 0.40" — comfortably inside this band.
     theta_e_min: float = 0.12
     theta_e_max: float = 13.0
-    # heuristic bound on |e| = sqrt(e1^2 + e2^2) (|e|<0.5 keeps axis ratio
-    # q>~1/3); the recipe fixes lens
+    # heuristic bound on |e| = sqrt(e1^2 + e2^2) (|e|<=0.5 keeps axis ratio
+    # q>=1/3); the recipe fixes lens
     # (e1,e2)=(0.1,0) (recipe deeplense/lens.py:113) and source (-0.1,0.1)
     # (recipe deeplense/lens.py:196) — points, not a range.
     ellipticity_max: float = 0.5
@@ -148,10 +150,11 @@ class ValidationRanges:
 
 
 _FWHM_TO_SIGMA = 1.0 / (2.0 * math.sqrt(2.0 * math.log(2.0)))
-_MAX_STRETCH = 1e4  # tangential magnification cap, for a source right behind the lens
+_MAX_STRETCH = 1e4  # cap on each magnification factor, e.g. for a source right behind the lens
 _SERSIC_CORE = 1e-3  # arcsec; lenstronomy 1.9.2's LightModel flattens Sersic profiles inside it
 _NODES = 400
 _FIELD_NODES = 64  # grid steps per axis for the source-in-field check
+_BISECTIONS = 64  # fixed step count, enough to reach float precision in the lens equation
 
 
 def _i0e(z: float) -> float:
@@ -187,30 +190,99 @@ def _blurred_centre(profile, sigma_r: float, sigma_t: float) -> float:
     return total * step
 
 
-def _tangential_stretch(params: LensParameterSet, src: dict[str, float]) -> float:
-    """Tangential magnification of the source centre's outer image, treating the lens
-    with the largest theta_E (on a tie, the one closest to the source) as an SIS:
-    mu_t = 1 + theta_E / beta (radial mu = 1). The order of the lenses doesn't matter."""
+def _outer_radius(deflection: Callable[[float], float], beta: float, lo: float, hi: float) -> float:
+    """Largest radius in ``[lo, hi]`` with theta - deflection(theta) <= beta, by bisection.
+
+    That is the outer image of a source at offset ``beta``; ``beta = 0`` gives the
+    Einstein radius. The left side must grow over the interval, which holds outside the
+    Einstein radius of any lens whose density falls outwards. Returns ``lo`` or ``hi``
+    when the crossing lies beyond that end. The midpoint is geometric, so the precision
+    is relative however far apart the ends are.
+    """
+    for _ in range(_BISECTIONS):
+        mid = math.sqrt(lo) * math.sqrt(hi)
+        if mid - deflection(mid) <= beta:
+            lo = mid
+        else:
+            hi = mid
+    return lo
+
+
+def _nfw_einstein_radius(rs: float, alpha_rs: float) -> float:
+    """Einstein radius of an NFW lens: the positive root of alpha(theta) = theta.
+
+    Every NFW has one, but for alpha_Rs below about 0.044 Rs it is under 1e-6 Rs, where
+    ``_nfw_deflection`` stops following the profile; that returns 0.0. theta = 0 also
+    solves the equation, so the search starts above it.
+    """
+    def deflection(theta: float) -> float:
+        return _nfw_deflection(theta, rs, alpha_rs)
+
+    lo = 1e-6 * rs
+    if deflection(lo) <= lo:
+        return 0.0
+    return _outer_radius(deflection, 0.0, lo, 1.02 * alpha_rs)  # the deflection peaks just above alpha_Rs
+
+
+def _image_stretch(params: LensParameterSet, src: dict[str, float], sigma: float) -> tuple[float, float]:
+    """Tangential and radial magnification of the source centre's outer image.
+
+    Uses only the lens with the largest Einstein radius (on a tie, the one closest to the
+    source), as a round lens; the order of the lenses doesn't matter. An SIE or SIS has
+    mu_t = 1 + theta_E / beta and mu_r = 1. For an EPL or NFW, the outer image solves
+    theta - alpha(theta) = beta, and mu_t = theta / beta, mu_r = 1 / (1 - d alpha / d theta).
+    An EPL slope outside 1 to 3 counts as an SIS, and an NFW without a positive Rs and
+    alpha_Rs doesn't count. Both factors are capped at ``_MAX_STRETCH``.
+
+    They hold at a point, which is too much near the centre of an NFW weaker than the blur
+    of width ``sigma``, alpha(sigma) < sigma. For such an NFW, both are limited to the mean
+    stretch of the blur itself, sigma / (sigma - alpha(sigma)).
+    """
     lenses = []
-    for kw in params.kwargs_lens:
-        if kw.get("theta_E", 0.0) > 0:
-            beta = math.hypot(src.get("center_x", 0.0) - kw.get("center_x", 0.0),
-                              src.get("center_y", 0.0) - kw.get("center_y", 0.0))
-            lenses.append((kw["theta_E"], beta))
+    for i, kw in enumerate(params.kwargs_lens):
+        name = params.lens_model_list[i] if i < len(params.lens_model_list) else ""
+        theta_e, deflection = kw.get("theta_E", 0.0), None
+        if name == "NFW" and kw.get("Rs", 0.0) > 0 and kw.get("alpha_Rs", 0.0) > 0:
+            theta_e = _nfw_einstein_radius(kw["Rs"], kw["alpha_Rs"])
+            deflection = partial(_nfw_deflection, rs=kw["Rs"], alpha_rs=kw["alpha_Rs"])
+        elif not theta_e > 0:
+            continue
+        elif name == "EPL" and 1.0 <= kw.get("gamma", 2.0) <= 3.0:
+            deflection = partial(_epl_deflection, theta_e=theta_e, slope=kw.get("gamma", 2.0))
+        beta = math.hypot(src.get("center_x", 0.0) - kw.get("center_x", 0.0),
+                          src.get("center_y", 0.0) - kw.get("center_y", 0.0))
+        lenses.append((theta_e, beta, name, deflection))
     if not lenses:
-        return 1.0
-    theta_e, beta = min(lenses, key=lambda lens: (-lens[0], lens[1]))
-    return min(1.0 + theta_e / beta, _MAX_STRETCH) if beta > 0 else _MAX_STRETCH
+        return 1.0, 1.0
+    theta_e, beta, name, deflection = min(lenses, key=lambda lens: (-lens[0], lens[1]))
+    if deflection is None:
+        return (min(1.0 + theta_e / beta, _MAX_STRETCH) if beta > 0 else _MAX_STRETCH), 1.0
+    # The image lies outside both theta_E and beta. Beyond this upper end mu_t is capped anyway.
+    theta = _outer_radius(deflection, beta, max(theta_e, beta), theta_e + _MAX_STRETCH * beta)
+    stretch_t = min(theta / beta, _MAX_STRETCH) if beta > 0 else _MAX_STRETCH
+    stretch_r = 1.0
+    if theta > 0:  # 0 right behind an NFW whose Einstein radius is too small to resolve
+        step = 1e-4 * theta
+        gap = 1.0 - (deflection(theta + step) - deflection(theta - step)) / (2.0 * step)
+        # mu_r <= mu_t holds for any density that falls outwards (d alpha / d theta <= alpha / theta),
+        # so the last min() only removes rounding errors, at radii below about 1e-5 Rs.
+        stretch_r = min(1.0 / gap if gap > 1.0 / _MAX_STRETCH else _MAX_STRETCH, stretch_t)
+    if name == "NFW" and deflection(sigma) < sigma:
+        limit = sigma / (sigma - deflection(sigma))
+        return min(stretch_t, limit), min(stretch_r, limit)
+    return stretch_t, stretch_r
 
 
 def _source_peak(params: LensParameterSet, name: str, kw: dict[str, float], sigma: float) -> float | None:
     """Surface brightness at the brightest pixel of one lensed source.
 
     The PSF and the pixel blur the profile by a Gaussian of width ``sigma``. In
-    the source plane the lens shrinks that blur along the arc by its tangential
-    stretch, so a stretched source keeps more of its central brightness.
+    the source plane the lens divides that blur by its tangential stretch along
+    the arc and by its radial stretch across it, so a stretched source keeps more
+    of its central brightness.
     """
-    sigma_t = sigma / _tangential_stretch(params, kw)
+    stretch_t, stretch_r = _image_stretch(params, kw, sigma)
+    sigma_t, sigma_r = sigma / stretch_t, sigma / stretch_r
     if name in ("SERSIC", "SERSIC_ELLIPSE"):
         amp, r_e, n = kw.get("amp"), kw.get("R_sersic", 0.0), kw.get("n_sersic", 0.0)
         if amp is None or r_e <= 0 or n <= 0:
@@ -222,13 +294,13 @@ def _source_peak(params: LensParameterSet, name: str, kw: dict[str, float], sigm
         return _blurred_centre(
             lambda r: amp * math.exp(-b_n * (math.exp(min(math.log(max(r, _SERSIC_CORE) / r_e) / n, 700.0))
                                              - 1.0)),
-            sigma, sigma_t)
+            sigma_r, sigma_t)
     if name == "GAUSSIAN":
         amp, s = kw.get("amp"), kw.get("sigma", 0.0)
         if amp is None or s <= 0:
             return None
         # amp is the total flux; the blurred Gaussian's centre has a closed form.
-        return amp / (2.0 * math.pi * math.sqrt((s * s + sigma * sigma) * (s * s + sigma_t * sigma_t)))
+        return amp / (2.0 * math.pi * math.sqrt((s * s + sigma_r * sigma_r) * (s * s + sigma_t * sigma_t)))
     return None
 
 

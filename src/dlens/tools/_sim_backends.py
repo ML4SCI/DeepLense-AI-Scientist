@@ -19,8 +19,9 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from typing import Protocol, runtime_checkable
 
@@ -46,12 +47,22 @@ class SimBackend(Protocol):
 
     name: str
 
-    def generate(self, config: SimConfig, *, seed: int | None = None) -> list[np.ndarray]:
+    def generate(
+        self,
+        config: SimConfig,
+        *,
+        seed: int | None = None,
+        axion_masses: Sequence[float] | None = None,
+    ) -> list[np.ndarray]:
         """Return ``config.num_images`` 2-D image arrays.
 
         ``seed`` is optional (#422). When it is set, image ``i`` is drawn from
         ``image_seed(seed, i)``. When it is ``None``, the backend behaves
         exactly as it did before seeding existed.
+
+        ``axion_masses`` (#1109) is passed only for a vortex config with
+        ``axion_mass_range``: image ``i`` is rendered with ``axion_masses[i]``.
+        The runners draw it with :func:`axion_masses_for`.
         """
         ...
 
@@ -124,6 +135,87 @@ def _seeded_global_state(seed: np.ndarray) -> Iterator[None]:
             np.random.set_state(saved)
 
 
+# How per-image axion masses are drawn (#1109), written to seed.json and the
+# dataset manifest when a seeded run uses ``axion_mass_range``.
+AXION_MASS_SEED_RULE = (
+    "axion_mass = 10 ** numpy.random.default_rng("
+    "numpy.random.SeedSequence([seed, index], spawn_key=(1,))"
+    ").uniform(log10(lo), log10(hi))"
+)
+
+
+def draw_axion_masses(
+    axion_mass_range: tuple[float, float], num_images: int, seed: int | None
+) -> list[float]:
+    """Draw one log-uniform axion mass per image from ``axion_mass_range`` (#1109).
+
+    With a seed, mass ``i`` comes from its own stream,
+    ``SeedSequence([seed, i], spawn_key=(1,))``: a sibling of the
+    ``image_seed(seed, i)`` stream, so it depends only on ``(seed, i)`` and
+    never touches NumPy's global state, which the render uses. Without a seed,
+    the masses come from a fresh generator, like unseeded images.
+    """
+    lo, hi = math.log10(axion_mass_range[0]), math.log10(axion_mass_range[1])
+    if seed is None:
+        rng = np.random.default_rng()
+        return [float(10 ** rng.uniform(lo, hi)) for _ in range(num_images)]
+    return [
+        float(
+            10
+            ** np.random.default_rng(
+                np.random.SeedSequence([seed, i], spawn_key=(1,))
+            ).uniform(lo, hi)
+        )
+        for i in range(num_images)
+    ]
+
+
+def axion_masses_for(config: SimConfig, seed: int | None) -> list[float] | None:
+    """The per-image masses to render ``config`` with, or ``None`` (#1109).
+
+    Only a vortex with ``axion_mass_range`` gets masses. ``no_sub`` and ``cdm``
+    ignore the range, as they ignore ``axion_mass``.
+    """
+    if (
+        config.substructure_type != SubstructureType.VORTEX
+        or config.axion_mass_range is None
+    ):
+        return None
+    return draw_axion_masses(config.axion_mass_range, config.num_images, seed)
+
+
+def _check_axion_masses(
+    config: SimConfig, axion_masses: Sequence[float] | None
+) -> list[float] | None:
+    """Validate ``axion_masses`` against ``config`` before anything is rendered."""
+    if axion_masses is None:
+        if (
+            config.substructure_type == SubstructureType.VORTEX
+            and config.axion_mass_range is not None
+        ):
+            raise ValueError(
+                "config.axion_mass_range is set: pass axion_masses, one per image "
+                "(draw them with axion_masses_for)."
+            )
+        return None
+    if config.axion_mass is not None:
+        raise ValueError("axion_masses can't be combined with a fixed config.axion_mass.")
+    masses = list(axion_masses)
+    if len(masses) != config.num_images:
+        raise ValueError(
+            f"axion_masses has {len(masses)} values for {config.num_images} images."
+        )
+    for mass in masses:
+        if (
+            isinstance(mass, bool)
+            or not isinstance(mass, (int, float))
+            or not math.isfinite(mass)
+            or mass <= 0
+        ):
+            raise ValueError(f"axion_masses must be finite and > 0, got {mass!r}.")
+    return [float(mass) for mass in masses]
+
+
 def deeplense_available() -> bool:
     """True if the real ``deeplense`` package can be imported."""
     import importlib.util
@@ -170,23 +262,37 @@ class DeepLensBackend:
 
     name = "deeplense"
 
-    def generate(self, config: SimConfig, *, seed: int | None = None) -> list[np.ndarray]:
+    def generate(
+        self,
+        config: SimConfig,
+        *,
+        seed: int | None = None,
+        axion_masses: Sequence[float] | None = None,
+    ) -> list[np.ndarray]:
         _validate_source_redshift(config)
+        masses = _check_axion_masses(config, axion_masses)
 
         from deeplense.lens import DeepLens  # lazy: heavy scientific deps
 
         images: list[np.ndarray] = []
         for i in range(config.num_images):
+            mass = None if masses is None else masses[i]
             if seed is None:
-                images.append(self._render_one(config, DeepLens))
+                images.append(self._render_one(config, DeepLens, axion_mass=mass))
             else:
                 with _seeded_global_state(image_seed(seed, i)):
-                    images.append(self._render_one(config, DeepLens))
+                    images.append(self._render_one(config, DeepLens, axion_mass=mass))
         return images
 
     @staticmethod
-    def _render_one(config: SimConfig, DeepLens: type) -> np.ndarray:
-        """Render one image with the call sequence in the class docstring."""
+    def _render_one(
+        config: SimConfig, DeepLens: type, *, axion_mass: float | None = None
+    ) -> np.ndarray:
+        """Render one image with the call sequence in the class docstring.
+
+        ``axion_mass`` is this image's mass in ``axion_mass_range`` mode (#1109);
+        otherwise ``config.axion_mass`` is used.
+        """
         kwargs = {
             "H0": config.cosmology.H0,
             "Om0": config.cosmology.Om0,
@@ -194,8 +300,10 @@ class DeepLensBackend:
             "z_halo": config.z_halo,
             "z_gal": config.z_source,
         }
-        if config.axion_mass is not None:
-            kwargs["axion_mass"] = config.axion_mass
+        if axion_mass is None:
+            axion_mass = config.axion_mass
+        if axion_mass is not None:
+            kwargs["axion_mass"] = axion_mass
 
         lens = DeepLens(**kwargs)
         lens.make_single_halo(config.halo_mass)
@@ -242,7 +350,14 @@ class MockBackend:
     def __init__(self, seed: int = 0) -> None:
         self._seed = seed
 
-    def generate(self, config: SimConfig, *, seed: int | None = None) -> list[np.ndarray]:
+    def generate(
+        self,
+        config: SimConfig,
+        *,
+        seed: int | None = None,
+        axion_masses: Sequence[float] | None = None,
+    ) -> list[np.ndarray]:
+        # axion_masses is accepted and ignored, as the mock ignores axion_mass.
         n = _SHAPE_BY_MODEL[config.model_config_name]
         if seed is None:
             # Unseeded: one stream from the constructor seed, as before #422.
@@ -331,13 +446,20 @@ class DeepLensDockerBackend:
         self._sandbox = sandbox if sandbox is not None else DockerSandbox(image=image)
         self._timeout = timeout
 
-    def generate(self, config: SimConfig, *, seed: int | None = None) -> list[np.ndarray]:
+    def generate(
+        self,
+        config: SimConfig,
+        *,
+        seed: int | None = None,
+        axion_masses: Sequence[float] | None = None,
+    ) -> list[np.ndarray]:
         if seed is not None and (
             isinstance(seed, bool) or not isinstance(seed, int) or seed < 0
         ):
             raise ValueError(f"seed must be a non-negative integer, got {seed!r}")
 
         _validate_source_redshift(config)
+        masses = _check_axion_masses(config, axion_masses)
 
         n_px = _SHAPE_BY_MODEL[config.model_config_name]
         estimated_bytes = (
@@ -353,6 +475,10 @@ class DeepLensDockerBackend:
         payload = config.model_dump(mode="json")
         if seed is not None:
             payload["seed"] = seed
+        if masses is not None:
+            # axion_mass stays null, so a renderer built before #1109 stops
+            # with an error instead of rendering one mass for every image.
+            payload["axion_masses"] = masses
 
         result = self._sandbox.run_script(
             _CONTAINER_RENDER_SCRIPT,

@@ -111,7 +111,7 @@ def test_ig_respects_c4_equivariance():
     model = _model(ArchFamily.EQUIVARIANT)
     x = _image(4)
     attr, _ = integrated_gradients(model, x, 2, steps=16)
-    attr_rot, _ = integrated_gradients(model, np.rot90(x).copy(), 2, steps=16)
+    attr_rot, _ = integrated_gradients(model, np.rot90(x), 2, steps=16)
     np.testing.assert_allclose(attr_rot, np.rot90(attr), atol=1e-5)
 
 
@@ -148,6 +148,26 @@ def test_ig_and_grad_cam_refuse_a_model_in_train_mode():
 def test_ig_rejects_non_2d_image():
     with pytest.raises(ValueError, match="2-D"):
         integrated_gradients(_model(ArchFamily.CNN), np.zeros((1, HW, HW)), 0)
+
+
+@pytest.mark.parametrize("view_fn", [np.rot90, np.fliplr], ids=["rot90", "fliplr"])
+def test_ig_and_grad_cam_accept_negative_stride_views(view_fn):
+    model = _model(ArchFamily.CNN)
+    x_view = view_fn(_image(0))
+    base_view = view_fn(_image(1))
+
+    attr_view, _ = integrated_gradients(model, x_view, 0, steps=4)
+    attr_copy, _ = integrated_gradients(model, x_view.copy(), 0, steps=4)
+    np.testing.assert_array_equal(attr_view, attr_copy)
+
+    attr_base_view, _ = integrated_gradients(model, _image(2), 0, baseline=base_view, steps=4)
+    attr_base_copy, _ = integrated_gradients(model, _image(2), 0, baseline=base_view.copy(), steps=4)
+    np.testing.assert_array_equal(attr_base_view, attr_base_copy)
+
+    layer = gradcam_layer(model, "cnn")
+    cam_view = grad_cam(model, x_view, 0, layer)
+    cam_copy = grad_cam(model, x_view.copy(), 0, layer)
+    np.testing.assert_array_equal(cam_view, cam_copy)
 
 
 # --------------------------------------------------------------------------- #
