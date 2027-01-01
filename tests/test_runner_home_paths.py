@@ -269,7 +269,7 @@ def test_experiment_loop_expands_data_root(home_and_cwd, monkeypatch):
     with pytest.raises(_ReachedBackend) as exc:
         asyncio.run(run_experiment_loop.main())
 
-    assert str(home / "data") in str(exc.value)
+    assert Path(str(exc.value)).parent == home / "data"
     assert list(cwd.iterdir()) == []
 
 
@@ -345,7 +345,7 @@ def test_experiment_loop_expands_manifests(home_and_cwd, monkeypatch, tmp_path, 
     with pytest.raises(_ReachedBackend):
         asyncio.run(run_experiment_loop.main())
 
-    assert seen == [str(manifest_file)]
+    assert [Path(path) for path in seen] == [manifest_file]
     assert list(cwd.iterdir()) == []
 
 
@@ -383,7 +383,7 @@ def test_multi_seed_expands_roots(home_and_cwd, monkeypatch, use_tilde_data, use
     with pytest.raises(_ReachedBackend):
         asyncio.run(run_multi_seed.main())
 
-    assert recorded["test_root"] == str(test_root)
+    assert Path(recorded["test_root"]) == test_root
     assert list(cwd.iterdir()) == []
 
 
