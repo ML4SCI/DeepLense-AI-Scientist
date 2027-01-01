@@ -11,6 +11,7 @@ from pydantic_ai.messages import ModelResponse, ToolCallPart
 from pydantic_ai.models.function import FunctionModel
 
 from dlens.schemas._downstream import DatasetRef
+from dlens.tools import _dataset_plan
 from dlens.tools._inference import MockInferBackend
 from dlens.tools._training import MockTrainBackend
 
@@ -343,6 +344,149 @@ def test_planner_api_error_writes_partial_json_and_exits_1(monkeypatch, tmp_path
     assert "TRAJECTORY (2 iterations" in captured.out
     assert "planner call failed (ModelHTTPError)" in captured.err
     assert "secret-request-detail" not in text + captured.out + captured.err
+
+
+@pytest.mark.parametrize("completed", [True, False], ids=["completed", "incomplete"])
+def test_failed_trajectory_write_leaves_no_file_and_allows_rerun(
+    monkeypatch, tmp_path, completed
+):
+    data_root = tmp_path / "data"
+    data_root.mkdir()
+    out = tmp_path / "trajectory.json"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run_experiment_loop.py",
+            "--data-root",
+            str(data_root),
+            "--out-json",
+            str(out),
+            "--strategy",
+            "random",
+            "--max-iterations",
+            "1" if completed else "4",
+            "--epochs",
+            "1",
+        ],
+    )
+
+    class OutOfMemoryOnThirdRun(MockTrainBackend):
+        calls = 0
+
+        def train(self, dataset, architecture, config):
+            self.calls += 1
+            if self.calls == 3:
+                raise RuntimeError("MPS backend out of memory")
+            return super().train(dataset, architecture, config)
+
+    module = _load_script()
+    monkeypatch.setattr(
+        module,
+        "_ref",
+        lambda path, classes: DatasetRef(
+            root=path, class_names=classes, image_shape=(8, 8), num_samples=12
+        ),
+    )
+    train_backend = MockTrainBackend if completed else OutOfMemoryOnThirdRun
+    monkeypatch.setattr(module, "TorchTrainBackend", lambda output_root: train_backend())
+    monkeypatch.setattr(module, "TorchInferBackend", MockInferBackend)
+    monkeypatch.setattr(module, "loader_file_sha256s", _distinct_file_hashes)
+
+    real_open = open
+
+    def failing_write_open(path, mode="r", *args, **kwargs):
+        fh = real_open(path, mode, *args, **kwargs)
+        if not str(path).endswith(".tmp"):
+            return fh
+
+        class _FailingHandle:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                fh.close()
+                return False
+
+            def write(self, text):
+                fh.write(text[:10])
+                fh.flush()
+                raise OSError(28, "No space left on device")
+
+            def __getattr__(self, name):
+                return getattr(fh, name)
+
+        return _FailingHandle()
+
+    monkeypatch.setattr(_dataset_plan, "open", failing_write_open, raising=False)
+    with pytest.raises(OSError):
+        asyncio.run(module.main())
+    monkeypatch.delattr(_dataset_plan, "open")
+
+    # No trajectory and no leftover temp file.
+    assert not out.exists()
+    assert not list(tmp_path.rglob("*.tmp"))
+
+    # The same command can be rerun and writes a complete trajectory.
+    result = asyncio.run(module.main())
+    assert result == (0 if completed else 1)
+    text = out.read_text(encoding="utf-8")
+    assert not text.endswith("\n")
+    written = json.loads(text)
+    assert written["runs"]
+    if completed:
+        assert "error_class" not in written
+    else:
+        assert written["completed"] is False
+        assert written["error_class"] == "RuntimeError"
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="RLIMIT_FSIZE is not available on Windows"
+)
+def test_trajectory_write_hits_real_file_size_limit(tmp_path):
+    import os
+    import subprocess
+
+    data_root = tmp_path / "data"
+    data_root.mkdir()
+    out = tmp_path / "trajectory.json"
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(REPO_ROOT / "src") + os.pathsep + env.get("PYTHONPATH", "")
+    child = f"""
+import asyncio, importlib.util, resource, sys
+from pathlib import Path
+from dlens.schemas._downstream import DatasetRef
+from dlens.tools._inference import MockInferBackend
+from dlens.tools._training import MockTrainBackend
+
+spec = importlib.util.spec_from_file_location("run_experiment_loop_limit", Path({str(SCRIPT_PATH)!r}))
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+module._ref = lambda path, classes: DatasetRef(
+    root=path, class_names=classes, image_shape=(8, 8), num_samples=12
+)
+module.TorchTrainBackend = lambda output_root: MockTrainBackend()
+module.TorchInferBackend = MockInferBackend
+sys.argv = [
+    "run_experiment_loop.py", "--data-root", {str(data_root)!r},
+    "--out-json", {str(out)!r}, "--strategy", "random",
+    "--max-iterations", "1", "--epochs", "1",
+]
+resource.setrlimit(resource.RLIMIT_FSIZE, (256, 256))
+asyncio.run(module.main())
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", child],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode != 0
+    assert "Errno 27" in proc.stderr or "Errno 28" in proc.stderr
+    assert not out.exists()
+    assert not list(tmp_path.rglob("*.tmp"))
 
 
 @pytest.mark.parametrize("strategy", ["random", "tree"])
