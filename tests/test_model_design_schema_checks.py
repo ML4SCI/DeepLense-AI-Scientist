@@ -187,3 +187,85 @@ def test_design_models_reject_unknown_field(model, data, unknown):
 def test_design_models_round_trip_as_json(model, data):
     original = model(**data)
     assert model.model_validate(original.model_dump(mode="json")) == original
+
+
+NUMERIC_FIELDS = [
+    (DatasetCharacteristics, BASE_CHARACTERISTICS, "image_shape"),
+    (DatasetCharacteristics, BASE_CHARACTERISTICS, "channels"),
+    (DatasetCharacteristics, BASE_CHARACTERISTICS, "num_classes"),
+    (DatasetCharacteristics, BASE_CHARACTERISTICS, "num_samples"),
+    (ArchitectureSpec, BASE_ARCH, "input_shape"),
+    (ArchitectureSpec, BASE_ARCH, "channels"),
+    (ArchitectureSpec, BASE_ARCH, "num_classes"),
+    (ArchitectureSpec, BASE_ARCH, "depths"),
+    (ArchitectureSpec, BASE_ARCH, "widths"),
+    (TrainingConfig, BASE_TRAINING, "learning_rate"),
+    (TrainingConfig, BASE_TRAINING, "batch_size"),
+    (TrainingConfig, BASE_TRAINING, "epochs"),
+    (TrainingConfig, BASE_TRAINING, "weight_decay"),
+    (TrainingConfig, BASE_TRAINING, "dropout"),
+    (TrainingConfig, BASE_TRAINING, "early_stop_patience"),
+]
+
+
+@pytest.mark.parametrize("model,base,field", NUMERIC_FIELDS)
+@pytest.mark.parametrize("value", [True, False])
+def test_numeric_fields_reject_booleans(model, base, field, value):
+    with pytest.raises(ValidationError) as exc_info:
+        model(**{**base, field: value})
+    errors = exc_info.value.errors()
+    assert any(error["loc"] == (field,) for error in errors)
+    assert any("must be a number not bool" in error["msg"] for error in errors)
+
+
+@pytest.mark.parametrize(
+    "model,base,field,value",
+    [
+        (DatasetCharacteristics, BASE_CHARACTERISTICS, "image_shape", (True, 64)),
+        (DatasetCharacteristics, BASE_CHARACTERISTICS, "image_shape", [64, False]),
+        (ArchitectureSpec, BASE_ARCH, "input_shape", (64, True)),
+        (ArchitectureSpec, BASE_ARCH, "input_shape", [False, 64]),
+        (ArchitectureSpec, BASE_ARCH, "depths", [True, 2]),
+        (ArchitectureSpec, BASE_ARCH, "widths", [16, False]),
+    ],
+)
+def test_numeric_sequence_fields_reject_boolean_items(model, base, field, value):
+    with pytest.raises(ValidationError) as exc_info:
+        model(**{**base, field: value})
+    errors = exc_info.value.errors()
+    assert any(error["loc"] == (field,) for error in errors)
+    assert any("must be a number not bool" in error["msg"] for error in errors)
+
+
+@pytest.mark.parametrize(
+    "model,base,field,value",
+    [
+        (DatasetCharacteristics, BASE_CHARACTERISTICS, "image_shape", (64, 64)),
+        (DatasetCharacteristics, BASE_CHARACTERISTICS, "channels", 1),
+        (DatasetCharacteristics, BASE_CHARACTERISTICS, "num_classes", 2),
+        (DatasetCharacteristics, BASE_CHARACTERISTICS, "num_classes", None),
+        (DatasetCharacteristics, BASE_CHARACTERISTICS, "num_samples", 1),
+        (DatasetCharacteristics, BASE_CHARACTERISTICS, "num_samples", None),
+        (ArchitectureSpec, BASE_ARCH, "input_shape", (64, 64)),
+        (ArchitectureSpec, BASE_ARCH, "channels", 1),
+        (ArchitectureSpec, BASE_ARCH, "num_classes", 2),
+        (ArchitectureSpec, BASE_ARCH, "depths", [2, 2]),
+        (ArchitectureSpec, BASE_ARCH, "widths", [8, 32]),
+        (TrainingConfig, BASE_TRAINING, "learning_rate", 0.01),
+        (TrainingConfig, BASE_TRAINING, "batch_size", 1),
+        (TrainingConfig, BASE_TRAINING, "epochs", 1),
+        (TrainingConfig, BASE_TRAINING, "weight_decay", 0.01),
+        (TrainingConfig, BASE_TRAINING, "dropout", 0.5),
+        (TrainingConfig, BASE_TRAINING, "early_stop_patience", 1),
+        (TrainingConfig, BASE_TRAINING, "early_stop_patience", None),
+    ],
+)
+def test_numeric_fields_accept_valid_numbers(model, base, field, value):
+    assert getattr(model(**{**base, field: value}), field) is not None or value is None
+
+
+@pytest.mark.parametrize("field", ["augment", "physics_informed"])
+@pytest.mark.parametrize("value", [True, False])
+def test_boolean_fields_still_accept_booleans(field, value):
+    assert getattr(TrainingConfig(**{**BASE_TRAINING, field: value}), field) is value
+

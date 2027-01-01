@@ -2469,3 +2469,14 @@ def test_loop_retries_misspelled_updated_params_and_trains_again():
     assert len(state.runs) == 2
     assert state.runs[1].training_config.learning_rate == 1e-4
     assert state.runs[0].planner_decision.updated_params == {"learning_rate": 1e-4}
+
+
+def test_loop_rejects_bool_early_stop_patience_from_planner():
+    state, train = _run_decision({"early_stop_patience": True})
+    assert len(train.calls) == 1
+    assert len(state.runs) == 1
+    last = state.runs[-1].planner_decision
+    assert last.action == PlannerAction.REPORT
+    assert last.source == "loop_guard"
+    assert "[loop guard] planner proposed invalid params" in last.rationale
+
