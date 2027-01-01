@@ -195,6 +195,10 @@ class CentroidTrainBackend:
             # An empty class would get a NaN centroid, which silently wins every argmin.
             raise RuntimeError(f"No samples found under {dataset.root!r} for class(es) {missing}.")
         xn, mu, sd = _standardize(x)
+        if not np.isfinite(mu).all():
+            raise ValueError("Standardization mean overflowed; non-finite mean values.")
+        if not np.isfinite(sd).all():
+            raise ValueError("Standardization std overflowed; non-finite std values.")
         centroids = np.stack([xn[y == c].mean(axis=0) for c in range(k)])
         # nearest-centroid train accuracy
         # Share the same memory bound as centroid inference.

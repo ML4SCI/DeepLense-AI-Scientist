@@ -311,6 +311,15 @@ def _failure(
     return _Failed(index=index, record=_failure_record(name, stage, err), error=err)
 
 
+def _failure_line(spec: ArchitectureSpec, failure: CandidateFailure) -> str:
+    """One generator-prompt line for a candidate that failed without a score."""
+    # Class name only: the prompt leaves the machine and messages can carry paths.
+    return (
+        f"- {spec.name} (family={spec.family.value}, depths={spec.depths}, "
+        f"widths={spec.widths}): failed at {failure.stage}: {failure.error}"
+    )
+
+
 def _print_failure(tag: str, name: str, err: Exception) -> None:
     detail = str(err).splitlines()[0][:200] if str(err) else ""
     print(f"    [{tag}] {name:<18} FAILED {type(err).__name__}: {detail}", flush=True)
@@ -588,6 +597,9 @@ class ArchitectureSearch:
         # what has already been tried and how it scored.
         history: list[tuple[ArchitectureSpec, CandidateEval]] = []
         failed_later_rung: set[tuple] = set()
+        # Failures without a score, by structure: a candidate that failed to build
+        # or in the probe may be proposed and tried again.
+        unscored: dict[tuple, tuple[ArchitectureSpec, CandidateFailure]] = {}
         evaluated: set[tuple] = set()
         all_proposed: list[ArchitectureSpec] = []
         all_dropped: list[str] = []
@@ -598,7 +610,7 @@ class ArchitectureSearch:
         for rnd in range(1, self.rounds + 1):
             # --- GENERATE ---
             prompt = f"{task_description}\nPropose exactly {self.num_candidates} candidates."
-            if history:
+            if history or unscored:
                 lines: list[str] = []
                 for sp, ev in history:
                     line = (
@@ -624,6 +636,11 @@ class ArchitectureSearch:
                     if self.strategy == "halving" and _structure_key(sp) in failed_later_rung:
                         line += " [FAILED when trained for more epochs]"
                     lines.append(line)
+                if unscored:
+                    if not lines:
+                        lines.append("(no candidate has a score yet)")
+                    lines.append("\nTRIED BUT FAILED (no score; repeats are discarded):")
+                    lines.extend(_failure_line(sp, failure) for sp, failure in unscored.values())
                 table = "\n".join(lines)
                 prompt = f"{task_description}" + ARCH_GENERATOR_ITERATIVE_SUFFIX.format(
                     history=table, n=self.num_candidates
@@ -684,6 +701,7 @@ class ArchitectureSearch:
                     params = _params_m(c)
                 except Exception as err:
                     round_failures.append(_failure_record(c.name, "build", err))
+                    unscored[_structure_key(c)] = (c, round_failures[-1])
                     last_error = err
                     _print_failure(f"round{rnd}", c.name, err)
                     continue
@@ -703,6 +721,9 @@ class ArchitectureSearch:
                 )
                 if probe_failures:
                     dropped = {f.index for f in probe_failures}
+                    for f in probe_failures:
+                        c = candidates[f.index]
+                        unscored[_structure_key(c)] = (c, f.record)
                     round_failures.extend(f.record for f in probe_failures)
                     last_error = probe_failures[-1].error
                     candidates = [c for i, c in enumerate(candidates) if i not in dropped]
@@ -810,6 +831,12 @@ class ArchitectureSearch:
                     for failure in eval_failures:
                         if failure.index in eval_index_set:
                             failed_later_rung.add(_structure_key(pool[failure.index]))
+                for failure in eval_failures:
+                    c = pool[failure.index]
+                    unscored[_structure_key(c)] = (c, failure.record)
+            # A score replaces the failure: later-rung failures are noted in the table.
+            for i in eval_indices:
+                unscored.pop(_structure_key(pool[i]), None)
             rounds_evals.append(evals)
             history.extend(zip((pool[i] for i in eval_indices), evals, strict=True))
             evaluated.update(_structure_key(c) for c in pool)

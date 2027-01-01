@@ -4,7 +4,8 @@
 Returns a fixed, physically valid parameter set so extract -> validate ->
 codegen can be exercised with no LLM. ``fail_first`` makes the first attempt
 physically invalid (z_lens > z_source) to test the validation-retry loop —
-same pattern as _scripted_codegen.
+same pattern as _scripted_codegen. ``substructure`` is what the model reports
+the request asks for.
 """
 
 from __future__ import annotations
@@ -88,7 +89,7 @@ class OfflineSandbox(LocalSandbox):
 
 
 def make_scripted_extraction_model(
-    params: Optional[dict] = None, *, fail_first: bool = False
+    params: Optional[dict] = None, *, fail_first: bool = False, substructure: str = "no_sub"
 ) -> FunctionModel:
     good = params if params is not None else GOOD_PARAMS
     state = {"n": 0}
@@ -100,7 +101,8 @@ def make_scripted_extraction_model(
             parts=[
                 ToolCallPart(
                     info.output_tools[0].name,
-                    {"reasoning": "scripted offline parameters", "params": payload},
+                    {"reasoning": "scripted offline parameters",
+                     "substructure": substructure, "params": payload},
                 )
             ]
         )

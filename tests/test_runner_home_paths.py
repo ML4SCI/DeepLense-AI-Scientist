@@ -118,6 +118,8 @@ def test_runner_expands_out_json(home_and_cwd, monkeypatch, module, extra_args):
     home, cwd = home_and_cwd
     data_root = home / "data"
     _make_dataset(data_root, "train", "val", "test")
+    if module is run_paper_experiment:
+        (home / "test").mkdir()
 
     monkeypatch.setattr(module, "_ref", _stop_at_ref)
     monkeypatch.setattr(

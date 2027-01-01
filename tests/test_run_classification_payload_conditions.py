@@ -174,6 +174,52 @@ def _base_kwargs(tmp_path: Path) -> dict[str, Any]:
             "Cannot save probabilities: invalid sample filename 'a_x\\\\a_0.npy' at index 0.",
             id="backslash_filename",
         ),
+        pytest.param(
+            lambda kw: kw.update(
+                {
+                    "infer_result": kw["infer_result"].model_copy(
+                        update={"true_labels": [0, 0]}
+                    ),
+                    "sample_filenames": ["a_0.npy", "a_0.npy"],
+                }
+            ),
+            "sample_filenames must be distinct: duplicate 'a_0.npy' at indices 0 and 1.",
+            id="duplicate_filename",
+        ),
+        pytest.param(
+            lambda kw: kw.update(
+                {
+                    "infer_result": kw["infer_result"].model_copy(
+                        update={"predictions": [1, 0]}
+                    )
+                }
+            ),
+            "predictions[0]=1 ('b') has probability 0.2, below the row maximum 0.8; "
+            "predictions must match the probability rows.",
+            id="prediction_below_row_max",
+        ),
+        pytest.param(
+            lambda kw: kw.update(
+                {
+                    "infer_result": kw["infer_result"].model_copy(
+                        update={"predictions": [-1, 1]}
+                    )
+                }
+            ),
+            "predictions[0]=-1 is outside [0, 2).",
+            id="negative_prediction",
+        ),
+        pytest.param(
+            lambda kw: kw.update(
+                {
+                    "infer_result": kw["infer_result"].model_copy(
+                        update={"predictions": [2, 1]}
+                    )
+                }
+            ),
+            "predictions[0]=2 is outside [0, 2).",
+            id="out_of_range_prediction",
+        ),
     ],
 )
 def test_build_probabilities_payload_rejects_condition(
@@ -269,3 +315,18 @@ def test_build_probabilities_payload_accepts_one_probability(tmp_path: Path) -> 
 
     assert payload["probabilities"] == [[1.0, 0.0], [0.2, 0.8]]
     assert payload["probabilities"][0][0] == 1.0
+
+
+def test_build_probabilities_payload_accepts_tied_top_probabilities(tmp_path: Path) -> None:
+    kwargs = _base_kwargs(tmp_path)
+    kwargs["infer_result"] = kwargs["infer_result"].model_copy(
+        update={
+            "probabilities": [[0.5, 0.5], [0.5, 0.5]],
+            "predictions": [1, 0],
+        }
+    )
+
+    payload = run_classification._build_probabilities_payload(**kwargs)
+
+    assert payload["probabilities"] == [[0.5, 0.5], [0.5, 0.5]]
+    assert payload["predictions"] == [1, 0]

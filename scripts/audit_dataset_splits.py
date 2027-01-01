@@ -21,7 +21,7 @@ def parse_split(value: str) -> tuple[str, Path]:
             "Both split name and directory must be provided."
         )
 
-    return name.strip(), Path(directory)
+    return name.strip(), Path(directory).expanduser()
 
 
 def main(argv: list[str] | None = None) -> int:

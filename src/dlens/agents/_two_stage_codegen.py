@@ -26,6 +26,7 @@ from dlens.schemas._lens_params import (
     ParamValidationResult,
     TwoStageResult,
 )
+from dlens.schemas._simulation import SubstructureType
 from dlens.tools._code_param_check import compare_code_to_params
 from dlens.tools._param_validator import ValidationRanges, validate_parameters
 
@@ -64,8 +65,20 @@ def _limit_note_message(message: str) -> str:
     return f"{message[:_MAX_NOTE_MESSAGE_CHARS]}... [truncated {overflow} characters]"
 
 
+def _unsupported_reason(substructure: SubstructureType) -> str:
+    return (
+        f"The request asks for {substructure.value!r} substructure, which the two-stage path "
+        "doesn't support yet. DataSimulationAgent and the direct path "
+        "(SimulationCodegenAgent) can render it."
+    )
+
+
 class TwoStageSimulationAgent:
-    """Extract -> validate (deterministic, bounded retries) -> generate code."""
+    """Extract -> validate (deterministic, bounded retries) -> generate code.
+
+    A request for substructure stops before the code stage, with ``ok=False`` and
+    the reason in ``unsupported_reason``.
+    """
 
     def __init__(
         self,
@@ -115,6 +128,16 @@ class TwoStageSimulationAgent:
             extracted = (await self.extractor.extract(query, last_error=last_error)).output
             params, reasoning = extracted.params, extracted.reasoning
             validation = validate_parameters(params, self.ranges)
+            if extracted.substructure is not SubstructureType.NO_SUBSTRUCTURE:
+                # The set has no place for the recipe's subhalos or vortex, so the code check
+                # rejects a script that renders them (#1262). No retry: its feedback asks the
+                # extractor for a fix, and the easiest one is to drop the substructure.
+                return TwoStageResult(
+                    reasoning=reasoning, spec=spec, params=params,
+                    param_validation=validation, extraction_attempts=attempt,
+                    codegen=None, ok=False,
+                    unsupported_reason=_unsupported_reason(extracted.substructure),
+                )
             if validation.passed:
                 break
             last_error = "\n".join(validation.messages)

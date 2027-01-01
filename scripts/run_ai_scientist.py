@@ -56,19 +56,21 @@ from dlens.tools._training import require_distinct_dirs
 RULE = "=" * 78
 
 
-def _save_partial(
-    out: str, payload: dict[str, Any], exc: SearchCallError | ExperimentLoopError
-) -> int:
+def _save_partial(out: str, payload: dict[str, Any], exc: Exception) -> int:
     """Save what finished before the failure and return exit code 1.
 
     It goes in its own file next to ``out``, so an earlier completed result is kept.
     """
     root, ext = os.path.splitext(out)
     path = (root if ext.lower() == ".json" else out) + ".partial.json"
-    payload.update(completed=False, error_class=type(exc.__cause__).__name__)
+    # Our own errors wrap the original one. Any other error is the original, even with a cause.
+    wrapped = isinstance(exc, (SearchCallError, ExperimentLoopError))
+    error_class = type(exc.__cause__ if wrapped else exc).__name__
+    payload.update(completed=False, error_class=error_class)
     with open(path, "w") as fh:
         json.dump(payload, fh, indent=2)
-    print(f"{exc}; the run is incomplete", file=sys.stderr)
+    message = exc if wrapped else f"tuning failed ({error_class})"
+    print(f"{message}; the run is incomplete", file=sys.stderr)
     print(f"  partial log -> {path}")
     return 1
 
@@ -254,6 +256,17 @@ async def main() -> int:
             "runs": {"__all__": {"infer_result": {"predictions", "probabilities", "true_labels"}}}
         })
         partial["best_iteration"] = best.iteration if best is not None else None
+        partial["runtime_s"] = {"phase_a": round(phase_a, 1), "phase_b": round(phase_b, 1),
+                                "total": round(phase_a + phase_b, 1)}
+        return _save_partial(out, partial, exc)
+    except Exception as exc:
+        # The error carries no tuning runs (the first one failed, or a planner reply stayed
+        # invalid), so save the finished search on its own.
+        phase_b = time.monotonic() - tB
+        traceback.print_exception(exc)
+        partial["search"] = result.model_dump(mode="json")
+        partial["tuning"] = None
+        partial["best_iteration"] = None
         partial["runtime_s"] = {"phase_a": round(phase_a, 1), "phase_b": round(phase_b, 1),
                                 "total": round(phase_a + phase_b, 1)}
         return _save_partial(out, partial, exc)

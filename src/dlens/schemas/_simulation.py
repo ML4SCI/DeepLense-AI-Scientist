@@ -13,13 +13,16 @@ schemas package stays free of import cycles.
 from __future__ import annotations
 
 from enum import Enum
-from typing import Optional
+from typing import Annotated, Optional
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
+    BeforeValidator,
     ConfigDict,
     Field,
     ValidationInfo,
+    WithJsonSchema,
     field_validator,
     model_validator,
 )
@@ -49,6 +52,48 @@ class SimModelConfig(str, Enum):
     MODEL_I = "Model_I"
     MODEL_II = "Model_II"
     MODEL_III = "Model_III"
+
+
+def _reject_bool_bounds(value: object) -> object:
+    if isinstance(value, (list, tuple)) and any(isinstance(v, bool) for v in value):
+        raise ValueError("axion_mass_range bounds must be numbers, not booleans.")
+    return value
+
+
+def _check_range_order(value: tuple[float, float]) -> tuple[float, float]:
+    lo, hi = value
+    if not lo < hi:
+        raise ValueError(
+            f"axion_mass_range needs lo < hi; got ({lo:g}, {hi:g}). "
+            "Use axion_mass for a single mass."
+        )
+    return value
+
+
+_PositiveFiniteFloat = Annotated[float, Field(gt=0, allow_inf_nan=False)]
+
+# ``(lo, hi)`` in eV. The JSON schema is a plain two-number array rather than
+# ``prefixItems``, which some local-model tool-call decoders don't support.
+AxionMassRange = Annotated[
+    tuple[_PositiveFiniteFloat, _PositiveFiniteFloat],
+    BeforeValidator(_reject_bool_bounds),
+    AfterValidator(_check_range_order),
+    WithJsonSchema(
+        {
+            "type": "array",
+            "items": {"type": "number", "exclusiveMinimum": 0},
+            "minItems": 2,
+            "maxItems": 2,
+        }
+    ),
+]
+
+AXION_MASS_RANGE_DESCRIPTION = (
+    "Optional (lo, hi) range in eV: each vortex image gets its own axion mass, "
+    "drawn log-uniformly from it, as DeepLenseSim's Model I/II/III recipe does "
+    "with (1e-24, 1e-22). Only for requests that ask for a range of axion "
+    "masses; leave axion_mass empty then."
+)
 
 
 class CosmologyParams(BaseModel):
@@ -127,6 +172,11 @@ class SimConfig(BaseModel):
         allow_inf_nan=False,
         description="Axion mass in eV (required for vortex substructure, typically 1e-24 to 1e-22)",
     )
+    axion_mass_range: Optional[AxionMassRange] = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description=AXION_MASS_RANGE_DESCRIPTION,
+    )
     vortex_mass: float = Field(
         default=3e10,
         gt=0,
@@ -161,8 +211,17 @@ class SimConfig(BaseModel):
                 f"Source redshift ({self.z_source}) must be greater than "
                 f"halo redshift ({self.z_halo})"
             )
-        if self.substructure_type == SubstructureType.VORTEX and self.axion_mass is None:
-            raise ValueError("axion_mass is required when substructure_type is vortex")
+        if self.axion_mass is not None and self.axion_mass_range is not None:
+            raise ValueError("Set either axion_mass or axion_mass_range, not both.")
+        if (
+            self.substructure_type == SubstructureType.VORTEX
+            and self.axion_mass is None
+            and self.axion_mass_range is None
+        ):
+            raise ValueError(
+                "axion_mass is required when substructure_type is vortex "
+                "(or axion_mass_range, for one mass per image)"
+            )
         return self
 
 
@@ -186,6 +245,11 @@ class SimOutput(BaseModel):
         default=None,
         exclude_if=lambda value: value is None,
         description="Optional SHA-256 digests of the serialized .npy files.",
+    )
+    axion_masses: Optional[dict[str, float]] = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Axion mass in eV of each vortex image, by filename (axion_mass_range runs only).",
     )
     backend: str = Field(
         default="unknown",

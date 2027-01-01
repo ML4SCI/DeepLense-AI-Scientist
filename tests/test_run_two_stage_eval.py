@@ -44,10 +44,10 @@ def _cp1252_default_open(monkeypatch):
     monkeypatch.setattr(script, "open", cp1252_open, raising=False)
 
 
-def _run(monkeypatch, out_dir: Path) -> None:
+def _run(monkeypatch, out_dir: Path, *options: str, prompts: str = "Model_I_no_sub") -> None:
     monkeypatch.setattr(sys, "argv", [
         "run_two_stage_eval.py", "--offline", "--out-dir", str(out_dir),
-        "--prompts", "Model_I_no_sub",
+        "--prompts", prompts, *options,
     ])
     assert asyncio.run(script.main()) == 0
 
@@ -82,6 +82,45 @@ def test_generated_program_uses_lf_and_matches_the_json_copy(monkeypatch, tmp_pa
     record = json.loads((tmp_path / "two_stage_eval.json").read_text(encoding="utf-8"))
     in_json = record["runs"]["Model_I_no_sub"]["raw_two_stage_result"]["codegen"]["code"]
     assert saved.decode("utf-8") == in_json
+
+
+def _results(printed: str, name: str) -> tuple[str, str]:
+    """What the script prints for a prompt: its result line and its summary line."""
+    run, summary = printed.split("=== summary ===")
+    block = run.split(f"--- {name} (")[1].split("\n--- ")[0]
+    result = next(line for line in block.splitlines() if "RESULT" in line)
+    return result, next(line for line in summary.splitlines() if line.split()[:1] == [name])
+
+
+def test_request_for_substructure_is_not_supported_instead_of_failed(monkeypatch, tmp_path, capsys):
+    """It isn't a model failure, and its reason is printed and saved (#1262)."""
+    make_model = scripted.make_scripted_extraction_model
+    kinds = iter(["cdm", "no_sub"])
+    monkeypatch.setattr(
+        scripted, "make_scripted_extraction_model", lambda: make_model(substructure=next(kinds))
+    )
+    _run(monkeypatch, tmp_path, prompts="Model_I_cdm,Model_I_no_sub")
+
+    printed = capsys.readouterr().out
+    assert all("NOT SUPPORTED" in line for line in _results(printed, "Model_I_cdm"))
+    assert all("PASSED" in line for line in _results(printed, "Model_I_no_sub"))
+    assert "FAILED" not in printed
+
+    runs = json.loads((tmp_path / "two_stage_eval.json").read_text(encoding="utf-8"))["runs"]
+    reason = runs["Model_I_cdm"]["unsupported_reason"]
+    assert "asks for 'cdm' substructure" in reason
+    assert reason in printed
+    assert runs["Model_I_cdm"]["ok"] is False
+    assert runs["Model_I_no_sub"]["unsupported_reason"] is None
+    assert sorted(p.name for p in tmp_path.glob("*.py")) == ["Model_I_no_sub.generated.py"]
+
+
+def test_failed_run_is_still_reported_as_failed(monkeypatch, tmp_path, capsys):
+    _run(monkeypatch, tmp_path, "--max-extraction-retries", "0")
+
+    printed = capsys.readouterr().out
+    assert all("FAILED" in line for line in _results(printed, "Model_I_no_sub"))
+    assert "NOT SUPPORTED" not in printed
 
 
 @pytest.mark.parametrize("prompts, message", [
