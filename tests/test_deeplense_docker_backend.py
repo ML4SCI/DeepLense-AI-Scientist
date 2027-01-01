@@ -254,3 +254,52 @@ def test_docker_backend_valid_z_source_reaches_sandbox(model, z_source, size):
     images = DeepLensDockerBackend(sandbox=StubSandbox()).generate(cfg)
     assert len(calls) == 1
     assert images[0].shape == (size, size)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "match"),
+    [
+        ({"z_source": 4.03}, r"z_source must be <= 4\.0 .*got z_source=4\.03$"),
+        ({"z_source": 6.0}, r"z_source must be <= 4\.0 .*got z_source=6\.0$"),
+        (
+            {"cosmology": {"H0": 70.0, "Om0": 1.2, "Ob0": 0.05}},
+            r"cosmology\.Om0 must be <= 1\.0 .*got Om0=1\.2$",
+        ),
+    ],
+)
+def test_docker_backend_rejects_z_source_above_4_and_om0_above_1_before_sandbox(
+    overrides, match
+):
+    calls = []
+
+    class StubSandbox:
+        def run_script(self, script, *, input_json, timeout):
+            calls.append(script)
+            return SimpleNamespace(ok=False, output=None, stdout="", stderr="", error="x")
+
+    cfg = _cfg(model_config_name=SimModelConfig.MODEL_I, num_images=1, **overrides)
+    with pytest.raises(ValueError, match=match):
+        DeepLensDockerBackend(sandbox=StubSandbox()).generate(cfg)
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [{"z_source": 4.0}, {"cosmology": {"H0": 70.0, "Om0": 1.0, "Ob0": 0.05}}],
+)
+def test_docker_backend_z_source_4_and_om0_1_reach_sandbox(overrides):
+    calls = []
+    stack = np.zeros((1, 150, 150))
+
+    class StubSandbox:
+        def run_script(self, script, *, input_json, timeout):
+            calls.append(json.loads(input_json))
+            return SimpleNamespace(
+                ok=True, output=_npy_bytes(stack), stdout="", stderr="", error=None
+            )
+
+    cfg = _cfg(model_config_name=SimModelConfig.MODEL_I, num_images=1, **overrides)
+    DeepLensDockerBackend(sandbox=StubSandbox()).generate(cfg)
+    assert len(calls) == 1
+    assert calls[0]["z_source"] == cfg.z_source
+    assert calls[0]["cosmology"]["Om0"] == cfg.cosmology.Om0

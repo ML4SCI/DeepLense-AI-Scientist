@@ -26,7 +26,9 @@ import argparse
 import asyncio
 import json
 import os
+import sys
 import time
+import traceback
 from pathlib import Path
 
 # Round 3's shortlist, transcribed from docs/broader_search/run_partial.log.
@@ -92,6 +94,49 @@ def trajectory_json(state) -> list[dict]:
             ),
         })
     return trajectory
+
+
+def _save_partial(out: str, payload: dict, exc: Exception) -> int:
+    """Save the finished tuning runs next to ``out`` and return exit code 1.
+
+    Its own file, so an earlier completed result in ``out`` is kept. Kept local
+    to this script (not imported from run_ai_scientist.py) so the two stay
+    independent.
+    """
+    root, ext = os.path.splitext(out)
+    path = (root if ext.lower() == ".json" else out) + ".partial.json"
+    # ExperimentLoopError wraps the original error; anything else is the original.
+    from dlens.agents._experiment_loop import ExperimentLoopError
+
+    wrapped = isinstance(exc, ExperimentLoopError)
+    error_class = type(exc.__cause__ if wrapped else exc).__name__
+    payload.update(completed=False, error_class=error_class)
+    with open(path, "w") as fh:
+        json.dump(payload, fh, indent=2)
+    message = exc if wrapped else f"run failed after tuning ({error_class})"
+    print(f"{message}; the run is incomplete", file=sys.stderr)
+    print(f"  partial log -> {path}")
+    return 1
+
+
+def _partial_payload(state, seed, winner, winner_val) -> dict:
+    """The tune fields finished so far, without predictions or true labels.
+
+    Dumps the state directly rather than trajectory_json(), which raises when a
+    run has no validation accuracy — the save path must not fail on that.
+    """
+    from dlens.agents._experiment_loop import best_run_by_val_accuracy
+
+    best = best_run_by_val_accuracy(state)
+    return {
+        "stage": "tune", "seed": seed, "winner": winner.model_dump(mode="json"),
+        "search_val_accuracy": winner_val,
+        "tuning": state.model_dump(mode="json", exclude={
+            "runs": {"__all__": {"infer_result": {"predictions", "probabilities",
+                                                  "true_labels"}}}
+        }),
+        "best_iteration": best.iteration if best is not None else None,
+    }
 
 
 async def main() -> int:
@@ -217,7 +262,11 @@ async def main() -> int:
         return 0
 
     # ---------------------------------------------------------------- tune --
-    from dlens.agents._experiment_loop import ExperimentLoop
+    from dlens.agents._experiment_loop import (
+        ExperimentLoop,
+        ExperimentLoopError,
+        RunFailedError,
+    )
     from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStrategy
     from dlens.config import build_llm
 
@@ -260,28 +309,43 @@ async def main() -> int:
     cfg = TrainingConfig(loss="cross_entropy", optimizer="adamw", learning_rate=3e-4,
                          batch_size=32, epochs=args.tune_epochs, weight_decay=1e-4,
                          lr_scheduler="cosine")
-    state = await loop.run(
-        hypothesis=(f"Tune the search winner '{winner.name}' to close any generalization "
-                    "gap on DeepLense Model_I."),
-        train_ref=train_ref, val_ref=val_ref, architecture=winner,
-        training_config=cfg, max_iterations=args.tune_iterations,
-    )
+    try:
+        state = await loop.run(
+            hypothesis=(f"Tune the search winner '{winner.name}' to close any "
+                        "generalization gap on DeepLense Model_I."),
+            train_ref=train_ref, val_ref=val_ref, architecture=winner,
+            training_config=cfg, max_iterations=args.tune_iterations,
+        )
+    except ExperimentLoopError as exc:
+        # Finished runs exist, so save them; the test set was never read. A local
+        # error shows its traceback; a planner call error can carry request details.
+        if isinstance(exc, RunFailedError):
+            traceback.print_exception(exc.__cause__)
+        return _save_partial(
+            args.out, _partial_payload(exc.state, args.seed, winner, winner_val), exc)
 
-    # Select on validation only, then touch the test set exactly once.
-    trajectory = trajectory_json(state)
-    best_run = max(state.runs, key=lambda r: r.infer_result.accuracy)
-    # The planner may switch the architecture while tuning (design_model), so the
-    # run whose test numbers are reported is not always the winner it started from.
-    # Compare the built model, not the name: a family-only switch keeps the name.
-    best_arch = best_run.architecture
-    architecture_changed = _structure_key(best_arch) != _structure_key(winner)
-    if architecture_changed:
-        print(f"  note: the best-val run trained '{best_arch.name}' "
-              f"({best_arch.family.value}), a different model from the starting "
-              f"'{winner.name}' ({winner.family.value})", flush=True)
-    test_ref = _ref(test_path, classes)
-    ir = infer_backend.infer(best_run.train_result.weights_path, test_ref)
-    ar = compute_analysis(ir, classes)
+    # Select on validation only, then touch the test set exactly once. A failure
+    # here (test folder, test evaluation) must not lose the finished tuning runs.
+    try:
+        trajectory = trajectory_json(state)
+        best_run = max(state.runs, key=lambda r: r.infer_result.accuracy)
+        # The planner may switch the architecture while tuning (design_model), so
+        # the run whose test numbers are reported is not always the winner it
+        # started from. Compare the built model, not the name: a family-only
+        # switch keeps the name.
+        best_arch = best_run.architecture
+        architecture_changed = _structure_key(best_arch) != _structure_key(winner)
+        if architecture_changed:
+            print(f"  note: the best-val run trained '{best_arch.name}' "
+                  f"({best_arch.family.value}), a different model from the starting "
+                  f"'{winner.name}' ({winner.family.value})", flush=True)
+        test_ref = _ref(test_path, classes)
+        ir = infer_backend.infer(best_run.train_result.weights_path, test_ref)
+        ar = compute_analysis(ir, classes)
+    except Exception as exc:
+        traceback.print_exception(exc)
+        return _save_partial(
+            args.out, _partial_payload(state, args.seed, winner, winner_val), exc)
 
     out = {
         "stage": "tune", "seed": args.seed, "winner": winner.model_dump(mode="json"),

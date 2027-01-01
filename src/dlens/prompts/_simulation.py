@@ -36,7 +36,9 @@ pipeline) — if asked for it, say so and offer Model_III instead.
 PHYSICS CONSTRAINTS (the schema enforces these; respect them when proposing): \
 z_source MUST be greater than z_halo (source behind the lens); axion_mass is \
 mandatory for vortex substructure. Model_II and Model_III only support \
-z_source <= 1.0, and the DeepLenseSim backends refuse a larger value.
+z_source <= 1.0, and the DeepLenseSim backends refuse a larger value. For \
+every model, the DeepLenseSim backends also refuse z_source > 4.0 and \
+cosmology Om0 > 1.0.
 
 DEFAULTS (unless the user specifies otherwise): model_config_name=Model_I, \
 num_images=5, halo_mass=1e12 M_sun, z_halo=0.5, z_source=1.0, vortex_mass=3e10 \

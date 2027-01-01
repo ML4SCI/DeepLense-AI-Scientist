@@ -13,8 +13,9 @@ Recognized variables (all optional):
     DLENS_MODEL            model name/tag                     (default: qwen3:8b)
     DLENS_MODEL_PORT       port for local servers             (provider default)
     DLENS_MODEL_BASE_URL   base URL for openai_compatible (e.g. a shared vLLM gateway / OpenRouter)
-    DLENS_MODEL_API_KEY    API key for openai_compatible / openai
-                           (OPENAI_API_KEY fallback applies to openai only)
+    DLENS_MODEL_API_KEY    API key for openai / openai_compatible / llamacpp / vllm
+                           (ollama does not use it; OPENAI_API_KEY fallback
+                           applies to openai only)
 
 Recommended local models:
     qwen3:8b   (default, ~5.2 GB) — single-GPU friendly, tool calling.
@@ -102,7 +103,11 @@ class ModelSettings:
         if self.provider == "ollama":
             return OllamaModel(model_name=self.model, port=self.port or _DEFAULT_PORT["ollama"])
         if self.provider == "vllm":
-            return VLLMModel(model_name=self.model, port=self.port or _DEFAULT_PORT["vllm"])
+            return VLLMModel(
+                model_name=self.model,
+                port=self.port or _DEFAULT_PORT["vllm"],
+                api_key=self.api_key,
+            )
         if self.provider == "llamacpp":
             return LlamaCppModel(
                 model_name=self.model,

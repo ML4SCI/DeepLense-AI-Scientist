@@ -246,9 +246,10 @@ def test_load_dataset_does_not_read_a_sibling_matching_the_root_as_a_pattern(tmp
     assert np.all(x == 1.0)
 
 
-@pytest.mark.parametrize("shape", [(0,), ()])
+@pytest.mark.parametrize("loader", [load_dataset, _load_images])
+@pytest.mark.parametrize("shape", [(0,), (), (2, 2)])
 def test_load_images_rejects_object_array_without_an_image_naming_the_file(
-    tmp_path: Path, shape: tuple[int, ...]
+    tmp_path: Path, loader, shape: tuple[int, ...]
 ):
     np.save(tmp_path / "a_0.npy", np.zeros((4, 4)))
     bad_file = tmp_path / "a_1.npy"
@@ -256,25 +257,27 @@ def test_load_images_rejects_object_array_without_an_image_naming_the_file(
 
     ref = _ref(root=str(tmp_path), class_names=["a"], image_shape=(4, 4), num_samples=2)
     with pytest.raises(ValueError) as raised:
-        _load_images(ref)
+        loader(ref)
 
     assert str(raised.value) == f"{bad_file}: object array has no image (shape {shape})"
 
 
-def test_load_images_rejects_axion_file_with_empty_image(tmp_path: Path):
+@pytest.mark.parametrize("loader", [load_dataset, _load_images])
+def test_load_images_rejects_axion_file_with_empty_image(tmp_path: Path, loader):
     packed = np.empty(2, dtype=object)
     packed[:] = [np.zeros((0, 5)), 1e-23]
     np.save(tmp_path / "axion_0.npy", packed, allow_pickle=True)
 
     ref = _ref(root=str(tmp_path), class_names=["axion"], image_shape=(4, 4), num_samples=1)
     with pytest.raises(ValueError) as raised:
-        _load_images(ref)
+        loader(ref)
 
     first_file = tmp_path / "axion_0.npy"
     assert str(raised.value) == f"{first_file}: expected shape (4, 4), got (0, 5)"
 
 
-def test_load_images_reads_mixed_axion_and_plain_files(tmp_path: Path):
+@pytest.mark.parametrize("loader", [load_dataset, _load_images])
+def test_load_images_reads_mixed_axion_and_plain_files(tmp_path: Path, loader):
     np.save(tmp_path / "cdm_0.npy", np.ones((4, 4)))
     packed = np.empty(2, dtype=object)
     packed[:] = [np.full((4, 4), 2.0), 1e-23]
@@ -283,11 +286,13 @@ def test_load_images_reads_mixed_axion_and_plain_files(tmp_path: Path):
     ref = _ref(
         root=str(tmp_path), class_names=["cdm", "axion"], image_shape=(4, 4), num_samples=2
     )
-    x, y = _load_images(ref)
+    x, y = loader(ref)
 
-    assert x.shape == (2, 1, 4, 4)
+    expected_shape = (2, 16) if loader is load_dataset else (2, 1, 4, 4)
+    assert x.shape == expected_shape
     assert y.tolist() == [0, 1]
-    assert np.all(x[0] == 1.0) and np.all(x[1] == 2.0)
+    images = x.reshape(2, 4, 4)
+    assert np.all(images[0] == 1.0) and np.all(images[1] == 2.0)
 
 
 @pytest.mark.parametrize("image_shape", [(0, 0), (0, 5), (-3, 5)])
@@ -342,6 +347,20 @@ def test_build_dataset_ref_rejects_empty_object_array_file(tmp_path: Path):
         build_dataset_ref(str(tmp_path), ["no_sub", "cdm"])
 
     assert str(raised.value) == f"{first_file}: image has zero size (shape (0,))"
+
+
+@pytest.mark.parametrize("shape", [(), (2, 2)])
+def test_build_dataset_ref_rejects_non_1d_object_array_file(
+    tmp_path: Path, shape: tuple[int, ...]
+):
+    first_file = tmp_path / "no_sub_0.npy"
+    np.save(first_file, np.empty(shape, dtype=object), allow_pickle=True)
+    np.save(tmp_path / "cdm_0.npy", np.zeros((2, 2)))
+
+    with pytest.raises(ValueError) as raised:
+        build_dataset_ref(str(tmp_path), ["no_sub", "cdm"])
+
+    assert str(raised.value) == f"{first_file}: object array has no image (shape {shape})"
 
 
 def test_build_dataset_ref_rejects_axion_file_with_empty_image(tmp_path: Path):
@@ -698,7 +717,8 @@ def test_loaders_reject_complex_images(tmp_path: Path, loader, dtype):
     assert f"a_0.npy: expected a real numeric image, got {np.dtype(dtype)}" in str(exc.value)
 
 
-def test_loaders_reject_complex_image_in_axion_object_array(tmp_path: Path):
+@pytest.mark.parametrize("loader", [load_dataset, _load_images])
+def test_loaders_reject_complex_image_in_axion_object_array(tmp_path: Path, loader):
     ref = DatasetRef(root=str(tmp_path), class_names=["axion"], image_shape=(2, 2))
     obj = np.empty(2, dtype=object)
     obj[0], obj[1] = np.full((2, 2), 1j, dtype=np.complex64), 1e-23
@@ -707,12 +727,13 @@ def test_loaders_reject_complex_image_in_axion_object_array(tmp_path: Path):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         with pytest.raises(ValueError) as exc:
-            _load_images(ref)
+            loader(ref)
 
     assert "axion_0.npy: expected a real numeric image, got complex64" in str(exc.value)
 
 
-def test_loaders_reject_axion_object_array_with_scalar_complex_image(tmp_path: Path):
+@pytest.mark.parametrize("loader", [load_dataset, _load_images])
+def test_loaders_reject_axion_object_array_with_scalar_complex_image(tmp_path: Path, loader):
     ref = DatasetRef(root=str(tmp_path), class_names=["axion"], image_shape=(2, 2))
     obj = np.empty(2, dtype=object)
     obj[0], obj[1] = np.complex128(1j), 1e-23
@@ -721,7 +742,7 @@ def test_loaders_reject_axion_object_array_with_scalar_complex_image(tmp_path: P
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         with pytest.raises(ValueError) as exc:
-            _load_images(ref)
+            loader(ref)
 
     assert "axion_0.npy: expected a real numeric image, got complex128" in str(exc.value)
 
@@ -747,17 +768,21 @@ def test_loaders_reject_non_real_dtypes(tmp_path: Path, loader, array):
     assert f"a_0.npy: expected a real numeric image, got {array.dtype}" in str(exc.value)
 
 
-def test_loaders_read_valid_axion_object_arrays(tmp_path: Path):
+@pytest.mark.parametrize("loader", [load_dataset, _load_images])
+def test_loaders_read_valid_axion_object_arrays(tmp_path: Path, loader):
     ref = DatasetRef(root=str(tmp_path), class_names=["axion"], image_shape=(2, 2))
     image = np.arange(4, dtype=np.float32).reshape(2, 2)
     obj = np.empty(2, dtype=object)
     obj[0], obj[1] = image.astype(np.float64), 1e-23
     np.save(tmp_path / "axion_0.npy", obj, allow_pickle=True)
 
-    x, y = _load_images(ref)
+    x, y = loader(ref)
 
+    expected = image.reshape(1, -1) if loader is load_dataset else image[None, None, :, :]
+    expected_dtype = np.float64 if loader is load_dataset else np.float32
     assert y.tolist() == [0]
-    np.testing.assert_array_equal(x, image[None, None, :, :])
+    assert x.dtype == expected_dtype
+    np.testing.assert_array_equal(x, expected)
 
 
 def test_real_backends_chain(tmp_path: Path):

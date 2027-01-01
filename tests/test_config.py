@@ -359,7 +359,7 @@ def test_no_open_weight_provider_sends_the_hosted_key(monkeypatch, provider):
     assert build_llm(provider=provider).client.api_key != "sk-hosted"
 
 
-@pytest.mark.parametrize("provider", ("llamacpp", "openai_compatible"))
+@pytest.mark.parametrize("provider", ("llamacpp", "vllm", "openai_compatible"))
 def test_open_weight_provider_uses_the_dlens_model_api_key(monkeypatch, provider):
     _clear(monkeypatch)
     monkeypatch.setenv("OPENAI_API_KEY", "sk-hosted")

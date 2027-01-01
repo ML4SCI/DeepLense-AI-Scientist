@@ -1,6 +1,7 @@
 """A failed scripts/run_multi_seed.py campaign keeps the results of its finished runs (#1243)."""
 
 import asyncio
+import builtins
 import json
 import sys
 from types import SimpleNamespace
@@ -164,3 +165,20 @@ def test_completed_campaign_writes_no_partial_files(campaign):
     assert all((campaign.out / name).is_file() for name in COMPLETE_FILES)
     for name in ("manifest.json", "seed_summary.json"):
         assert "completed" not in json.loads((campaign.out / name).read_text())
+
+
+def test_completed_campaign_writes_utf8_readme_under_cp932_locale(campaign, monkeypatch):
+    """README.md is UTF-8 even where the locale encoding can't encode its em dash (#1335)."""
+
+    def cp932_open(file, mode="r", *args, encoding=None, **kwargs):
+        if "b" not in mode and encoding is None:
+            encoding = "cp932"
+        return builtins.open(file, mode, *args, encoding=encoding, **kwargs)
+
+    monkeypatch.setattr(script, "open", cp932_open, raising=False)
+
+    assert campaign.run("--seeds", "0", "--pipeline-runs", "1") == 0
+
+    assert (campaign.out / "README.md").read_text(encoding="utf-8") == script.MANIFEST_README
+    for name in ("experiment_a_full.json", "experiment_b_full.json", "seed_summary.json"):
+        assert (campaign.out / name).is_file()

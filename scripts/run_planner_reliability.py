@@ -198,6 +198,11 @@ async def main() -> int:
 
     if args.trials < 1:
         p.error(f"argument --trials: must be at least 1 (got {args.trials})")
+    if os.path.isdir(args.out):
+        p.error(
+            f"argument --out: {args.out} is a directory; "
+            f"pass a file path such as {os.path.join(args.out, 'results.json')}"
+        )
     states = build_states()
     wanted = [s.strip() for s in args.states.split(",") if s.strip()]
     unknown = [s for s in wanted if s not in states]

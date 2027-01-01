@@ -612,3 +612,24 @@ def test_summary_weakest_class_uses_unrounded_recall():
     assert pc["cdm"]["recall"] == 0.995
     assert pc["axion"]["recall"] == 0.995
     assert summary.endswith("weakest recall on class 'axion'.")
+
+
+def test_main_rejects_existing_directory_for_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setattr(models, "OpenAIModel", _no_planner)
+    monkeypatch.setattr(
+        sys, "argv", ["run_planner_reliability_v2.py", "--out=~"]
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        asyncio.run(main())
+
+    assert exc.value.code == 2
+    error = capsys.readouterr().err
+    home_dir = tmp_path.resolve()
+    assert f"argument --out: {home_dir} is a directory" in error
+    assert f"pass a file path such as {home_dir / 'results.json'}" in error
+    assert list(tmp_path.iterdir()) == []

@@ -54,8 +54,10 @@ def _non_finite_state_names(torch, state_dict) -> list[str]:
     return names
 
 
-def _divergence_detail(final_loss: float, bad_names: list[str]) -> str:
-    """Format non-finite loss and/or state-dict entries for errors and logs."""
+def _divergence_detail(
+    final_loss: float, bad_names: list[str], bad_scores: bool = False
+) -> str:
+    """Format non-finite loss, state-dict entries and/or scores for errors and logs."""
     detail = f"loss is {final_loss}" if not math.isfinite(final_loss) else ""
     if bad_names:
         shown = ", ".join(bad_names[:5])
@@ -63,6 +65,9 @@ def _divergence_detail(final_loss: float, bad_names: list[str]) -> str:
             shown += f", ... ({len(bad_names)} entries)"
         detail = f"{detail}; " if detail else ""
         detail += f"non-finite state-dict entries: {shown}"
+    if bad_scores:
+        detail = f"{detail}; " if detail else ""
+        detail += "the model's scores are not finite"
     return detail
 
 
@@ -660,18 +665,23 @@ class TorchTrainBackend:
 
         augment = _augment_per_image if self._augment_mode == "sample" else _augment
 
-        def _eval_acc(xs: np.ndarray, ys: np.ndarray) -> float:
+        def _eval_acc(xs: np.ndarray, ys: np.ndarray) -> float | None:
             was_training = model.training
             model.eval()
             correct = 0
+            finite = True
             with torch.no_grad():
                 for i in range(0, len(xs), 256):
                     xb = torch.from_numpy(xs[i : i + 256]).to(device)
                     yb = torch.from_numpy(ys[i : i + 256]).to(device)
-                    correct += int((model(xb).argmax(1) == yb).sum())
+                    logits = model(xb)
+                    if not torch.isfinite(logits).all():
+                        finite = False
+                        break
+                    correct += int((logits.argmax(1) == yb).sum())
             if was_training:
                 model.train()
-            return correct / len(ys)
+            return correct / len(ys) if finite else None
 
         model.train()
         final_loss = 0.0
@@ -701,18 +711,22 @@ class TorchTrainBackend:
             epoch_state = model.state_dict()
             bad_names = _non_finite_state_names(torch, epoch_state)
             diverged = not math.isfinite(final_loss) or bool(bad_names)
+            bad_scores = False
             if es_x is not None and not diverged:
                 hold_acc = _eval_acc(es_x, es_y)
-                line += f"  holdout={hold_acc:.4f}"
-                if hold_acc > best_acc + 1e-4:
-                    best_acc, since_best = hold_acc, 0
-                    best_state = {k: v.detach().cpu().clone() for k, v in epoch_state.items()}
-                    best_loss, best_epoch = final_loss, epochs_run
+                if hold_acc is None:
+                    diverged = bad_scores = True
                 else:
-                    since_best += 1
+                    line += f"  holdout={hold_acc:.4f}"
+                    if hold_acc > best_acc + 1e-4:
+                        best_acc, since_best = hold_acc, 0
+                        best_state = {k: v.detach().cpu().clone() for k, v in epoch_state.items()}
+                        best_loss, best_epoch = final_loss, epochs_run
+                    else:
+                        since_best += 1
             print(line, flush=True)
             if diverged:
-                detail = _divergence_detail(final_loss, bad_names)
+                detail = _divergence_detail(final_loss, bad_names, bad_scores)
                 if best_state is None:
                     raise TrainingDivergedError(
                         f"Training diverged at epoch {epochs_run}/{config.epochs}: "
@@ -756,8 +770,8 @@ class TorchTrainBackend:
         )
         state_dict = model.state_dict()
         bad_names = _non_finite_state_names(torch, state_dict)
-        if not math.isfinite(final_loss) or bad_names:
-            detail = _divergence_detail(final_loss, bad_names)
+        if not math.isfinite(final_loss) or bad_names or eval_train_acc is None:
+            detail = _divergence_detail(final_loss, bad_names, eval_train_acc is None)
             raise TrainingDivergedError(
                 f"Training diverged at epoch {epochs_run}/{config.epochs}: {detail}. "
                 "No checkpoint was written."
