@@ -34,7 +34,9 @@ def _iter_class_files(root: str, class_names: Sequence[str]) -> list[tuple[str, 
 
 def _load_image(fp: str) -> np.ndarray:
     item = load_npy(fp)
-    if item.dtype == object:
+    if item.dtype == object:  # official axion files store [image, axion_mass]
+        if item.ndim != 1 or item.shape[0] == 0:
+            raise ValueError(f"{fp}: object array has no image (shape {item.shape})")
         item = np.asarray(item[0])
     return item
 
@@ -56,6 +58,8 @@ def build_dataset_ref(root: str, class_names: Sequence[str]) -> DatasetRef:
     if 0 in sample.shape:
         raise ValueError(f"{first_file}: image has zero size (shape {sample.shape})")
     if sample.dtype == object:  # official axion files store [image, axion_mass]
+        if sample.ndim != 1:
+            raise ValueError(f"{first_file}: object array has no image (shape {sample.shape})")
         sample = np.asarray(sample[0])
         if 0 in sample.shape:
             raise ValueError(f"{first_file}: image has zero size (shape {sample.shape})")
