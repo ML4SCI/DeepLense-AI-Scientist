@@ -96,22 +96,62 @@ async def eval_one(agent: SimulationCodegenAgent, prompt: dict, max_retries: int
         rec["final_category"] = rec["attempts"][-1].get("category", "other")
     return rec
 
-
 async def main() -> int:
     p = argparse.ArgumentParser(description="Paper-2 evaluation harness")
-    p.add_argument("--prompts", choices=["canonical", "expanded"], required=True)
-    p.add_argument("--arms", default="grounded", help="Comma list: grounded,ungrounded")
-    p.add_argument("--repeats", type=int, default=1)
-    p.add_argument("--model", default="gpt-5.2")
-    p.add_argument("--max-retries", type=int, default=3)
-    p.add_argument("--timeout", type=float, default=240.0)
-    p.add_argument("--out", required=True)
-    args = p.parse_args()
 
+    p.add_argument(
+        "--prompts",
+        choices=["canonical", "expanded"],
+        required=True,
+        help="Use 9 canonical prompts or the same 9 plus 19 additional prompts.",
+    )
+
+    p.add_argument(
+        "--arms",
+        default="grounded",
+        help="Comma list: grounded,ungrounded",
+    )
+
+    p.add_argument(
+        "--repeats",
+        type=int,
+        default=1,
+        help="Number of times each prompt runs for each arm (default: %(default)s).",
+    )
+
+    p.add_argument(
+        "--model",
+        default="gpt-5.2",
+        help="OpenAI model ID; requires OPENAI_API_KEY (default: %(default)s).",
+    )
+
+    p.add_argument(
+        "--max-retries",
+        type=int,
+        default=3,
+        help="Total number of attempts; 1 means no second try (default: %(default)s).",
+    )
+
+    p.add_argument(
+        "--timeout",
+        type=float,
+        default=240.0,
+        help="Maximum execution time in seconds for a generated program, not model response generation (default: %(default)s).",
+    )
+
+    p.add_argument(
+        "--out",
+        required=True,
+        help="JSON results file, saved after each prompt; an existing file is replaced.",
+    )
+
+    args = p.parse_args()
     if args.repeats < 1:
         p.error(f"argument --repeats: must be at least 1 (got {args.repeats})")
+
     if args.max_retries < 1:
         p.error(f"argument --max-retries: must be at least 1 (got {args.max_retries})")
+
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         p.error(
             f"argument --timeout: must be a finite positive number (got {args.timeout})"
