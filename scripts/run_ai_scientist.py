@@ -78,10 +78,24 @@ def _save_partial(out: str, payload: dict[str, Any], exc: Exception) -> int:
 async def main() -> int:
     escape_unencodable_stdout()
     p = argparse.ArgumentParser(description="AI Scientist: architecture search + tuning loop")
-    p.add_argument("--data-root", type=os.path.expanduser, required=True)
-    p.add_argument("--train-dir", default="train_small")
-    p.add_argument("--val-dir", default="val")
-    p.add_argument("--classes", default="no_sub,cdm,axion")
+    p.add_argument(
+        "--data-root", type=os.path.expanduser, required=True,
+        help="Folder that holds the training and the validation folder; the trained "
+        "models are saved there too, in search_runs/.",
+    )
+    p.add_argument(
+        "--train-dir", default="train_small",
+        help="Folder with the training images, inside --data-root (default: %(default)s).",
+    )
+    p.add_argument(
+        "--val-dir", default="val",
+        help="Folder with the validation images, inside --data-root (default: %(default)s).",
+    )
+    p.add_argument(
+        "--classes", default="no_sub,cdm,axion",
+        help="Class names separated by commas; the images are called <class>_*.npy "
+        "(default: %(default)s).",
+    )
     p.add_argument("--llm", default=None, help=f"LLM id (default env DLENS_LLM or {DEFAULT_LLM})")
     p.add_argument(
         "--planner-provider",
@@ -101,14 +115,34 @@ async def main() -> int:
         help="Port of the planner's local server (default: the provider's port; "
         "not used with openai_compatible, which takes a base URL).",
     )
-    p.add_argument("--num-candidates", type=int, default=10)
-    p.add_argument("--top-k", type=int, default=4)
+    p.add_argument(
+        "--num-candidates", type=int, default=10,
+        help="How many networks the language model proposes in each round of the "
+        "search (default: %(default)s).",
+    )
+    p.add_argument(
+        "--top-k", type=int, default=4,
+        help="How many of them are then trained in each round (default: %(default)s).",
+    )
     p.add_argument("--rounds", type=int, default=2, help="Search rounds (1 = no refinement).")
-    p.add_argument("--refine-variants", type=int, default=3)
-    p.add_argument("--candidate-epochs", type=int, default=4)
+    p.add_argument(
+        "--refine-variants", type=int, default=3,
+        help="Has no effect any more; it is only kept so that old commands still work.",
+    )
+    p.add_argument(
+        "--candidate-epochs", type=int, default=4,
+        help="Epochs per network in the search, from 1 to 1000 (default: %(default)s).",
+    )
     p.add_argument("--tune-epochs", type=int, default=25, help="Epochs for tuning-loop iterations.")
-    p.add_argument("--tune-iterations", type=int, default=4)
-    p.add_argument("--out-json", type=os.path.expanduser, default=None)
+    p.add_argument(
+        "--tune-iterations", type=int, default=4,
+        help="At most this many trainings when the winner is tuned (default: %(default)s).",
+    )
+    p.add_argument(
+        "--out-json", type=os.path.expanduser, default=None,
+        help="JSON file with the results; an existing file is replaced. Without the "
+        "flag it is ai_scientist_run.json in --data-root.",
+    )
     args = p.parse_args()
     classes = [c.strip() for c in args.classes.split(",")]
     if not all(classes) or len(set(classes)) != len(classes):

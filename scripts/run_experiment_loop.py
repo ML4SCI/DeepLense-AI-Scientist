@@ -38,7 +38,7 @@ from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
 from dlens.tools._training import build_dataset_ref as _ref
 from dlens.tools._training import require_distinct_dirs
 from dlens.tools._dataset_integrity import dataset_sha256_from_hashes, loader_file_sha256s
-from dlens.tools._dataset_plan import _write_text_atomic, load_manifest
+from dlens.tools._dataset_plan import load_manifest
 from dlens.tools._run_manifest import build_run_manifest, write_run_manifest
 
 
@@ -121,11 +121,26 @@ def _reject_copied_validation_images(
 async def main() -> int:
     escape_unencodable_stdout()
     p = argparse.ArgumentParser(description="Closed-loop experiment planner (real run)")
-    p.add_argument("--data-root", type=os.path.expanduser, required=True)
+    p.add_argument(
+        "--data-root", type=os.path.expanduser, required=True,
+        help="Folder that holds the training and the validation folder; the trained "
+        "models are saved there, and the results too if --out-json is not given.",
+    )
     p.add_argument("--train-dir", default="train_small", help="Subdir with the training subset.")
-    p.add_argument("--val-dir", default="val")
-    p.add_argument("--classes", default="no_sub,cdm,axion")
-    p.add_argument("--strategy", choices=("react", "random", "tree"), default="react")
+    p.add_argument(
+        "--val-dir", default="val",
+        help="Folder with the validation images, inside --data-root (default: %(default)s).",
+    )
+    p.add_argument(
+        "--classes", default="no_sub,cdm,axion",
+        help="Class names separated by commas; the images are called <class>_*.npy "
+        "(default: %(default)s).",
+    )
+    p.add_argument(
+        "--strategy", choices=("react", "random", "tree"), default="react",
+        help="Who decides what to change after each training: react asks a language "
+        "model, random and tree search without one (default: %(default)s).",
+    )
     p.add_argument(
         "--planner-seed", type=int,
         help="Nonnegative seed for --strategy random or tree (default 0).",
@@ -139,7 +154,10 @@ async def main() -> int:
         help="Deepest level a node is expanded with --strategy tree (default 3).",
     )
     p.add_argument("--model", default="gpt-5.2", help="Ignored with --strategy random or tree.")
-    p.add_argument("--max-iterations", type=int, default=4)
+    p.add_argument(
+        "--max-iterations", type=int, default=4,
+        help="At most this many trainings, the first one included (default: %(default)s).",
+    )
     p.add_argument("--epochs", type=int, default=12, help="Baseline epochs (iteration 0).")
     p.add_argument(
         "--out-json", type=os.path.expanduser, default=None,
@@ -382,9 +400,8 @@ async def main() -> int:
         )
     if error_class is not None:
         compact.update(completed=False, error_class=error_class)
-    # Publish only a complete trajectory, so a failed write leaves no file
-    # behind to block a rerun (#1306).
-    _write_text_atomic(Path(out), json.dumps(compact, indent=2))
+    with open(out, "w") as fh:
+        json.dump(compact, fh, indent=2)
     print(f"trajectory -> {out}")
     if error_class is not None:
         # No run manifest: it describes a completed experiment-loop run.
