@@ -423,17 +423,6 @@ def test_validator_snr_is_not_estimated_from_an_invalid_source_shape():
     assert validate_parameters(LensParameterSet.model_validate(tiny)).checks["snr"] is False
 
 
-def test_validator_snr_is_not_estimated_for_several_sources():
-    # Two copies of the same source add up to twice the peak; the brightest-one
-    # estimate would not see it, so no estimate is made.
-    two = copy.deepcopy(GOOD_PARAMS)
-    two["source_model_list"] = two["source_model_list"] * 2
-    two["kwargs_source"] = two["kwargs_source"] * 2
-    res = validate_parameters(LensParameterSet.model_validate(two))
-    assert "snr" not in res.checks and res.snr_estimate is None
-    assert res.passed, res.messages
-
-
 _MAIN_LENS = ("SIE", {"theta_E": 1.0, "e1": 0.1, "e2": 0.0, "center_x": 0.0, "center_y": 0.0})
 
 
@@ -528,6 +517,94 @@ def test_validator_snr_matches_the_render(lenses, source, rendered):
     res = validate_parameters(_lensed(lenses, source))
     assert res.snr_estimate == pytest.approx(rendered, rel=0.15)
     assert res.checks["snr"] is (rendered >= 14.0), res.messages
+
+
+def _several(lenses, *sources) -> LensParameterSet:
+    """Like ``_lensed``, with any number of (profile, kwargs) sources."""
+    return _params(lens_model_list=[name for name, _ in lenses], kwargs_lens=[dict(kw) for _, kw in lenses],
+                   source_model_list=[name for name, _ in sources], kwargs_source=[dict(kw) for _, kw in sources])
+
+
+def _wide_gaussian(amp, x, sigma=0.1, y=0.0):
+    return "GAUSSIAN", {"amp": amp, "sigma": sigma, "center_x": x, "center_y": y}
+
+
+_FAR_TWIN = ("SERSIC", {"amp": 8.0, "R_sersic": 0.1, "n_sersic": 1.0, "center_x": -0.5, "center_y": 0.5})
+
+
+# Rendered like the single-source references above. In all but "far-apart", the brightest
+# source alone would give an SNR of 8.8 to 14.4, and fail the check or come close to it.
+@pytest.mark.parametrize("lenses, sources, rendered", [
+    pytest.param([_SIE_LENS], [_sersic(4.0), _sersic(4.0)], 18.138, id="on-top-of-each-other"),
+    pytest.param([_SIE_LENS], [_sersic(8.0), _FAR_TWIN], 18.138, id="far-apart"),
+    pytest.param([_SIE_LENS], [_sersic(5.0), _wide_gaussian(0.6, 0.2)], 17.203, id="sersic-and-gaussian"),
+    pytest.param([_SIE_LENS], [_sersic(3.0), _sersic(3.0, 0.15), _wide_gaussian(0.2, 0.1, 0.05, 0.05)], 17.773,
+                 id="three"),
+    pytest.param([_NFW_LENS], [_sersic(3.0), _wide_gaussian(0.3, 0.18, 0.05)], 18.582, id="nfw"),
+    pytest.param([_epl(1.5)], [_sersic(3.0), _wide_gaussian(0.3, 0.18, 0.05)], 18.271, id="epl-1.5"),
+])
+def test_validator_snr_of_several_sources_matches_the_render(lenses, sources, rendered):
+    for order in itertools.permutations(sources):
+        res = validate_parameters(_several(lenses, *order))
+        assert res.snr_estimate == pytest.approx(rendered, rel=0.1)
+        assert res.passed, res.messages
+
+
+def test_validator_snr_adds_sources_on_top_of_each_other_but_not_far_apart():
+    one = validate_parameters(_several([_SIE_LENS], _sersic(8.0))).snr_estimate
+    halves = validate_parameters(_several([_SIE_LENS], _sersic(4.0), _sersic(4.0))).snr_estimate
+    apart = validate_parameters(_several([_SIE_LENS], _sersic(8.0), _FAR_TWIN)).snr_estimate
+    assert halves == pytest.approx(one, rel=1e-12)
+    assert apart == pytest.approx(one, rel=1e-3)
+
+
+@pytest.mark.parametrize("amp, message", [(0.005, "raise source amp"), (1e6, "Lower it")])
+def test_validator_snr_band_applies_to_several_sources(amp, message):
+    res = validate_parameters(_several([_SIE_LENS], _sersic(amp), _sersic(amp)))
+    assert res.checks["snr"] is False and not res.passed
+    assert any(message in m for m in res.messages)
+
+
+def test_validator_snr_leaves_out_sources_outside_the_image():
+    def outside(amp):
+        return "SERSIC", {**amp, "R_sersic": 0.1, "n_sersic": 1.0, "center_x": 40.0, "center_y": 40.0}
+
+    alone = validate_parameters(_several([_SIE_LENS], _sersic(8.0)))
+    assert alone.passed
+    for far in (outside({"amp": 800.0}), outside({})):  # much brighter, or without a peak estimate
+        for sources in itertools.permutations([_sersic(8.0), far]):
+            res = validate_parameters(_several([_SIE_LENS], *sources))
+            assert res.snr_estimate == alone.snr_estimate
+
+
+def test_validator_snr_is_skipped_when_a_source_in_view_has_no_estimate():
+    name, kwargs = _sersic(8.0)
+    no_amp = (name, {k: v for k, v in kwargs.items() if k != "amp"})
+    for sources in itertools.permutations([_sersic(8.0), no_amp]):
+        res = validate_parameters(_several([_SIE_LENS], *sources))
+        assert res.snr_estimate is None and "snr" not in res.checks
+
+
+def test_validator_snr_of_several_sources_needs_matching_lists_and_a_valid_grid():
+    # Without a valid grid it isn't known which sources are in view.
+    params = _several([_SIE_LENS], _sersic(4.0), _sersic(4.0))
+    bad_grid = params.model_copy(update={"kwargs_data": params.kwargs_data.model_copy(update={"numPix": 4})})
+    unpaired = params.model_copy(update={"source_model_list": ["SERSIC"]})
+    for bad in (bad_grid, unpaired):
+        res = validate_parameters(bad)
+        assert not res.passed
+        assert res.snr_estimate is None and "snr" not in res.checks
+
+
+def test_validator_snr_caps_what_each_source_adds_at_its_own_peak():
+    # Unblurred, this narrow Gaussian is about 20 times brighter at its centre than after the blur.
+    narrow = _wide_gaussian(0.2, 0.1, 0.005)
+    sersic = validate_parameters(_several([_SIE_LENS], _sersic(4.0)))
+    both = validate_parameters(_several([_SIE_LENS], _sersic(4.0), narrow))
+    assert sersic.snr_estimate < both.snr_estimate < 60.0
+    # A width whose square underflows to 0 doesn't crash the estimate.
+    tiny = validate_parameters(_several([_SIE_LENS], _sersic(8.0), _wide_gaussian(0.01, 0.1, 1e-200)))
+    assert tiny.checks["snr"] is True, tiny.messages
 
 
 # The estimates before EPL and NFW got their own magnification (commit 8e15fe2). The
@@ -1362,7 +1439,7 @@ def test_validator_source_check_needs_one_source_in_view():
     assert validate_parameters(LensParameterSet.model_validate(params)).checks["source_in_field"] is True
     params["kwargs_source"][1].update(_at(-30.0, 0.0))
     res = validate_parameters(LensParameterSet.model_validate(params))
-    assert res.snr_estimate is None  # not estimated for several sources, but still checked
+    assert res.snr_estimate is None and "snr" not in res.checks  # no source in view, no estimate
     assert res.checks["source_in_field"] is False
     message = next(m for m in res.messages if "source light" in m)
     assert "kwargs_source[0] at (40, 40)" in message and "kwargs_source[1] at (-30, 0)" in message

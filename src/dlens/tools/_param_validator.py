@@ -273,6 +273,35 @@ def _image_stretch(params: LensParameterSet, src: dict[str, float], sigma: float
     return stretch_t, stretch_r
 
 
+def _source_profile(name: str, kw: dict[str, float]) -> Callable[[float], float] | None:
+    """Surface brightness of a round source against the distance from its centre, before any blur.
+
+    None when the profile isn't known or a parameter it needs is missing or not positive.
+    """
+    amp = kw.get("amp")
+    if name in ("SERSIC", "SERSIC_ELLIPSE"):
+        r_e, n = kw.get("R_sersic", 0.0), kw.get("n_sersic", 0.0)
+        if amp is None or r_e <= 0 or n <= 0:
+            return None
+        b_n = max(1.9992 * n - 0.3271, 1e-5)  # lenstronomy 1.9.2's SersicUtil.b_n
+        # amp is the brightness at R_sersic, rising toward amp * exp(b_n) at the centre.
+        # (r / R_sersic)**(1/n) is taken in log space and capped, so a tiny R_sersic
+        # cannot overflow; past the cap the profile is 0 anyway.
+        return lambda r: amp * math.exp(-b_n * (math.exp(min(math.log(max(r, _SERSIC_CORE) / r_e) / n, 700.0))
+                                                - 1.0))
+    if name == "GAUSSIAN":
+        s = kw.get("sigma", 0.0)
+        if amp is None or s <= 0:
+            return None
+
+        def gaussian(r: float) -> float:
+            fall = math.exp(-0.5 * (r / s) * (r / s))
+            # amp is the total flux. Dividing by s twice keeps a tiny s * s from becoming 0.
+            return amp / (2.0 * math.pi * s) / s * fall if fall > 0 else 0.0
+        return gaussian
+    return None
+
+
 def _source_peak(params: LensParameterSet, name: str, kw: dict[str, float], sigma: float) -> float | None:
     """Surface brightness at the brightest pixel of one lensed source.
 
@@ -283,25 +312,36 @@ def _source_peak(params: LensParameterSet, name: str, kw: dict[str, float], sigm
     """
     stretch_t, stretch_r = _image_stretch(params, kw, sigma)
     sigma_t, sigma_r = sigma / stretch_t, sigma / stretch_r
-    if name in ("SERSIC", "SERSIC_ELLIPSE"):
-        amp, r_e, n = kw.get("amp"), kw.get("R_sersic", 0.0), kw.get("n_sersic", 0.0)
-        if amp is None or r_e <= 0 or n <= 0:
-            return None
-        b_n = max(1.9992 * n - 0.3271, 1e-5)  # lenstronomy 1.9.2's SersicUtil.b_n
-        # amp is the brightness at R_sersic, rising toward amp * exp(b_n) at the centre.
-        # (r / R_sersic)**(1/n) is taken in log space and capped, so a tiny R_sersic
-        # cannot overflow; past the cap the profile is 0 anyway.
-        return _blurred_centre(
-            lambda r: amp * math.exp(-b_n * (math.exp(min(math.log(max(r, _SERSIC_CORE) / r_e) / n, 700.0))
-                                             - 1.0)),
-            sigma_r, sigma_t)
+    profile = _source_profile(name, kw)
+    if profile is None:
+        return None
     if name == "GAUSSIAN":
-        amp, s = kw.get("amp"), kw.get("sigma", 0.0)
-        if amp is None or s <= 0:
-            return None
         # amp is the total flux; the blurred Gaussian's centre has a closed form.
+        amp, s = kw["amp"], kw["sigma"]
         return amp / (2.0 * math.pi * math.sqrt((s * s + sigma_r * sigma_r) * (s * s + sigma_t * sigma_t)))
-    return None
+    return _blurred_centre(profile, sigma_r, sigma_t)
+
+
+def _combined_peak(sources: list[tuple[str, dict[str, float]]], peaks: list[float]) -> float:
+    """Surface brightness at the brightest pixel of several sources, given each one's own peak.
+
+    Lensing keeps surface brightness, so the light of all sources adds up in the source
+    plane. At each source's centre this takes that source's peak plus the profile of every
+    other source at that distance, which is at most that source's own (blurred) peak, and
+    returns the largest sum. Sources on top of each other add up fully, and sources far
+    apart don't add. Elliptical sources count as round, and a brightest point between two
+    centres is missed.
+    """
+    sums = []
+    for i, (_, here) in enumerate(sources):
+        total = peaks[i]
+        for j, (name, kw) in enumerate(sources):
+            if j != i:
+                distance = math.hypot(here.get("center_x", 0.0) - kw.get("center_x", 0.0),
+                                      here.get("center_y", 0.0) - kw.get("center_y", 0.0))
+                total += min(_source_profile(name, kw)(distance), peaks[j])
+        sums.append(total)
+    return max(sums)
 
 
 def _snr_inputs_valid(params: LensParameterSet, r: ValidationRanges) -> bool:
@@ -315,20 +355,24 @@ def _snr_inputs_valid(params: LensParameterSet, r: ValidationRanges) -> bool:
     return True
 
 
-def _estimate_snr(params: LensParameterSet, noise_excess: float) -> float | None:
+def _estimate_snr(params: LensParameterSet, noise_excess: float,
+                  in_view: list[bool] | None = None) -> float | None:
     """Peak SNR of the lensed image, on the scale real Model_I images were measured on.
 
     Signal: the brightest source pixel, from each source profile's centre blurred by
-    the PSF and the pixel (``_source_peak``). Noise: DeepLenseSim's recipe, which
+    the PSF and the pixel (``_source_peak``); several sources add up where they
+    overlap (``_combined_peak``). Noise: DeepLenseSim's recipe, which
     adds Poisson and Gaussian background noise to the model and then draws Poisson
     counts, clipping the background at zero. The measured SNR is
     (brightest pixel - background mean) / sqrt(brightest pixel + background variance).
     With a background sigma of sb counts, a pixel of P counts has variance
     2 P + sb^2 (Poisson noise is added twice) and the brightest pixel sits
     ``noise_excess`` of that noise above the peak; the clipped background has mean
-    sb / sqrt(2 pi) and variance sb / sqrt(2 pi) + sb^2 (pi - 1) / (2 pi). A
-    parameter set with several source profiles is not estimated: their light can
-    overlap and add up, so the brightest one alone would understate the peak.
+    sb / sqrt(2 pi) and variance sb / sqrt(2 pi) + sb^2 (pi - 1) / (2 pi).
+
+    With several sources, only those whose light falls inside the image count
+    (``in_view``, from ``_source_in_field``). There is no estimate when that isn't
+    known, when none is in view, or when one in view has no peak of its own.
 
     Definition history, for honesty: v1 was peak-pixel WITHOUT any lensing term
     (under-predicted ~6x — every live extraction failed); v2 switched to
@@ -338,8 +382,11 @@ def _estimate_snr(params: LensParameterSet, noise_excess: float) -> float | None
     centre-to-R_sersic ratio exp(b_1) = 5.3, so it misjudged every other Sersic
     index: its peak was 2-3x too bright below n = 1 and ~3x too faint above n = 2.
     """
+    sources = list(zip(params.source_model_list, params.kwargs_source))
     if len(params.kwargs_source) > 1:
-        return None
+        if in_view is None or len(params.source_model_list) != len(params.kwargs_source):
+            return None
+        sources = [source for source, visible in zip(sources, in_view) if visible]
     data = params.kwargs_data
     if data.exposure_time is None or data.background_rms is None:
         return None
@@ -348,12 +395,10 @@ def _estimate_snr(params: LensParameterSet, noise_excess: float) -> float | None
     psf = params.kwargs_psf
     fwhm = psf.fwhm if psf.psf_type != "NONE" and psf.fwhm and psf.fwhm > 0 else 0.0
     sigma = math.sqrt((fwhm * _FWHM_TO_SIGMA) ** 2 + data.deltaPix**2 / 12.0)
-    peaks = [_source_peak(params, name, kw, sigma)
-             for name, kw in zip(params.source_model_list, params.kwargs_source)]
-    peaks = [p for p in peaks if p is not None]
-    if not peaks:
+    peaks = [_source_peak(params, name, kw, sigma) for name, kw in sources]
+    if not peaks or any(p is None for p in peaks):
         return None
-    peak = max(0.0, max(peaks)) * data.deltaPix**2 * data.exposure_time  # amp <= 0: no signal
+    peak = max(0.0, _combined_peak(sources, peaks)) * data.deltaPix**2 * data.exposure_time  # amp <= 0: no signal
     sb = data.background_rms * data.exposure_time
     top = peak + noise_excess * math.sqrt(2.0 * peak + sb * sb)
     bkg_mean = sb / math.sqrt(2.0 * math.pi)
@@ -662,12 +707,14 @@ def validate_parameters(
     # theta_E with that span, and the SNR estimate assumes the brightest source
     # pixel is in the image, so a source whose lensed light lands outside it would
     # pass with a normal SNR while the rendered image held only noise.
-    # This does not depend on the SNR estimate, which is skipped for noiseless sets
-    # and for several sources. One source in view is enough to fill the image.
+    # This does not depend on the SNR estimate, which is skipped for noiseless sets.
+    # One source in view is enough to fill the image; with several, the estimate
+    # leaves out those that are not in view.
     grid, psf_block = params.kwargs_data, params.kwargs_psf
     sources = list(zip(params.source_model_list, params.kwargs_source))
     grid_ok = (r.numpix_min <= grid.numPix <= r.numpix_max
                and r.deltapix_min <= grid.deltaPix <= r.deltapix_max)  # else its own check fails
+    in_view: list[bool] | None = None  # not known
     if not non_finite and sources and grid_ok:
         half = grid.numPix * grid.deltaPix / 2.0
         blur = max(psf_block.fwhm or 0.0, 0.0) if psf_block.psf_type != "NONE" else 0.0
@@ -797,7 +844,7 @@ def validate_parameters(
     snr = None
     if not non_finite and _snr_inputs_valid(params, r):
         try:
-            snr = _estimate_snr(params, r.snr_noise_excess)
+            snr = _estimate_snr(params, r.snr_noise_excess, in_view)
         except OverflowError:
             fail("snr", "SNR estimation overflowed; reduce extreme PSF, grid, "
                  "source, exposure or background parameters.")
