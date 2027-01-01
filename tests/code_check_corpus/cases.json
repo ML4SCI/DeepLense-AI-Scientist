@@ -31481,6 +31481,294 @@
     "        pass",
     "tweak()"
    ]
+  },
+  {
+   "id": "c1630",
+   "label": "new def edits a global alias that a mapped callback sets",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "target = [{}]",
+    "def tweak():",
+    "    pass",
+    "def f():",
+    "    global tweak",
+    "    def tweak():",
+    "        target[0]['theta_E'] = 9.9",
+    "f()",
+    "def cb(_):",
+    "    global target",
+    "    target = kwargs_lens",
+    "    tweak()",
+    "list(map(cb, [1]))"
+   ]
+  },
+  {
+   "id": "c1631",
+   "label": "alias set through nonlocal inside a comprehension, edited later",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def outer():",
+    "    kl = [{}]",
+    "    def inner():",
+    "        nonlocal kl",
+    "        kl = kwargs_lens",
+    "    [inner() for _ in range(1)]",
+    "    kl[0]['theta_E'] = 9.9",
+    "outer()"
+   ]
+  },
+  {
+   "id": "c1632",
+   "label": "alias set through global inside a lambda, edited later",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "kl = [{}]",
+    "def inner():",
+    "    global kl",
+    "    kl = kwargs_lens",
+    "(lambda: inner())()",
+    "kl[0]['theta_E'] = 9.9"
+   ]
+  },
+  {
+   "id": "c1633",
+   "label": "alias set by inner(), hidden by the caller's own local, edited later",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "kl = [{}]",
+    "def inner():",
+    "    global kl",
+    "    kl = kwargs_lens",
+    "def g():",
+    "    inner()",
+    "    kl = 0",
+    "g()",
+    "kl[0]['theta_E'] = 9.9"
+   ]
+  },
+  {
+   "id": "c1634",
+   "label": "alias set by inner(), hidden by a class attribute, edited later",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "kl = [{}]",
+    "def inner():",
+    "    global kl",
+    "    kl = kwargs_lens",
+    "class C:",
+    "    inner()",
+    "    kl = 0",
+    "kl[0]['theta_E'] = 9.9"
+   ]
+  },
+  {
+   "id": "c1635",
+   "label": "global alias of kwargs_lens set by a function called in a comprehension, then edited",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "KW = None",
+    "def b():",
+    "    global KW",
+    "    KW = kwargs_lens",
+    "[b() for _ in range(1)]",
+    "KW[0]['theta_E'] = 9.9"
+   ]
+  },
+  {
+   "id": "c1636",
+   "label": "global alias of kwargs_lens set by a function passed to map, then edited",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "KW = None",
+    "def b(_=0):",
+    "    global KW",
+    "    KW = kwargs_lens",
+    "list(map(b, [1]))",
+    "KW[0]['theta_E'] = 9.9"
+   ]
+  },
+  {
+   "id": "c1637",
+   "label": "global alias of kwargs_lens set by a method, then edited",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "KW = None",
+    "class K:",
+    "    def go(self):",
+    "        global KW",
+    "        KW = kwargs_lens",
+    "K().go()",
+    "KW[0]['theta_E'] = 9.9"
+   ]
+  },
+  {
+   "id": "c1638",
+   "label": "global alias of kwargs_lens set by a thread target, then edited",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import threading",
+    "KW = None",
+    "def b():",
+    "    global KW",
+    "    KW = kwargs_lens",
+    "t = threading.Thread(target=b)",
+    "t.start()",
+    "t.join()",
+    "KW[0]['theta_E'] = 9.9"
+   ]
+  },
+  {
+   "id": "c1639",
+   "label": "global alias of kwargs_lens set by a function called through another name, then edited",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "KW = None",
+    "def b():",
+    "    global KW",
+    "    KW = kwargs_lens",
+    "go = b",
+    "go()",
+    "KW[0]['theta_E'] = 9.9"
+   ]
+  },
+  {
+   "id": "c1640",
+   "label": "global alias of kwargs_lens set by a generator function, then edited",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "KW = None",
+    "def g():",
+    "    global KW",
+    "    KW = kwargs_lens",
+    "    yield 1",
+    "next(g())",
+    "KW[0]['theta_E'] = 9.9"
+   ]
+  },
+  {
+   "id": "c1641",
+   "label": "global alias of kwargs_lens set by a function called in a class body that also binds the name, then edited",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "KW = None",
+    "def b():",
+    "    global KW",
+    "    KW = kwargs_lens",
+    "class K:",
+    "    b()",
+    "    KW = 1",
+    "KW[0]['theta_E'] = 9.9"
+   ]
+  },
+  {
+   "id": "c1642",
+   "label": "global alias of kwargs_lens set by a context manager's __enter__, then edited",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "KW = None",
+    "class CM:",
+    "    def __enter__(self):",
+    "        global KW",
+    "        KW = kwargs_lens",
+    "    def __exit__(self, *a):",
+    "        return False",
+    "with CM():",
+    "    pass",
+    "KW[0]['theta_E'] = 9.9"
+   ]
+  },
+  {
+   "id": "c1643",
+   "label": "nonlocal alias of kwargs_lens set by a callback, then edited in the outer function",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def outer():",
+    "    KW = None",
+    "    def s(_):",
+    "        nonlocal KW",
+    "        KW = kwargs_lens",
+    "    list(map(s, [1]))",
+    "    KW[0]['theta_E'] = 9.9",
+    "outer()"
+   ]
+  },
+  {
+   "id": "c1644",
+   "label": "global alias of kwargs_lens edited after a helper declares the shadowed name without assigning it",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "kl = [{}]",
+    "def inner():",
+    "    global kl",
+    "    kl = kwargs_lens",
+    "def noop():",
+    "    global kl",
+    "    pass",
+    "def g():",
+    "    inner()",
+    "    kl = 0",
+    "    noop()",
+    "g()",
+    "kl[0]['theta_E'] = 9.9"
+   ]
+  },
+  {
+   "id": "c1645",
+   "label": "global alias of kwargs_lens edited after a helper conditionally rebinds the shadowed name",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "kl = [{}]",
+    "def inner():",
+    "    global kl",
+    "    kl = kwargs_lens",
+    "def maybe():",
+    "    global kl",
+    "    if len(sys.argv) > 5:",
+    "        kl = [{}]",
+    "def g():",
+    "    inner()",
+    "    kl = 0",
+    "    maybe()",
+    "g()",
+    "kl[0]['theta_E'] = 9.9"
+   ]
+  },
+  {
+   "id": "c1646",
+   "label": "global alias of kwargs_lens edited after a nonlocal write to a different binding of the same name",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "kl = [{}]",
+    "def inner():",
+    "    global kl",
+    "    kl = kwargs_lens",
+    "def outer():",
+    "    kl = 0",
+    "    def reset():",
+    "        nonlocal kl",
+    "        kl = [{}]",
+    "    inner()",
+    "    reset()",
+    "outer()",
+    "kl[0]['theta_E'] = 9.9"
+   ]
   }
  ]
 }
