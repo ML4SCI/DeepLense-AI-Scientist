@@ -88,11 +88,11 @@ It now predicts the brightest pixel from the source profile itself:
 - **signal:** the profile's centre blurred by the PSF and the pixel. A Sersic's
   amp is its brightness at R_sersic, rising toward amp x exp(b_n) at the centre
   (flattened inside 0.001", as lenstronomy 1.9.2 does). In the source plane
-  the lens shrinks that blur along the arc by its tangential stretch, treated as
-  an SIS (mu_t = 1 + theta_E / beta), so a stretched source keeps more of its
-  central light. With several lenses, the stretch comes from the one with the
-  largest theta_E (on a tie, the one closest to the source), whatever their
-  order. A Gaussian source (amp = total flux) has a closed form.
+  the lens shrinks that blur along the arc by its tangential stretch
+  (mu_t = 1 + theta_E / beta for an SIE or SIS), so a stretched source keeps more
+  of its central light. With several lenses, the stretch comes from the one with
+  the largest Einstein radius (on a tie, the one closest to the source), whatever
+  their order. A Gaussian source (amp = total flux) has a closed form.
 - **noise:** the recipe's, which clips the Gaussian background at zero before
   its Poisson draw, so the corners the SNR is measured from are quieter than
   the arc. One calibrated constant (`snr_noise_excess` = 1.35, how far the
@@ -110,6 +110,19 @@ per source). A parameter set with several source profiles is not estimated, sinc
 overlapping sources add up and the brightest alone would understate the peak; the
 SNR check is then left out. The acceptance band is [14, 60]: floor = measured p5, ceiling = a
 ~3x-p95 runaway-amp guard (heuristic).
+
+**EPL and NFW lenses** have their own magnification. The outer image solves
+theta - alpha(theta) = beta, which gives mu_t = theta / beta along the arc and
+mu_r = 1 / (1 - d alpha / d theta) across it, each capped at 10^4. (An SIE or SIS
+has mu_r = 1.) An NFW's Einstein radius, used to pick the main lens, solves
+alpha(theta) = theta. An EPL slope outside 1 to 3 is treated as an SIS, and an NFW
+with Rs or alpha_Rs at 0 or below as no lens. Limits: the lens is treated as
+round, only the main lens counts, and the outer image is assumed to be inside the
+frame, so the estimate is too high when it is cut off (large rings, or EPL slopes
+near 1). For an NFW weaker than the blur (alpha(sigma) < sigma, with sigma the width
+of the PSF and pixel blur), both factors are limited to sigma / (sigma - alpha(sigma)),
+the mean stretch of the blur itself, and the estimate can then be too low for a very
+compact source.
 
 **Flag for Lucca:** real DeepLenseSim Model_I images measure ~18 peak SNR — a
 strict ">= 25" threshold would reject *every real image the recipe produces*.
@@ -158,6 +171,13 @@ subhalos are 25 (Poisson) point masses drawn from 1e6–1e10 M_sun with beta=-0.
 (lens.py:52) placed at r ~ U(0.25, 2.0)" (lens.py:179); the vortex is 100 point
 masses along a de-Broglie-length line (lens.py:131); source centers are drawn
 U(-0.35, 0.35)" (lens.py:193).
+
+Until the set can hold them, a request for subhalos or a vortex stops after the
+extraction, before any code is written, with `ok=False` and the reason in
+`TwoStageResult.unsupported_reason` (#1262). This has two limits: it relies on the
+extractor's `substructure` answer, so a wrong `no_sub` still gets through, and it also
+stops a request whose subhalos were written as `NFW` clumps, which the validator and
+the code check would accept.
 
 ## Live results (gpt-5.2)
 

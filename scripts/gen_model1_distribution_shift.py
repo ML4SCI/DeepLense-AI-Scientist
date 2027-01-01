@@ -55,7 +55,7 @@ def backend():
 
 
 def destination(path):
-    path = Path(path)
+    path = Path(path).expanduser()
     resolved = path.resolve()
     protected = {
         "docs",
@@ -405,9 +405,9 @@ def generate(
     marker.unlink()
 
 
-if __name__ == "__main__":
+def _parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("output", type=Path)
+    parser.add_argument("output", type=lambda v: Path(v).expanduser())
     parser.add_argument("--groups", type=int, default=1)
     parser.add_argument(
         "--smoke", action="store_true", help="Use the development seed namespace"
@@ -425,7 +425,11 @@ if __name__ == "__main__":
         default=None,
         help="Generate a disjoint holdout campaign using SeedSequence([ROOT, SUB, group]).",
     )
-    args = parser.parse_args()
+    return parser.parse_args(argv)
+
+
+if __name__ == "__main__":
+    args = _parse_args()
     generate(
         args.output,
         args.groups,

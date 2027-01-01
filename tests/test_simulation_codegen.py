@@ -711,6 +711,19 @@ def test_local_sandbox_replaces_non_utf8_output():
     assert "\ufffd" in r.stderr
 
 
+def test_local_sandbox_sets_utf8_output_encoding():
+    r = LocalSandbox().run('import os; print(os.environ["PYTHONIOENCODING"])\n', timeout=30)
+    assert r.ok, r.stderr
+    assert r.stdout == "utf-8\n"
+
+
+def test_local_sandbox_keeps_non_ascii_output():
+    # Without PYTHONIOENCODING this fails only on Windows, where output defaults to cp1252.
+    r = LocalSandbox().run('print("θ → é")\n', timeout=30)
+    assert r.ok, r.stderr
+    assert r.stdout == "θ → é\n"
+
+
 def test_docker_sandbox_replaces_non_utf8_output(monkeypatch, tmp_path):
     from dlens.tools import _sandbox
 

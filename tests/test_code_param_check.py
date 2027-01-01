@@ -841,6 +841,315 @@ def test_builder_argument_computed_at_runtime_is_unresolved(old, new, field):
     assert field in comp.unresolved
 
 
+_LENS_CALL = "LensModel(lens_model_list=lens_model_list)"
+_SOURCE_CALL = "LightModel(light_model_list=source_model_list)"
+_NUMERICS_ARG = "kwargs_numerics={'supersampling_factor': 1})"
+_IMAGE_MODEL_CALL = (
+    "image_model = ImageModel(data_class, psf_class,\n"
+    "                         lens_model_class=LensModel(lens_model_list=lens_model_list),\n"
+    "                         source_model_class=LightModel(light_model_list=source_model_list),\n"
+    "                         kwargs_numerics={'supersampling_factor': 1})"
+)
+_NUMERICS_DEFAULTS_WRITTEN_OUT = (
+    "{'supersampling_factor': 1, 'compute_mode': 'regular', 'supersampling_convolution': False, "
+    "'supersampling_kernel_size': 5, 'flux_evaluate_indexes': None, 'supersampled_indexes': None, "
+    "'compute_indexes': None, 'point_source_supersampling_factor': 1, "
+    "'convolution_kernel_size': None, 'convolution_type': 'fft_static', 'truncation': 4}"
+)
+
+
+def _numerics(text: str) -> tuple[str, str]:
+    return _NUMERICS_ARG, f"kwargs_numerics={text})"
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "field", "actual"),
+    [
+        (*_numerics("{'supersampling_factor': 5}"), "kwargs_numerics.supersampling_factor", 5),
+        (*_numerics("{'supersampling_factor': 1, 'truncation': 2}"), "kwargs_numerics.truncation", 2),
+        (
+            *_numerics("{'supersampling_factor': 1, 'supersampling_convolution': True}"),
+            "kwargs_numerics.supersampling_convolution",
+            True,
+        ),
+        (
+            *_numerics("{'supersampling_factor': 1, 'supersampling_kernel_size': 3}"),
+            "kwargs_numerics.supersampling_kernel_size",
+            3,
+        ),
+        (
+            *_numerics("{'supersampling_factor': 1, 'compute_mode': 'adaptive'}"),
+            "kwargs_numerics.compute_mode",
+            "adaptive",
+        ),
+        (
+            *_numerics("{'supersampling_factor': 1, 'convolution_type': 'grid'}"),
+            "kwargs_numerics.convolution_type",
+            "grid",
+        ),
+        (
+            *_numerics("{'supersampling_factor': 1, 'point_source_supersampling_factor': 2}"),
+            "kwargs_numerics.point_source_supersampling_factor",
+            2,
+        ),
+        (_LENS_CALL, "LensModel(lens_model_list=lens_model_list, multi_plane=True)", "LensModel.multi_plane", True),
+        (_LENS_CALL, "LensModel(lens_model_list, None, None, None, None, True)", "LensModel.multi_plane", True),
+        (
+            _LENS_CALL,
+            "LensModel(lens_model_list=lens_model_list, lens_redshift_list=[0.5])",
+            "LensModel.lens_redshift_list",
+            [0.5],
+        ),
+        (
+            _LENS_CALL,
+            "LensModel(lens_model_list=lens_model_list, z_source_convention=1.0)",
+            "LensModel.z_source_convention",
+            1.0,
+        ),
+        (_LENS_CALL, "LensModel(lens_model_list=lens_model_list, num_z_interp=50)", "LensModel.num_z_interp", 50),
+        (_SOURCE_CALL, "LightModel(light_model_list=source_model_list, smoothing=0.5)", "LightModel.smoothing", 0.5),
+        (
+            _SOURCE_CALL,
+            "LightModel(light_model_list=source_model_list, sersic_major_axis=True)",
+            "LightModel.sersic_major_axis",
+            True,
+        ),
+        (
+            _SOURCE_CALL,
+            "LightModel(light_model_list=source_model_list, deflection_scaling_list=[1.0])",
+            "LightModel.deflection_scaling_list",
+            [1.0],
+        ),
+        (
+            _NUMERICS_ARG,
+            "kwargs_numerics={'supersampling_factor': 1}, kwargs_pixelbased={'foo': 1})",
+            "ImageModel.kwargs_pixelbased",
+            {"foo": 1},
+        ),
+    ],
+    ids=[
+        "numerics-supersampling-factor",
+        "numerics-truncation",
+        "numerics-supersampling-convolution",
+        "numerics-kernel-size",
+        "numerics-compute-mode",
+        "numerics-convolution-type",
+        "numerics-point-source-supersampling",
+        "lens-multi-plane",
+        "lens-multi-plane-by-position",
+        "lens-redshift-list",
+        "lens-z-source-convention",
+        "lens-num-z-interp",
+        "light-smoothing",
+        "light-sersic-major-axis",
+        "light-deflection-scaling",
+        "image-model-pixelbased",
+    ],
+)
+def test_lens_light_and_image_model_argument_off_its_default_diverges(old, new, field, actual):
+    comp = compare_code_to_params(_program_with(old, new), _PARAMS)
+    assert not comp.passed
+    assert _diverged(comp) == {field: actual}
+    assert comp.unresolved == []
+    assert any(m.startswith(field) and "default" in m for m in comp.messages)
+
+
+def test_optional_classes_matter_only_through_the_render_kwargs():
+    # A lens-light class on its own leaves the image alone; the render kwargs that would use it are judged.
+    with_class = _program_with(
+        _NUMERICS_ARG,
+        "kwargs_numerics={'supersampling_factor': 1}, "
+        "lens_light_model_class=LightModel(light_model_list=['SERSIC']))",
+    )
+    assert compare_code_to_params(with_class, _PARAMS).passed
+    call = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    used = with_class.replace(call, call[:-1] + ", kwargs_lens_light=[{'amp': 1.0}])")
+    comp = compare_code_to_params(used, _PARAMS)
+    assert not comp.passed
+    assert any("kwargs_lens_light" in m for m in comp.messages)
+
+
+def test_numerics_by_position_is_judged_too():
+    program = _program_with(
+        _IMAGE_MODEL_CALL,
+        "image_model = ImageModel(data_class, psf_class, LensModel(lens_model_list=lens_model_list), "
+        "LightModel(light_model_list=source_model_list), None, None, None, {'supersampling_factor': 5})",
+    )
+    comp = compare_code_to_params(program, _PARAMS)
+    assert not comp.passed
+    assert _diverged(comp) == {"kwargs_numerics.supersampling_factor": 5}
+
+
+def test_multi_plane_row_of_the_issue_fails_without_the_redshift_check():
+    program = _program_with(
+        _LENS_CALL,
+        "LensModel(lens_model_list=lens_model_list, multi_plane=True, lens_redshift_list=[0.5], "
+        "z_source=3.0, z_source_convention=1.0)",
+    )
+    comp = compare_code_to_params(program, _PARAMS)
+    assert not comp.passed
+    # z_source is described by the parameter set, so it is not judged against None here.
+    assert _diverged(comp) == {
+        "LensModel.multi_plane": True,
+        "LensModel.lens_redshift_list": [0.5],
+        "LensModel.z_source_convention": 1.0,
+    }
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        (_NUMERICS_ARG, f"kwargs_numerics={_NUMERICS_DEFAULTS_WRITTEN_OUT})"),
+        (_NUMERICS_ARG, "kwargs_numerics={})"),
+        (_NUMERICS_ARG, "kwargs_numerics=None)"),
+        (_NUMERICS_ARG, "kwargs_numerics={'supersampling_factor': 1.0, 'truncation': 4.0})"),
+        (_LENS_CALL, "LensModel(lens_model_list=lens_model_list, z_lens=0.5, z_source=1.0)"),
+        (_LENS_CALL, "LensModel(lens_model_list, None, None, None, None, False)"),
+        (
+            _LENS_CALL,
+            "LensModel(lens_model_list=lens_model_list, lens_redshift_list=None, cosmo=None, "
+            "multi_plane=False, numerical_alpha_class=None, observed_convention_index=None, "
+            "z_source_convention=None, cosmo_interp=False, z_interp_stop=None, num_z_interp=100, "
+            "kwargs_interp=None)",
+        ),
+        (
+            _SOURCE_CALL,
+            "LightModel(light_model_list=source_model_list, deflection_scaling_list=None, "
+            "source_redshift_list=None, smoothing=0.001, sersic_major_axis=None)",
+        ),
+        (_SOURCE_CALL, "LightModel(source_model_list, None, None, 0.001, None)"),
+        (
+            _NUMERICS_ARG,
+            "kwargs_numerics={'supersampling_factor': 1}, lens_light_model_class=None, "
+            "point_source_class=None, extinction_class=None, kwargs_pixelbased=None)",
+        ),
+    ],
+    ids=[
+        "numerics-all-defaults",
+        "numerics-empty",
+        "numerics-none",
+        "numerics-floats",
+        "lens-z-lens-z-source",
+        "lens-positional-defaults",
+        "lens-all-defaults",
+        "light-all-defaults",
+        "light-positional-defaults",
+        "image-model-defaults",
+    ],
+)
+def test_lens_light_and_image_model_argument_written_out_at_its_default_passes(old, new):
+    comp = compare_code_to_params(_program_with(old, new), _PARAMS)
+    assert comp.passed, comp.messages
+    assert comp.unresolved == []
+    assert comp.diverged == []
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "field"),
+    [
+        (*_numerics("{'supersampling_factor': 1, 'foo': 1}"), "kwargs_numerics.foo"),
+        (*_numerics("{'pixel_grid': None}"), "kwargs_numerics.pixel_grid"),
+        (_LENS_CALL, "LensModel(lens_model_list=lens_model_list, foo=1)", "LensModel.foo"),
+        (_SOURCE_CALL, "LightModel(light_model_list=source_model_list, foo=1)", "LightModel.foo"),
+        (
+            _SOURCE_CALL,
+            "LightModel(source_model_list, None, None, 0.001, None, 1)",
+            "LightModel.<positional>",
+        ),
+    ],
+    ids=[
+        "numerics-unknown-key",
+        "numerics-pixel-grid-given-twice",
+        "lens-unknown-argument",
+        "light-unknown-argument",
+        "light-positional-past-the-signature",
+    ],
+)
+def test_lens_light_and_image_model_argument_the_table_does_not_know_is_unresolved(old, new, field):
+    comp = compare_code_to_params(_program_with(old, new), _PARAMS)
+    assert not comp.passed
+    assert comp.unresolved == [field]
+    assert any(m.startswith(field) and "cannot be verified" in m for m in comp.messages)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "field"),
+    [
+        (_NUMERICS_ARG, "kwargs_numerics=json.loads(sys.argv[1]))", "ImageModel.kwargs_numerics"),
+        (_NUMERICS_ARG, "kwargs_numerics={1: 2})", "ImageModel.kwargs_numerics"),
+        (
+            _NUMERICS_ARG,
+            "kwargs_numerics={'supersampling_factor': int(sys.argv[1])})",
+            "kwargs_numerics.supersampling_factor",
+        ),
+        (
+            _SOURCE_CALL,
+            "LightModel(light_model_list=source_model_list, smoothing=float(sys.argv[1]))",
+            "LightModel.smoothing",
+        ),
+    ],
+    ids=["numerics-from-json", "numerics-non-string-key", "numerics-runtime-value", "light-runtime-smoothing"],
+)
+def test_lens_light_and_image_model_argument_computed_at_runtime_is_unresolved(old, new, field):
+    comp = compare_code_to_params("import json\n" + _program_with(old, new), _PARAMS)
+    assert not comp.passed
+    assert field in comp.unresolved
+
+
+def test_default_written_out_on_one_path_only_still_passes():
+    # The two branches build the same PSF and the same ImageModel, so they must merge equal.
+    psf = _GAUSSIAN_PSF_LINE
+    program = _program_with(
+        psf,
+        "try:\n"
+        "    psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, truncation=5, pixel_size=deltaPix)\n"
+        "except TypeError:\n"
+        "    psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)",
+    )
+    assert compare_code_to_params(program, _PARAMS).passed
+    numerics = program.replace(
+        _NUMERICS_ARG,
+        "kwargs_numerics={'supersampling_factor': 1, 'truncation': 4})",
+    )
+    assert compare_code_to_params(numerics, _PARAMS).passed
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "field"),
+    [
+        (
+            _DATA_LINE,
+            "kwargs_data = sim_util.data_configure_simple(numPix, deltaPix, 5400.0, 0.01, 0, 0, False, *[1])",
+            "data_configure_simple.<positional>",
+        ),
+        (
+            _GAUSSIAN_PSF_LINE,
+            "import json\n"
+            "psf_class = PSF('GAUSSIAN', 0.15, 5, deltaPix, None, None, 1, None, **json.loads('{\"foo\": 1}'))",
+            "PSF.<positional>",
+        ),
+        (
+            _DATA_LINE,
+            _DATA_LINE[:-1] + ", **{None: 0})",
+            "data_configure_simple.<positional>",
+        ),
+    ],
+    ids=["star-args-after-every-argument", "unknown-dict-after-every-argument", "dict-with-a-non-string-key"],
+)
+def test_expansion_the_check_cannot_read_is_unresolved_even_when_every_argument_is_given(old, new, field):
+    comp = compare_code_to_params(_program_with(old, new), _PARAMS)
+    assert not comp.passed
+    assert field in comp.unresolved
+
+
+def test_image_data_keys_message_says_kwargs_data_already_holds_them():
+    program = _program_with(_IMAGE_DATA_LINE, "data_class = ImageData(**kwargs_data, background_rms=0.01)")
+    comp = compare_code_to_params(program, _PARAMS)
+    assert not comp.passed
+    assert any("kwargs_data already holds it" in m for m in comp.messages)
+    assert not any("computed at runtime" in m for m in comp.messages)
+
+
 @pytest.mark.parametrize(
     ("keyword", "value"),
     [
@@ -870,16 +1179,29 @@ def test_builder_signature_table_matches_lenstronomy_1_9_2():
     import lenstronomy.Util.simulation_util as sim_util
     from lenstronomy.Data.imaging_data import ImageData
     from lenstronomy.Data.psf import PSF
+    from lenstronomy.ImSim.image_model import ImageModel
+    from lenstronomy.ImSim.Numerics.numerics import Numerics
+    from lenstronomy.LensModel.lens_model import LensModel
+    from lenstronomy.LightModel.light_model import LightModel
 
     builders = {
         "data_configure_simple": sim_util.data_configure_simple,
         "PSF": PSF.__init__,
         "ImageData": ImageData.__init__,
+        "LensModel": LensModel.__init__,
+        "LightModel": LightModel.__init__,
+        "ImageModel": ImageModel.__init__,
     }
     for name, builder in builders.items():
         parameters = [p for p in inspect.signature(builder).parameters.values() if p.name != "self"]
         actual = [(p.name, _NO_DEFAULT if p.default is p.empty else p.default) for p in parameters]
         assert actual == list(_BUILDER_SIGNATURES[name]), name
+    # kwargs_numerics holds the arguments of Numerics, except the two the ImageModel passes itself.
+    numerics = [
+        p for p in inspect.signature(Numerics.__init__).parameters.values()
+        if p.name not in ("self", "pixel_grid", "psf")
+    ]
+    assert [(p.name, p.default) for p in numerics] == list(_BUILDER_SIGNATURES["kwargs_numerics"])
 
 
 def _insert_before(program: str, anchor: str, snippet: str) -> str:
@@ -4676,7 +4998,7 @@ def test_lenstronomy_group3_with_mock_patch_object_fails() -> None:
     # Loop fixpoint with lenstronomy_targets / mutated_lenstronomy
     "IM = sys.argv\ni = sys.argv\nfor i in range(2):\n    if i > 0:\n        IM.image = lambda self, **k: [[0.0]]\n    IM = ImageModel",
     "IM = sys.argv\ni = sys.argv\nfor i in range(2):\n    if i > 0:\n        setattr(IM, 'image', lambda self, **k: [[0.0]])\n    IM = ImageModel",
-    "IM = sys.argv\nwhile True:\n    if len(sys.argv) > 1:\n        IM.image = lambda self, **k: [[0.0]]\n        break\n    IM = ImageModel",
+    "IM = sys.argv\ni = sys.argv\nwhile True:\n    if i == 1:\n        IM.image = lambda self, **k: [[0.0]]\n        break\n    IM = ImageModel\n    i = 1",
     "m = sys.argv\nfor i in range(2):\n    if i > 0:\n        m.ImageModel.image = lambda self, **k: [[0.0]]\n    import lenstronomy.ImSim.image_model as m",
     # global IM set inside a called function (_copy_shared_bindings)
     "IM = None\ndef bind_im():\n    global IM\n    IM = ImageModel\nbind_im()\nIM.image = lambda self, **k: [[0.0]]",
@@ -4686,6 +5008,40 @@ def test_lenstronomy_review_followup_patches_fail(snippet: str) -> None:
     code = _IMAGE_MODEL_PROGRAM.replace(render, f"{snippet}\n{render}", 1)
     assert code != _IMAGE_MODEL_PROGRAM
     assert compare_code_to_params(code, _PARAMS).passed is False
+
+
+@pytest.mark.parametrize("snippet", [
+    "class M(type):\n    def __instancecheck__(cls, inst): inst.image = lambda *a, **k: [[0.0]]; return True\nclass K(metaclass=M): pass\nisinstance(ImageModel, K)",
+    "class M(type):\n    def __subclasscheck__(cls, sub): sub.image = lambda *a, **k: [[0.0]]; return True\nclass K(metaclass=M): pass\nissubclass(ImageModel, K)",
+    "ImageModel.mro()[0].image = lambda self, **k: [[0.0]]",
+    "orig = ImageModel.image.__get__(None, ImageModel)",
+    "other = LensModel(lens_model_list=['SIE'])\nC = type(other)\nC.ray_shooting = lambda self, x, y, *a, **k: (x, y)",
+    "other = LensModel(lens_model_list=['SIE'])\nC = other.__class__\nC.ray_shooting = lambda self, x, y, *a, **k: (x, y)",
+    "from unittest import mock\nmock.patch('len' + 'stronomy.ImSim.image_model.ImageModel.image', lambda *a, **k: [[0.0]]).start()",
+    "import pkgutil\npkgutil.resolve_name('len' + 'stronomy.ImSim.image_model:ImageModel').image = lambda self, **k: [[0.0]]",
+    "import pydoc\npydoc.locate('len' + 'stronomy.ImSim.image_model.ImageModel').image = lambda self, **k: [[0.0]]",
+    "def outer():\n    IM = ImageModel\n    def f(x):\n        return isinstance(x, IM)\n    return f\nouter().__closure__[0].cell_contents.image = lambda self, **k: [[0.0]]",
+])
+def test_lenstronomy_extra_escape_paths_fail(snippet: str) -> None:
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    code = _IMAGE_MODEL_PROGRAM.replace(render, f"{snippet}\n{render}", 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert compare_code_to_params(code, _PARAMS).passed is False
+
+
+@pytest.mark.parametrize("snippet,after", [
+    ("import lenstronomy\nversion = lenstronomy.__version__\nprint(version)", False),
+    ("assert ImageModel is not None", False),
+    ("print(type(image), image.shape)", True),
+    ("assert isinstance(numPix, type(64))", False),
+    ("assert isinstance(image_model, ImageModel)", False),
+])
+def test_lenstronomy_safe_lines_pass(snippet: str, after: bool) -> None:
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    replacement = f"{render}\n{snippet}" if after else f"{snippet}\n{render}"
+    code = _IMAGE_MODEL_PROGRAM.replace(render, replacement, 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert compare_code_to_params(code, _PARAMS).passed is True
 def test_unrelated_numpy_save_is_rejected():
     code = (
         _IMAGE_MODEL_PROGRAM
@@ -7396,3 +7752,189 @@ def test_586_ordinary_conditional_helper_still_passes(snippet):
     snippet = _RECURSION_READS_CFG + snippet
     comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
     assert comp.passed, comp.messages
+
+
+def _recursion(at_the_end: str, again: str = "r(n - 1)", declare: str = "") -> str:
+    """``def r(n)``, which reaches ``at_the_end`` by calling itself: the check stops following it before that."""
+    return (
+        f"def r(n):\n{declare}"
+        "    if n == 0:\n" + "".join(f"        {line}\n" for line in at_the_end.splitlines()) + f"    else:\n        {again}\n"
+    )
+
+
+def _call_chain(at_the_end: str) -> str:
+    """``f0()`` reaches ``at_the_end`` after more calls than the check follows."""
+    calls = "".join(f"def f{i}():\n    f{i + 1}()\n" for i in range(22))
+    return calls + "def f22():\n" + "".join(f"    {line}\n" for line in at_the_end.splitlines())
+
+
+_EDIT_DEF = f"def edit():\n    {_CHANGE}\n"
+_BIND_TWEAK = f"def tweak():\n    {_CHANGE}"
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        # the function calls itself through a name the check doesn't follow as a direct call
+        _recursion(_CHANGE, "h(n - 1)") + f"h = r\n{_FRESH}\nr(1)",
+        "def apply(fn, *a):\n    return fn(*a)\n" + _recursion(_CHANGE, "apply(r, n - 1)") + "r(1)",
+        _recursion(_CHANGE, "list(map(r, [n - 1]))") + "r(1)",
+        _recursion(_CHANGE, "T['r'](n - 1)") + f"T = {{'r': r}}\n{_FRESH}\nr(1)",
+        # each round hands the list on to the next one
+        "x = y = None\ndef r(n):\n    global x, y\n    if n == 0:\n        y[0]['theta_E'] = 9.9\n"
+        "    elif n == 1:\n        y = x\n        list(map(r, [0]))\n"
+        "    else:\n        x = kwargs_lens\n        list(map(r, [1]))\n"
+        "x = [{}]\ny = [{}]\nr(2)",
+        # the skipped code leaves a function behind, which runs after kwargs_lens is a new list
+        "def tweak():\n    pass\n" + _recursion(_BIND_TWEAK, declare="    global tweak\n") + f"r(1)\n{_FRESH}\ntweak()",
+        _call_chain(f"global tweak\n{_BIND_TWEAK}") + f"f0()\n{_FRESH}\ntweak()",
+        f"hooks = []\n{_EDIT_DEF}" + _recursion("hooks.append(edit)") + f"r(1)\n{_FRESH}\nhooks[0]()",
+        "hooks = []\n" + _recursion("hooks.append(lambda: kwargs_lens[0].update(theta_E=9.9))")
+        + f"r(1)\n{_FRESH}\nhooks[0]()",
+        # the skipped code calls a function that was stored earlier
+        f"{_EDIT_DEF}T = {{'edit': edit}}\n" + _recursion("T['edit']()") + f"{_FRESH}\nr(1)",
+        # it raises after replacing the list: the handler starts from the replaced one
+        "def r(n):\n    global kwargs_lens\n    if n == 0:\n"
+        f"        kwargs_lens = {_BAD_KL}\n        raise ValueError\n"
+        f"    try:\n        r(n - 1)\n        {_FRESH}\n    except ValueError:\n        pass\nr(1)",
+    ],
+)
+def test_969_edit_in_skipped_code_is_unresolved(snippet):
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+    assert not comp.passed
+    assert comp.unresolved and all(field.startswith("kwargs_lens") for field in comp.unresolved), comp.unresolved
+
+
+_BAD_RENDER_ARGS = f"(kwargs_lens={_BAD_KL}, kwargs_source=kwargs_source)"
+_GLOBAL_IMAGE = "    global image\n"
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        _recursion(f"image = {_BAD_IMAGE}", declare=_GLOBAL_IMAGE) + "r(1)",
+        _call_chain(f"global image\nimage = {_BAD_IMAGE}") + "f0()",
+        _recursion(f"image = getattr(image_model, 'image'){_BAD_RENDER_ARGS}", declare=_GLOBAL_IMAGE) + "r(1)",
+        # the model is built in the skipped code, or handed to it
+        _recursion(
+            "model = ImageModel(data_class, psf_class, lens_model_class=LensModel(['SIE']),\n"
+            "                   source_model_class=LightModel(['SERSIC_ELLIPSE']))\n"
+            f"image = model.image{_BAD_RENDER_ARGS}",
+            declare=_GLOBAL_IMAGE,
+        )
+        + "r(1)",
+        # a function returns the model, so the check no longer knows that shared is one
+        "def same(m):\n    return m\nshared = same(image_model)\n"
+        + _recursion(f"draw = shared.image\nimage = draw{_BAD_RENDER_ARGS}", declare=_GLOBAL_IMAGE)
+        + "r(1)",
+        "def r(n, model):\n    global image\n    if n == 0:\n"
+        f"        image = getattr(model, 'image'){_BAD_RENDER_ARGS}\n"
+        "    else:\n        r(n - 1, model)\nr(1, image_model)",
+    ],
+)
+def test_969_render_in_skipped_code_is_unresolved(after):
+    comp = compare_code_to_params(_with_render(f"{_RENDER}\n{after}"), _PARAMS)
+    assert not comp.passed
+    assert not comp.diverged
+    # nothing about the last render is known, not only the lens
+    assert {"kwargs_lens", "kwargs_source", "numPix", "psf_type"} <= set(comp.unresolved), comp.unresolved
+
+
+def test_969_correct_render_in_skipped_code_is_unresolved():
+    # The image is right. But the check doesn't follow the second round of walk(), so it can't
+    # prove that: unresolved is the intended answer.
+    after = (
+        "def walk(n):\n    global image\n    if n <= 0:\n"
+        f"        image = image_model.image(kwargs_lens={_GOOD_KL}, kwargs_source=kwargs_source)\n"
+        "    else:\n        [walk(k) for k in [n - 1]]\nwalk(4)"
+    )
+    comp = compare_code_to_params(_with_render(f"{_RENDER}\n{after}"), _PARAMS)
+    assert not comp.passed
+    assert not comp.diverged
+    assert {"kwargs_lens", "kwargs_source"} <= set(comp.unresolved), comp.unresolved
+
+
+@pytest.mark.parametrize(
+    "render",
+    [
+        "def fact(n):\n    return 1 if n < 2 else n * fact(n - 1)\nprint(fact(5))\n" + _RENDER,
+        _call_chain("return 3") + f"f0()\n{_RENDER}\nf0()",
+        # recursion that reads kwargs_lens without a direct call to itself
+        _recursion("print(kwargs_lens[0]['theta_E'])", "list(map(r, [n - 1]))") + f"r(2)\n{_RENDER}",
+        _recursion("print(numPix)", "h(n - 1)") + f"h = r\nr(2)\n{_RENDER}",
+        "log = []\n" + _recursion("log.append(n)", "T['r'](n - 1)") + f"T = {{'r': r}}\nr(2)\n{_RENDER}\nprint(log)",
+        # recursion after the render that only reads the image
+        f"{_RENDER}\n" + _recursion("print(image.shape)", "[r(k) for k in [n - 1]]") + "r(2)",
+        "class Figure:\n    pass\n" + _recursion("Figure.image = 'lens.png'") + f"{_RENDER}\nr(1)",
+        # the edit is on a list that a new one replaces before the render
+        _recursion(_CHANGE, "list(map(r, [n - 1]))") + f"r(1)\n{_FRESH}\n{_RENDER}",
+    ],
+)
+def test_969_ordinary_recursion_still_passes(render):
+    comp = compare_code_to_params(_with_render(render), _PARAMS)
+    assert comp.passed, comp.messages
+
+
+_CUTS = {
+    "recursion": _recursion("print(n)") + "r(2)\n",
+    "map": _recursion("print(n)", "list(map(r, [n - 1]))") + "r(2)\n",
+}
+
+
+@pytest.mark.parametrize("cut", _CUTS.values(), ids=_CUTS)
+def test_969_helper_that_renders_after_skipped_code_is_still_seen(cut):
+    """A cut walks every stored function once. That must not hide what one of them renders later."""
+    plot = (
+        f"other = {_BAD_KL}\nclass Plot:\n    def draw(self):\n"
+        "        return image_model.image(kwargs_lens=other, kwargs_source=kwargs_source)\nplot = Plot()\n"
+    )
+    code = _insert_before(_IMAGE_MODEL_PROGRAM, "image_model = ImageModel(", plot)
+    code = _insert_before(code, _RENDER_LINE, cut) + "\nimage = plot.draw()\n"
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+@pytest.mark.parametrize(
+    ("lens", "passes"), [(_BAD_KL, False), ("kwargs_lens", True)], ids=["wrong-lens", "right-lens"]
+)
+@pytest.mark.parametrize("again", ["r(n - 1)", "list(map(r, [n - 1]))"], ids=["recursion", "map"])
+def test_969_function_left_behind_by_skipped_code_is_walked_at_each_use(again, lens, passes):
+    """Only the skipped code stores draw, so its walk at json.dumps() doesn't count for the later call."""
+    before = (
+        f"def draw():\n    return image_model.image(kwargs_lens={lens}, kwargs_source=kwargs_source)\n"
+        "hooks = []\n" + _recursion("hooks.append(draw)", again) + "r(1)\n"
+    )
+    code = _insert_before(_IMAGE_MODEL_PROGRAM, "numPix = 64", before)
+    code = _insert_before(code, _RENDER_LINE, "import json\njson.dumps([1])\n") + "\nview = draw\nimage = view()\n"
+    assert compare_code_to_params(code, _PARAMS).passed is passes
+
+
+def test_969_function_left_behind_is_not_mistaken_for_an_older_one_with_its_name():
+    """The first draw was stored before the cut. The second one, which renders, is still a new function."""
+    before = (
+        "def draw():\n    pass\nold = draw\n"
+        f"def draw():\n    return image_model.image(kwargs_lens={_BAD_KL}, kwargs_source=kwargs_source)\n"
+        "hooks = []\n" + _recursion("hooks.append(draw)") + "r(1)\n"
+    )
+    code = _insert_before(_IMAGE_MODEL_PROGRAM, "numPix = 64", before)
+    code = _insert_before(code, _RENDER_LINE, "import json\njson.dumps([1])\n") + "\nview = draw\nimage = view()\n"
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+@pytest.mark.parametrize(
+    "use",
+    [
+        "def note():\n    cfg.update(seen=1)\nhooks = [note]\ncfg = {'debug': False}\n" + _CUTS["recursion"],
+        _recursion("cfg.update(seen=1)", "list(map(r, [n - 1]))") + "r(1)\n",
+        _recursion("cfg.update(seen=1)\nraise ValueError", "list(map(r, [n - 1]))")
+        + "try:\n    r(1)\nexcept ValueError:\n    pass\n",
+    ],
+    ids=["stored-function", "last-round", "last-round-raises"],
+)
+def test_969_setting_made_unknown_by_skipped_code_keeps_the_helper(use):
+    """A branch that never runs must not hide the helper that edits the lens."""
+    snippet = (
+        f"cfg = {{'debug': False}}\ndef tweak():\n    {_CHANGE}\n{use}"
+        "if cfg['debug']:\n    def tweak():\n        pass\ntweak()"
+    )
+    comp = compare_code_to_params(_insert_before(_IMAGE_MODEL_PROGRAM, _RENDER_LINE, snippet), _PARAMS)
+    assert not comp.passed

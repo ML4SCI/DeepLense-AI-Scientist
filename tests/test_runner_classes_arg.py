@@ -34,6 +34,9 @@ def _run_main(monkeypatch, tmp_path, runner, classes_arg):
     def stop(root, classes):
         raise _Parsed(classes)
 
+    if "--test-root" in extra:
+        (tmp_path / "test").mkdir()
+        extra = [str(tmp_path / "test") if arg == "t" else arg for arg in extra]
     monkeypatch.setattr(module, ref_name, stop)
     monkeypatch.setattr(
         sys, "argv",
