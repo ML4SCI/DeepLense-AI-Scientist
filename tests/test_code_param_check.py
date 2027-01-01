@@ -7619,6 +7619,114 @@ def test_586_ordinary_conditional_helper_still_passes(snippet):
     assert comp.passed, comp.messages
 
 
+_LAMBDA_DRAW = "draw = lambda lens: image_model.image(kwargs_lens=lens, kwargs_source=kwargs_source)\n"
+_DEF_DRAW = "def draw(lens):\n    return image_model.image(kwargs_lens=lens, kwargs_source=kwargs_source)\n"
+_CLASS_DRAW = (
+    "class Sim:\n"
+    "    def draw(self, lens):\n"
+    "        return image_model.image(kwargs_lens=lens, kwargs_source=kwargs_source)\n"
+    "    def itself(self):\n"
+    "        return self\n"
+)
+_FACTORY_DRAW = (
+    "class Sim:\n"
+    "    def __init__(self, lens):\n"
+    "        self.lens = lens\n"
+    "    @classmethod\n"
+    "    def from_dict(cls, cfg):\n"
+    "        return cls(cfg['lens'])\n"
+    "    def draw(self):\n"
+    "        return image_model.image(kwargs_lens=self.lens, kwargs_source=kwargs_source)\n"
+)
+_PROPERTY_DRAW = (
+    "class Sim:\n"
+    "    def _draw(self):\n"
+    f"        return {_BAD_IMAGE}\n"
+    "    @property\n"
+    "    def img(self):\n"
+    "        return self._draw()\n"
+)
+_UNRELATED_LOG = (
+    "class Grid:\n"
+    "    def __init__(self, fn):\n"
+    "        self.fn = fn\n"
+    "class Log:\n"
+    "    def add(self, x):\n"
+    "        self.show(x)\n"
+    "    def show(self, x):\n"
+    "        print(x)\n"
+)
+_GENERATOR_DRAW = f"def gen():\n    yield {_BAD_IMAGE}\n"
+_DIRECT_RENDER = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\n"
+_SAVE_IMAGE = "import os\nimport numpy as np\nnp.save(os.environ['DLENS_OUTPUT'], image)\n"
+
+
+def _object_that_renders(method: str) -> str:
+    return f"class Sim:\n{method}\n        return {_BAD_IMAGE}\n    def __exit__(self, *args):\n        pass\nsim = Sim()\n"
+
+
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        (_LAMBDA_DRAW, f"image = draw({_BAD_KL})"),
+        (_LAMBDA_DRAW, f"if numPix:\n    image = draw({_BAD_KL})"),
+        (_LAMBDA_DRAW, f"image = image + draw({_BAD_KL})\n" + _SAVE_IMAGE),
+        (_LAMBDA_DRAW, f"for f in [draw]:\n    image = f({_BAD_KL})"),
+        (_LAMBDA_DRAW + "tools = {'d': draw}\n", f"image = tools['d']({_BAD_KL})"),
+        (_LAMBDA_DRAW + "tools = {'d': draw}\n", f"image = tools.get('d')({_BAD_KL})"),
+        (_LAMBDA_DRAW + "tools = []\ntools.append(draw)\n", f"image = tools[0]({_BAD_KL})"),
+        (_LAMBDA_DRAW + f"from functools import partial\np = partial(draw, {_BAD_KL})\n", "image = p()"),
+        (_LAMBDA_DRAW + f"go = lambda: draw({_BAD_KL})\n", "image = go()"),
+        (_LAMBDA_DRAW + f"def go(f):\n    return f({_BAD_KL})\n", "image = go(draw)"),
+        ("def make():\n    return lambda lens: image_model.image(kwargs_lens=lens, kwargs_source=kwargs_source)\n"
+         "d = make()\n", f"image = d({_BAD_KL})"),
+        (_DEF_DRAW + "show = draw\n", f"image = show({_BAD_KL})"),
+        (_DEF_DRAW + "show = draw\n", f"image = list(map(show, [{_BAD_KL}]))[0]"),
+        (_DEF_DRAW + "import sys\nif len(sys.argv) > 5:\n    " + _LAMBDA_DRAW, f"image = draw({_BAD_KL})"),
+        (_CLASS_DRAW, f"image = Sim().draw({_BAD_KL})"),
+        (_CLASS_DRAW + "sim = Sim().itself()\n", f"image = sim.draw({_BAD_KL})"),
+        (_CLASS_DRAW + "make = Sim\nsim = make()\n", f"image = sim.draw({_BAD_KL})"),
+        (_FACTORY_DRAW + f"sim = Sim.from_dict({{'lens': {_BAD_KL}}})\n", "image = sim.draw()"),
+        (_PROPERTY_DRAW + "sim = Sim()\n", "image = sim.img"),
+        (_LAMBDA_DRAW + "def go(lens, *, f):\n    return f(lens)\n", f"image = go({_BAD_KL}, f=draw)"),
+        (_LAMBDA_DRAW + f"def go(*fs):\n    return fs[0]({_BAD_KL})\n", "image = go(draw)"),
+        (_GENERATOR_DRAW + "g = gen()\n", "image = next(g)"),
+        (_GENERATOR_DRAW + "g = gen()\n", "image, = g"),
+        (_GENERATOR_DRAW, "for image in gen():\n    pass"),
+        (_object_that_renders("    @property\n    def img(self):"), "image = sim.img"),
+        (_object_that_renders("    def __enter__(self):"), "with sim as image:\n    pass"),
+        (_object_that_renders("    def __getitem__(self, i):"), "image = sim[0]"),
+        (_object_that_renders("    def __add__(self, other):"), "image = sim + 1"),
+    ],
+)
+def test_652_an_unfollowed_render_after_the_right_one_is_unresolved(before, after):
+    comp = compare_code_to_params(_with_render(before + _DIRECT_RENDER + after), _PARAMS)
+    assert not comp.passed
+    assert "kwargs_lens" in comp.unresolved
+
+
+@pytest.mark.parametrize(
+    "before, after",
+    [
+        ("double = lambda x: x * 2\n", "y = double(3)"),
+        ("", "order = sorted([3, 1], key=lambda v: -v)"),
+        (_LAMBDA_DRAW, "import os\nos.getcwd()"),
+        (_LAMBDA_DRAW + "double = lambda x: x * 2\n", "y = double(3)"),
+        (_LAMBDA_DRAW + "tools = {'d': draw}\n", "print(len(tools))\n" + _SAVE_IMAGE),
+        (_CLASS_DRAW + "class Log:\n    def add(self, row):\n        print(row)\nlog = Log()\n", "log.add('done')"),
+        (_LAMBDA_DRAW + _UNRELATED_LOG + "g = Grid(draw)\nlog = Log()\n", "log.add('done')"),
+        (_LAMBDA_DRAW + "def compare(fn, img):\n    return img\ncompare(draw, 1.0)\n",
+         "img = image * 2\nprint(img.max())"),
+        (_LAMBDA_DRAW + f"image = draw({_BAD_KL})\n", _SAVE_IMAGE),
+        (_DEF_DRAW + f"show = draw\nimage = show({_BAD_KL})\n", _SAVE_IMAGE),
+        (_CLASS_DRAW + f"image = Sim().draw({_BAD_KL})\n", _SAVE_IMAGE),
+    ],
+)
+def test_652_functions_that_do_not_render_last_still_pass(before, after):
+    comp = compare_code_to_params(_with_render(before + _DIRECT_RENDER + after), _PARAMS)
+    assert comp.passed, comp.messages
+
+
 # --- #699 Part 1b: whole-script builder provenance rules ---
 
 
@@ -8076,7 +8184,7 @@ def test_969_function_left_behind_by_skipped_code_is_walked_at_each_use(again, l
         "hooks = []\n" + _recursion("hooks.append(draw)", again) + "r(1)\n"
     )
     code = _insert_before(_IMAGE_MODEL_PROGRAM, "numPix = 64", before)
-    code = _insert_before(code, _RENDER_LINE, "import json\njson.dumps([1])\n") + "\nview = draw\nimage = view()\n"
+    code = _insert_before(code, _RENDER_LINE, "import json\njson.dumps([1])\nview = draw\nimage = view()\n")
     assert compare_code_to_params(code, _PARAMS).passed is passes
 
 

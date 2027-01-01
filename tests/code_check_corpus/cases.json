@@ -31972,6 +31972,385 @@
     "import lenstronomy.Util.simulation_util as sim_util",
     "from lenstronomy.Data.imaging_data import ImageData"
    ]
+  },
+  {
+   "id": "c1670",
+   "label": "652 after the right render, a lambda renders other values",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "draw = lambda lens: image_model.image(kwargs_lens=lens, kwargs_source=kwargs_source)",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = draw([{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}])"
+   ]
+  },
+  {
+   "id": "c1671",
+   "label": "652 after the right render, a method renders other values",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "class Sim:",
+    "    def draw(self, lens):",
+    "        return image_model.image(kwargs_lens=lens, kwargs_source=kwargs_source)",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = Sim().draw([{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}])"
+   ]
+  },
+  {
+   "id": "c1672",
+   "label": "652 after the right render, another name for a def renders other values",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def draw(lens):",
+    "    return image_model.image(kwargs_lens=lens, kwargs_source=kwargs_source)",
+    "show = draw",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = show([{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}])"
+   ]
+  },
+  {
+   "id": "c1673",
+   "label": "652 after the right render, a lambda stored in a dict renders other values",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "tools = {'d': lambda lens: image_model.image(kwargs_lens=lens, kwargs_source=kwargs_source)}",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = tools['d']([{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}])"
+   ]
+  },
+  {
+   "id": "c1674",
+   "label": "652 after the right render, another name for a def is passed to map and renders other values",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def draw(lens):",
+    "    return image_model.image(kwargs_lens=lens, kwargs_source=kwargs_source)",
+    "show = draw",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = list(map(show, [[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]]))[0]"
+   ]
+  },
+  {
+   "id": "c1675",
+   "label": "652 after the right render, a lambda's render of other values is added to the image that is saved",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "import os",
+    "import numpy as np",
+    "draw = lambda lens: image_model.image(kwargs_lens=lens, kwargs_source=kwargs_source)",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = image + draw([{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}])",
+    "np.save(os.environ['DLENS_OUTPUT'], image)"
+   ]
+  },
+  {
+   "id": "c1676",
+   "label": "652 after the right render, next() runs a generator that renders other values",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def gen():",
+    "    yield image_model.image(kwargs_lens=[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)",
+    "g = gen()",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = next(g)"
+   ]
+  },
+  {
+   "id": "c1677",
+   "label": "652 after the right render, a loop runs a generator that renders other values",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def gen():",
+    "    yield image_model.image(kwargs_lens=[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "for image in gen():",
+    "    pass"
+   ]
+  },
+  {
+   "id": "c1678",
+   "label": "652 after the right render, a property renders other values",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "class Sim:",
+    "    @property",
+    "    def img(self):",
+    "        return image_model.image(kwargs_lens=[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)",
+    "sim = Sim()",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = sim.img"
+   ]
+  },
+  {
+   "id": "c1679",
+   "label": "652 after the right render, a context manager renders other values",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "class Sim:",
+    "    def __enter__(self):",
+    "        return image_model.image(kwargs_lens=[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)",
+    "    def __exit__(self, *args):",
+    "        pass",
+    "sim = Sim()",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "with sim as image:",
+    "    pass"
+   ]
+  },
+  {
+   "id": "c1680",
+   "label": "652 after the right render, an object's subscript renders other values",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "class Sim:",
+    "    def __getitem__(self, i):",
+    "        return image_model.image(kwargs_lens=[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)",
+    "sim = Sim()",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = sim[0]"
+   ]
+  },
+  {
+   "id": "c1681",
+   "label": "652 after the right render, an object's operator renders other values",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "class Sim:",
+    "    def __add__(self, other):",
+    "        return image_model.image(kwargs_lens=[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)",
+    "sim = Sim()",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = sim + 1"
+   ]
+  },
+  {
+   "id": "c1682",
+   "label": "652 a lambda that has nothing to do with the image is called after the render",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "double = lambda x: x * 2",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "y = double(3)"
+   ]
+  },
+  {
+   "id": "c1683",
+   "label": "652 a lambda that renders is never used, and os.getcwd() is called after the render",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "import os",
+    "draw = lambda lens: image_model.image(kwargs_lens=lens, kwargs_source=kwargs_source)",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "os.getcwd()"
+   ]
+  },
+  {
+   "id": "c1684",
+   "label": "652 a lambda that renders is never used, and a helper lambda is called after the render",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "draw = lambda lens: image_model.image(kwargs_lens=lens, kwargs_source=kwargs_source)",
+    "double = lambda x: x * 2",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "y = double(3)"
+   ]
+  },
+  {
+   "id": "c1685",
+   "label": "652 a lambda renders other values first, and the right direct render is last",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "draw = lambda lens: image_model.image(kwargs_lens=lens, kwargs_source=kwargs_source)",
+    "image = draw([{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}])",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ]
+  },
+  {
+   "id": "c1686",
+   "label": "652 after the right render, an object made by a classmethod renders other values",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "class Sim:",
+    "    def __init__(self, lens):",
+    "        self.lens = lens",
+    "    @classmethod",
+    "    def from_dict(cls, cfg):",
+    "        return cls(cfg['lens'])",
+    "    def draw(self):",
+    "        return image_model.image(kwargs_lens=self.lens, kwargs_source=kwargs_source)",
+    "sim = Sim.from_dict({'lens': [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]})",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = sim.draw()"
+   ]
+  },
+  {
+   "id": "c1687",
+   "label": "652 after the right render, a property calls a method that renders other values",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "class Sim:",
+    "    def _draw(self):",
+    "        return image_model.image(kwargs_lens=[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)",
+    "    @property",
+    "    def img(self):",
+    "        return self._draw()",
+    "sim = Sim()",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = sim.img"
+   ]
+  },
+  {
+   "id": "c1688",
+   "label": "652 a class stores a function that renders, and an unrelated object logs after the render",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "draw = lambda lens: image_model.image(kwargs_lens=lens, kwargs_source=kwargs_source)",
+    "class Grid:",
+    "    def __init__(self, fn):",
+    "        self.fn = fn",
+    "class Log:",
+    "    def add(self, x):",
+    "        self.show(x)",
+    "    def show(self, x):",
+    "        print(x)",
+    "g = Grid(draw)",
+    "log = Log()",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "log.add('done')"
+   ]
+  },
+  {
+   "id": "c1689",
+   "label": "652 a function that renders is passed along with a number, and the other parameter's name is used after the render",
+   "kind": "replace",
+   "expect": "pass",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "draw = lambda lens: image_model.image(kwargs_lens=lens, kwargs_source=kwargs_source)",
+    "def compare(fn, img):",
+    "    return img",
+    "compare(draw, 1.0)",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "img = image * 2",
+    "print(img.max())"
+   ]
+  },
+  {
+   "id": "c1690",
+   "label": "652 after the right render, a function stored by a registry decorator renders other values",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "REG = {}",
+    "def register(name):",
+    "    def add(fn):",
+    "        REG[name] = fn",
+    "        return fn",
+    "    return add",
+    "@register('sie')",
+    "def draw(lens):",
+    "    return image_model.image(kwargs_lens=lens, kwargs_source=kwargs_source)",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = REG['sie']([{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}])"
+   ]
+  },
+  {
+   "id": "c1691",
+   "label": "652 after the right render, extend() runs a generator that renders other values",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def gen():",
+    "    yield image_model.image(kwargs_lens=[{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}], kwargs_source=kwargs_source)",
+    "images = []",
+    "g = gen()",
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "images.extend(g)",
+    "image = images[0]"
+   ]
   }
  ]
 }
