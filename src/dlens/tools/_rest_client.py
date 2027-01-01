@@ -97,11 +97,15 @@ _SENSITIVE_NAMES = frozenset(
         "password",
         "secret",
         "client_secret",
+        "auth_token",
+        "refresh_token",
+        "id_token",
+        "x_api_key",
     }
 )
 
 _SENSITIVE_PAIR = re.compile(
-    r"(?<![\w-])(?P<name>api[-_]?key|key|token|access[-_]token|password|secret|client[-_]secret)"
+    r"(?<![\w-])(?P<name>api[-_]?key|key|auth[-_]token|refresh[-_]token|id[-_]token|x[-_]api[-_]key|token|access[-_]token|password|secret|client[-_]secret)"
     r"=(?P<value>[^&\s'\"#]+)",
     re.IGNORECASE,
 )
