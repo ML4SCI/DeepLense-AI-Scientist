@@ -1,7 +1,7 @@
 """Fixed, standalone DeepLenseSim batch renderer for the Docker sandbox.
 
 Runs inside the Python 3.10 container image (no ``dlens`` package installed).
-Reads a validated ``SimConfig`` + optional ``seed`` JSON file from
+Reads a validated ``SimConfig`` + optional ``seed`` and ``axion_masses`` JSON file from
 ``DLENS_INPUT`` and writes a single ``(N, H, W)`` NumPy stack atomically to
 ``DLENS_OUTPUT``.
 
@@ -13,6 +13,7 @@ Keep the model, substructure, and seeding logic aligned with
 from __future__ import annotations
 
 import json
+import math
 import os
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -52,6 +53,37 @@ def _validate_seed(seed: Any) -> int | None:
     return seed
 
 
+def _validate_axion_masses(config: dict[str, Any], num_images: int) -> list[float] | None:
+    """Check the per-image ``axion_masses`` the host drew (#1109).
+
+    Mirrors ``_check_axion_masses`` in src/dlens/tools/_sim_backends.py. The
+    host draws the masses, so a range without them is refused here.
+    """
+    masses = config.get("axion_masses")
+    if masses is None:
+        if config.get("substructure_type") == "vortex" and config.get("axion_mass_range") is not None:
+            raise ValueError(
+                "axion_mass_range is set but axion_masses is missing: "
+                "the host draws one mass per image."
+            )
+        return None
+    if config.get("axion_mass") is not None:
+        raise ValueError("axion_masses can't be combined with a fixed axion_mass.")
+    if not isinstance(masses, list) or len(masses) != num_images:
+        raise ValueError(
+            f"axion_masses must be a list of {num_images} values, got {masses!r}"
+        )
+    for mass in masses:
+        if (
+            isinstance(mass, bool)
+            or not isinstance(mass, (int, float))
+            or not math.isfinite(mass)
+            or mass <= 0
+        ):
+            raise ValueError(f"axion_masses must be finite and > 0, got {mass!r}")
+    return [float(mass) for mass in masses]
+
+
 def _validate_source_redshift(config: dict[str, Any]) -> None:
     """Reject Model_II/III sources behind z=1.0 before rendering (#558, #740).
 
@@ -73,8 +105,14 @@ def _validate_source_redshift(config: dict[str, Any]) -> None:
         )
 
 
-def _render_one(config: dict[str, Any], DeepLens: type) -> np.ndarray:
-    """Render one 2-D image with the verified DeepLenseBackend call sequence."""
+def _render_one(
+    config: dict[str, Any], DeepLens: type, *, axion_mass: float | None = None
+) -> np.ndarray:
+    """Render one 2-D image with the verified DeepLenseBackend call sequence.
+
+    ``axion_mass`` is this image's mass in ``axion_mass_range`` mode (#1109);
+    otherwise ``config["axion_mass"]`` is used.
+    """
     cosmo = config["cosmology"]
     kwargs: dict[str, Any] = {
         "H0": cosmo["H0"],
@@ -83,8 +121,10 @@ def _render_one(config: dict[str, Any], DeepLens: type) -> np.ndarray:
         "z_halo": config["z_halo"],
         "z_gal": config["z_source"],
     }
-    if config.get("axion_mass") is not None:
-        kwargs["axion_mass"] = config["axion_mass"]
+    if axion_mass is None:
+        axion_mass = config.get("axion_mass")
+    if axion_mass is not None:
+        kwargs["axion_mass"] = axion_mass
 
     lens = DeepLens(**kwargs)
     lens.make_single_halo(config["halo_mass"])
@@ -137,16 +177,18 @@ def render_stack(config: dict[str, Any]) -> np.ndarray:
 
     seed = _validate_seed(config.get("seed"))
     _validate_source_redshift(config)
+    masses = _validate_axion_masses(config, num_images)
 
     from deeplense.lens import DeepLens
 
     images: list[np.ndarray] = []
     for index in range(num_images):
+        mass = None if masses is None else masses[index]
         if seed is None:
-            images.append(_render_one(config, DeepLens))
+            images.append(_render_one(config, DeepLens, axion_mass=mass))
         else:
             with _seeded_global_state(image_seed(seed, index)):
-                images.append(_render_one(config, DeepLens))
+                images.append(_render_one(config, DeepLens, axion_mass=mass))
 
     return np.stack(images, axis=0)
 

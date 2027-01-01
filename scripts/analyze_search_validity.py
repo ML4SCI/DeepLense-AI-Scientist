@@ -189,7 +189,7 @@ def check(docs: Path) -> int:
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--check", action="store_true", required=True)
-    p.add_argument("--docs", type=Path, default=Path(__file__).resolve().parents[1] / "docs")
+    p.add_argument("--docs", type=lambda v: Path(v).expanduser(), default=Path(__file__).resolve().parents[1] / "docs")
     args = p.parse_args(argv)
     try:
         return check(args.docs)

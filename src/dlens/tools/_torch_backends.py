@@ -54,6 +54,18 @@ def _non_finite_state_names(torch, state_dict) -> list[str]:
     return names
 
 
+def _divergence_detail(final_loss: float, bad_names: list[str]) -> str:
+    """Format non-finite loss and/or state-dict entries for errors and logs."""
+    detail = f"loss is {final_loss}" if not math.isfinite(final_loss) else ""
+    if bad_names:
+        shown = ", ".join(bad_names[:5])
+        if len(bad_names) > 5:
+            shown += f", ... ({len(bad_names)} entries)"
+        detail = f"{detail}; " if detail else ""
+        detail += f"non-finite state-dict entries: {shown}"
+    return detail
+
+
 def _fork_rng_devices(torch, device) -> list[int]:
     # Only include CUDA devices when CUDA is the target device or already
     # initialized, so CPU-only runs do not force CUDA context initialization.
@@ -204,6 +216,8 @@ def build_model(arch: ArchitectureSpec, dropout: float = 0.0):
 
     A Dropout layer is always present before the classifier (p=0 disables it) so
     checkpoint state_dict indices are stable regardless of the dropout setting.
+    For ``vit``, ``hybrid`` and ``mlpmixer`` the same ``dropout`` also acts inside
+    every block.
     """
     _require_torch()
     from torch import nn
@@ -684,26 +698,29 @@ class TorchTrainBackend:
             final_loss, epoch_train_acc = loss_sum / tot, correct / tot
             epochs_run = epoch + 1
             line = f"    epoch {epochs_run}/{config.epochs}  loss={final_loss:.4f}  acc={epoch_train_acc:.4f}"
-            diverged = not math.isfinite(final_loss)
+            epoch_state = model.state_dict()
+            bad_names = _non_finite_state_names(torch, epoch_state)
+            diverged = not math.isfinite(final_loss) or bool(bad_names)
             if es_x is not None and not diverged:
                 hold_acc = _eval_acc(es_x, es_y)
                 line += f"  holdout={hold_acc:.4f}"
                 if hold_acc > best_acc + 1e-4:
                     best_acc, since_best = hold_acc, 0
-                    best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+                    best_state = {k: v.detach().cpu().clone() for k, v in epoch_state.items()}
                     best_loss, best_epoch = final_loss, epochs_run
                 else:
                     since_best += 1
             print(line, flush=True)
             if diverged:
+                detail = _divergence_detail(final_loss, bad_names)
                 if best_state is None:
                     raise TrainingDivergedError(
                         f"Training diverged at epoch {epochs_run}/{config.epochs}: "
-                        f"loss is {final_loss}. No checkpoint was written."
+                        f"{detail}. No checkpoint was written."
                     )
                 print(
                     f"    diverged at epoch {epochs_run}/{config.epochs} "
-                    f"(loss={final_loss}); restoring epoch {best_epoch}",
+                    f"({detail}); restoring epoch {best_epoch}",
                     flush=True,
                 )
                 break
@@ -740,13 +757,7 @@ class TorchTrainBackend:
         state_dict = model.state_dict()
         bad_names = _non_finite_state_names(torch, state_dict)
         if not math.isfinite(final_loss) or bad_names:
-            detail = f"loss is {final_loss}" if not math.isfinite(final_loss) else ""
-            if bad_names:
-                shown = ", ".join(bad_names[:5])
-                if len(bad_names) > 5:
-                    shown += f", ... ({len(bad_names)} entries)"
-                detail = f"{detail}; " if detail else ""
-                detail += f"non-finite state-dict entries: {shown}"
+            detail = _divergence_detail(final_loss, bad_names)
             raise TrainingDivergedError(
                 f"Training diverged at epoch {epochs_run}/{config.epochs}: {detail}. "
                 "No checkpoint was written."

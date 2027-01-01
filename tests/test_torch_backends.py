@@ -38,6 +38,17 @@ def _tiny_dataset(
         root=str(tmp_path), class_names=list(classes), image_shape=shape, num_samples=n_per * len(classes)
     )
 
+def _noise_dataset(
+    tmp_path: Path, n_per: int = 8, shape=(16, 16), classes: tuple[str, ...] = ("a", "b")
+) -> DatasetRef:
+    rng = np.random.default_rng(0)
+    for label, c in enumerate(classes):
+        for i in range(n_per):
+            image = rng.normal(0, 1.0, shape)
+            np.save(tmp_path / f"{c}_{i:04d}.npy", image.astype(np.float32))
+    return DatasetRef(
+        root=str(tmp_path), class_names=list(classes), image_shape=shape, num_samples=n_per * len(classes)
+    )
 
 def test_torch_train_and_infer_roundtrip(tmp_path: Path):
     ds = _tiny_dataset(tmp_path)
@@ -313,7 +324,7 @@ def test_train_accuracy_reflects_restored_checkpoint_with_early_stopping(tmp_pat
 def test_final_loss_reflects_restored_checkpoint_with_early_stopping(tmp_path: Path, capsys):
     import re
 
-    ds = _tiny_dataset(tmp_path, n_per=20)
+    ds = _noise_dataset(tmp_path, n_per=20)
     arch = ArchitectureSpec(
         name="resnet18", family=ArchFamily.RESNET, input_shape=(16, 16), channels=1, num_classes=2
     )
@@ -333,6 +344,7 @@ def test_final_loss_reflects_restored_checkpoint_with_early_stopping(tmp_path: P
         if hold > best_hold + 1e-4:
             best_epoch, best_loss, best_hold = epoch, loss, hold
 
+    assert best_loss != pytest.approx(epochs[-1][1], abs=1e-4), "data too easy: restored and last losses match"
     assert tr.epochs_run == len(epochs)
     assert best_epoch < tr.epochs_run, "early stopping should restore an earlier epoch"
     assert tr.metrics["final_loss"] == pytest.approx(best_loss, abs=1e-4)
@@ -2267,6 +2279,8 @@ def test_augment_mode_sample_without_augment_leaves_images_unchanged(tmp_path: P
 def test_augment_mode_rejects_unknown_value(tmp_path: Path):
     with pytest.raises(ValueError, match="augment_mode"):
         TorchTrainBackend(output_root=str(tmp_path), augment_mode="per_image")
+
+
         
         
 @pytest.mark.parametrize("patience", [1, 2, 3])
@@ -2326,3 +2340,128 @@ def test_infer_accuracy_is_the_share_of_correct_predictions(
     assert ir.accuracy == pytest.approx(correct / ir.num_samples)
 
 
+def _patch_step_overflow(monkeypatch, overflow_on_step: int) -> dict[str, object]:
+    """Poison the first model parameter to NaN right after opt.step() call ``overflow_on_step``."""
+    from dlens.tools import _torch_backends
+
+    real_build_opt = _torch_backends._build_optimizer
+    state: dict[str, object] = {"calls": 0, "poisoned": None}
+
+    def wrapped_build_opt(torch_mod, model, config):
+        opt = real_build_opt(torch_mod, model, config)
+
+        def post_step(_opt, _args, _kwargs):
+            state["calls"] = int(state["calls"]) + 1
+            if state["calls"] == overflow_on_step:
+                name, param = next(model.named_parameters())
+                with torch_mod.no_grad():
+                    param.fill_(float("nan"))
+                state["poisoned"] = name
+
+        opt.register_step_post_hook(post_step)
+        return opt
+
+    monkeypatch.setattr(_torch_backends, "_build_optimizer", wrapped_build_opt)
+    return state
+
+
+def _bias_holdout_toward_class_zero_trap(monkeypatch) -> None:
+    """Hold out class-0 samples and bias logits toward class 1 so epoch 1 scores 0.0.
+
+    If a later epoch's NaN weights are evaluated instead of caught, argmax(NaN)
+    predicts class 0 for every holdout sample (fake holdout_accuracy=1.0) and
+    overwrites the healthy epoch-1 best_state.
+    """
+    from dlens.tools import _torch_backends
+
+    monkeypatch.setattr(
+        _torch_backends,
+        "_holdout_split",
+        lambda y, n_hold, num_classes, seed: (
+            np.array([0, 1], dtype=np.int64),
+            np.arange(2, len(y), dtype=np.int64),
+        ),
+    )
+    orig_build = _torch_backends._build_resnet
+
+    def biased_build(spec, dropout=0.0):
+        model = orig_build(spec, dropout=dropout)
+        with torch.no_grad():
+            model[-1].bias.copy_(torch.tensor([-10.0, 10.0]))
+        return model
+
+    monkeypatch.setattr(_torch_backends, "_build_resnet", biased_build)
+
+
+def test_train_restores_finite_best_state_when_step_overflows_on_finite_loss_epoch(
+    tmp_path: Path, monkeypatch
+):
+    ds = _tiny_dataset(tmp_path, n_per=10)
+    out_root = tmp_path / "models"
+    cfg = TrainingConfig(
+        loss="cross_entropy", epochs=3, batch_size=8, learning_rate=1e-3, early_stop_patience=3
+    )
+    _bias_holdout_toward_class_zero_trap(monkeypatch)
+    # 18 training samples after holdout, batch_size=8 -> 3 batches/epoch; step 6 is epoch 2's last batch.
+    step_state = _patch_step_overflow(monkeypatch, overflow_on_step=6)
+
+    tr = TorchTrainBackend(output_root=str(out_root), device="cpu").train(
+        ds, _divergence_arch(), cfg
+    )
+
+    assert step_state["calls"] == 6
+    assert tr.epochs_run == 2
+    assert tr.metrics["best_epoch"] == 1.0
+    assert np.isfinite(tr.metrics["final_loss"])
+    saved = torch.load(tr.weights_path, map_location="cpu", weights_only=True)["state_dict"]
+    assert all(
+        bool(torch.isfinite(v).all()) for v in saved.values() if v.is_floating_point()
+    )
+
+
+def test_train_recovers_best_state_when_step_overflows_on_final_epoch(
+    tmp_path: Path, monkeypatch
+):
+    ds = _tiny_dataset(tmp_path, n_per=10)
+    out_root = tmp_path / "models"
+    cfg = TrainingConfig(
+        loss="cross_entropy", epochs=2, batch_size=8, learning_rate=1e-3, early_stop_patience=3
+    )
+    _bias_holdout_toward_class_zero_trap(monkeypatch)
+    # Step 6 is the final batch of the final scheduled epoch (epoch 2/2).
+    _patch_step_overflow(monkeypatch, overflow_on_step=6)
+
+    tr = TorchTrainBackend(output_root=str(out_root), device="cpu").train(
+        ds, _divergence_arch(), cfg
+    )
+
+    assert tr.epochs_run == 2
+    assert tr.metrics["best_epoch"] == 1.0
+    saved = torch.load(tr.weights_path, map_location="cpu", weights_only=True)["state_dict"]
+    assert all(
+        bool(torch.isfinite(v).all()) for v in saved.values() if v.is_floating_point()
+    )
+
+
+def test_train_stops_immediately_when_step_overflows_without_early_stopping(
+    tmp_path: Path, monkeypatch
+):
+    from dlens.tools._training import TrainingDivergedError
+
+    ds = _tiny_dataset(tmp_path, n_per=10)
+    out_root = tmp_path / "models"
+    cfg = TrainingConfig(
+        loss="cross_entropy", epochs=3, batch_size=8, learning_rate=1e-3, early_stop_patience=0
+    )
+    # 20 training samples, batch_size=8 -> 3 batches/epoch; step 3 is epoch 1's last batch.
+    step_state = _patch_step_overflow(monkeypatch, overflow_on_step=3)
+
+    with pytest.raises(TrainingDivergedError) as excinfo:
+        TorchTrainBackend(output_root=str(out_root), device="cpu").train(
+            ds, _divergence_arch(), cfg
+        )
+
+    assert step_state["calls"] == 3
+    assert "epoch 1/3" in str(excinfo.value)
+    assert str(step_state["poisoned"]) in str(excinfo.value)
+    assert not list(out_root.rglob("*.pt"))

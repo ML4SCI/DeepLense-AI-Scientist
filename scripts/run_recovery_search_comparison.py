@@ -479,6 +479,8 @@ def _guard_output_path(
             f"argument {flag}: refusing to write inside docs/ ({resolved}); "
             "pass a path outside docs/ or set --allow-docs-new for a new file"
         )
+    if resolved.is_dir():
+        p.error(f"argument {flag}: {resolved} is a directory; pass a file path")
     if resolved.exists() and (in_docs or not overwrite):
         p.error(
             f"argument {flag}: refusing to overwrite existing file {resolved}; "
@@ -1439,6 +1441,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         args.recheck_epochs = max(args.candidate_epochs * 2, 1)
     if args.recheck_top_n == 0 and args.recheck_epochs is not None:
         p.error("--recheck-epochs requires --recheck-top-n > 0")
+    if args.recheck_top_n == 0 and args.equal_budget_baseline:
+        p.error("--equal-budget-baseline requires --recheck-top-n > 0")
     try:
         halving_rungs = _parse_rungs(args.halving_rungs, args.candidate_epochs)
     except ValueError as exc:
@@ -1502,21 +1506,21 @@ def main(argv: Optional[list[str]] = None) -> int:
     train_ref = build_dataset_ref(train_path, classes)
     val_ref = build_dataset_ref(val_path, classes)
     test_ref = None
-    split_sha256: dict[str, str] = {
-        args.train_dir: _dir_filelist_sha256(Path(train_path)),
-        args.val_dir: _dir_filelist_sha256(Path(val_path)),
-    }
+    test_path = None
     if args.test_dir:
         test_path = os.path.join(root, args.test_dir)
         require_distinct_dirs(p, "--train-dir", train_path, "--test-dir", test_path)
         require_distinct_dirs(p, "--val-dir", val_path, "--test-dir", test_path)
         test_ref = build_dataset_ref(test_path, classes)
-        split_sha256[args.test_dir] = _dir_filelist_sha256(Path(test_path))
 
-    task_description = (
-        f"Classify {len(classes)}-class gravitational lensing images "
-        f"({', '.join(classes)})."
-    )
+    source_label = args.source
+    if args.source:
+        try:
+            source_label = (
+                Path(args.source).expanduser().resolve().relative_to(_REPO_ROOT).as_posix()
+            )
+        except ValueError:
+            source_label = args.source
 
     if args.source:
         mode = "replay-source"
@@ -1528,10 +1532,40 @@ def main(argv: Optional[list[str]] = None) -> int:
             p.error(
                 f"--n-candidates ({args.n_candidates}) does not match source pool size ({len(specs)})"
             )
+    else:
+        mode = "live-llm-paired"
+
+    try:
+        pool_rows, pool_provenance = _load_pool_validity(
+            args.e4_json,
+            args.e3b_json,
+            expected_source=source_label if args.source else None,
+            expected_seed=args.seed,
+            expected_train_dir=args.train_dir,
+            expected_val_dir=args.val_dir,
+            expected_n_train=train_ref.num_samples,
+            expected_n_val=val_ref.num_samples,
+            expected_epochs=args.recheck_epochs,
+        )
+    except ValueError as exc:
+        p.error(str(exc))
+
+    split_sha256: dict[str, str] = {
+        args.train_dir: _dir_filelist_sha256(Path(train_path)),
+        args.val_dir: _dir_filelist_sha256(Path(val_path)),
+    }
+    if test_path is not None:
+        split_sha256[args.test_dir] = _dir_filelist_sha256(Path(test_path))
+
+    task_description = (
+        f"Classify {len(classes)}-class gravitational lensing images "
+        f"({', '.join(classes)})."
+    )
+
+    if args.source:
         generator = _ReplayGenerator(specs)
         judge = _ReplayJudge(ranked)
     else:
-        mode = "live-llm-paired"
         if args.n_candidates is None:
             args.n_candidates = 10
         live_gen = ArchitectureGenerator()
@@ -1638,30 +1672,6 @@ def main(argv: Optional[list[str]] = None) -> int:
             "wall_s": wall_s,
             **scored,
         }
-
-    source_label = args.source
-    if args.source:
-        try:
-            source_label = (
-                Path(args.source).expanduser().resolve().relative_to(_REPO_ROOT).as_posix()
-            )
-        except ValueError:
-            source_label = args.source
-
-    try:
-        pool_rows, pool_provenance = _load_pool_validity(
-            args.e4_json,
-            args.e3b_json,
-            expected_source=source_label if args.source else None,
-            expected_seed=args.seed,
-            expected_train_dir=args.train_dir,
-            expected_val_dir=args.val_dir,
-            expected_n_train=train_ref.num_samples,
-            expected_n_val=val_ref.num_samples,
-            expected_epochs=args.recheck_epochs,
-        )
-    except ValueError as exc:
-        p.error(str(exc))
 
     base_arm = _run_arm("baseline")
     rec_arm = _run_arm("recovery", **recovery_kwargs)

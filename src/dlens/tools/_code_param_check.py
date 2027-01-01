@@ -81,12 +81,15 @@ Where each field is looked for:
 * PSF kernel: ``PSFBlock`` has no kernel field, so a ``'PIXEL'`` PSF is rendered
   from a ``kernel_point_source`` the check cannot compare to anything. Whenever the
   rendering PSF is ``'PIXEL'``, ``psf_kernel`` is reported UNRESOLVED.
-* Builder arguments: ``data_configure_simple``, ``ImageData`` and ``PSF`` take more
-  arguments than the parameter set describes (``center_ra``, ``ra_shift``,
-  ``truncation``, ...). Each one the script passes, by keyword, by position or
-  through a ``**`` dict, must equal lenstronomy 1.9.2's default; otherwise it
-  diverges. A name the table does not know, a positional argument past the end of
-  the signature, or a value computed at runtime is UNRESOLVED, never skipped.
+* Builder arguments: ``data_configure_simple``, ``ImageData``, ``PSF``, ``LensModel``,
+  ``LightModel`` and ``ImageModel`` take more arguments than the parameter set
+  describes (``center_ra``, ``ra_shift``, ``truncation``, ``multi_plane``, ...), and
+  ``kwargs_numerics`` holds the arguments of ``Numerics``. Each one the script
+  passes, by keyword, by position or through a ``**`` dict, must equal lenstronomy
+  1.9.2's default; otherwise it diverges. A name the table does not know, a
+  positional argument past the end of the signature, or a value computed at
+  runtime is UNRESOLVED, never skipped. ``z_lens`` and ``z_source`` are described
+  by the parameter set and left to the redshift check.
 """
 
 from __future__ import annotations
@@ -130,6 +133,32 @@ _BUILDER_SIGNATURES = {
         ("ra_at_xy_0", 0), ("dec_at_xy_0", 0), ("transform_pix2angle", None),
         ("ra_shift", 0), ("dec_shift", 0),
     ),
+    "LensModel": (
+        ("lens_model_list", _NO_DEFAULT), ("z_lens", None), ("z_source", None),
+        ("lens_redshift_list", None), ("cosmo", None), ("multi_plane", False),
+        ("numerical_alpha_class", None), ("observed_convention_index", None),
+        ("z_source_convention", None), ("cosmo_interp", False), ("z_interp_stop", None),
+        ("num_z_interp", 100), ("kwargs_interp", None),
+    ),
+    "LightModel": (
+        ("light_model_list", _NO_DEFAULT), ("deflection_scaling_list", None),
+        ("source_redshift_list", None), ("smoothing", 0.001), ("sersic_major_axis", None),
+    ),
+    "ImageModel": (
+        ("data_class", _NO_DEFAULT), ("psf_class", _NO_DEFAULT), ("lens_model_class", None),
+        ("source_model_class", None), ("lens_light_model_class", None),
+        ("point_source_class", None), ("extinction_class", None),
+        ("kwargs_numerics", None), ("kwargs_pixelbased", None),
+    ),
+    # The keys kwargs_numerics may hold: Numerics.__init__ without pixel_grid and psf.
+    "kwargs_numerics": (
+        ("supersampling_factor", 1), ("compute_mode", "regular"),
+        ("supersampling_convolution", False), ("supersampling_kernel_size", 5),
+        ("flux_evaluate_indexes", None), ("supersampled_indexes", None),
+        ("compute_indexes", None), ("point_source_supersampling_factor", 1),
+        ("convolution_kernel_size", None), ("convolution_type", "fft_static"),
+        ("truncation", 4),
+    ),
 }
 # The arguments the field comparisons already judge. kernel_point_source is judged by
 # the PIXEL rule below; GAUSSIAN and NONE never read it.
@@ -137,8 +166,20 @@ _DESCRIBED_ARGUMENTS = {
     "data_configure_simple": frozenset({"numPix", "deltaPix", "exposure_time", "background_rms"}),
     "PSF": frozenset({"psf_type", "fwhm", "pixel_size", "kernel_point_source"}),
     "ImageData": frozenset(),
+    # z_lens and z_source are in the parameter set: the redshift check judges them, not these defaults.
+    "LensModel": frozenset({"lens_model_list", "z_lens", "z_source"}),
+    "LightModel": frozenset({"light_model_list"}),
+    # lens_light_model_class, point_source_class and extinction_class change the image only when
+    # image() also gets kwargs_lens_light, kwargs_ps or kwargs_extinction, which the extra-render-kwargs
+    # check already judges. kwargs_numerics is judged key by key.
+    "ImageModel": frozenset({
+        "data_class", "psf_class", "lens_model_class", "source_model_class", "kwargs_numerics",
+        "lens_light_model_class", "point_source_class", "extinction_class",
+    }),
+    "kwargs_numerics": frozenset(),
 }
 _EXTRA_POSITIONAL = "<positional>"  # stands for arguments past the end of a signature
+_OPAQUE_NUMERICS = "<kwargs_numerics>"  # stands for a kwargs_numerics the check cannot read
 # The keys of data_configure_simple's dict: ImageData(**kwargs_data, background_rms=None) gives
 # background_rms twice, and Python raises TypeError.
 _KWARGS_DATA_KEYS = frozenset({
@@ -147,10 +188,10 @@ _KWARGS_DATA_KEYS = frozenset({
 
 # The leading parameters of the calls the check follows (identical in 1.9.2 and 1.14).
 _PARAMETERS = {
-    "LensModel": ("lens_model_list",),
-    "LightModel": ("light_model_list",),
+    "LensModel": tuple(name for name, _ in _BUILDER_SIGNATURES["LensModel"]),
+    "LightModel": tuple(name for name, _ in _BUILDER_SIGNATURES["LightModel"]),
     "PSF": tuple(name for name, _ in _BUILDER_SIGNATURES["PSF"]),
-    "ImageModel": ("data_class", "psf_class", "lens_model_class", "source_model_class"),
+    "ImageModel": tuple(name for name, _ in _BUILDER_SIGNATURES["ImageModel"]),
     "data_configure_simple": tuple(name for name, _ in _BUILDER_SIGNATURES["data_configure_simple"]),
     "image": (
         "kwargs_lens", "kwargs_source", "kwargs_lens_light", "kwargs_ps",
@@ -191,7 +232,7 @@ _MUTATING_FUNCS = frozenset({
 _DYNAMIC_ESCAPE_UNAMBIGUOUS = frozenset({
     "__import__", "_getframe", "__main__", "f_globals", "f_locals", "f_builtins",
     "__globals__", "__builtins__", "__getattribute__", "__self__", "__subclasses__",
-    "__code__", "FunctionType", "CodeType", "LambdaType",
+    "__code__", "__closure__", "cell_contents", "FunctionType", "CodeType", "LambdaType",
 })
 _DYNAMIC_ESCAPE_NAMES = frozenset({
     "get_type_hints", "ForwardRef",
@@ -201,6 +242,10 @@ _DYNAMIC_ESCAPE_NAMES = frozenset({
 _UNSAFE_SERIALIZATION_MODULES = frozenset({
     "pickle", "_pickle", "cPickle", "marshal", "dill", "cloudpickle", "shelve",
 })
+# Modules that find or patch an object by its name. Only importing one counts: "mock" and
+# "patch" are ordinary words in a lensing script (a mock image, a matplotlib patch).
+_LOOKUP_MODULES = frozenset({"pkgutil", "pydoc", "unittest", "mock"})
+_ESCAPE_MODULES = _UNSAFE_SERIALIZATION_MODULES | _LOOKUP_MODULES
 _IDENT_RE = re.compile(r"[A-Za-z_]\w*")
 _ALL_EXTRACTED_FIELDS = (
     "lens_model_list", "source_model_list", "kwargs_lens", "kwargs_source",
@@ -1914,13 +1959,19 @@ def _has_lenstronomy_escape(tree: ast.Module) -> bool:
         return False
 
     lens_names: set[str] = set()
+    packages: set[str] = set()  # names of the package itself, which has __version__
+    imports: Counter[str] = Counter()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
                 if alias.name == "lenstronomy" or alias.name.startswith("lenstronomy."):
                     if _in_class_body_scope(node):
                         return True
-                    lens_names.add(alias.asname or alias.name.split(".")[0])
+                    name = alias.asname or "lenstronomy"
+                    lens_names.add(name)
+                    imports[name] += 1
+                    if alias.asname is None or alias.name == "lenstronomy":
+                        packages.add(name)
         elif isinstance(node, ast.ImportFrom):
             if (
                 node.level == 0
@@ -1934,20 +1985,34 @@ def _has_lenstronomy_escape(tree: ast.Module) -> bool:
                         lens_names.update(_BUILDERS)
                     else:
                         lens_names.add(alias.asname or alias.name)
+                    imports[alias.asname or alias.name] += 1
 
     if not lens_names:
         return False
 
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.For, ast.AsyncFor)) and isinstance(node.target, ast.Attribute):
-            if _root_name(node.target.value) in lens_names:
-                return True
+    # Names that nothing but a lenstronomy import binds.
+    sites = _binding_sites(tree)
+    only_imported = {name for name, count in imports.items() if sites[name] == count}
+
+    def _is_version(value: ast.AST) -> bool:
+        """True for ``lenstronomy.__version__``: a plain string, so its name isn't tracked."""
+        return (
+            isinstance(value, ast.Attribute)
+            and value.attr == "__version__"
+            and isinstance(value.value, ast.Name)
+            and value.value.id in packages
+            and value.value.id in only_imported
+        )
 
     changed = True
     while changed:
         changed = False
         for node in ast.walk(tree):
-            if isinstance(node, ast.Assign) and _root_name(node.value) in lens_names:
+            if (
+                isinstance(node, ast.Assign)
+                and _root_name(node.value) in lens_names
+                and not _is_version(node.value)
+            ):
                 if _in_class_body_scope(node):
                     return True
                 for target in node.targets:
@@ -1959,6 +2024,7 @@ def _has_lenstronomy_escape(tree: ast.Module) -> bool:
                 and node.value is not None
                 and isinstance(node.target, ast.Name)
                 and _root_name(node.value) in lens_names
+                and not _is_version(node.value)
             ):
                 if _in_class_body_scope(node):
                     return True
@@ -1974,10 +2040,18 @@ def _has_lenstronomy_escape(tree: ast.Module) -> bool:
                 return True
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) and node.id in lens_names:
             cur: ast.AST = node
+            attrs: list[str] = []
             while isinstance(parents.get(cur), ast.Attribute):
                 cur = parents[cur]
+                attrs.append(cur.attr)
+            if "mro" in attrs or "__get__" in attrs or "__call__" in attrs:
+                return True
             parent = parents.get(cur)
-            if isinstance(cur, ast.Attribute) and cur.attr == "__version__":
+            if (
+                isinstance(cur, ast.Attribute)
+                and cur.attr == "__version__"
+                and isinstance(cur.ctx, ast.Load)
+            ):
                 continue
             if isinstance(parent, ast.Call) and parent.func is cur:
                 continue
@@ -1993,7 +2067,22 @@ def _has_lenstronomy_escape(tree: ast.Module) -> bool:
                 isinstance(parent, ast.Call)
                 and isinstance(parent.func, ast.Name)
                 and parent.func.id in ("isinstance", "issubclass")
-                and parent.func.id not in _bound_names(tree)
+                and parent.func.id not in sites
+                and len(parent.args) == 2
+                and parent.args[1] is cur
+                and not parent.keywords
+            ):
+                continue
+            if (
+                isinstance(parent, ast.Compare)
+                and len(parent.ops) == 1
+                and isinstance(parent.ops[0], ast.IsNot)
+                and len(parent.comparators) == 1
+                and isinstance(parent.comparators[0], ast.Constant)
+                and parent.comparators[0].value is None
+                and parent.left is node
+                and node.id in only_imported
+                and isinstance(parents.get(parent), ast.Assert)
             ):
                 continue
             return True
@@ -2260,10 +2349,10 @@ def _has_dynamic_escape(tree: ast.Module) -> bool:
                 return True
         if isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.name.split(".", 1)[0] in _UNSAFE_SERIALIZATION_MODULES:
+                if alias.name.split(".", 1)[0] in _ESCAPE_MODULES:
                     return True
         if isinstance(node, ast.ImportFrom) and node.module:
-            if node.module.split(".", 1)[0] in _UNSAFE_SERIALIZATION_MODULES:
+            if node.module.split(".", 1)[0] in _ESCAPE_MODULES:
                 return True
             if any(part in _DYNAMIC_ESCAPE_NAMES for part in node.module.split(".")):
                 return True
@@ -2339,6 +2428,8 @@ def _arguments(
             for k, v in mapping.items():
                 if isinstance(k, str):
                     bind(k, v)
+                else:
+                    opaque = True  # Python raises TypeError: keywords must be strings
         else:
             opaque = True
     for name in twice:
@@ -2348,13 +2439,46 @@ def _arguments(
     if opaque:
         for name in names:
             out.setdefault(name, UNRESOLVED)
+        if extra_positional is not None:
+            out[extra_positional] = UNRESOLVED
     return out
 
 
 def _undescribed_arguments(builder: str, args: dict[str, Any]) -> dict[str, Any]:
-    """The arguments the call passes that the validated parameter set does not describe."""
-    described = _DESCRIBED_ARGUMENTS[builder]
-    return {k: v for k, v in args.items() if k not in described}
+    """The arguments the call passes that the validated parameter set does not describe.
+
+    One that equals its default is left out, so two builders that differ only in
+    writing a default out stay equal when their branches meet.
+    """
+    described, defaults = _DESCRIBED_ARGUMENTS[builder], dict(_BUILDER_SIGNATURES[builder])
+    return {
+        k: v
+        for k, v in args.items()
+        if k not in described
+        and not (defaults.get(k, _NO_DEFAULT) is not _NO_DEFAULT and _argument_is_default(defaults[k], v))
+    }
+
+
+def _undescribed_numerics(value: Any) -> dict[str, Any]:
+    """The keys of kwargs_numerics that are not at Numerics' default.
+
+    A kwargs_numerics the check cannot read (computed at runtime, not a dict, or with a
+    key that is not a string) is reported under ``_OPAQUE_NUMERICS``.
+    """
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        return {_OPAQUE_NUMERICS: UNRESOLVED}
+    defaults = dict(_BUILDER_SIGNATURES["kwargs_numerics"])
+    out: dict[str, Any] = {}
+    for key, item in value.items():
+        if not isinstance(key, str):
+            out[_OPAQUE_NUMERICS] = UNRESOLVED
+        elif key in defaults and item != UNRESOLVED and _argument_is_default(defaults[key], item):
+            continue
+        else:
+            out[key] = item
+    return out
 
 
 def _build(
@@ -2397,7 +2521,9 @@ def _build(
         }
         if call.args:
             extras[_EXTRA_POSITIONAL] = UNRESOLVED
-        return _Built("ImageData", {"config": snapshot, "extras": extras}, _new_ids(alloc))
+        return _Built(
+            "ImageData", {"config": snapshot, "extras": _undescribed_arguments("ImageData", extras)}, _new_ids(alloc)
+        )
     given_twice: set[str] = set()
     args = _arguments(
         call, symbols, _PARAMETERS[name], alloc, built, mutated, bound, given_twice,
@@ -2431,14 +2557,16 @@ def _build(
         return _Built(
             "ImageModel",
             {"data": args.get("data_class"), "psf": args.get("psf_class"),
-             "lens": args.get("lens_model_class"), "source": args.get("source_model_class")},
+             "lens": args.get("lens_model_class"), "source": args.get("source_model_class"),
+             "extras": _undescribed_arguments(name, args),
+             "numerics": _undescribed_numerics(args.get("kwargs_numerics"))},
             _new_ids(alloc),
         )
     # LensModel/LightModel read the model-name list at construction time, so snapshot it.
     models = args.get(_PARAMETERS[name][0], _MISSING)
     if isinstance(models, list):
         models = _TrackedList(models, _new_ids(alloc)) if alloc else list(models)
-    return _Built(name, {"models": models}, _new_ids(alloc))
+    return _Built(name, {"models": models, "extras": _undescribed_arguments(name, args)}, _new_ids(alloc))
 
 
 def _truth(node: ast.AST, symbols: dict[str, Any], bound: frozenset[str] = frozenset()) -> bool | None:
@@ -2594,12 +2722,12 @@ def _direct_nonlocals(stmts: list[ast.stmt]) -> set[str]:
 def _reachable_shared_writes(
     fn: ast.FunctionDef | ast.AsyncFunctionDef,
     functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
-) -> tuple[set[str], set[tuple[str, int]], set[str], set[int]]:
-    """Return ``(globals, nonlocals, free_reads, reached_fn_ids)`` reachable from ``fn``."""
+) -> tuple[set[str], set[tuple[str, int]], set[str], list[ast.FunctionDef | ast.AsyncFunctionDef]]:
+    """Return ``(globals, nonlocals, free_reads, reached_fns)`` reachable from ``fn``."""
     g_names: set[str] = set()
     nl_names: set[tuple[str, int]] = set()
     free_reads: set[str] = set()
-    seen: set[int] = {id(fn)}
+    reached = {id(fn): fn}
     todo: list[ast.FunctionDef | ast.AsyncFunctionDef] = [fn]
     while todo:
         cur = todo.pop()
@@ -2613,10 +2741,18 @@ def _reachable_shared_writes(
                 if node.id not in cur_locals:
                     free_reads.add(node.id)
                 callee = functions.get(node.id)
-                if callee is not None and id(callee) not in seen:
-                    seen.add(id(callee))
+                if callee is not None and id(callee) not in reached:
+                    reached[id(callee)] = callee
                     todo.append(callee)
-    return g_names, nl_names, free_reads, seen
+    return g_names, nl_names, free_reads, list(reached.values())
+
+
+def _reads_image(fns: list[ast.FunctionDef | ast.AsyncFunctionDef]) -> bool:
+    """Does any of ``fns`` read an ``image`` attribute, so that it may render?"""
+    return any(
+        isinstance(node, ast.Attribute) and node.attr == "image" and isinstance(node.ctx, ast.Load)
+        for fn in fns for node in ast.walk(fn)
+    )
 
 
 def _propagated_nonlocals(
@@ -3101,6 +3237,7 @@ class _Walker:
         self._next_obj_id = 0
         self._next_render_id = 0
         self._lenstronomy_ids: set[int] = set()
+        self._class_reached = False  # type(x) or x.__class__ gave the script a lenstronomy class
         self._image_model_ids: set[int] = set()
         self._data_value_ids: set[int] = set()
         self._flat_dict_ids: set[int] = set()
@@ -4521,12 +4658,17 @@ class _Walker:
         if self._walked_before(fn, state):
             return
 
+        names = tuple(sorted(self.read_names(fn) - self.safe_rebound_names(fn)))
         if not self._escaping:
             self._escape_seen = set()
-        if fn.name in self.active or id(fn) in self._escape_seen:
+        if id(fn) in self._escape_seen:
+            if fn.name in self.active:
+                self._cut(fn, state)  # its own body calls it again, and a name it reads has changed
             return
         self._escape_seen.add(id(fn))
+        walked, mutated, escaped = dict(state.walked), self._all_mutated(state), set(self._escaped)
         trial = state.copy()
+        trial.walked[id(fn)] = (names, _snapshot(trial, names))  # until such a change, a call inside adds nothing
         was, self._escaping = self._escaping, True
         self._global_writes.append(set())
         self._nonlocal_writes.append(set())
@@ -4558,7 +4700,17 @@ class _Walker:
         self._may_rebind(shared, state)
         names = tuple(sorted(self.read_names(fn) - self.safe_rebound_names(fn)))
         state.walked[id(fn)] = (names, _snapshot(state, names))
+        if fn.name in self.active:  # only what the rest of a recursion may do: see _cut
+            state.walked = walked
+            self._forgot_value |= self._all_mutated(state) != mutated
+            left = self._escaped.keys() - escaped
+            if left and _reads_image(_reachable_shared_writes(fn, self.functions)[3]):
+                self._escaped_early |= left
         self._record_exc_point(state)
+
+    def _all_mutated(self, state: _State) -> set[int]:
+        """The objects unknown on this path, or where an enclosing ``try`` or ``with`` may catch an exception."""
+        return state.mutated.union(*(scope.full.mutated for scope in self._exc_scopes))
 
     def _default_target_ids(self, expr: ast.expr, state: _State, built: dict[int, Any] | None) -> set[int]:
         """The tracked objects a default expression holds: editing the parameter edits them."""
@@ -5340,6 +5492,9 @@ class _Walker:
             self._mutable_target_ids(node.value, state, built) | self._expr_aliases(node.value, state)
         ) & self._lenstronomy_ids
         if lenstronomy_ids:
+            if node.attr == "__class__":
+                self._class_reached = True
+                lenstronomy_ids = self._lenstronomy_ids
             self.invalidate(lenstronomy_ids, state)
             if node.attr == "image":
                 state.found["rendered"] = UNRESOLVED
@@ -5366,7 +5521,8 @@ class _Walker:
         built: dict[int, Any] | None = None,
         *,
         include_receiver: bool = False,
-    ) -> None:
+    ) -> set[int]:
+        """Invalidate the tracked objects the call hands over, and return their ids."""
         escaped: set[int] = set()
         for arg in call.args:
             escaped.update(self._expr_tracked_ids(arg, state, built, include_self=True))
@@ -5377,6 +5533,7 @@ class _Walker:
             escaped.update(self._expr_tracked_ids(call.func.value, state, built, include_self=True))
         if escaped:
             self.invalidate(escaped, state)
+        return escaped
 
     def calls(
         self,
@@ -5667,6 +5824,8 @@ class _Walker:
         attr_val = _resolve(attr_node, state.symbols, built=built, mutated=state.mutated, bound=self.bound_names)
         obj_ids = self._expr_tracked_ids(obj_node, state, built, include_self=True)
         if obj_ids & self._lenstronomy_ids:
+            if attr_val == "__class__":
+                self._class_reached = True
             self.invalidate(obj_ids & self._lenstronomy_ids, state)
             if attr_val == "image" or (attr_val == UNRESOLVED and (obj_ids & self._image_model_ids)):
                 state.found["rendered"] = UNRESOLVED
@@ -5813,6 +5972,17 @@ class _Walker:
                 return False
             return self.run(fn, call, state, built)
         if not modeled and not self._is_safe_unmodeled_builtin(call, state, built, in_loop_iter):
+            if (
+                isinstance(call.func, ast.Name)
+                and call.func.id == "type"
+                and call.func.id not in self.bound_names
+                and any(
+                    self._expr_tracked_ids(arg, state, built, include_self=True) & self._lenstronomy_ids
+                    for arg in call.args
+                )
+            ):
+                self._class_reached = True
+                self.invalidate(self._lenstronomy_ids, state)
             self._escape_call_args(call, state, built, include_receiver=True)
             self.run_escaped(state)
         is_render = name == "image" and isinstance(call.func, ast.Attribute)
@@ -5886,7 +6056,8 @@ class _Walker:
             "kwargs_source": args.get("kwargs_source", _MISSING),
             "unconvolved": args.get("unconvolved", _RENDER_FLAG_DEFAULTS["unconvolved"]),
             "source_add": args.get("source_add", _RENDER_FLAG_DEFAULTS["source_add"]),
-            "image_model": recv_val,
+            # A class that was handed out may be patched, also for objects built since then.
+            "image_model": UNRESOLVED if self._class_reached else recv_val,
             **{k: args.get(k) for k in _EXTRA_RENDER_KWARGS},
         }
         if self._forgot_value and self._raises and previous is not None and previous != found["rendered"]:
@@ -6166,6 +6337,63 @@ class _Walker:
             if value_ids:
                 state.value_aliases[name] = value_ids
 
+    def _cut(
+        self,
+        fn: ast.FunctionDef | ast.AsyncFunctionDef,
+        state: _State,
+        built: dict[int, Any] | None = None,
+        *,
+        arg_ids: set[int] | frozenset[int] = frozenset(),
+    ) -> None:
+        """The walk stops at ``fn``: what it, or a function it reaches, may do counts as done.
+
+        The escaped functions don't count as walked: one may render again after the next render, so a
+        later call has to walk it again. And once a known value is unknown, a branch that never runs
+        may be walked (see _replace_def).
+        """
+        walked, mutated = dict(state.walked), self._all_mutated(state)
+        self.run_escaped(state)
+        state.walked = walked
+        self._forgot_value |= self._all_mutated(state) != mutated
+        cut_globals, cut_nonlocals, cut_reads, reached = _reachable_shared_writes(fn, self.functions)
+        escaped_ids: set[int] = set()
+        for name in cut_reads:
+            escaped_ids.update(
+                self._expr_tracked_ids(ast.Name(id=name, ctx=ast.Load()), state, built, include_self=True)
+            )
+        renders = _reads_image(reached)
+        left: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
+        for r in reached:
+            for ids in self._default_ids.get(id(r), {}).values():
+                escaped_ids.update(ids)
+            nodes = list(ast.walk(r))
+            called = {id(n.func) for n in nodes if isinstance(n, ast.Call)}
+            for node in nodes:
+                # A function it leaves behind may run at any later call the check can't follow.
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node is not r:
+                    left.append(node)
+                elif isinstance(node, ast.Lambda):
+                    left.append(self.lambda_def(node))
+                elif isinstance(node, ast.Name) and id(node) not in called and node.id in self.functions:
+                    left.append(self.functions[node.id])
+        for f in left:
+            if renders and id(f) not in self._escaped:
+                self._escaped_early.add(id(f))  # it may render only later: see _walked_before
+            self._escaped[id(f)] = f
+        if renders or (escaped_ids | arg_ids) & self._image_model_ids:
+            state.found["rendered"] = UNRESOLVED
+        if escaped_ids:
+            self._forgot_value = True
+            self.invalidate(escaped_ids, state)
+        if self._global_writes:
+            self._global_writes[-1].update(cut_globals)
+        if self._nonlocal_writes:
+            self._nonlocal_writes[-1].update(cut_nonlocals)
+        cut_names = cut_globals | {n for n, _ in cut_nonlocals}
+        self._maybe_rebound |= cut_names
+        self._may_rebind(cut_names, state)
+        self._record_exc_point(state)
+
     def run(
         self,
         fn: ast.FunctionDef | ast.AsyncFunctionDef,
@@ -6181,27 +6409,9 @@ class _Walker:
 
         Returns True when the function never returns (every path raises or exits).
         """
-        if fn.name in self.active or len(self.active) >= _MAX_CALL_DEPTH:
-            self._escape_call_args(call, state, built)
-            cut_globals, cut_nonlocals, cut_reads, cut_reached = _reachable_shared_writes(fn, self.functions)
-            escaped_ids: set[int] = set()
-            for name in cut_reads:
-                escaped_ids.update(
-                    self._expr_tracked_ids(ast.Name(id=name, ctx=ast.Load()), state, built, include_self=True)
-                )
-            for fn_id in cut_reached:
-                for ids in self._default_ids.get(fn_id, {}).values():
-                    escaped_ids.update(ids)
-            if escaped_ids:
-                self._forgot_value = True
-                self.invalidate(escaped_ids, state)
-            if self._global_writes:
-                self._global_writes[-1].update(cut_globals)
-            if self._nonlocal_writes:
-                self._nonlocal_writes[-1].update(cut_nonlocals)
-            cut_names = cut_globals | {n for n, _ in cut_nonlocals}
-            self._maybe_rebound |= cut_names
-            self._may_rebind(cut_names, state)
+        # escape_function() may walk a running function once more: it bounds that itself.
+        if (fn.name in self.active and not escaped) or len(self.active) >= _MAX_CALL_DEPTH:
+            self._cut(fn, state, built, arg_ids=self._escape_call_args(call, state, built))
             return False
         a = fn.args
         positional = [p.arg for p in (*a.posonlyargs, *a.args)]
@@ -7018,10 +7228,15 @@ def extract_lenstronomy_inputs(code: str) -> _Extracted:
         model = _component(image_model, role, kind, f)
         if isinstance(model, _Built):
             setattr(found, attr, model.fields["models"])
+            found.builder_extras[kind] = model.fields["extras"]
         elif model == UNRESOLVED:
             setattr(found, attr, UNRESOLVED)
         elif model is None:
             setattr(found, attr, f.get(f"assigned:{attr}", _MISSING))
+
+    if isinstance(image_model, _Built) and image_model.kind == "ImageModel":
+        found.builder_extras["ImageModel"] = image_model.fields["extras"]
+        found.builder_extras["kwargs_numerics"] = image_model.fields["numerics"]
 
     psf = _component(image_model, "psf", "PSF", f)
     if isinstance(psf, _Built):
@@ -7080,6 +7295,8 @@ def _argument_is_default(default: Any, actual: Any) -> bool:
         return actual is None
     if isinstance(default, bool):
         return isinstance(actual, (bool, int)) and bool(actual) == default
+    if isinstance(default, str):
+        return isinstance(actual, str) and actual == default
     return _numbers_match(default, actual)
 
 
@@ -7229,14 +7446,17 @@ def compare_code_to_params(code: str, params: LensParameterSet) -> CodeParamComp
         defaults = dict(_BUILDER_SIGNATURES[builder])
         for name, actual in sorted(extras.items()):
             field = f"{builder}.{name}"
-            if name not in defaults:
+            if name == _OPAQUE_NUMERICS:
+                unresolved.append("ImageModel.kwargs_numerics")
+            elif name not in defaults:
                 unknown_argument_fields.add(field)
                 unresolved.append(field)
             elif actual == UNRESOLVED or defaults[name] is _NO_DEFAULT:
                 unresolved.append(field)
             elif not _argument_is_default(defaults[name], actual):
                 omitted_default_fields.add(field)
-                diverged.append(FieldComparison(field=field, expected=defaults[name], actual=actual))
+                shown = f"a {actual.kind} object" if isinstance(actual, _Built) else _unwrap(actual)
+                diverged.append(FieldComparison(field=field, expected=defaults[name], actual=shown))
 
     messages: list[str] = list(found.output_errors)
     for d in diverged:
@@ -7265,6 +7485,10 @@ def compare_code_to_params(code: str, params: LensParameterSet) -> CodeParamComp
             messages.append(
                 f"{f}: not an argument lenstronomy 1.9.2 documents for this call, so its "
                 "effect on the image cannot be verified — remove it."
+            )
+        elif f in {f"ImageData.{key}" for key in _KWARGS_DATA_KEYS}:
+            messages.append(
+                f"{f}: kwargs_data already holds it — build ImageData(**kwargs_data) and leave it out."
             )
         elif f == _PSF_KERNEL_FIELD:
             messages.append(

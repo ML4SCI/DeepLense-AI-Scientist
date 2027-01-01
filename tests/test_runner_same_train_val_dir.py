@@ -41,6 +41,9 @@ def _run_main(monkeypatch, tmp_path, runner, val_dir):
 
     (tmp_path / "train").mkdir()
     (tmp_path / "val").mkdir()
+    if "--test-root" in extra:
+        (tmp_path / "test").mkdir()
+        extra = [str(tmp_path / "test") if arg == "t" else arg for arg in extra]
     monkeypatch.setattr(module, ref_name, stop)
     monkeypatch.setattr(sys, "argv", [
         path.name, "--data-root", str(tmp_path), "--train-dir", "train", "--val-dir", val_dir, *extra,

@@ -101,6 +101,28 @@ def test_family_parameter_range(family: ArchFamily):
     assert n_large > n_small
 
 
+# Places where ``dropout`` acts in the CONFIGS models: one before the classifier,
+# plus two in every block of vit and mlpmixer (two blocks) and hybrid (one block).
+DROPOUT_PLACES = {
+    ArchFamily.CNN: 1, ArchFamily.RESNET: 1, ArchFamily.EQUIVARIANT: 1,
+    ArchFamily.VIT: 5, ArchFamily.MLPMIXER: 5, ArchFamily.HYBRID: 3,
+}
+
+
+@pytest.mark.parametrize("family", sorted(CONFIGS, key=lambda f: f.value))
+def test_dropout_acts_where_the_description_says(family: ArchFamily):
+    """If this count changes, update the ``TrainingConfig.dropout`` description
+    and the ``build_model`` docstring too."""
+    model = build_model(_spec(family, *CONFIGS[family]), dropout=0.3)
+    places = 0
+    for m in model.modules():
+        if isinstance(m, torch.nn.Dropout):
+            places += m.p == 0.3
+        elif isinstance(m, torch.nn.MultiheadAttention):
+            places += m.dropout == 0.3
+    assert places == DROPOUT_PLACES[family]
+
+
 @pytest.mark.parametrize(
     ("depths", "widths", "blank"),
     [
