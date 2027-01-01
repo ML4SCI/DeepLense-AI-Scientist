@@ -381,10 +381,23 @@ async def main(argv: list[str] | None = None) -> int:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--mock", action="store_true", help="Offline scripted smoke test")
     mode.add_argument("--data-root", type=Path, help="Real Torch training")
-    parser.add_argument("--train-dir", default="train_small")
-    parser.add_argument("--val-dir", default="val")
-    parser.add_argument("--test-root", type=Path)
-    parser.add_argument("--classes", default="no_sub,cdm,axion")
+    parser.add_argument(
+        "--train-dir", default="train_small",
+        help="Folder with the training images, inside --data-root (default: %(default)s).",
+    )
+    parser.add_argument(
+        "--val-dir", default="val",
+        help="Folder with the validation images, inside --data-root (default: %(default)s).",
+    )
+    parser.add_argument(
+        "--test-root", type=Path,
+        help="Folder with the test images; required with --data-root, refused with --mock.",
+    )
+    parser.add_argument(
+        "--classes", default="no_sub,cdm,axion",
+        help="At least two class names separated by commas; the images are called "
+        "<class>_*.npy (default: %(default)s).",
+    )
     parser.add_argument("--model", help="Hosted ReAct model (defaults to DLENS_LLM)")
     parser.add_argument(
         "--skip-hosted",
@@ -402,7 +415,11 @@ async def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--planner-port", help="Local planner server port (provider default if unset)"
     )
-    parser.add_argument("--seeds", default="0,1,2")
+    parser.add_argument(
+        "--seeds", default="0,1,2",
+        help="Seeds separated by commas; every planner runs once per seed "
+        "(default: %(default)s).",
+    )
     parser.add_argument(
         "--max-runs", type=int, default=4, help="Per arm and seed, including baseline"
     )
