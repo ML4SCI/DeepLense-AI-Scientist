@@ -20,6 +20,11 @@ import pytest
 import dlens.agents._architecture_search as search_module
 import dlens.agents._models as models_module
 import scripts.run_judge_reliability as script
+import scripts.run_multi_seed as multi_seed
+from dlens.agents._scripted_search import make_scripted_generator, make_scripted_judge
+from dlens.schemas._downstream import DatasetRef
+from dlens.tools._inference import MockInferBackend
+from dlens.tools._training import MockTrainBackend
 from scripts.run_judge_reliability import clean_ranking, kendall_tau
 
 E2_ARTIFACT = Path(__file__).resolve().parents[1] / "docs" / "agent_reliability" / "e2_judge.json"
@@ -169,6 +174,148 @@ def test_main_exits_0_and_counts_attempts_when_some_trials_fail(monkeypatch, tmp
     code, result = _run_e2_with(monkeypatch, tmp_path, [RuntimeError("down"), list(range(10))])
     assert code == 0
     assert (result["summary"]["n_rankings"], result["summary"]["attempted"]) == (1, 2)
+
+
+def _cand(name, width, **changes):
+    return {"name": name, "family": "cnn", "input_shape": (150, 150), "channels": 1,
+            "num_classes": 3, "depths": [1, 1], "widths": [8, width], "rationale": "", **changes}
+
+
+# The judge sees cnn_a and cnn_b, and ranks cnn_b only. It never sees the default-size
+# candidate and the repeat in round 1, or round 2's candidates.
+ROUND_1 = [_cand("default_size", 8, depths=None, widths=None), _cand("cnn_a", 16),
+           _cand("repeat_of_a", 16), _cand("cnn_b", 24)]
+ROUND_2 = [_cand("cnn_c", 32), _cand("cnn_d", 40)]
+
+
+def _experiment_b(monkeypatch, tmp_path, batches, n_train=600, n_val=200):
+    """Run Experiment B offline: its metrics, its search record and the judge's prompts."""
+    prompts = []
+
+    class _Judge(search_module.ArchitectureJudge):
+        def __init__(self, **kwargs):
+            super().__init__(model=make_scripted_judge([1]))
+
+        async def arun(self, prompt):
+            prompts.append(prompt)
+            return await super().arun(prompt)
+
+    async def tune_and_test(**kwargs):
+        return {}
+
+    monkeypatch.setattr(multi_seed, "ArchitectureGenerator", lambda model: (
+        search_module.ArchitectureGenerator(model=make_scripted_generator(batches))))
+    monkeypatch.setattr(multi_seed, "ArchitectureJudge", _Judge)
+    monkeypatch.setattr(multi_seed, "TorchTrainBackend", lambda **kwargs: MockTrainBackend())
+    monkeypatch.setattr(multi_seed, "TorchInferBackend", MockInferBackend)
+    monkeypatch.setattr(multi_seed, "tune_and_test", tune_and_test)
+    classes = ["no_sub", "cdm", "axion"]
+    train, val = (DatasetRef(root=str(tmp_path), class_names=classes, image_shape=(150, 150),
+                             num_samples=n) for n in (n_train, n_val))
+    args = SimpleNamespace(
+        pipeline_runs=1, seeds=[0], num_candidates=4, top_k=2, rounds=len(batches),
+        refine_variants=2, candidate_epochs=1, tune_epochs=1, tune_iterations=1, test_root="",
+    )
+    asyncio.run(multi_seed.experiment_b(args, classes, train, val, None, "fake", str(tmp_path)))
+    run_dir = tmp_path / "experiment_b" / "expB_run0_seed0"
+    return (json.loads((run_dir / "metrics.json").read_text()),
+            json.loads((run_dir / "search_trajectory.json").read_text()), prompts)
+
+
+def _e2(monkeypatch, tmp_path, record, top_k=2):
+    """Run one E2 trial on ``record``: its report and the prompt the judge got."""
+    prompts = []
+
+    class _StubJudge:
+        def __init__(self, **kwargs):
+            pass
+
+        async def arun(self, prompt):
+            prompts.append(prompt)
+            return SimpleNamespace(output=SimpleNamespace(ranking=[0], reasoning=""))
+
+    monkeypatch.setattr(search_module, "ArchitectureJudge", _StubJudge)
+    monkeypatch.setattr(models_module, "OpenAIModel", lambda **kwargs: None)
+    source, out = tmp_path / "source.json", tmp_path / "e2.json"
+    source.write_text(json.dumps(record))
+    monkeypatch.setattr("sys.argv", [
+        "run_judge_reliability.py", "--out", str(out), "--source", str(source),
+        "--trials", "1", "--top-k", str(top_k),
+    ])
+    assert asyncio.run(script.main()) == 0
+    return json.loads(out.read_text()), prompts[0]
+
+
+def test_e2_gives_the_judge_the_prompt_of_a_one_round_search(monkeypatch, tmp_path):
+    metrics, _, search_prompts = _experiment_b(monkeypatch, tmp_path, [ROUND_1[:2] + ROUND_1[3:]])
+    report, prompt = _e2(monkeypatch, tmp_path, metrics)
+    assert prompt == search_prompts[0]
+    assert "600 training / 200 validation" in report["task"]
+    assert report["task_source"] == "source file"
+    assert [c["name"] for c in report["candidates"]] == ["cnn_a", "cnn_b"]
+    assert report["recorded_production_ranking"] == [1]
+
+
+def test_e2_gives_the_judge_the_round_one_prompt_of_a_two_round_search(
+    monkeypatch, tmp_path, capsys
+):
+    metrics, search, search_prompts = _experiment_b(monkeypatch, tmp_path, [ROUND_1, ROUND_2])
+    assert len(search_prompts) == 2 and len(metrics["candidates"]) == 6
+    # The top-level ranking is round 1's too; change it to see which one E2 records.
+    record = {**metrics, "round_records": search["round_records"], "judge_ranking": [0]}
+    report, prompt = _e2(monkeypatch, tmp_path, record)
+    assert prompt == search_prompts[0]
+    assert [c["name"] for c in report["candidates"]] == ["cnn_a", "cnn_b"]
+    assert report["recorded_production_ranking"] == [1]
+    with pytest.raises(SystemExit):
+        _e2(monkeypatch, tmp_path, record, top_k=3)
+    assert "must be between 1 and 2, the number of candidates" in capsys.readouterr().err
+
+
+def test_e2_uses_the_pilots_task_text_when_the_file_has_none(monkeypatch, tmp_path, capsys):
+    _, search, search_prompts = _experiment_b(
+        monkeypatch, tmp_path, [ROUND_1, ROUND_2], n_train=7200, n_val=1800)
+    report, prompt = _e2(monkeypatch, tmp_path, search)
+    assert prompt == search_prompts[0]
+    assert report["task"] == script.PILOT_TASK
+    assert report["task_source"].startswith("not in the source file")
+    assert f"task text: {report['task_source']}" in capsys.readouterr().out
+
+
+def test_e2_accepts_the_pilots_two_round_file(monkeypatch, tmp_path):
+    """It has no round_records, but lists round 1's candidates only, and all are ranked."""
+    names = ["cnn_a", "cnn_b", "cnn_c"]
+    report, _ = _e2(monkeypatch, tmp_path, {
+        "candidates": [_cand(n, 16 + 8 * i) for i, n in enumerate(names)],
+        "judge_ranking": [2, 0, 1], "shortlist_rounds": [[], []],
+    })
+    assert [c["name"] for c in report["candidates"]] == names
+    assert report["recorded_production_ranking"] == [2, 0, 1]
+
+
+@pytest.mark.parametrize("record, message", [
+    ({"candidates": ROUND_1[1:2] + ROUND_1[3:] + ROUND_2, "judge_ranking": [1, 0],
+      "shortlist_rounds": [[], []]}, "no round_records"),
+    ({"proposed": ROUND_1[1:2] + ROUND_1[3:] + ROUND_2, "judge_ranking": [1, 0],
+      "rounds": [[], []]}, "no round_records"),
+    ({"candidates": [_cand("same", 16), _cand("same", 24)], "judge_ranking": [1, 0]},
+     "round-1 candidate names are not unique"),
+], ids=["metrics", "search-result", "repeated-name"])
+def test_e2_refuses_a_file_that_does_not_show_what_the_judge_saw(
+    monkeypatch, tmp_path, capsys, record, message
+):
+    source, out = tmp_path / "source.json", tmp_path / "e2.json"
+    source.write_text(json.dumps(record))
+    monkeypatch.setattr(models_module, "OpenAIModel", lambda **kwargs: pytest.fail("built"))
+    monkeypatch.setattr("sys.argv", [
+        "run_judge_reliability.py", "--out", str(out), "--source", str(source), "--top-k", "2",
+    ])
+    with pytest.raises(SystemExit) as exc:
+        asyncio.run(script.main())
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert "argument --source: " in err and message in err
+    assert not out.exists()
 
 
 def test_main_refuses_to_overwrite_input(input_and_alias, monkeypatch, capsys):

@@ -4,9 +4,12 @@ Fixes the candidate set and the prompt, varies only sampling: the judge ranks th
 same 10 architectures N times. Measures whether the pre-training filter is a
 stable function of its input.
 
-Candidates are taken verbatim from a recorded search (default: the multi-seed
-pilot's experiment_b run, 10 candidates), so the input is exactly what the judge
-saw in production, including the params-per-candidate the prompt exposes.
+The task text and the candidates come from a recorded search (default: the
+multi-seed pilot's experiment_b run, 10 candidates), so every trial gets what the
+search's judge saw in round 1, including the params-per-candidate the prompt
+exposes. The pilot's file has no task text; ``PILOT_TASK`` stands in for it. The
+published artifact was made with a shorter text, see docs/AGENT_RELIABILITY.md
+section 2.
 
 Reported: pairwise Kendall tau across all N(N-1)/2 ranking pairs, how often each
 candidate lands in the top-4 (the cut that actually matters, since only the top-4
@@ -34,7 +37,7 @@ from pathlib import Path
 
 from dlens.config import _env
 from dlens.tools._console import escape_unencodable_stdout
-from dlens.tools._rank_validity import kendall_tau_b
+from dlens.tools._rank_validity import judge_ranks, kendall_tau_b
 
 PILOT = os.path.expanduser(
     "~/GSoC/deeplense_artifacts/pilot/experiment_b/expB_run0_seed0/metrics.json"
@@ -42,9 +45,14 @@ PILOT = os.path.expanduser(
 PUBLISHED_E2_ARTIFACT = (
     Path(__file__).resolve().parent.parent / "docs" / "agent_reliability" / "e2_judge.json"
 )
-TASK = (
-    "Classify 150x150 grayscale strong-lensing images into 3 dark-matter "
-    "substructure classes (no_sub, cdm, axion). 7200 training images, 1800 validation."
+# Experiment B's task text (run_multi_seed.py) with the pilot's numbers, for files
+# written before experiment_b() saved its text as "task".
+PILOT_TASK = (
+    "Task: 3-class image classification of simulated strong gravitational-lensing "
+    "images (classes: no_sub, cdm, axion). Images are 150x150, 1 channel. "
+    "7200 training / 1800 validation samples. Both underfitting and overfitting "
+    "have been observed on this data depending on configuration — judge capacity "
+    "on the numbers, not by assumption."
 )
 
 
@@ -69,6 +77,27 @@ def clean_ranking(raw: list[int], n: int) -> list[int]:
     """
     ranking = list(dict.fromkeys(i for i in raw if 0 <= i < n))
     return ranking + [i for i in range(n) if i not in ranking]
+
+
+def round_one(rec: dict) -> tuple[list[dict], list[int]]:
+    """The candidates the round-1 judge saw, in its order, and its recorded ranking.
+
+    Raises ``ValueError`` when the record doesn't say which candidates those were.
+    """
+    ranks = judge_ranks(rec)
+    records = rec.get("round_records")
+    rounds = rec.get("shortlist_rounds") or rec.get("rounds") or []
+    # Without round records, later rounds' candidates are in the same list, unranked.
+    # The pilot's file also has two rounds, but it lists round 1's ten only, all ranked.
+    if not records and len(rounds) > 1 and None in ranks.values():
+        raise ValueError(
+            f"the search ran {len(rounds)} rounds and the file has no round_records, so "
+            f"it doesn't show which candidates the round-1 judge saw; pass the run's "
+            f"search_trajectory.json instead"
+        )
+    first = records[0] if records else rec
+    by_name = {c["name"]: c for c in first.get("proposed") or first["candidates"]}
+    return [by_name[name] for name in ranks], first["judge_ranking"]
 
 
 async def main() -> int:
@@ -107,7 +136,11 @@ async def main() -> int:
     from dlens.schemas._model_design import ArchitectureSpec
 
     rec = json.load(open(args.source))
-    n_candidates = len(rec["candidates"])
+    try:
+        candidates, recorded_ranking = round_one(rec)
+    except ValueError as exc:
+        p.error(f"argument --source: {exc}")
+    n_candidates = len(candidates)
     if not 1 <= args.top_k <= n_candidates:
         p.error(
             f"argument --top-k: must be between 1 and {n_candidates}, "
@@ -116,7 +149,7 @@ async def main() -> int:
     # The recorded candidate dicts carry name/family/depths/widths/params_m; rebuild
     # specs so the listing is byte-identical in shape to production.
     specs = []
-    for c in rec["candidates"]:
+    for c in candidates:
         specs.append(ArchitectureSpec.model_validate({
             "name": c["name"], "family": c["family"], "input_shape": [150, 150],
             "channels": 1, "num_classes": 3, "depths": c["depths"], "widths": c["widths"],
@@ -126,18 +159,24 @@ async def main() -> int:
         f"[{i}] name={c.name} family={c.family.value} depths={c.depths} "
         f"widths={c.widths} params={_params_m(c)}M" for i, c in enumerate(specs)
     )
-    prompt = f"{TASK}\n\nCandidates:\n{listing}\n\nRank all candidate indices."
+    task, task_source = rec.get("task"), "source file"
+    if task is None:
+        task = PILOT_TASK
+        task_source = "not in the source file: Experiment B's text with the pilot's numbers"
+    prompt = f"{task}\n\nCandidates:\n{listing}\n\nRank all candidate indices."
     judge = ArchitectureJudge(model=OpenAIModel(model_name=args.model))
 
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
     print(f"=== E2: {len(specs)} fixed candidates, {args.trials} trials, {args.model} ===")
+    print(f"   task text: {task_source}")
     for i, c in enumerate(specs):
         print(f"   [{i}] {c.name:<44} {_params_m(c)}M")
 
     out = {"model": args.model, "trials": args.trials, "source": args.source,
-           "task": TASK, "candidates": [{"index": i, "name": c.name,
-                                         "params_m": _params_m(c)} for i, c in enumerate(specs)],
-           "recorded_production_ranking": rec["judge_ranking"], "runs": []}
+           "task": task, "task_source": task_source,
+           "candidates": [{"index": i, "name": c.name, "params_m": _params_m(c)}
+                          for i, c in enumerate(specs)],
+           "recorded_production_ranking": recorded_ranking, "runs": []}
     rankings = []
     for t in range(args.trials):
         t0 = time.monotonic()
