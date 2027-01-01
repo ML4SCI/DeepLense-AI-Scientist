@@ -6141,12 +6141,19 @@ class _Walker:
         if not self._global_writes:
             return  # Already back at module scope. No enclosing frame needs a snapshot.
         for name in names:
-            # A definite shared write replaces an earlier one. Local assignments
-            # only change the visible binding, leaving this snapshot intact.
+            # preserve aliases across shared name declarations, even if the declaration is written to, or conditionally skipped
             value = dst.symbols.get(name)
             ids = _obj_ids(value).union(dst.aliases.get(name, ()))
             nested = _all_tracked_ids(value).union(dst.value_aliases.get(name, ()))
-            dst.propagated[name] = ids, frozenset(nested)
+            ## preserve information about the value that the variable had before the call
+            old_ids, old_nested  = dst.propagated.get(name,(frozenset(),frozenset()))
+
+            ## take union of old and new ids and nested tracked objects
+            dst.propagated[name] = (
+                old_ids | ids,
+                old_nested | frozenset(nested)
+            )
+
 
     def _escape_changed(
         self, defs: list[ast.FunctionDef | ast.AsyncFunctionDef], names: set[str], state: _State
