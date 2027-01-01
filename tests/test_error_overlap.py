@@ -1,6 +1,8 @@
 """Offline tests for checkpoint error-overlap analysis."""
 
+import errno
 import json
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -12,7 +14,6 @@ from scripts.analyze_error_overlap import (
     compute_overlap,
     load_checkpoint,
     main,
-    published_hashes,
     summarize_overlap,
 )
 
@@ -147,15 +148,19 @@ def test_summarize_overlap():
 @pytest.fixture
 def cli_args(tmp_path):
     args = []
+    root = Path(__file__).resolve().parents[1] / "docs" / "model1_measured_run"
 
-    for run in ("a", "b"):
-        hashes = published_hashes(run.upper())
+    # Read checkpoint identities independently of the summary loader under test.
+    for run, folder in (("a", root / "checkpoint_comparison"), ("b", root)):
         args.append(f"--set-{run}")
 
         for seed in range(5):
+            report = folder / f"seed{seed}" / "val_calibration.json"
+            metadata = json.loads(report.read_bytes())["provenance"]["run_metadata"]
+
             path = tmp_path / f"{run}{seed}.json"
             payload = make_payload(seed)
-            payload["run_metadata"]["checkpoint_sha256"] = hashes[seed]
+            payload["run_metadata"]["checkpoint_sha256"] = metadata["checkpoint_sha256"]
 
             path.write_text(json.dumps(payload), encoding="utf-8")
             args.append(str(path))
@@ -264,3 +269,73 @@ def test_cli_preserves_existing_report(cli_args, tmp_path):
 
     assert exc.value.code == 2
     assert output.read_text(encoding="utf-8") == "original"
+
+
+@pytest.mark.parametrize(
+    "failure",
+    ["disk_full", "interrupt", "close", "cleanup_denied"],
+)
+def test_cli_report_write_failure(cli_args, tmp_path, monkeypatch, capsys, failure):
+    output = tmp_path / "report.json"
+    args = [*cli_args, "--output", str(output)]
+    original_open = Path.open
+
+    def open_with_failure(path, *args, **kwargs):
+        stream = original_open(path, *args, **kwargs)
+        if path != output:
+            return stream
+
+        write, close = stream.write, stream.close
+
+        def partial_write(text):
+            write(text[:10])
+            stream.flush()
+
+            if failure == "interrupt":
+                raise KeyboardInterrupt
+
+            raise OSError(errno.ENOSPC, "simulated disk full")
+
+        def failed_close():
+            close()
+            raise OSError(errno.ENOSPC, "simulated disk full")
+
+        if failure == "close":
+            stream.close = failed_close
+        else:
+            stream.write = partial_write
+
+        return stream
+
+    def deny_cleanup(path, **kwargs):
+        assert path == output
+        raise PermissionError("simulated cleanup denied")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", open_with_failure)
+
+        if failure == "cleanup_denied":
+            patch.setattr(Path, "unlink", deny_cleanup)
+
+        if failure == "interrupt":
+            with pytest.raises(KeyboardInterrupt):
+                main(args)
+        else:
+            with pytest.raises(SystemExit) as exc:
+                main(args)
+            assert exc.value.code == 2
+
+    stderr = capsys.readouterr().err
+    if failure != "interrupt":
+        assert "simulated disk full" in stderr
+
+    if failure == "cleanup_denied":
+        assert "simulated cleanup denied" in stderr
+        assert output.exists()
+        return
+
+    assert not output.exists()
+
+    main(args)
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert len(report["pairs"]) == 45

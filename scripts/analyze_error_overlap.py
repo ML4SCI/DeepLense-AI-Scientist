@@ -1,22 +1,33 @@
-"""Compare Model I validation errors across runs #360 (A) and #426 (B).
+"""Measure sample-level error overlap between Model I checkpoints.
 
-Pass five schema-v2 prediction files per run in seed order 0 through 4.
-All files must list the same 3,600 images in the same order.
+Compare the five checkpoints from #360 (set A) with the five from
+#426 (set B) using saved schema-v2 validation predictions. Supply
+each set in seed order 0 through 4.
 
-For each true class, expected shared misses = errors_a * errors_b / n.
-The pair score averages 100 * (observed - expected) / n across the three
-classes, giving each class equal weight.
+All ten artifacts must contain the same 3,600 validation images in
+the same order, with matching labels and class definitions. Checkpoint
+identities are checked against the published run summaries.
 
-The JSON report includes all 45 pairs. The contrast_pp field gives the
-mean score for the five matching-seed pairs minus the mean for the 20
-different-seed pairs across runs. The 20 within-run pairs provide context.
-Pairs share checkpoints, so interpret the contrast descriptively.
+For each true class, the expected number of shared errors under
+independence is errors_a * errors_b / n, where n is the class size.
+The pair score is the unweighted mean of 100 * (observed - expected) / n
+across the three classes, expressed in percentage points.
 
-Choose a new output path. Existing files are never overwritten.
+The JSON report contains all 45 unique checkpoint pairs. The primary
+contrast (contrast_pp) is the mean score of the five matching-seed
+pairs minus that of the twenty different-seed pairs across sets.
+The twenty within-set pairs provide additional context.
+
+Pairs share checkpoints, so the comparison is descriptive.
+
+The analysis runs offline without training or inference. Supply a new
+output path. If writing fails, cleanup of the incomplete report is
+attempted before propagating the error.
 """
 
 import argparse
 import json
+import sys
 from dataclasses import dataclass
 from itertools import combinations
 from pathlib import Path
@@ -262,8 +273,20 @@ def main(argv: list[str] | None = None) -> None:
 
         text = json.dumps(report, indent=2, allow_nan=False)
 
-        with args.output.open("x", encoding="utf-8") as out:
-            out.write(text + "\n")
+        # Open exclusively before cleanup so existing reports are preserved.
+        out = args.output.open("x", encoding="utf-8")
+        try:
+            with out:
+                out.write(text + "\n")
+        except (OSError, KeyboardInterrupt):
+            try:
+                args.output.unlink(missing_ok=True)
+            except OSError as cleanup_error:
+                print(
+                    f"Could not remove incomplete report {args.output}: {cleanup_error}",
+                    file=sys.stderr,
+                )
+            raise
 
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
