@@ -28,7 +28,7 @@ from dlens.tools._hashing import sha256_file
 from dlens.tools._npy import load_npy
 from dlens.tools._provenance import make_provenance
 from dlens.tools._dataset_discovery import iter_class_files
-from dlens.tools._training import TrainingDivergedError
+from dlens.tools._training import TrainingDivergedError, _check_class_coverage
 
 _BLOCKS_BY_NAME = {"resnet18": (2, 2, 2, 2), "resnet34": (3, 4, 6, 3)}
 _RNG_STREAMS = ("initialization", "data_order", "augmentation", "dropout")
@@ -52,6 +52,18 @@ def _non_finite_state_names(torch, state_dict) -> list[str]:
         if not bool(torch.isfinite(tensor).all()):
             names.append(name)
     return names
+
+
+def _divergence_detail(final_loss: float, bad_names: list[str]) -> str:
+    """Format non-finite loss and/or state-dict entries for errors and logs."""
+    detail = f"loss is {final_loss}" if not math.isfinite(final_loss) else ""
+    if bad_names:
+        shown = ", ".join(bad_names[:5])
+        if len(bad_names) > 5:
+            shown += f", ... ({len(bad_names)} entries)"
+        detail = f"{detail}; " if detail else ""
+        detail += f"non-finite state-dict entries: {shown}"
+    return detail
 
 
 def _fork_rng_devices(torch, device) -> list[int]:
@@ -204,6 +216,8 @@ def build_model(arch: ArchitectureSpec, dropout: float = 0.0):
 
     A Dropout layer is always present before the classifier (p=0 disables it) so
     checkpoint state_dict indices are stable regardless of the dropout setting.
+    For ``vit``, ``hybrid`` and ``mlpmixer`` the same ``dropout`` also acts inside
+    every block.
     """
     _require_torch()
     from torch import nn
@@ -289,9 +303,11 @@ _build_resnet = build_model
 
 def _load_images(ref: DatasetRef) -> tuple[np.ndarray, np.ndarray]:
     """Load ``<class>_*.npy`` under ``ref.root`` into (X[N,1,H,W] float32, y[N])."""
+    discovered = iter_class_files(ref.root, ref.class_names)
+    _check_class_coverage(ref, [len(files) for _, files in discovered])
     xs: list[np.ndarray] = []
     ys: list[int] = []
-    for label, (_, files) in enumerate(iter_class_files(ref.root, ref.class_names)):
+    for label, (_, files) in enumerate(discovered):
         for fp in files:
             item = load_npy(fp)
             if item.dtype == object:  # official axion files store [image, axion_mass]
@@ -448,8 +464,8 @@ class TorchTrainBackend:
 
         ``"batch"`` (default, used by every published run) draws one transform and
         applies it to the whole batch. ``"sample"`` draws one per image, as the SR
-        dataset does. For non-square images, ``"sample"`` rotates only by 0 or 180
-        degrees so every image in the batch keeps the same shape.
+        dataset does. For non-square images both modes rotate only by 0 or 180
+        degrees, so every image in the batch keeps the same shape.
 
         Without ``rng_isolation``, ``"sample"`` also changes the data order and
         dropout draws, because it consumes the shared RNG differently. Compare the
@@ -614,7 +630,13 @@ class TorchTrainBackend:
                 xb = torch.flip(xb, dims=[3])
             if int(torch.randint(0, 2, (1,), **aug_kwargs)) == 1:
                 xb = torch.flip(xb, dims=[2])
-            return torch.rot90(xb, k=int(torch.randint(0, 4, (1,), **aug_kwargs)), dims=[2, 3])
+            if xb.shape[-2] == xb.shape[-1]:
+                turns = int(torch.randint(0, 4, (1,), **aug_kwargs))
+            else:
+                # A 90-degree turn would swap a non-square image's height and width,
+                # so the batch would change shape from one iteration to the next.
+                turns = int(torch.randint(0, 2, (1,), **aug_kwargs)) * 2
+            return torch.rot90(xb, k=turns, dims=[2, 3])
 
         def _augment_per_image(xb):
             # Same flips and rotations as _augment, drawn independently for each image.
@@ -676,26 +698,29 @@ class TorchTrainBackend:
             final_loss, epoch_train_acc = loss_sum / tot, correct / tot
             epochs_run = epoch + 1
             line = f"    epoch {epochs_run}/{config.epochs}  loss={final_loss:.4f}  acc={epoch_train_acc:.4f}"
-            diverged = not math.isfinite(final_loss)
+            epoch_state = model.state_dict()
+            bad_names = _non_finite_state_names(torch, epoch_state)
+            diverged = not math.isfinite(final_loss) or bool(bad_names)
             if es_x is not None and not diverged:
                 hold_acc = _eval_acc(es_x, es_y)
                 line += f"  holdout={hold_acc:.4f}"
                 if hold_acc > best_acc + 1e-4:
                     best_acc, since_best = hold_acc, 0
-                    best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+                    best_state = {k: v.detach().cpu().clone() for k, v in epoch_state.items()}
                     best_loss, best_epoch = final_loss, epochs_run
                 else:
                     since_best += 1
             print(line, flush=True)
             if diverged:
+                detail = _divergence_detail(final_loss, bad_names)
                 if best_state is None:
                     raise TrainingDivergedError(
                         f"Training diverged at epoch {epochs_run}/{config.epochs}: "
-                        f"loss is {final_loss}. No checkpoint was written."
+                        f"{detail}. No checkpoint was written."
                     )
                 print(
                     f"    diverged at epoch {epochs_run}/{config.epochs} "
-                    f"(loss={final_loss}); restoring epoch {best_epoch}",
+                    f"({detail}); restoring epoch {best_epoch}",
                     flush=True,
                 )
                 break
@@ -732,13 +757,7 @@ class TorchTrainBackend:
         state_dict = model.state_dict()
         bad_names = _non_finite_state_names(torch, state_dict)
         if not math.isfinite(final_loss) or bad_names:
-            detail = f"loss is {final_loss}" if not math.isfinite(final_loss) else ""
-            if bad_names:
-                shown = ", ".join(bad_names[:5])
-                if len(bad_names) > 5:
-                    shown += f", ... ({len(bad_names)} entries)"
-                detail = f"{detail}; " if detail else ""
-                detail += f"non-finite state-dict entries: {shown}"
+            detail = _divergence_detail(final_loss, bad_names)
             raise TrainingDivergedError(
                 f"Training diverged at epoch {epochs_run}/{config.epochs}: {detail}. "
                 "No checkpoint was written."

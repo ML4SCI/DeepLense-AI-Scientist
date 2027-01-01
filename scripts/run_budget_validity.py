@@ -113,10 +113,10 @@ def main() -> int:
 
     p.add_argument(
         "--out",
+        type=os.path.expanduser,
         required=True,
         help="JSON results file, saved after each model; an existing file is replaced.",
     )
-
     args = p.parse_args()
 
     if not 1 <= args.epochs <= 1000:
@@ -125,6 +125,12 @@ def main() -> int:
     classes = [c.strip() for c in args.classes.split(",")]
     if not all(classes) or len(set(classes)) != len(classes):
         p.error("--classes must contain unique, nonempty class names")
+
+    if os.path.isdir(args.out):
+        p.error(
+            f"argument --out: {args.out} is a directory; "
+            f"pass a file path such as {os.path.join(args.out, 'results.json')}"
+        )
 
     out_resolved = Path(args.out).expanduser().resolve()
     for protected in PUBLISHED_E4_ARTIFACTS:

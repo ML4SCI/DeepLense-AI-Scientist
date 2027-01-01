@@ -16,6 +16,17 @@ Model I images). Two annulus widths are reported (±0.25″ and ±0.5″ by defa
 the narrow one sits on the ring, the wide one also holds the arc light of sources
 offset from the caustic centre.
 
+Reading the sign. The shares use absolute values, so they say how much attribution
+sits in the annulus, not which way it points. ``ig_signed_sum`` is the plain sum of
+the IG map there, in logit units: above zero means net positive attribution to the
+true-class logit in the annulus along the straight-line path from the blank image
+to this image; below zero means net negative attribution. It does not measure the
+effect of masking or isolating the annulus. The blank image is not
+neutral: the classifier puts it in one of the classes too, often with high
+confidence, and ``blank_image`` in the report shows which. A whole map adds up to
+``score - baseline_score`` (plus the ``completeness_gap``), so a map of an image that
+scores below the blank one adds up to a drop.
+
 Image sets:
 
 * ``--manifest``: a manifest.json (v2) written by
@@ -43,9 +54,10 @@ anything is written; each is written to a temporary file and renamed, maps first
 and if the JSON write fails the maps are removed again, so a failed run leaves
 nothing behind:
 
-* ``saliency.json``: settings, the SHA-256 of the checkpoint (and manifest), one row
-  per image keyed by ``sample_id`` (the file stem, as in #360's evaluation), and
-  ``per_class`` / ``per_condition`` means for each annulus width.
+* ``saliency.json``: settings, the SHA-256 of the checkpoint (and manifest), what the
+  model makes of the blank image (``blank_image``), one row per image keyed by
+  ``sample_id`` (the file stem, as in #360's evaluation), and ``per_class`` /
+  ``per_condition`` means for each annulus width.
 * ``maps.npz``: float32 maps ``ig_<sample_id>``, ``ig_random_<sample_id>`` and, for
   cnn/resnet, ``gradcam_<sample_id>``.
 
@@ -240,6 +252,8 @@ def run(args) -> dict[str, Any]:
     shape = tuple(arch.input_shape)
     mean, std = info["mean"], info["std"]
     blank = _normalize_images(np.zeros((1, 1, *shape), dtype=np.float32), mean, std)[0, 0]
+    with torch.no_grad():
+        blank_logits = model(torch.as_tensor(blank[None, None], device=args.device))[0]
     layer = gradcam_layer(model, family) if family in GRADCAM_FAMILIES else None
     random_model = random_layer = None
     sanity_seed = None
@@ -291,6 +305,7 @@ def run(args) -> dict[str, Any]:
                 "input_share": input_share,
                 "ig_share": ig_share,
                 "ig_over_input": _ratio(ig_share, input_share),
+                "ig_signed_sum": float(ig[mask].sum(dtype=np.float64)),
             }
 
         if layer is not None:
@@ -352,6 +367,11 @@ def run(args) -> dict[str, Any]:
                                    else "--sanity-seed" if args.sanity_seed is not None
                                    else "checkpoint SHA-256"),
         },
+        "blank_image": {
+            "logits": [float(v) for v in blank_logits],
+            "probabilities": [float(p) for p in torch.softmax(blank_logits, 0)],
+            "predicted": classes[int(blank_logits.argmax())],
+        },
         "seconds": round(time.monotonic() - t0, 1),
         "per_class": summarize(rows),
         "per_condition": {
@@ -403,10 +423,10 @@ def _is_valid_output_dir(path: Path) -> bool:
 
 def parse_args(argv: Optional[list[str]] = None):
     p = argparse.ArgumentParser(description="Saliency maps for a trained checkpoint")
-    p.add_argument("--checkpoint", type=Path, required=True)
+    p.add_argument("--checkpoint", type=lambda v: Path(v).expanduser(), required=True)
     src = p.add_mutually_exclusive_group(required=True)
-    src.add_argument("--manifest", type=Path, help="#360 manifest.json (v2)")
-    src.add_argument("--image-dir", type=Path, help="directory of <class>_*.npy files")
+    src.add_argument("--manifest", type=lambda v: Path(v).expanduser(), help="#360 manifest.json (v2)")
+    src.add_argument("--image-dir", type=lambda v: Path(v).expanduser(), help="directory of <class>_*.npy files")
     p.add_argument("--groups", type=_ints, default=None,
                    help="manifest groups (default 0,50,99)")
     p.add_argument("--conditions", type=_names, default=None,
@@ -425,7 +445,7 @@ def parse_args(argv: Optional[list[str]] = None):
                    help="seed of the randomised model (default: from the checkpoint's "
                         "SHA-256, so it never equals a training seed)")
     p.add_argument("--device", default="cpu")
-    p.add_argument("--output", type=Path, required=True)
+    p.add_argument("--output", type=lambda v: Path(v).expanduser(), required=True)
     args = p.parse_args(argv)
     try:
         check_device(args.device)

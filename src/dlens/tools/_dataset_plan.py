@@ -27,11 +27,14 @@ from dlens.schemas._dataset_plan import (
     DatasetPlan,
     DatasetPlanStatus,
 )
+from dlens.schemas._simulation import SubstructureType
 from dlens.tools._sim_backends import (
     _SHAPE_BY_MODEL,
+    AXION_MASS_SEED_RULE,
     IMAGE_SEED_RULE,
     MockBackend,
     SimBackend,
+    axion_masses_for,
     deeplense_available,
     get_backend,
 )
@@ -49,6 +52,10 @@ CHUNK_SEED_RULE = (
     "w = numpy.random.SeedSequence([seed, chunk_index]).generate_state(2); "
     "image k of a chunk (k = file index - start_index) uses "
     f"{IMAGE_SEED_RULE} with seed=chunk_seed, index=k"
+)
+# Per-image axion masses of a range-mode vortex chunk (#1109).
+CHUNK_AXION_MASS_SEED_RULE = (
+    f"image k of a chunk uses {AXION_MASS_SEED_RULE} with seed=chunk_seed, index=k"
 )
 _TRACKED_PACKAGES = (
     "dlens",
@@ -90,7 +97,7 @@ class DatasetPlanEstimate:
 def _format_bytes(num_bytes: int) -> str:
     value = float(num_bytes)
     for unit in ("B", "KB", "MB", "GB", "TB"):
-        if value < 1024.0 or unit == "TB":
+        if round(value, 1) < 1024.0 or unit == "TB":
             if unit == "B":
                 return f"{int(value)} B"
             return f"{value:.1f} {unit}"
@@ -101,11 +108,11 @@ def _format_bytes(num_bytes: int) -> str:
 def _format_duration(seconds: float) -> str:
     if seconds < 1.0:
         return "< 1s"
-    if seconds < 60.0:
+    if round(seconds) < 60:
         return f"~{round(seconds)}s"
     minutes = seconds / 60.0
-    if minutes < 60.0:
-        return f"~{minutes:.1f} min" if minutes < 10.0 else f"~{round(minutes)} min"
+    if round(minutes) < 60:
+        return f"~{minutes:.1f} min" if round(minutes, 1) < 10.0 else f"~{round(minutes)} min"
     return f"~{seconds / 3600.0:.1f} hr"
 
 
@@ -298,6 +305,14 @@ def _allocate_output_dir(
     )
 
 
+def _uses_axion_mass_range(plan: DatasetPlan, spec: DatasetClassSpec) -> bool:
+    """True when ``spec`` is a vortex class drawing one mass per image (#1109)."""
+    return (
+        spec.substructure_type == SubstructureType.VORTEX
+        and plan.resolve_axion_mass(spec)[1] is not None
+    )
+
+
 def _index_width(plan: DatasetPlan) -> int:
     return max(5, max(len(str(spec.num_images - 1)) for spec in plan.classes))
 
@@ -323,6 +338,10 @@ def _run_pending_chunks(
     if hash_files:
         manifest.dataset_sha256 = None
         manifest.dataset_sha256_rule = None
+    current_versions = _collect_software_versions()
+    chunk_versions = (
+        current_versions if current_versions != manifest.software_versions else None
+    )
     for task in tasks:
         chunk_rec = manifest.chunks[task.chunk_index]
         if chunk_rec.status == ChunkStatus.COMPLETED:
@@ -333,12 +352,19 @@ def _run_pending_chunks(
         chunk_rec.generated_count = 0
         chunk_rec.filenames = []
         chunk_rec.file_sha256s = None
+        chunk_rec.axion_masses = None
+        chunk_rec.software_versions = None
 
         try:
+            axion_masses = axion_masses_for(chunk_cfg, chunk_rec.seed)
+            # Passed only in range mode, so backends without the keyword still work.
+            mass_kwargs = {} if axion_masses is None else {"axion_masses": axion_masses}
             if chunk_rec.seed is None:
-                images = _backend_for_chunk(backend, task.chunk_index).generate(chunk_cfg)
+                images = _backend_for_chunk(backend, task.chunk_index).generate(
+                    chunk_cfg, **mass_kwargs
+                )
             else:
-                images = backend.generate(chunk_cfg, seed=chunk_rec.seed)
+                images = backend.generate(chunk_cfg, seed=chunk_rec.seed, **mass_kwargs)
             dataset_shape = validate_images(
                 images,
                 expected_shape=dataset_shape,
@@ -362,6 +388,12 @@ def _run_pending_chunks(
             chunk_rec.status = ChunkStatus.COMPLETED
             chunk_rec.filenames = filenames
             chunk_rec.file_sha256s = file_sha256s
+            chunk_rec.axion_masses = (
+                None if axion_masses is None else dict(zip(filenames, axion_masses, strict=True))
+            )
+            chunk_rec.software_versions = (
+                dict(chunk_versions) if chunk_versions is not None else None
+            )
             chunk_rec.pixel_value_range = (
                 float(all_pixels.min()),
                 float(all_pixels.max()),
@@ -449,6 +481,12 @@ def execute_dataset_plan(
         hash_files=hash_files,
         seed=resolved_seed,
         seed_rule=CHUNK_SEED_RULE if resolved_seed is not None else None,
+        axion_mass_seed_rule=(
+            CHUNK_AXION_MASS_SEED_RULE
+            if resolved_seed is not None
+            and any(_uses_axion_mass_range(plan, spec) for spec in plan.classes)
+            else None
+        ),
         software_versions=_collect_software_versions(),
         chunks=[
             ChunkRecord(
@@ -574,6 +612,10 @@ def resume_dataset_plan(
     each file's contents are also checked against its recorded SHA-256. Any
     incomplete or corrupted chunk (including partial files left behind when a
     write failed mid-chunk) and stray temp files are cleaned and re-executed.
+    If all chunks are intact, resume saves corrected generation counts without
+    regenerating images. A healthy completed manifest is left untouched.
+    If the installed versions differ from the manifest's ``software_versions``,
+    each chunk rendered by the resume records them in its own ``software_versions``.
 
     When ``backend`` is ``None``, the backend is reconstructed from
     ``manifest.backend`` with default settings (``get_backend(manifest.backend)``),
@@ -602,6 +644,11 @@ def resume_dataset_plan(
             chunk_rec.status == ChunkStatus.COMPLETED
             and chunk_rec.generated_count == task.count
             and chunk_rec.filenames == expected_names
+            # A range-mode chunk must say which mass each image was rendered with.
+            and (
+                not _uses_axion_mass_range(manifest.plan, task.spec)
+                or set(chunk_rec.axion_masses or {}) == set(expected_names)
+            )
         )
         if not metadata_valid:
             to_reset.append((chunk_rec, expected_names))
@@ -632,6 +679,7 @@ def resume_dataset_plan(
         chunk_rec.generated_count = 0
         chunk_rec.filenames = []
         chunk_rec.file_sha256s = None
+        chunk_rec.axion_masses = None
         chunk_rec.pixel_value_range = None
         chunk_rec.timestamp = None
         chunk_rec.error = None
@@ -641,8 +689,13 @@ def resume_dataset_plan(
     for tmp_file in output_dir.glob(".*.tmp"):
         tmp_file.unlink(missing_ok=True)
 
+    total_done = sum(per_class_done.values())
+    counts_changed = (
+        manifest.total_generated != total_done
+        or manifest.per_class_generated != per_class_done
+    )
     manifest.output_dir = str(output_dir)
-    manifest.total_generated = sum(per_class_done.values())
+    manifest.total_generated = total_done
     manifest.per_class_generated = per_class_done
 
     expected_dataset_sha256 = None
@@ -666,6 +719,9 @@ def resume_dataset_plan(
             )
         )
     ):
+        if counts_changed:
+            manifest.updated_at = _utc_now()
+            _write_manifest(output_dir, manifest)
         return manifest
 
     dataset_shape = manifest.image_shape if verified_completed > 0 else None

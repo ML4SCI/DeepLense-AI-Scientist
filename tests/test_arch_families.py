@@ -101,6 +101,52 @@ def test_family_parameter_range(family: ArchFamily):
     assert n_large > n_small
 
 
+# Places where ``dropout`` acts in the CONFIGS models: one before the classifier,
+# plus two in every block of vit and mlpmixer (two blocks) and hybrid (one block).
+DROPOUT_PLACES = {
+    ArchFamily.CNN: 1, ArchFamily.RESNET: 1, ArchFamily.EQUIVARIANT: 1,
+    ArchFamily.VIT: 5, ArchFamily.MLPMIXER: 5, ArchFamily.HYBRID: 3,
+}
+
+
+@pytest.mark.parametrize("family", sorted(CONFIGS, key=lambda f: f.value))
+def test_dropout_acts_where_the_description_says(family: ArchFamily):
+    """If this count changes, update the ``TrainingConfig.dropout`` description
+    and the ``build_model`` docstring too."""
+    model = build_model(_spec(family, *CONFIGS[family]), dropout=0.3)
+    places = 0
+    for m in model.modules():
+        if isinstance(m, torch.nn.Dropout):
+            places += m.p == 0.3
+        elif isinstance(m, torch.nn.MultiheadAttention):
+            places += m.dropout == 0.3
+    assert places == DROPOUT_PLACES[family]
+
+
+@pytest.mark.parametrize(
+    ("depths", "widths", "blank"),
+    [
+        ([1, 1], [16, 64], 0),
+        ([1, 1, 1], [16, 16, 64], 0),
+        ([1, 1, 1, 1], [16, 16, 16, 64], 28),
+    ],
+    ids=["one_stage", "two_stages", "three_stages"],
+)
+def test_hybrid_blank_token_count(depths, widths, blank: int):
+    """Pins the blank-token counts that the module docstring gives for 150x150.
+
+    Published hybrid checkpoints depend on this padding, so a change here means
+    they would predict something else (#1179).
+    """
+    model = build_model(_spec(ArchFamily.HYBRID, depths, widths)).eval()
+    with torch.no_grad():
+        fmap = model.stem(torch.zeros(1, 1, H, W))
+        # Pooling a map of ones gives each token's image share; 0 is all padding.
+        share = model._to_grid(torch.ones_like(fmap[:, :1]))
+    assert share.numel() == 64
+    assert (share == 0).sum().item() == blank
+
+
 def test_equivariant_is_actually_rotation_invariant():
     """The equivariant family must earn its name.
 

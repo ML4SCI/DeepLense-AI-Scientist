@@ -163,6 +163,7 @@ async def main() -> int:
 
     p.add_argument(
         "--out",
+        type=os.path.expanduser,
         required=True,
         help="JSON file for evaluation results, saved after each model; an existing file is replaced.",
     )
@@ -189,6 +190,12 @@ async def main() -> int:
             f"argument --timeout: must be a finite positive number (got {args.timeout})"
         )
         
+    if os.path.isdir(args.out):
+        p.error(
+            f"argument --out: {args.out} is a directory; "
+            f"pass a file path such as {os.path.join(args.out, 'results.json')}"
+        )
+
     published_out = os.path.realpath(PUBLISHED_MODEL_COMPARISON_RESULTS)
 
     if os.path.realpath(args.out) == published_out or (

@@ -32,6 +32,13 @@ def _iter_class_files(root: str, class_names: Sequence[str]) -> list[tuple[str, 
     return iter_class_files(root, class_names)
 
 
+def _load_image(fp: str) -> np.ndarray:
+    item = load_npy(fp)
+    if item.dtype == object:
+        item = np.asarray(item[0])
+    return item
+
+
 def build_dataset_ref(root: str, class_names: Sequence[str]) -> DatasetRef:
     """Discover ``<class>_*.npy`` files under ``root`` and build a :class:`DatasetRef`."""
     classes = list(class_names)
@@ -71,13 +78,35 @@ def require_distinct_dirs(parser, flag_a: str, path_a: str, flag_b: str, path_b:
         )
 
 
+def _check_class_coverage(ref: DatasetRef, counts: list[int]) -> None:
+    """Fail before returning partial data when a declared class has no files.
+
+    Training already refuses this after loading; loaders must too, so inference
+    cannot silently score a subset of the declared classes. A declared
+    ``num_samples`` must also match the files actually found.
+    """
+    missing = [name for name, count in zip(ref.class_names, counts) if count == 0]
+    if len(missing) == len(counts):
+        return  # every class is empty: the loader raises its own message
+    if missing:
+        raise RuntimeError(f"No samples found under {ref.root!r} for class(es) {missing}.")
+    loaded = sum(counts)
+    if ref.num_samples is not None and ref.num_samples != loaded:
+        raise ValueError(
+            f"DatasetRef declares num_samples={ref.num_samples} but loaded {loaded} file(s) "
+            f"under {ref.root!r}."
+        )
+
+
 def load_dataset(ref: DatasetRef) -> tuple[np.ndarray, np.ndarray]:
     """Load ``<class>_*.npy`` arrays under ``ref.root`` into (X[N, D], y[N])."""
+    discovered = _iter_class_files(ref.root, ref.class_names)
+    _check_class_coverage(ref, [len(files) for _, files in discovered])
     xs: list[np.ndarray] = []
     ys: list[int] = []
-    for label, (_, files) in enumerate(_iter_class_files(ref.root, ref.class_names)):
+    for label, (_, files) in enumerate(discovered):
         for fp in files:
-            item = np.load(fp)
+            item = _load_image(fp)
             if item.dtype.kind not in ("i", "u", "f"):
                 raise ValueError(f"{fp}: expected a real numeric image, got {item.dtype}")
             if item.shape != ref.image_shape:
@@ -92,12 +121,19 @@ def load_dataset(ref: DatasetRef) -> tuple[np.ndarray, np.ndarray]:
     return np.asarray(xs), np.asarray(ys)
 
 
+# Reuse the centered buffer so normalization allocates only one output matrix.
+def _normalize_centroid_images(x: np.ndarray, mu: np.ndarray, sd: np.ndarray) -> np.ndarray:
+    xn = x - mu
+    xn /= sd
+    return xn
+
+
 def _standardize(x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     mu = x.mean(axis=0)
     sd = x.std(axis=0)
     # Rounding can give a constant pixel a tiny non-zero std, so also compare its values.
     sd[(sd == 0) | (x.max(axis=0) == x.min(axis=0))] = 1.0
-    return (x - mu) / sd, mu, sd
+    return _normalize_centroid_images(x, mu, sd), mu, sd
 
 
 # Bound the broadcast temporary while keeping the same Euclidean calculation.
@@ -159,6 +195,10 @@ class CentroidTrainBackend:
             # An empty class would get a NaN centroid, which silently wins every argmin.
             raise RuntimeError(f"No samples found under {dataset.root!r} for class(es) {missing}.")
         xn, mu, sd = _standardize(x)
+        if not np.isfinite(mu).all():
+            raise ValueError("Standardization mean overflowed; non-finite mean values.")
+        if not np.isfinite(sd).all():
+            raise ValueError("Standardization std overflowed; non-finite std values.")
         centroids = np.stack([xn[y == c].mean(axis=0) for c in range(k)])
         # nearest-centroid train accuracy
         # Share the same memory bound as centroid inference.

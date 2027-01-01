@@ -8,6 +8,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import stat
 import sys
 import warnings
@@ -110,7 +111,7 @@ def test_ig_respects_c4_equivariance():
     model = _model(ArchFamily.EQUIVARIANT)
     x = _image(4)
     attr, _ = integrated_gradients(model, x, 2, steps=16)
-    attr_rot, _ = integrated_gradients(model, np.rot90(x).copy(), 2, steps=16)
+    attr_rot, _ = integrated_gradients(model, np.rot90(x), 2, steps=16)
     np.testing.assert_allclose(attr_rot, np.rot90(attr), atol=1e-5)
 
 
@@ -149,6 +150,26 @@ def test_ig_rejects_non_2d_image():
         integrated_gradients(_model(ArchFamily.CNN), np.zeros((1, HW, HW)), 0)
 
 
+@pytest.mark.parametrize("view_fn", [np.rot90, np.fliplr], ids=["rot90", "fliplr"])
+def test_ig_and_grad_cam_accept_negative_stride_views(view_fn):
+    model = _model(ArchFamily.CNN)
+    x_view = view_fn(_image(0))
+    base_view = view_fn(_image(1))
+
+    attr_view, _ = integrated_gradients(model, x_view, 0, steps=4)
+    attr_copy, _ = integrated_gradients(model, x_view.copy(), 0, steps=4)
+    np.testing.assert_array_equal(attr_view, attr_copy)
+
+    attr_base_view, _ = integrated_gradients(model, _image(2), 0, baseline=base_view, steps=4)
+    attr_base_copy, _ = integrated_gradients(model, _image(2), 0, baseline=base_view.copy(), steps=4)
+    np.testing.assert_array_equal(attr_base_view, attr_base_copy)
+
+    layer = gradcam_layer(model, "cnn")
+    cam_view = grad_cam(model, x_view, 0, layer)
+    cam_copy = grad_cam(model, x_view.copy(), 0, layer)
+    np.testing.assert_array_equal(cam_view, cam_copy)
+
+
 # --------------------------------------------------------------------------- #
 # Grad-CAM
 # --------------------------------------------------------------------------- #
@@ -177,6 +198,28 @@ def test_gradcam_layer_picks_the_last_feature_map():
 def test_gradcam_is_not_offered_for_other_families(family):
     with pytest.raises(ValueError, match="only offered"):
         gradcam_layer(_model(ArchFamily(family)), family)
+
+
+@pytest.mark.parametrize(
+    ("family", "model", "message"),
+    [
+        pytest.param(
+            "cnn",
+            torch.nn.Sequential(torch.nn.Conv2d(1, 1, 3)),
+            "no ReLU layer found in a cnn model",
+            id="cnn_without_relu",
+        ),
+        pytest.param(
+            "resnet",
+            torch.nn.Sequential(torch.nn.Linear(2, 2)),
+            "no Sequential layer found in a resnet model",
+            id="resnet_without_sequential_stage",
+        ),
+    ],
+)
+def test_gradcam_layer_rejects_a_model_without_the_layer(family, model, message):
+    with pytest.raises(ValueError, match=rf"^{re.escape(message)}$"):
+        gradcam_layer(model, family)
 
 
 # --------------------------------------------------------------------------- #
@@ -595,6 +638,89 @@ def test_script_matches_torch_infer_backend_and_centres_the_annulus(tmp_path):
             assert row["area_fraction"] == pytest.approx(mask.mean())
     assert rows["cdm_0.npy"]["signal_pixel_fraction"] == pytest.approx(
         (np.load(images / "cdm_0.npy") != 0).mean())
+
+
+# The report's fields before #1090, per image, per annulus and per class.
+ANNULUS_FIELDS = {"area_fraction", "input_share", "ig_share", "ig_over_input", "gradcam_share",
+                  "random_ig_share", "random_ig_over_input"}
+REPORT_FIELDS = {"checkpoint", "checkpoint_sha256", "architecture", "class_names", "image_set",
+                 "settings", "seconds", "per_class", "per_condition", "images", "per_class_sanity"}
+
+
+def test_script_reports_the_blank_image_and_the_signed_annulus_sum(tmp_path):
+    ckpt = tmp_path / "model.pt"
+    _save_checkpoint(ckpt, ArchFamily.CNN)  # mean 2, std 3
+    out = tmp_path / "out"
+    # The second annulus covers the whole image.
+    _run_script("--checkpoint", ckpt, "--manifest", _write_manifest(tmp_path / "bench"),
+                "--output", out, "--steps", "4", "--annulus-halfwidths", "0.25,5")
+    result = json.loads((out / "saliency.json").read_text(), parse_constant=pytest.fail)
+    assert set(result) == REPORT_FIELDS | {"blank_image"}
+
+    # The blank image is zero counts, normalised like every input.
+    blank = torch.full((1, 1, HW, HW), (0.0 - 2.0) / 3.0)
+    with torch.no_grad():
+        logits = _model(ArchFamily.CNN)(blank)[0]
+    stored = result["blank_image"]
+    assert set(stored) == {"logits", "probabilities", "predicted"}
+    np.testing.assert_allclose(stored["logits"], logits, atol=1e-5)
+    np.testing.assert_allclose(stored["probabilities"], torch.softmax(logits, 0), atol=1e-6)
+    assert stored["predicted"] == CLASSES[int(logits.argmax())]
+
+    maps = np.load(out / "maps.npz")
+    assert {r["label"] for r in result["images"]} == set(CLASSES)
+    for row in result["images"]:
+        ig = row["ig"]
+        # Same number as the baseline score IG starts from, for the image's own class.
+        assert ig["baseline_score"] == pytest.approx(
+            stored["logits"][CLASSES.index(row["label"])], abs=1e-5)
+        assert set(row["annuli"]["0.25"]) == ANNULUS_FIELDS | {"ig_signed_sum"}
+        # Over the whole image, the signed sum is what completeness says it is.
+        whole = row["annuli"]["5"]
+        assert whole["area_fraction"] == 1
+        assert whole["ig_signed_sum"] == pytest.approx(
+            ig["score"] - ig["baseline_score"] + ig["completeness_gap"], abs=1e-9)
+        # On the ring, it's the sum of the stored map inside the mask.
+        mask = annulus_mask((HW, HW), row["ring_radius_px"], 0.25 / 0.05)
+        assert row["annuli"]["0.25"]["ig_signed_sum"] == pytest.approx(
+            maps[f"ig_{row['sample_id']}"][mask].sum(dtype=np.float64), abs=1e-9)
+
+    # The summaries average it like the other annulus numbers.
+    for rows, summary in [
+        (result["images"], result["per_class"]),
+        ([r for r in result["images"] if r["condition"] == "ring_matched"],
+         result["per_condition"]["ring_matched"]),
+    ]:
+        for width, label in [("0.25", "no_sub"), ("5", "axion")]:
+            sums = [r["annuli"][width]["ig_signed_sum"] for r in rows if r["label"] == label]
+            assert summary[width][label]["mean_ig_signed_sum"] == pytest.approx(np.mean(sums))
+
+
+def test_signed_annulus_sum_shows_a_ring_that_lowers_the_score(tmp_path, monkeypatch):
+    # A planted model: the ring lowers no_sub's logit and raises cdm's by the same amount,
+    # and light outside the ring raises both. axion's logit ignores the ring.
+    ring = annulus_mask((HW, HW), 10, 5)
+    model = MaskedSum(np.stack([np.where(ring, -1, 1), np.ones((HW, HW)), ~ring]))
+    module = _load_script()
+    info = {"mean": 2.0, "std": 3.0, "class_names": CLASSES, "dropout": 0.0}
+    monkeypatch.setattr(module, "load_checkpoint",
+                        lambda path, device="cpu": (model, _spec(ArchFamily.VIT), info))
+    ckpt = tmp_path / "model.pt"
+    ckpt.write_bytes(b"the planted model replaces it")
+    bench, out = tmp_path / "bench", tmp_path / "out"
+    module.main([str(a) for a in (
+        "--checkpoint", ckpt, "--manifest", _write_manifest(bench, groups=(0,)), "--output", out,
+        "--groups", "0", "--conditions", "nominal", "--steps", "2", "--no-sanity",
+        "--annulus-halfwidths", "0.25")])
+    rows = {r["label"]: r for r in json.loads((out / "saliency.json").read_text())["images"]}
+    for label, sign in [("no_sub", -1), ("cdm", 1), ("axion", 0)]:
+        raw = np.load(bench / rows[label]["path"]).astype(np.float64)
+        on_ring = rows[label]["annuli"]["0.25"]
+        # x - blank is raw / std, so the ring's part of the score is known exactly.
+        assert on_ring["ig_signed_sum"] == pytest.approx(sign * raw[ring].sum() / 3, rel=1e-5)
+        # The share still uses absolute values: it can't tell no_sub from cdm.
+        assert on_ring["ig_share"] == pytest.approx(
+            abs(sign) * raw[ring].sum() / raw.sum(), rel=1e-5)
 
 
 def test_script_selects_conditions_and_skips_sanity(tmp_path):

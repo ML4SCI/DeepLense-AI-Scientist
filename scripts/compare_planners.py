@@ -27,6 +27,9 @@ same configurations initially; differences arise when their searches diverge.
 Use a new output directory for each invocation. The baseline counts as run one.
 Each completed arm is saved to <arm>/seed_<seed>.json immediately. These files
 survive an interrupted run. Only a complete comparison produces comparison.json.
+If a planner gives no valid decision, that arm stops and retains its completed
+runs. The row records planner_failed and stop_reason so these outcomes count in
+the comparison and the reason is preserved.
 Epochs can change during tuning. Wall time covers the loop, including planning
 and validation, but excludes the single held-out evaluation per arm and seed.
 training_seconds covers every training call, including one that diverged and
@@ -48,6 +51,7 @@ import time
 from itertools import combinations
 from pathlib import Path
 
+from pydantic_ai.exceptions import UnexpectedModelBehavior
 from pydantic_ai.models import Model
 
 from dlens import config as dlens_config
@@ -65,6 +69,7 @@ from dlens.config import _llm_model_id, build_llm
 from dlens.schemas._downstream import DatasetRef, TrainResult
 from dlens.schemas._experiment import ExperimentState, PlannerAction, PlannerDecision
 from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
+from dlens.tools._console import escape_unencodable_stdout
 from dlens.tools._analysis import compute_analysis
 from dlens.tools._inference import MockInferBackend
 from dlens.tools._seed_intervals import seed_interval
@@ -92,11 +97,20 @@ class TrainingOnly:
         self.decision_source = getattr(strategy, "decision_source", "planner")
         self.planner_seconds = 0.0
         self.stopped_out_of_scope = False
+        self.planner_failed = False
 
     async def decide(self, state: ExperimentState) -> PlannerDecision:
         start = time.perf_counter()
-        decision = await self.strategy.decide(state)
-        self.planner_seconds += time.perf_counter() - start
+        try:
+            decision = await self.strategy.decide(state)
+        except UnexpectedModelBehavior as exc:
+            self.planner_failed = True
+            return PlannerDecision(
+                action=PlannerAction.STOP,
+                rationale=f"Planner gave no valid decision: {exc}",
+            )
+        finally:
+            self.planner_seconds += time.perf_counter() - start
         if decision.action in (PlannerAction.REPORT, PlannerAction.STOP):
             return decision
         arch, cfg, _ = _split_params(decision.updated_params)
@@ -240,6 +254,7 @@ async def _run_arm(
         "planner_seconds": planner.planner_seconds,
         "wall_seconds": wall,
         "stopped_out_of_scope": planner.stopped_out_of_scope,
+        "planner_failed": planner.planner_failed,
         "stop_reason": state.runs[-1].planner_decision.rationale,
         "best_iteration": best.iteration,
         "weights_path": best.train_result.weights_path,
@@ -361,6 +376,7 @@ def _write_json(path: Path, payload: dict) -> None:
 
 
 async def main(argv: list[str] | None = None) -> int:
+    escape_unencodable_stdout()
     parser = argparse.ArgumentParser(description="Paired comparison of experiment planners")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--mock", action="store_true", help="Offline scripted smoke test")

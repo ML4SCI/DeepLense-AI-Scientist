@@ -18,12 +18,15 @@ from pydantic import (
     ConfigDict,
     Field,
     PrivateAttr,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
 
 from dlens.schemas._downstream import DatasetRef
 from dlens.schemas._simulation import (
+    AXION_MASS_RANGE_DESCRIPTION,
+    AxionMassRange,
     CosmologyParams,
     SimConfig,
     SimModelConfig,
@@ -103,6 +106,14 @@ class DatasetClassSpec(BaseModel):
         allow_inf_nan=False,
         description="Optional override for axion mass in eV (required for vortex).",
     )
+    axion_mass_range: Optional[AxionMassRange] = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description=(
+            "Optional override: " + AXION_MASS_RANGE_DESCRIPTION
+            + " Replaces the plan's axion_mass or axion_mass_range for this class."
+        ),
+    )
     vortex_mass: Optional[float] = Field(
         default=None,
         gt=0,
@@ -114,10 +125,24 @@ class DatasetClassSpec(BaseModel):
         description="Optional override for cosmological parameters.",
     )
 
+    @field_validator(
+        "num_images", "halo_mass", "z_halo", "z_source", "axion_mass", "vortex_mass",
+        mode="before",
+    )
+    @classmethod
+    def _reject_bool_numeric_fields(cls, value: object, info: ValidationInfo) -> object:
+        if isinstance(value, bool):
+            raise ValueError(f"{info.field_name} must not be a boolean.")
+        return value
+
     @model_validator(mode="after")
     def _check_class_name(self) -> "DatasetClassSpec":
         if self.class_name is not None:
             _validate_disk_name(self.class_name, context="class_name")
+        if self.axion_mass is not None and self.axion_mass_range is not None:
+            raise ValueError(
+                "A class sets either axion_mass or axion_mass_range, not both."
+            )
         return self
 
 
@@ -157,6 +182,11 @@ class DatasetPlan(BaseModel):
         gt=0,
         allow_inf_nan=False,
         description="Default axion mass in eV (used by vortex if class spec omits it).",
+    )
+    axion_mass_range: Optional[AxionMassRange] = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Default: " + AXION_MASS_RANGE_DESCRIPTION,
     )
     vortex_mass: float = Field(
         default=3e10,
@@ -199,6 +229,16 @@ class DatasetPlan(BaseModel):
             raise ValueError("seed must be a non-negative integer, not bool.")
         return value
 
+    @field_validator(
+        "halo_mass", "z_halo", "z_source", "axion_mass", "vortex_mass", "max_chunk_size",
+        mode="before",
+    )
+    @classmethod
+    def _reject_bool_numeric_fields(cls, value: object, info: ValidationInfo) -> object:
+        if isinstance(value, bool):
+            raise ValueError(f"{info.field_name} must not be a boolean.")
+        return value
+
     def disk_name_for(self, spec: DatasetClassSpec) -> str:
         """Return the validated on-disk class prefix for ``spec``."""
         if spec.class_name is not None:
@@ -216,8 +256,21 @@ class DatasetPlan(BaseModel):
             for spec in self.classes
         }
 
+    def resolve_axion_mass(
+        self, spec: DatasetClassSpec
+    ) -> tuple[Optional[float], Optional[tuple[float, float]]]:
+        """Return the ``(axion_mass, axion_mass_range)`` that ``spec`` uses.
+
+        A class that sets either field uses its own setting, whichever kind it
+        is; otherwise the plan's applies.
+        """
+        if spec.axion_mass is not None or spec.axion_mass_range is not None:
+            return spec.axion_mass, spec.axion_mass_range
+        return self.axion_mass, self.axion_mass_range
+
     def to_sim_config(self, spec: DatasetClassSpec, *, num_images: int) -> SimConfig:
         """Build and validate a ``SimConfig`` chunk for ``spec``."""
+        axion_mass, axion_mass_range = self.resolve_axion_mass(spec)
         return SimConfig(
             substructure_type=spec.substructure_type,
             model_config_name=self.model_config_name,
@@ -225,13 +278,18 @@ class DatasetPlan(BaseModel):
             halo_mass=self.halo_mass if spec.halo_mass is None else spec.halo_mass,
             z_halo=self.z_halo if spec.z_halo is None else spec.z_halo,
             z_source=self.z_source if spec.z_source is None else spec.z_source,
-            axion_mass=self.axion_mass if spec.axion_mass is None else spec.axion_mass,
+            axion_mass=axion_mass,
+            axion_mass_range=axion_mass_range,
             vortex_mass=self.vortex_mass if spec.vortex_mass is None else spec.vortex_mass,
             cosmology=self.cosmology if spec.cosmology is None else spec.cosmology,
         )
 
     @model_validator(mode="after")
     def _validate_plan(self) -> "DatasetPlan":
+        if self.axion_mass is not None and self.axion_mass_range is not None:
+            raise ValueError(
+                "A plan sets either axion_mass or axion_mass_range, not both."
+            )
         for sub, name in self.class_name_map.items():
             _validate_disk_name(name, context=f"class_name_map[{sub.value!r}]")
 
@@ -275,6 +333,10 @@ class ChunkRecord(BaseModel):
     file_sha256s: Optional[dict[str, str]] = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    # Axion mass in eV of each image, by filename (axion_mass_range vortex chunks only).
+    axion_masses: Optional[dict[str, float]] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     @field_validator("file_sha256s")
     @classmethod
     def normalize_file_sha256s(
@@ -291,6 +353,9 @@ class ChunkRecord(BaseModel):
     pixel_value_range: Optional[tuple[float, float]] = None
     timestamp: Optional[str] = None
     error: Optional[str] = None
+    software_versions: Optional[dict[str, Optional[str]]] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class DatasetPlanStatus(str, Enum):
@@ -321,6 +386,9 @@ class DatasetManifest(BaseModel):
     backend: str
     seed: Optional[int] = None
     seed_rule: Optional[str] = None
+    axion_mass_seed_rule: Optional[str] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     hash_files: bool = Field(default=False, exclude_if=lambda v: v is False)
     software_versions: dict[str, Optional[str]] = Field(default_factory=dict)
     chunks: list[ChunkRecord] = Field(default_factory=list)
@@ -344,7 +412,7 @@ class DatasetManifest(BaseModel):
     def to_dataset_ref(
         self, *, verify: bool = False, manifest_dir: str | Path | None = None
     ) -> DatasetRef:
-        """Build a DatasetRef, verifying explicitly or whenever hashes are recorded.
+        """Build a DatasetRef, verifying explicitly, for hash_files=True, or when hashes exist.
 
         Hashless manifests retain their original ``output_dir`` path behavior
         unless ``verify=True`` is requested.
@@ -362,7 +430,7 @@ class DatasetManifest(BaseModel):
         has_recorded_hashes = self.dataset_sha256 is not None or any(
             chunk.file_sha256s for chunk in self.chunks
         )
-        should_verify = verify or has_recorded_hashes
+        should_verify = verify or self.hash_files or has_recorded_hashes
         dataset_directory = self.output_dir
         if should_verify:
             dataset_directory = (

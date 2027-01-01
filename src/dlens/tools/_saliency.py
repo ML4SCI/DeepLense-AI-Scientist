@@ -17,12 +17,22 @@ Hand-written on top of torch autograd, with no saliency library.
   maps are coarse (the last feature map is upsampled), and it is not defined in a
   comparable way for the other families. :func:`gradcam_layer` picks the layer.
 * :func:`annulus_mask` and :func:`annulus_share` give one number per image: the share
-  of absolute attribution inside an annulus around the Einstein ring.
+  of absolute attribution inside an annulus around the Einstein ring. It has no sign:
+  a ring that lowers the score counts as much as one that raises it.
 * :func:`randomized_model` and :func:`map_similarity` implement the
   randomised-weights sanity check (Adebayo et al., 2018): the same architecture with
   freshly initialised weights should give a different map. A high rank correlation
   between the trained and randomised maps means the map reflects the input or the
   architecture more than what the model learned.
+
+Positive and negative IG values indicate positive and negative attribution to the
+target logit along the straight-line path from the baseline to the image. They do
+not measure the effect of masking or isolating those pixels. A blank baseline is not
+neutral. A classifier without a "nothing" class puts the blank image in one of its
+classes too, often with high confidence. When an image scores below the baseline, its
+map adds up to a negative number, so on balance it shows what lowers the score. Read
+the sign together with ``score - baseline_score`` and the class the model gives the
+baseline.
 
 The null for the annulus share is the input, not a uniform map. IG multiplies the
 path gradient by ``x - baseline``, so with a blank baseline every zero-count pixel
@@ -66,7 +76,7 @@ def _require_torch():
 
 
 def _as_input(torch, image: Any, device) -> Any:
-    x = torch.as_tensor(np.asarray(image, dtype=np.float32), device=device)
+    x = torch.as_tensor(np.ascontiguousarray(image, dtype=np.float32), device=device)
     if x.ndim != 2:
         raise ValueError(f"image must be 2-D (H, W), got shape {tuple(x.shape)}")
     return x[None, None]
@@ -241,7 +251,8 @@ def annulus_share(attribution: Any, mask: np.ndarray) -> dict[str, Optional[floa
 
     Returns ``share`` (``None`` for an all-zero map) and ``area_fraction``. Compare
     ``share`` with the same quantity for ``x - baseline``, not with
-    ``area_fraction``: see the module docstring.
+    ``area_fraction``: see the module docstring. ``share`` doesn't show the direction;
+    for that, sum the signed map inside ``mask``.
     """
     a = np.abs(np.asarray(attribution, dtype=np.float64))
     if mask.dtype != bool:

@@ -41,6 +41,7 @@ from collections import Counter
 from pathlib import Path
 
 from dlens.config import _env
+from dlens.tools._console import escape_unencodable_stdout
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BASE_STATE = REPO_ROOT / "docs" / "paper_run.json"
@@ -187,12 +188,35 @@ def entropy(counter: Counter) -> float:
 
 
 async def main() -> int:
+    escape_unencodable_stdout()
     p = argparse.ArgumentParser()
-    p.add_argument("--out", required=True)
+    p.add_argument("--out", type=os.path.expanduser, required=True)
     p.add_argument("--trials", type=int, default=20)
     p.add_argument("--model", default=_env("DLENS_LLM") or "gpt-5.2")
     p.add_argument("--states", default="overfit,healthy,underfit,collapsed")
     args = p.parse_args()
+
+    if args.trials < 1:
+        p.error(f"argument --trials: must be at least 1 (got {args.trials})")
+    states = build_states()
+    wanted = [s.strip() for s in args.states.split(",") if s.strip()]
+    unknown = [s for s in wanted if s not in states]
+    if unknown:
+        p.error(
+            f"argument --states: unknown state(s) {', '.join(unknown)}; "
+            f"valid states: {', '.join(states)}"
+        )
+    if not wanted:
+        p.error(
+            "argument --states: must name at least one state; "
+            f"valid states: {', '.join(states)}"
+        )
+    repeated = list(dict.fromkeys(s for s in wanted if wanted.count(s) > 1))
+    if repeated:
+        p.error(
+            f"argument --states: repeated state(s) {', '.join(repeated)}; "
+            "name each state once"
+        )
 
     out_path = Path(args.out).expanduser().resolve()
     published_path = PUBLISHED_E1_ARTIFACT.resolve()
@@ -212,8 +236,6 @@ async def main() -> int:
     from dlens.schemas._experiment import ExperimentState
 
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
-    states = build_states()
-    wanted = [s.strip() for s in args.states.split(",") if s.strip()]
     planner = ExperimentPlanner(model=OpenAIModel(model_name=args.model))
 
     out = {"model": args.model, "trials": args.trials,

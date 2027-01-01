@@ -141,6 +141,7 @@ async def main() -> int:
 
     p.add_argument(
         "--out",
+        type=os.path.expanduser,
         required=True,
         help="JSON results file, saved after each prompt; an existing file is replaced.",
     )

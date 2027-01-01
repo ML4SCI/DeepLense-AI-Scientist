@@ -164,6 +164,109 @@ def test_two_round_record_e4_retrains_round_one_shortlist(tmp_path, monkeypatch,
     assert sorted(comparison["short_epoch_ranking"]) == ["c", "d"]
 
 
+def _record_with_failed_picks(tmp_path, fail, explore_k, explored_accuracy=0.9):
+    """A current-format 1-round search: the judge picks a and b out of a, b, c, d.
+
+    The picks named in ``fail`` raise in training (#1075), and with ``explore_k=1`` c is
+    trained by exploration although the judge did not pick it. Round 1's results score
+    0.5, except c, which scores ``explored_accuracy``.
+    """
+    import asyncio
+
+    from dlens.agents._architecture_search import (
+        ArchitectureGenerator,
+        ArchitectureJudge,
+        ArchitectureSearch,
+    )
+    from dlens.agents._scripted_search import make_scripted_generator, make_scripted_judge
+    from dlens.schemas._downstream import DatasetRef
+
+    class _FailingTrain(MockTrainBackend):
+        def train(self, dataset, architecture, config):
+            if architecture.name in fail:
+                raise RuntimeError("CUDA out of memory")
+            return super().train(dataset, architecture, config)
+
+    def spec(name, d, w):
+        return {"name": name, "family": "cnn", "input_shape": (150, 150), "channels": 1,
+                "num_classes": 3, "depths": d, "widths": w, "rationale": "x"}
+
+    round1 = [spec("a", [1, 1], [8, 16]), spec("b", [2, 2], [8, 16]),
+              spec("c", [1, 1], [16, 32]), spec("d", [2, 2], [16, 32])]
+    ref = DatasetRef(root=str(tmp_path), class_names=list(CLASSES), image_shape=(150, 150),
+                     num_samples=3)
+    result = asyncio.run(ArchitectureSearch(
+        generator=ArchitectureGenerator(model=make_scripted_generator([round1])),
+        judge=ArchitectureJudge(model=make_scripted_judge([0, 1, 2, 3])),
+        train_backend=_FailingTrain(), infer_backend=MockInferBackend(),
+        num_candidates=4, top_k=2, rounds=1, candidate_epochs=1,
+        explore_k=explore_k, explore_seed=1,
+    ).search(task_description="t", train_ref=ref, val_ref=ref))
+    record = result.round_records[0]
+    assert record.shortlist == ["a", "b"]
+    explored = record.explored or []  # None when the search did not explore
+    assert explored == ["c"][:explore_k]
+    assert [(f.name, f.stage) for f in record.failed] == [(n, "evaluate") for n in sorted(fail)]
+    assert [e.name for e in result.rounds[0]] == [
+        n for n in ["a", "b"] + explored if n not in fail
+    ]
+    search = result.model_dump(mode="json")
+    # Only c scores apart from b, so counting c changes the best or worst shortlisted.
+    for e in search["rounds"][0]:
+        e["val_accuracy"] = explored_accuracy if e["name"] == "c" else 0.5
+    source = tmp_path / "search.json"
+    source.write_text(json.dumps({"search": search}))
+    return source
+
+
+@pytest.mark.parametrize(("explore_k", "explored_accuracy", "rejected", "left_out"), [
+    (0, 0.9, [("c", 3), ("d", 4)], {"shortlisted_but_failed": ["a"]}),
+    (1, 0.9, [("d", 4)], {"shortlisted_but_failed": ["a"], "explored": ["c"]}),
+    (1, 0.1, [("d", 4)], {"shortlisted_but_failed": ["a"], "explored": ["c"]}),
+])
+def test_e3b_does_not_retrain_a_failed_pick_or_an_explored_candidate(
+    explore_k, explored_accuracy, rejected, left_out, tmp_path, monkeypatch, capsys
+):
+    """The judge's picks come from the round record, not from round 1's finished results.
+
+    The explored c scores above b, then below it, so it can be neither the best nor the
+    worst shortlisted.
+    """
+    source = _record_with_failed_picks(tmp_path, {"a"}, explore_k, explored_accuracy)
+    code, stdout, out = _run("e3b", source, tmp_path, monkeypatch, capsys)
+    assert code == 0
+    report = json.loads(out)
+    assert _rows(out) == rejected
+    assert report["left_out"] == {"dropped_before_judging": [], "later_rounds": [], **left_out}
+    assert report["comparison"]["best_shortlisted"] == {"name": "b", "val_accuracy": 0.5}
+    assert "WORST shortlisted (b 0.5000)" in stdout
+    assert "left out (shortlisted but failed): ['a']" in stdout
+
+
+@pytest.mark.parametrize("explore_k", [0, 1])
+def test_e4_retrains_only_the_picks_that_finished(explore_k, tmp_path, monkeypatch, capsys):
+    source = _record_with_failed_picks(tmp_path, {"a"}, explore_k)
+    code, _, out = _run("e4", source, tmp_path, monkeypatch, capsys)
+    assert code == 0
+    report = json.loads(out)
+    assert _rows(out) == [("b", 2)]
+    assert [e["name"] for e in report["shortlist_recorded"]] == ["b"]
+    assert report["left_out"]["shortlisted_but_failed"] == ["a"]
+    assert report["comparison"]["short_epoch_ranking"] == ["b"]
+
+
+@pytest.mark.parametrize("mode", ["e3b", "e4"])
+def test_no_finished_pick_stops_before_training(mode, tmp_path, monkeypatch, capsys):
+    """Both picks failed; c finished only because it was explored, so nothing is compared."""
+    source = _record_with_failed_picks(tmp_path, {"a", "b"}, explore_k=1)
+    monkeypatch.setattr(_StubTrain, "train", lambda *a, **k: pytest.fail("trained a candidate"))
+    with pytest.raises(SystemExit) as exc:
+        _run(mode, source, tmp_path, monkeypatch, capsys)
+    assert exc.value.code == 2
+    assert "no shortlisted candidate finished round 1 (failed: a, b)" in capsys.readouterr().err
+    assert not (tmp_path / f"{mode}.json").exists()
+
+
 def _e4_with_accuracies(short, full, tmp_path, monkeypatch, reverse=False):
     """docs/paper_run.json with its short-budget accuracies replaced by ``short``, and the
     stubbed retraining measuring ``full``. ``reverse`` lists the recorded shortlist backwards."""
@@ -387,3 +490,78 @@ def test_main_refuses_different_case_path_on_case_insensitive_fs(
     assert code == 2
     assert "refusing to overwrite the published artifact" in capsys.readouterr().err
     assert published.read_bytes() == b"published artifact"
+
+
+def _run_recording_specs(classes, image_shape, tmp_path, monkeypatch):
+    """Run ``e3b`` with stubs that record the ``ArchitectureSpec`` each candidate receives."""
+    import dlens.tools._torch_backends as torch_backends
+
+    recorded = []
+
+    class _RecordingTrain(_StubTrain):
+        def train(self, dataset, architecture, config):
+            recorded.append(architecture)
+            return super().train(dataset, architecture, config)
+
+    source = tmp_path / "search.json"
+    source.write_text(
+        json.dumps({
+            "proposed": [
+                {"name": "picked", "family": "cnn", "depths": [1, 1], "widths": [8, 16]},
+                {"name": "cnn_rej", "family": "cnn", "depths": [1, 1], "widths": [8, 16]},
+                {"name": "vit_rej", "family": "vit", "depths": [1, 1], "widths": [8, 16]},
+            ],
+            "judge_ranking": [0, 1, 2],
+            "rounds": [[{"name": "picked", "val_accuracy": 0.5}]],
+        }),
+        encoding="utf-8",
+    )
+    for split in ("train_small", "val"):
+        (tmp_path / split).mkdir(exist_ok=True)
+        for cls in classes:
+            for i in range(4):
+                np.save(tmp_path / split / f"{cls}_{i}.npy", np.zeros(image_shape, dtype="float32"))
+
+    monkeypatch.setattr(torch_backends, "TorchTrainBackend", _RecordingTrain)
+    monkeypatch.setattr(torch_backends, "TorchInferBackend", _StubInfer)
+    monkeypatch.setattr(script, "time", types.SimpleNamespace(monotonic=lambda: 0.0))
+    monkeypatch.chdir(REPO)
+    out = tmp_path / "e3b.json"
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "run_search_validity.py",
+            "--mode",
+            "e3b",
+            "--source",
+            str(source),
+            "--data-root",
+            str(tmp_path),
+            "--classes",
+            ",".join(classes),
+            "--epochs",
+            "1",
+            "--out",
+            str(out),
+        ],
+    )
+    code = script.main()
+    return code, recorded, json.loads(out.read_text(encoding="utf-8"))
+
+
+def test_e3b_uses_dataset_class_count_for_every_candidate(tmp_path, monkeypatch):
+    """A 2-class dataset passes num_classes=2 (not hardcoded 3) to every candidate."""
+    code, recorded, report = _run_recording_specs(("no_sub", "cdm"), (150, 150), tmp_path, monkeypatch)
+    assert code == 0
+    assert [spec.name for spec in recorded] == ["cnn_rej", "vit_rej"]
+    assert all(spec.num_classes == 2 for spec in recorded)
+    assert [row["name"] for row in report["results"]] == ["cnn_rej", "vit_rej"]
+
+
+def test_e3b_uses_dataset_image_shape_for_every_candidate(tmp_path, monkeypatch):
+    """Non-square 32x40 images pass input_shape=(32, 40) (catching H/W swaps) to every candidate."""
+    code, recorded, report = _run_recording_specs(CLASSES, (32, 40), tmp_path, monkeypatch)
+    assert code == 0
+    assert [spec.name for spec in recorded] == ["cnn_rej", "vit_rej"]
+    assert all(tuple(spec.input_shape) == (32, 40) for spec in recorded)
+    assert [row["name"] for row in report["results"]] == ["cnn_rej", "vit_rej"]

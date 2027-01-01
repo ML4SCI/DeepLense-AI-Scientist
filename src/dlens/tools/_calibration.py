@@ -616,6 +616,15 @@ def _temperature_boundary_status(
     return None, []
 
 
+def _temperature_loss_is_flat(logits: np.ndarray, labels: np.ndarray) -> bool:
+    # Probe the objective, since equal class probabilities can differ by a rounding bit.
+    losses = [
+        _softmax_and_nll_from_logits(logits, labels, math.exp(u))[1]
+        for u in (*_LOG_TEMP_BOUNDS, 0.0)
+    ]
+    return max(losses) - min(losses) < TEMPERATURE_FLAT_NLL_TOL
+
+
 def fit_temperature_scaling(
     probabilities: Sequence[Sequence[float]] | np.ndarray,
     true_labels: Sequence[int] | np.ndarray,
@@ -702,12 +711,7 @@ def fit_temperature_scaling(
         }
 
     logits = _logits_from_probabilities(probs, eps)
-    # Probe the objective, since equal class probabilities can differ by a rounding bit.
-    losses = [
-        _softmax_and_nll_from_logits(logits, labels, math.exp(u))[1]
-        for u in (*_LOG_TEMP_BOUNDS, 0.0)
-    ]
-    if max(losses) - min(losses) < TEMPERATURE_FLAT_NLL_TOL:
+    if _temperature_loss_is_flat(logits, labels):
         temperature = 1.0
         scaled_probs = probs.copy()
         boundary_hit = None
@@ -931,11 +935,15 @@ def bootstrap_calibration_intervals(
 
         if can_refit_temp:
             l_b = logits[idx]
-            t_b = _optimize_temperature_from_logits(l_b, y_b)
-            scaled_p_b, scaled_nll_b = _softmax_and_nll_from_logits(l_b, y_b, t_b)
-            if scaled_nll_b > m["nll"]:
+            if _temperature_loss_is_flat(l_b, y_b):
                 t_b = 1.0
                 scaled_p_b = p_b
+            else:
+                t_b = _optimize_temperature_from_logits(l_b, y_b)
+                scaled_p_b, scaled_nll_b = _softmax_and_nll_from_logits(l_b, y_b, t_b)
+                if scaled_nll_b > m["nll"]:
+                    t_b = 1.0
+                    scaled_p_b = p_b
             post_m = _compute_core_metrics(scaled_p_b, y_b, num_bins=num_bins, log_eps=log_eps)
             temp_reps[r] = t_b
             post_ece_reps[r] = post_m["ece"]

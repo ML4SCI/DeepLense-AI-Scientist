@@ -6,7 +6,9 @@ from __future__ import annotations
 import asyncio
 import copy
 import itertools
+import json
 import math
+import sys
 
 import pytest
 from pydantic import ValidationError
@@ -22,7 +24,14 @@ from dlens.agents._scripted_param_extraction import (
 from dlens.agents._simulation_codegen import SimulationCodegenAgent
 from dlens.agents._two_stage_codegen import TwoStageSimulationAgent, params_to_codegen_notes
 from dlens.schemas._codegen import SimSpec
-from dlens.schemas._lens_params import InstrumentBlock, LensParameterSet, PSFBlock
+from dlens.schemas._lens_params import (
+    InstrumentBlock,
+    LensParameterSet,
+    ParamValidationResult,
+    PSFBlock,
+    TwoStageResult,
+)
+from dlens.schemas._simulation import SubstructureType
 from dlens.tools._param_validator import ValidationRanges, _epl_deflection, _nfw_deflection, validate_parameters
 from dlens.tools._sandbox import LocalSandbox
 
@@ -461,6 +470,201 @@ def test_validator_snr_of_equal_lenses_uses_the_one_closest_to_the_source():
     assert _snr_result(far, near).snr_estimate == expected
 
 
+def _epl(slope):
+    return "EPL", {"theta_E": 1.0, "gamma": slope, "e1": 0.0, "e2": 0.0}
+
+
+def _sersic(amp, offset=0.1):
+    return "SERSIC", {"amp": amp, "R_sersic": 0.1, "n_sersic": 1.0, "center_x": offset, "center_y": 0.0}
+
+
+def _gaussian(offset=0.1):
+    return "GAUSSIAN", {"amp": 0.5, "sigma": 0.05, "center_x": offset, "center_y": 0.0}
+
+
+_SIS_LENS = ("SIS", {"theta_E": 1.0})
+_SIE_LENS = ("SIE", {"theta_E": 1.0, "e1": 0.1, "e2": 0.0})
+_NFW_LENS = ("NFW", {"Rs": 5.0, "alpha_Rs": 1.65})  # Einstein radius 0.996"
+_SMALL_NFW = ("NFW", {"Rs": 1.0, "alpha_Rs": 0.1, "center_x": 1.5, "center_y": 0.0})
+
+
+def _lensed(lenses, source) -> LensParameterSet:
+    """GOOD_PARAMS' grid, noise and PSF with these (profile, kwargs) lenses and this source."""
+    return _params(lens_model_list=[name for name, _ in lenses], kwargs_lens=[dict(kw) for _, kw in lenses],
+                   source_model_list=[source[0]], kwargs_source=[dict(source[1])])
+
+
+def _stretch(lenses, offset=0.1, sigma=0.0678):  # GOOD_PARAMS' blur width
+    from dlens.tools._param_validator import _image_stretch
+
+    params = _lensed(lenses, _sersic(5.0, offset))
+    return _image_stretch(params, params.kwargs_source[0], sigma)
+
+
+# Reference SNRs: the brightest pixel of a noiseless lenstronomy 1.14.3 render of the same
+# parameters (64 px, 0.08"/px, Gaussian PSF, supersampling 3 with supersampled convolution),
+# put through the noise formula in _estimate_snr's docstring. Supersampling 5 agrees within 3%.
+@pytest.mark.parametrize("lenses, source, rendered", [
+    pytest.param([_SIS_LENS], _sersic(8.07), 18.005, id="sis"),
+    pytest.param([_epl(1.5)], _sersic(5.75), 18.000, id="epl-1.5"),
+    pytest.param([_NFW_LENS], _sersic(5.46), 18.027, id="nfw"),
+    pytest.param([_epl(2.5)], _sersic(10.0), 17.655, id="epl-2.5"),
+    pytest.param([_epl(2.9)], _sersic(10.0), 15.642, id="epl-2.9"),
+    pytest.param([_epl(1.1)], _sersic(5.0), 19.620, id="epl-1.1"),
+    pytest.param([_SIS_LENS], _gaussian(), 16.832, id="gaussian-sis"),
+    pytest.param([_epl(1.5)], _gaussian(), 22.009, id="gaussian-epl-1.5"),
+    pytest.param([_epl(2.5)], _gaussian(), 13.776, id="gaussian-epl-2.5"),
+    pytest.param([_NFW_LENS], _gaussian(), 22.732, id="gaussian-nfw"),
+    pytest.param([_SIE_LENS], _sersic(8.0), 18.138, id="sie"),
+    pytest.param([_SIE_LENS, _SMALL_NFW], _sersic(8.0), 18.186, id="sie-small-nfw"),
+    pytest.param([_NFW_LENS, ("SIS", {"theta_E": 0.12, "center_x": 1.5, "center_y": 0.0})], _sersic(5.46), 17.096,
+                 id="nfw-small-sis"),
+    pytest.param([_SIS_LENS], _sersic(8.0, 0.0), 18.636, id="aligned-sis"),
+    pytest.param([_epl(1.5)], _sersic(5.75, 0.0), 18.323, id="aligned-epl-1.5"),
+    pytest.param([_epl(2.5)], _sersic(10.0, 0.0), 18.352, id="aligned-epl-2.5"),
+    pytest.param([_NFW_LENS], _sersic(5.46, 0.0), 17.643, id="aligned-nfw"),
+])
+def test_validator_snr_matches_the_render(lenses, source, rendered):
+    res = validate_parameters(_lensed(lenses, source))
+    assert res.snr_estimate == pytest.approx(rendered, rel=0.15)
+    assert res.checks["snr"] is (rendered >= 14.0), res.messages
+
+
+# The estimates before EPL and NFW got their own magnification (commit 8e15fe2). The
+# tolerance only covers last-digit differences between platforms' math libraries.
+@pytest.mark.parametrize("lenses, source, before", [
+    pytest.param([_SIS_LENS], _sersic(8.07), 18.30107005223004, id="sis"),
+    pytest.param([_SIE_LENS], _sersic(8.0), 18.18466347205368, id="sie"),
+    pytest.param([_SIS_LENS], _gaussian(), 17.07011792139803, id="gaussian-sis"),
+    pytest.param([_SIS_LENS], _sersic(8.0, 0.0), 18.42156362162831, id="aligned-sis"),
+])
+def test_validator_snr_of_sis_and_sie_is_unchanged(lenses, source, before):
+    assert validate_parameters(_lensed(lenses, source)).snr_estimate == pytest.approx(before, rel=1e-12)
+
+
+def _peak_before(theta_e, offset, source, sigma):
+    """_source_peak of commit 8e15fe2 for one SIE or SIS, operation for operation."""
+    from dlens.tools._param_validator import _blurred_centre
+
+    name, kw = source
+    sigma_t = sigma / (min(1.0 + theta_e / offset, 1e4) if offset > 0 else 1e4)
+    if name == "GAUSSIAN":
+        s = kw["sigma"]
+        return kw["amp"] / (2.0 * math.pi * math.sqrt((s * s + sigma * sigma) * (s * s + sigma_t * sigma_t)))
+    amp, r_e, n = kw["amp"], kw["R_sersic"], kw["n_sersic"]
+    b_n = max(1.9992 * n - 0.3271, 1e-5)
+    return _blurred_centre(
+        lambda r: amp * math.exp(-b_n * (math.exp(min(math.log(max(r, 1e-3) / r_e) / n, 700.0)) - 1.0)),
+        sigma, sigma_t)
+
+
+@pytest.mark.parametrize("name", ["SIS", "SIE"])
+def test_source_peak_behind_an_sis_or_sie_is_bit_identical(name):
+    # Exact ==, unlike the stored constants above: both sides run on the same platform.
+    from dlens.tools._param_validator import _source_peak
+
+    ellipticity = {"e1": 0.1, "e2": 0.0} if name == "SIE" else {}
+    for theta_e, offset, sigma in itertools.product((0.12, 0.7, 1.3), (0.0, 1e-5, 0.1, 0.37, 2.0), (0.03, 0.0678)):
+        for source in (_sersic(8.07, offset), _gaussian(offset)):
+            params = _lensed([(name, {"theta_E": theta_e, **ellipticity})], source)
+            assert _source_peak(params, *source, sigma) == _peak_before(theta_e, offset, source, sigma)
+
+
+def test_validator_snr_main_lens_has_the_largest_einstein_radius():
+    alone = validate_parameters(_lensed([_SIE_LENS], _sersic(8.0))).snr_estimate
+    nfw = _stretch([_NFW_LENS])
+    larger, smaller = ("SIS", {"theta_E": 1.01}), ("SIS", {"theta_E": 0.98})  # the NFW's is 0.996"
+    for order in itertools.permutations([_SIE_LENS, _SMALL_NFW]):
+        assert validate_parameters(_lensed(order, _sersic(8.0))).snr_estimate == alone
+    for order in itertools.permutations([_NFW_LENS, smaller]):
+        assert _stretch(order) == nfw
+    for order in itertools.permutations([_NFW_LENS, larger]):
+        assert _stretch(order) == _stretch([larger])
+
+
+@pytest.mark.parametrize("rs, alpha_rs", [(5.0, 1.65), (1.0, 1.0), (0.2, 3.0), (10.0, 1.0), (1e-6, 1e6)])
+def test_nfw_einstein_radius_is_the_positive_root(rs, alpha_rs):
+    from dlens.tools._param_validator import _nfw_einstein_radius
+
+    theta_e = _nfw_einstein_radius(rs, alpha_rs)
+    assert theta_e > 1e-6 * rs
+    assert _nfw_deflection(theta_e, rs, alpha_rs) == pytest.approx(theta_e, rel=1e-6)
+
+
+def test_validator_snr_behind_an_nfw_with_an_unresolved_einstein_radius():
+    # Its Einstein radius is about 3e-13", so the search for it finds nothing. The lens still
+    # magnifies a source 0.1" away. Reference: a render as in the test above.
+    weak = ("NFW", {"Rs": 5.0, "alpha_Rs": 0.1})
+    res = validate_parameters(_lensed([weak], _sersic(5.46)))
+    assert res.snr_estimate == pytest.approx(10.044, rel=0.15)
+    assert res.checks["snr"] is False
+
+
+# Renders as above. The Einstein radius is 0.0002", far below the blur, so the magnification at
+# a point is far too large here: without the limit the estimates are 22 (n=1) and 47 (n=4).
+@pytest.mark.parametrize("offset", [0.0, 1e-4])
+@pytest.mark.parametrize("amp, n_sersic, rendered", [(5.46, 1.0, 12.482), (1.0, 4.0, 7.350)])
+def test_validator_snr_near_the_centre_of_a_weak_nfw(amp, n_sersic, rendered, offset):
+    name, source = _sersic(amp, offset)
+    params = _lensed([("NFW", {"Rs": 5.0, "alpha_Rs": 0.3})], (name, {**source, "n_sersic": n_sersic}))
+    res = validate_parameters(params)
+    assert res.snr_estimate == pytest.approx(rendered, rel=0.15)
+    assert res.checks["snr"] is False
+
+
+def test_image_stretch_limit_is_only_for_an_nfw_weaker_than_the_blur():
+    weak = ("NFW", {"Rs": 5.0, "alpha_Rs": 0.3})
+    for sigma in (0.01, 0.0678, 0.4):
+        limit = sigma / (sigma - _nfw_deflection(sigma, 5.0, 0.3))
+        assert _stretch([weak], 0.0, sigma) == (limit, limit)
+        assert _stretch([weak], 10.0, sigma) == _stretch([weak], 10.0, 1e-4)  # already below it
+    # The limit switches on where alpha(sigma) = sigma, at the Einstein radius of 0.996".
+    assert _stretch([_NFW_LENS], 0.0, 0.99) == _stretch([_NFW_LENS], 0.0, 0.01)
+    assert _stretch([_NFW_LENS], 0.0, 1.1)[0] < 100.0
+    # A theta_E lens has no limit, however wide the blur.
+    for lens in (_SIS_LENS, _SIE_LENS, _epl(1.5), _epl(2.5)):
+        for offset in (0.0, 0.1):
+            assert _stretch([lens], offset, 5.0) == _stretch([lens], offset, 0.01)
+
+
+@pytest.mark.parametrize("slope", [1.0, 1.0 + 1e-12, 1.0 + 1e-6, 1.001])
+def test_image_stretch_is_capped_near_epl_slope_one(slope):
+    # At slope 1 the lens is a uniform sheet that focuses perfectly, so both factors diverge.
+    for offset in (0.0, 1e-9, 0.1, 2.0):
+        stretch_t, stretch_r = _stretch([_epl(slope)], offset)
+        assert 100.0 < stretch_r <= stretch_t <= 1e4
+    snr = validate_parameters(_lensed([_epl(slope)], _sersic(5.0))).snr_estimate
+    assert snr is not None and math.isfinite(snr)
+
+
+@pytest.mark.parametrize("slope", [-400.0, 0.0, 0.999, 3.001, 400.0])
+def test_validator_snr_treats_an_unsupported_epl_slope_as_an_sis(slope):
+    for source in (_sersic(8.0), _sersic(8.0, 0.0), _gaussian()):
+        sis = validate_parameters(_lensed([_SIS_LENS], source)).snr_estimate
+        assert validate_parameters(_lensed([_epl(slope)], source)).snr_estimate == sis
+
+
+@pytest.mark.parametrize("rs, alpha_rs", [(0.0, 1.0), (-5.0, 1.0), (5.0, 0.0), (5.0, -1.0), (0.0, 0.0)])
+def test_validator_snr_ignores_an_nfw_without_positive_parameters(rs, alpha_rs):
+    nfw = ("NFW", {"Rs": rs, "alpha_Rs": alpha_rs})
+    shear = ("SHEAR", {"gamma1": 0.0, "gamma2": 0.0})
+    for offset in (0.0, 0.1):
+        assert _stretch([nfw], offset) == (1.0, 1.0)
+        assert _stretch([_SIE_LENS, nfw], offset) == _stretch([_SIE_LENS], offset)
+        unlensed = validate_parameters(_lensed([shear], _sersic(8.0, offset))).snr_estimate
+        assert validate_parameters(_lensed([nfw], _sersic(8.0, offset))).snr_estimate == unlensed
+
+
+def test_image_stretch_stays_finite_for_extreme_parameters():
+    sizes = (1e-300, 1e-12, 1e-3, 1.0, 1e3, 1e12, 1e150)
+    lenses = [("NFW", {"Rs": rs, "alpha_Rs": alpha_rs}) for rs in sizes for alpha_rs in sizes]
+    lenses += [("EPL", {**_epl(slope)[1], "theta_E": theta_e}) for slope in (1.0, 1.5, 2.5, 3.0) for theta_e in sizes]
+    for lens in lenses:
+        for offset in (0.0, *sizes):
+            stretch_t, stretch_r = _stretch([lens], offset)
+            assert 1.0 - 1e-12 <= stretch_t <= 1e4 and 0.0 < stretch_r <= stretch_t, (lens, offset)
+
+
 def test_blurred_centre_matches_the_gaussian_closed_form():
     from dlens.tools._param_validator import _blurred_centre
 
@@ -525,6 +729,7 @@ def test_two_stage_happy_path():
     assert res.codegen.validation.checks["matches_requested_size"] is True
     # The generated script verifiably used the validated parameters.
     assert res.code_param_comparison is not None and res.code_param_comparison.passed
+    assert res.unsupported_reason is None
     # The validated parameters are injected verbatim into the codegen spec seam.
     assert "theta_E" in params_to_codegen_notes(res.params)
 
@@ -691,6 +896,7 @@ def test_two_stage_gives_up_after_bounded_retries():
     assert not res.ok
     assert res.extraction_attempts == 2
     assert res.codegen is None  # codegen never ran on unvalidated parameters
+    assert res.unsupported_reason is None  # a failure, not a request the path can't handle
 
 
 @pytest.mark.parametrize("max_extraction_retries", [-1, True, False, 1.5, 2.0, "2", None])
@@ -871,13 +1077,103 @@ def test_extraction_agent_retries_on_misspelled_field():
         payload = misspelled if len(calls) == 1 else GOOD_PARAMS
         return ModelResponse(parts=[ToolCallPart(
             info.output_tools[0].name,
-            {"reasoning": "scripted", "params": payload},
+            {"reasoning": "scripted", "substructure": "no_sub", "params": payload},
         )])
 
     agent = ParamExtractionAgent(model=FunctionModel(respond))
     out = asyncio.run(agent.extract("canonical DeepLense configuration")).output
     assert len(calls) == 2
     assert out.params.kwargs_data.exposure_time == 5400.0
+
+
+# --------------------------------------------------------------------------- #
+# Requests for substructure (#1262)
+# --------------------------------------------------------------------------- #
+
+
+def _scripted_extractions(*answers: dict) -> ParamExtractionAgent:
+    """An extraction agent whose model gives these answers, one per call."""
+    from pydantic_ai import ModelResponse, ToolCallPart
+    from pydantic_ai.models.function import FunctionModel
+
+    remaining = iter(answers)
+
+    def respond(messages, info):
+        return ModelResponse(parts=[ToolCallPart(
+            info.output_tools[0].name, {"reasoning": "scripted", **next(remaining)},
+        )])
+
+    return ParamExtractionAgent(model=FunctionModel(respond))
+
+
+def _codegen_that_must_not_run() -> SimulationCodegenAgent:
+    from pydantic_ai.models.function import FunctionModel
+
+    def fail_if_called(messages, info):
+        raise AssertionError("the code model should not be called")
+
+    return SimulationCodegenAgent(model=FunctionModel(fail_if_called), sandbox=LocalSandbox())
+
+
+@pytest.mark.parametrize("z_lens, valid", [(0.5, True), (2.0, False)], ids=["valid", "invalid"])
+@pytest.mark.parametrize("kind", ["cdm", "vortex"])
+def test_two_stage_stops_before_codegen_when_substructure_is_requested(kind, z_lens, valid):
+    # The code check used to reject a script that rendered the substructure, and a smooth lens
+    # then passed with ok=True. An invalid set stops as well: a second attempt would fail here,
+    # since the model has only one answer.
+    params = {**copy.deepcopy(GOOD_PARAMS), "z_lens": z_lens}
+    agent = TwoStageSimulationAgent(
+        extractor=_scripted_extractions({"substructure": kind, "params": params}),
+        codegen=_codegen_that_must_not_run(),
+    )
+    res = asyncio.run(agent.run(SimSpec(description="a lens with substructure")))
+    assert not res.ok
+    assert f"asks for '{kind}' substructure" in res.unsupported_reason
+    assert res.extraction_attempts == 1
+    assert res.params == LensParameterSet.model_validate(params)
+    assert res.param_validation == validate_parameters(res.params)
+    assert res.param_validation.passed is valid
+    assert res.codegen is None and res.codegen_passes == 0 and res.codegen_pass_log == []
+
+
+def test_two_stage_stops_when_a_retry_reports_substructure():
+    invalid = {**copy.deepcopy(GOOD_PARAMS), "z_lens": 2.0}
+    agent = TwoStageSimulationAgent(
+        extractor=_scripted_extractions(
+            {"substructure": "no_sub", "params": invalid},
+            {"substructure": "vortex", "params": GOOD_PARAMS},
+        ),
+        codegen=_codegen_that_must_not_run(),
+    )
+    res = asyncio.run(agent.run(SimSpec(description="a lens with a vortex")))
+    assert not res.ok
+    assert "asks for 'vortex' substructure" in res.unsupported_reason
+    assert res.extraction_attempts == 2
+
+
+@pytest.mark.parametrize("first", [{}, {"substructure": "axion"}], ids=["missing", "unknown"])
+def test_extraction_agent_refuses_an_answer_without_a_known_substructure(first):
+    # A default would let a model that leaves the field out pass as a smooth lens.
+    agent = _scripted_extractions(
+        {**first, "params": GOOD_PARAMS}, {"substructure": "cdm", "params": GOOD_PARAMS}
+    )
+    out = asyncio.run(agent.extract("a lens with CDM subhalos")).output
+    assert out.substructure is SubstructureType.CDM
+
+
+def test_extraction_prompt_names_every_substructure_type():
+    from dlens.prompts._param_extraction import PARAM_EXTRACTION_SYSTEM_PROMPT
+
+    for kind in SubstructureType:
+        assert f"'{kind.value}'" in PARAM_EXTRACTION_SYSTEM_PROMPT
+
+
+def test_two_stage_result_saved_without_the_reason_still_loads():
+    saved = TwoStageResult(
+        reasoning="r", spec=SimSpec(description="x"), extraction_attempts=1, ok=True,
+        param_validation=ParamValidationResult(passed=True),
+    ).model_dump(exclude={"unsupported_reason"})
+    assert TwoStageResult.model_validate(saved).unsupported_reason is None
 
 
 # --------------------------------------------------------------------------- #
@@ -1087,3 +1383,134 @@ def test_validator_source_margin_is_configurable():
     params = LensParameterSet.model_validate(_with_geometry(source=_at(3.0, 0.0)))
     wide = validate_parameters(params, ValidationRanges(source_margin_sizes=10.0))
     assert wide.checks["source_in_field"] is True
+
+
+def _notes(params, ranges=None) -> list[str]:
+    return validate_parameters(LensParameterSet.model_validate(params), ranges).notes
+
+
+def test_validator_strongly_lensed_set_has_no_note():
+    res = validate_parameters(LensParameterSet.model_validate(GOOD_PARAMS))
+    assert res.notes == []
+    # An empty list is left out, so results saved before the field existed look the same.
+    assert list(res.model_dump()) == ["passed", "checks", "messages", "snr_estimate"]
+    assert list(json.loads(res.model_dump_json())) == ["passed", "checks", "messages", "snr_estimate"]
+
+
+@pytest.mark.parametrize("center_x", [1.5, 2.0])
+def test_validator_notes_a_source_too_far_out_for_a_second_image(center_x):
+    # lenstronomy 1.14.2's lens equation solver finds one image for both.
+    good = validate_parameters(LensParameterSet.model_validate(GOOD_PARAMS))
+    res = validate_parameters(LensParameterSet.model_validate(_with_geometry(source=_at(center_x, 0.05))))
+    assert res.passed is True
+    assert res.checks == good.checks
+    assert res.messages == []
+    assert len(res.notes) == 1
+    assert f"{center_x:g} arcsec from the lens" in res.notes[0]
+    assert "theta_E = 1 arcsec" in res.notes[0] and "R_sersic = 0.3 arcsec" in res.notes[0]
+    assert "will probably show a single image" in res.notes[0]
+    assert json.loads(res.model_dump_json())["notes"] == res.notes
+
+
+def test_validator_single_image_note_needs_theta_e_plus_one_source_size():
+    # theta_E = 1 and R_sersic = 0.3, so the limit is 1.3 arcsec from the lens, wherever it is.
+    lens = _at(0.2, -0.1)
+    inside, outside = _at(1.49, -0.1), _at(1.51, -0.1)
+    assert _notes(_with_geometry(lens=lens, source=inside)) == []
+    assert len(_notes(_with_geometry(lens=lens, source=outside))) == 1
+    assert len(_notes(_with_geometry(lens=lens, source=inside),
+                      ValidationRanges(single_image_margin_sizes=0.5))) == 1
+    assert _notes(_with_geometry(lens=lens, source=outside), ValidationRanges(single_image_margin_sizes=2.0)) == []
+
+
+def test_validator_single_image_note_uses_a_gaussian_sources_sigma():
+    params = _with_geometry()
+    params["source_model_list"] = ["GAUSSIAN"]
+    for x, count in ((1.15, 0), (1.25, 1)):
+        params["kwargs_source"] = [{"amp": 10.0, "sigma": 0.2, **_at(x, 0.0)}]
+        assert len(_notes(params)) == count
+    assert "sigma = 0.2 arcsec" in _notes(params)[0]
+
+
+def test_validator_single_image_note_needs_every_source_far_out():
+    params = _with_geometry(source=_at(2.0, 0.05))
+    params["source_model_list"] = ["SERSIC_ELLIPSE", "SERSIC_ELLIPSE"]
+    params["kwargs_source"].append({**params["kwargs_source"][0], **_at(-1.8, 0.0)})
+    (note,) = _notes(params)
+    assert "kwargs_source[0] is 2 arcsec" in note and "kwargs_source[1] is 1.8 arcsec" in note
+    params["kwargs_source"][1].update(_at(0.05, 0.05))
+    assert _notes(params) == []
+
+
+_FAR_SOURCE = _at(2.0, 0.05)
+_SIE = {"theta_E": 1.0, "e1": 0.1, "e2": 0.0, **_at(0.0, 0.0)}
+_SIS = {"theta_E": 1.0, **_at(0.0, 0.0)}
+_SHEAR = {"gamma1": 0.05, "gamma2": 0.02}
+
+
+@pytest.mark.parametrize("names,lenses", [
+    (["SIS"], [_SIS]),
+    (["SIE", "SHEAR"], [_SIE, _SHEAR]),
+    (["SHEAR", "SIS"], [_SHEAR, _SIS]),
+])
+def test_validator_single_image_note_covers_one_lens_with_or_without_shear(names, lenses):
+    assert len(validate_parameters(_with_lenses(names, lenses, _FAR_SOURCE)).notes) == 1
+
+
+@pytest.mark.parametrize("names,lenses", [
+    (["EPL"], [{**_SIE, "gamma": 2.0}]),
+    (["NFW"], [{"Rs": 5.0, "alpha_Rs": 1.0, **_at(0.0, 0.0)}]),
+    (["SIE", "SIS"], [_SIE, {"theta_E": 0.3, **_at(-0.5, 0.0)}]),
+    (["SIE", "NFW"], [_SIE, {"Rs": 5.0, "alpha_Rs": 0.1, **_at(0.0, 0.0)}]),
+    (["SIE", "EPL", "SHEAR"], [_SIE, {**_SIE, "gamma": 2.0}, _SHEAR]),
+    (["SHEAR"], [_SHEAR]),
+])
+def test_validator_single_image_note_skips_other_lens_lists(names, lenses):
+    assert validate_parameters(_with_lenses(names, lenses, _FAR_SOURCE)).notes == []
+
+
+@pytest.mark.parametrize("changes", [
+    pytest.param({"lens": {"theta_E": 0.0}}, id="zero-theta_E"),
+    pytest.param({"lens": {"theta_E": -1.0}}, id="negative-theta_E"),
+    pytest.param({"source": {"R_sersic": 0.0}}, id="zero-size"),
+    pytest.param({"source": {"R_sersic": -0.3}}, id="negative-size"),
+    pytest.param({"source": {"amp": math.inf}}, id="infinite-amp"),
+    pytest.param({"lens": {"center_y": math.nan}}, id="nan-centre"),
+])
+def test_validator_single_image_note_is_skipped_for_unusable_values(changes):
+    source = {**_at(1.5, 0.05), **changes.get("source", {})}  # noted without the change
+    res = validate_parameters(LensParameterSet.model_validate(_with_geometry(lens=changes.get("lens"), source=source)))
+    assert res.passed is False
+    assert res.checks.get("source_in_field") is not False  # so that isn't why the note is skipped
+    assert res.notes == []
+
+
+@pytest.mark.parametrize("key", ["kwargs_lens", "kwargs_source"])
+def test_validator_single_image_note_is_skipped_for_unpaired_lists(key):
+    params = _with_geometry(source=_FAR_SOURCE)
+    assert len(_notes(params)) == 1
+    params[key] = params[key] * 2
+    assert _notes(params) == []
+
+
+def test_validator_single_image_note_is_skipped_when_the_light_misses_the_image():
+    # That render holds only noise, so it doesn't show a single image either.
+    res = validate_parameters(LensParameterSet.model_validate(_with_geometry(source=_at(3.0, 0.0))))
+    assert res.checks["source_in_field"] is False
+    assert res.notes == []
+
+
+@pytest.mark.parametrize("center_x,shown", [(0.05, False), (2.0, True)])
+def test_codegen_demo_prints_the_notes(center_x, shown, monkeypatch, capsys):
+    from scripts import simulation_codegen_demo as demo
+
+    validation = validate_parameters(LensParameterSet.model_validate(_with_geometry(source=_at(center_x, 0.05))))
+
+    async def fake_run(self, spec):
+        return TwoStageResult(reasoning="", spec=spec, param_validation=validation, extraction_attempts=1, ok=False)
+
+    monkeypatch.setattr(TwoStageSimulationAgent, "run", fake_run)
+    monkeypatch.setattr(sys, "argv", ["simulation_codegen_demo.py", "--two-stage"])
+    asyncio.run(demo.main())
+    out = capsys.readouterr().out
+    assert ("  note: Probably not strongly lensed" in out) is shown

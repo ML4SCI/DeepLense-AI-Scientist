@@ -75,6 +75,38 @@ def _argv_for_script(script_name: str, target: str, data_root: Path) -> list[str
             "--out",
             target,
         ]
+    if script_name == "run_budget_validity.py":
+        return [
+            script_name,
+            "--data-root",
+            str(data_root),
+            "--out",
+            target,
+        ]
+    if script_name == "run_search_validity.py":
+        return [
+            script_name,
+            "--mode",
+            "e4",
+            "--source",
+            str(data_root / "source.json"),
+            "--data-root",
+            str(data_root),
+            "--epochs",
+            "1",
+            "--out",
+            target,
+        ]
+    if script_name == "finish_broader_search.py":
+        return [
+            script_name,
+            "--stage",
+            "round3",
+            "--data-root",
+            str(data_root),
+            "--out",
+            target,
+        ]
     raise ValueError(f"Unexpected script name: {script_name}")
 
 
@@ -82,9 +114,10 @@ def _stop_after_parse_args(monkeypatch, module) -> None:
     if hasattr(module, "_ref"):
         monkeypatch.setattr(module, "_ref", _raise_stop)
 
+    keep = {"main", "require_distinct_dirs", "escape_unencodable_stdout"}
     for attr_name, attr_val in vars(module).items():
-        # Keep startup directory validation real; stop at data loading or agent calls.
-        if callable(attr_val) and attr_name not in {"main", "require_distinct_dirs"}:
+        # Keep the startup steps real; stop at data loading or agent calls.
+        if callable(attr_val) and attr_name not in keep:
             try:
                 monkeypatch.setattr(module, attr_name, _raise_stop)
             except (AttributeError, TypeError):
@@ -154,6 +187,10 @@ def test_output_parent_dir_created_right_after_parsing(
         "run_ai_scientist.py",
         "run_paper_experiment.py",
         "paper2_eval.py",
+        "run_budget_validity.py",
+        "run_search_validity.py",
+        "finish_broader_search.py",
+        "model_comparison_eval.py",
     ],
 )
 def test_output_path_rejects_existing_directory(
@@ -184,7 +221,7 @@ def test_output_path_rejects_existing_directory(
 
     assert exc_info.value.code == 2
 
-    expected_flag = "--out" if script_name == "paper2_eval.py" else "--out-json"
+    expected_flag = "--out" if "--out" in sys.argv else "--out-json"
     error = capsys.readouterr().err
 
     assert f"argument {expected_flag}: {target} is a directory" in error

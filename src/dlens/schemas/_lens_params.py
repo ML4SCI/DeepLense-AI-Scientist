@@ -137,6 +137,12 @@ class ParamValidationResult(BaseModel):
         description="Aperture-integrated SNR estimate, when computable from "
         "amp/R_sersic/exposure/noise.",
     )
+    notes: list[str] = Field(
+        default_factory=list,
+        exclude_if=lambda v: not v,
+        description="What to expect from a set, whether or not it passes; notes never "
+        "change ``passed``. Left out of the saved result when empty.",
+    )
 
 
 class FieldComparison(BaseModel):
@@ -216,7 +222,9 @@ class TwoStageResult(BaseModel):
     param_validation: ParamValidationResult
     extraction_attempts: int = Field(description="Extraction attempts made (retries on failure).")
     codegen: Optional[CodegenResult] = Field(
-        default=None, description="Code-generation outcome; None if extraction never validated."
+        default=None,
+        description="Code-generation outcome; None if extraction never validated or the "
+        "request isn't supported (see ``unsupported_reason``).",
     )
     code_param_comparison: Optional[CodeParamComparison] = Field(
         default=None,
@@ -232,6 +240,11 @@ class TwoStageResult(BaseModel):
         default_factory=list,
         description="One record per outer codegen pass, INCLUDING passes L3 "
         "rejected. Runs recorded before 2026-08-10 have an empty log.",
+    )
+    unsupported_reason: Optional[str] = Field(
+        default=None,
+        description="Why the run stopped before code generation: the request asks for "
+        "substructure, which this path can't render yet. None for every other outcome.",
     )
     ok: bool = Field(
         description="True if parameters validated, generated code passed the sandbox, "

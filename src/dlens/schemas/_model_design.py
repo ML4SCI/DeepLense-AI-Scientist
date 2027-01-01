@@ -154,6 +154,7 @@ class TrainingConfig(BaseModel):
     learning_rate: float = Field(
         default=3e-4,
         gt=0,
+        le=1.0,
         allow_inf_nan=False,
         description="Learning rate.",
     )
@@ -162,6 +163,7 @@ class TrainingConfig(BaseModel):
     weight_decay: float = Field(
         default=1e-4,
         ge=0,
+        le=1.0,
         allow_inf_nan=False,
         description="Weight decay.",
     )
@@ -169,7 +171,11 @@ class TrainingConfig(BaseModel):
         default="cosine", description="LR schedule."
     )
     # Regularization knobs (available to the experiment planner):
-    dropout: float = Field(default=0.0, ge=0, lt=1, description="Dropout before the classifier head.")
+    dropout: float = Field(
+        default=0.0, ge=0, lt=1,
+        description="Dropout before the classifier, and also inside every block for "
+        "vit, hybrid and mlpmixer.",
+    )
     augment: bool = Field(default=False, description="Random flip/90-degree-rotation augmentation.")
     early_stop_patience: int = Field(
         default=0, ge=0,
