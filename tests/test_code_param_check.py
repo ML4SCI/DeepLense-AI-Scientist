@@ -7282,6 +7282,25 @@ def test_586_ordinary_conditional_helper_still_passes(snippet):
             "def f():\n    link(1)\n    reset()\n    kl = 0\nf()",
             True, False,
         ),
+        # A global declaration alone leaves the alias intact.
+        (
+            "def noop():\n    global kl\n    pass\n"
+            "def f():\n    link(1)\n    kl = 0\n    noop()\nf()",
+            True, False,
+        ),
+        # A conditional global assignment may leave the alias intact.
+        (
+            "def maybe():\n    global kl\n    if len(sys.argv) > 5:\n        kl = [{}]\n"
+            "def f():\n    link(1)\n    kl = 0\n    maybe()\nf()",
+            True, False,
+        ),
+        # reset() rebinds outer's local kl, leaving the global lens alias intact.
+        (
+            "def outer():\n    kl = 0\n"
+            "    def reset():\n        nonlocal kl\n        kl = [{}]\n"
+            "    link(1)\n    reset()\nouter()",
+            True, False,
+        ),
     ],
 )
 def test_969_shared_alias(setup, edit, should_pass):

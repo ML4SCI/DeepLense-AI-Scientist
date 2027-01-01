@@ -27748,6 +27748,70 @@
     "    KW[0]['theta_E'] = 9.9",
     "outer()"
    ]
+  },
+  {
+   "id": "c1644",
+   "label": "global alias of kwargs_lens edited after a helper declares the shadowed name without assigning it",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "kl = [{}]",
+    "def inner():",
+    "    global kl",
+    "    kl = kwargs_lens",
+    "def noop():",
+    "    global kl",
+    "    pass",
+    "def g():",
+    "    inner()",
+    "    kl = 0",
+    "    noop()",
+    "g()",
+    "kl[0]['theta_E'] = 9.9"
+   ]
+  },
+  {
+   "id": "c1645",
+   "label": "global alias of kwargs_lens edited after a helper conditionally rebinds the shadowed name",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "kl = [{}]",
+    "def inner():",
+    "    global kl",
+    "    kl = kwargs_lens",
+    "def maybe():",
+    "    global kl",
+    "    if len(sys.argv) > 5:",
+    "        kl = [{}]",
+    "def g():",
+    "    inner()",
+    "    kl = 0",
+    "    maybe()",
+    "g()",
+    "kl[0]['theta_E'] = 9.9"
+   ]
+  },
+  {
+   "id": "c1646",
+   "label": "global alias of kwargs_lens edited after a nonlocal write to a different binding of the same name",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "kl = [{}]",
+    "def inner():",
+    "    global kl",
+    "    kl = kwargs_lens",
+    "def outer():",
+    "    kl = 0",
+    "    def reset():",
+    "        nonlocal kl",
+    "        kl = [{}]",
+    "    inner()",
+    "    reset()",
+    "outer()",
+    "kl[0]['theta_E'] = 9.9"
+   ]
   }
  ]
 }
