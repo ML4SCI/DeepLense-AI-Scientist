@@ -104,12 +104,16 @@ def trainer_epoch_schedule(
     epochs: int = 25,
     batch_size: int = 32,
     is_square: bool = True,
+    architecture: Any | None = None,
+    dropout: float = 0.0,
+    rng_isolation: bool = False,
 ) -> list[dict[str, Any]]:
     """Return exact (batch_indices, hflip, vflip, turns) for the final training epoch.
 
-    Mirrors ``dlens.tools._torch_backends`` with ``rng_isolation=True`` and
-    ``augment_mode='batch'``: independent CPU generators seeded with
-    ``derive_stream_seed(base_seed, 'data_order')`` and ``'augmentation'``.
+    Defaults to ``rng_isolation=False`` matching the legacy global-RNG path used to train
+    both Set A (``#360``) and Set B (``#426``): seeds ``torch.manual_seed(base_seed)``,
+    builds ``architecture`` from that same stream before creating the ``DataLoader``, and
+    draws shuffle/augmentation values without per-stream generators.
     """
     import torch
     from torch.utils.data import DataLoader, TensorDataset
@@ -118,34 +122,55 @@ def trainer_epoch_schedule(
         raise ValueError(f"Invalid schedule args: n={n_samples}, epochs={epochs}, bs={batch_size}")
 
     single_last = batch_size > 1 and (n_samples % batch_size) == 1
-    data_gen = torch.Generator(device="cpu").manual_seed(derive_stream_seed(base_seed, "data_order"))
-    aug_gen = torch.Generator(device="cpu").manual_seed(derive_stream_seed(base_seed, "augmentation"))
-    loader = DataLoader(
-        TensorDataset(torch.arange(n_samples, dtype=torch.long)),
-        batch_size=batch_size,
-        shuffle=True,
-        drop_last=single_last,
-        generator=data_gen,
-    )
+    with torch.random.fork_rng(devices=[]):
+        if rng_isolation:
+            data_gen: Any | None = torch.Generator(device="cpu").manual_seed(
+                derive_stream_seed(base_seed, "data_order")
+            )
+            aug_gen: Any | None = torch.Generator(device="cpu").manual_seed(
+                derive_stream_seed(base_seed, "augmentation")
+            )
+            loader = DataLoader(
+                TensorDataset(torch.arange(n_samples, dtype=torch.long)),
+                batch_size=batch_size,
+                shuffle=True,
+                drop_last=single_last,
+                generator=data_gen,
+            )
+        else:
+            if architecture is None:
+                raise ValueError("architecture is required when rng_isolation=False")
+            from dlens.tools._torch_backends import build_model
 
-    last_epoch: list[dict[str, Any]] = []
-    for epoch in range(epochs):
-        cur: list[dict[str, Any]] = []
-        for (idx_batch,) in loader:
-            hflip = int(torch.randint(0, 2, (1,), generator=aug_gen)) == 1
-            vflip = int(torch.randint(0, 2, (1,), generator=aug_gen)) == 1
-            if is_square:
-                turns = int(torch.randint(0, 4, (1,), generator=aug_gen))
-            else:
-                turns = int(torch.randint(0, 2, (1,), generator=aug_gen)) * 2
-            cur.append({
-                "indices": idx_batch.numpy().copy(),
-                "hflip": hflip,
-                "vflip": vflip,
-                "turns": turns,
-            })
-        if epoch == epochs - 1:
-            last_epoch = cur
+            torch.manual_seed(base_seed)
+            build_model(architecture, dropout=dropout)
+            aug_gen = None
+            loader = DataLoader(
+                TensorDataset(torch.arange(n_samples, dtype=torch.long)),
+                batch_size=batch_size,
+                shuffle=True,
+                drop_last=single_last,
+            )
+
+        aug_kwargs = {"generator": aug_gen} if aug_gen is not None else {}
+        last_epoch: list[dict[str, Any]] = []
+        for epoch in range(epochs):
+            cur: list[dict[str, Any]] = []
+            for (idx_batch,) in loader:
+                hflip = int(torch.randint(0, 2, (1,), **aug_kwargs)) == 1
+                vflip = int(torch.randint(0, 2, (1,), **aug_kwargs)) == 1
+                if is_square:
+                    turns = int(torch.randint(0, 4, (1,), **aug_kwargs))
+                else:
+                    turns = int(torch.randint(0, 2, (1,), **aug_kwargs)) * 2
+                cur.append({
+                    "indices": idx_batch.numpy().copy(),
+                    "hflip": hflip,
+                    "vflip": vflip,
+                    "turns": turns,
+                })
+            if epoch == epochs - 1:
+                last_epoch = cur
     return last_epoch
 
 
@@ -194,15 +219,18 @@ def replay_last_epoch_bn(
     apply_turns: bool = True,
     reset_stats: bool = False,
     momentum: float | None = 0.1,
+    architecture: Any | None = None,
+    dropout: float = 0.0,
+    rng_isolation: bool = False,
     device: str = "cpu",
 ) -> tuple[Any, list[dict[str, Any]]]:
     """Replay the trainer's exact final epoch through frozen final weights (#1195 control).
 
-    Defaults match the trainer's EMA behavior (``reset_stats=False, momentum=0.1``),
-    starting from the checkpoint's saved running averages and passing the 57 batches in
-    order. ``images`` must be ordered exactly as ``dlens.tools._torch_backends._load_images``
-    (``iter_class_files(root, ('no_sub', 'cdm', 'axion'))``). Keeps non-BN layers in eval
-    mode and verifies all non-buffer parameters remain bit-identical.
+    Defaults match both trained sets (``rng_isolation=False``, ``reset_stats=False``,
+    ``momentum=0.1``), starting from the checkpoint's saved running averages and passing
+    the 57 batches in order. ``images`` must be ordered exactly as
+    ``dlens.tools._torch_backends._load_images`` (``iter_class_files(root, ('no_sub', 'cdm', 'axion'))``).
+    Keeps non-BN layers in eval mode and verifies all non-buffer parameters remain bit-identical.
     """
     import torch
 
@@ -227,6 +255,9 @@ def replay_last_epoch_bn(
         epochs=epochs,
         batch_size=batch_size,
         is_square=(images.shape[-2] == images.shape[-1]),
+        architecture=architecture,
+        dropout=dropout,
+        rng_isolation=rng_isolation,
     )
     with torch.no_grad():
         for step in schedule:
@@ -424,65 +455,3 @@ def train_mode_diagnostic(
             batch = torch.as_tensor(val_images[start : start + batch_size], dtype=torch.float32, device=device)
             logits_list.append(diag(batch).detach().cpu().numpy())
     return np.concatenate(logits_list, axis=0)
-
-
-def misclassification_overlap_matrix(
-    predictions_by_model: dict[str, np.ndarray],
-    labels: np.ndarray,
-    class_names: list[str],
-) -> dict[str, Any]:
-    """Pairwise error overlap across all model pairs, per class, vs. chance expectation.
-
-    For each class ``c`` (with ``n_c`` samples) and ordered pair ``(a, b)``, computes:
-    - ``errors_a``, ``errors_b``, ``shared_errors``
-    - ``expected_shared_chance = errors_a * errors_b / n_c``
-    - ``excess_over_chance = shared_errors - expected_shared_chance``
-    - ``jaccard = shared_errors / union_errors`` (None if union == 0)
-    """
-    y = np.asarray(labels, dtype=np.int64)
-    names = list(predictions_by_model.keys())
-    out: dict[str, Any] = {"models": names, "classes": list(class_names), "pairs": {}}
-    for i, a in enumerate(names):
-        pa = np.asarray(predictions_by_model[a], dtype=np.int64)
-        assert pa.shape == y.shape, f"{a}: shape {pa.shape} != {y.shape}"
-        for b in names[i + 1 :]:
-            pb = np.asarray(predictions_by_model[b], dtype=np.int64)
-            assert pb.shape == y.shape, f"{b}: shape {pb.shape} != {y.shape}"
-            pair_res = {}
-            for ci, cname in enumerate(class_names):
-                mask = y == ci
-                nc = int(mask.sum())
-                ea = pa[mask] != ci
-                eb = pb[mask] != ci
-                n_ea = int(ea.sum())
-                n_eb = int(eb.sum())
-                shared = int((ea & eb).sum())
-                union = int((ea | eb).sum())
-                expected = (n_ea * n_eb / nc) if nc else 0.0
-                pair_res[cname] = {
-                    "n": nc,
-                    "errors_a": n_ea,
-                    "errors_b": n_eb,
-                    "shared_errors": shared,
-                    "expected_shared_chance": expected,
-                    "excess_over_chance": shared - expected,
-                    "jaccard": (shared / union) if union else None,
-                }
-            # Overall across all classes
-            ea_all = pa != y
-            eb_all = pb != y
-            n_ea, n_eb = int(ea_all.sum()), int(eb_all.sum())
-            shared = int((ea_all & eb_all).sum())
-            union = int((ea_all | eb_all).sum())
-            expected = n_ea * n_eb / len(y) if len(y) else 0.0
-            pair_res["all"] = {
-                "n": int(len(y)),
-                "errors_a": n_ea,
-                "errors_b": n_eb,
-                "shared_errors": shared,
-                "expected_shared_chance": expected,
-                "excess_over_chance": shared - expected,
-                "jaccard": (shared / union) if union else None,
-            }
-            out["pairs"][f"{a}__{b}"] = pair_res
-    return out

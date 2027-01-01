@@ -32,12 +32,14 @@ class TinyBNNet(nn.Module):
 def _make_model_and_data():
     torch.manual_seed(0)
     model = TinyBNNet().eval()
-    # Set intentionally stale running buffers
+    # Set intentionally stale running buffers matching real 25-epoch checkpoints (num_batches_tracked=1425)
     with torch.no_grad():
         model.bn1.running_mean.fill_(5.0)
         model.bn1.running_var.fill_(9.0)
+        model.bn1.num_batches_tracked.fill_(1425)
         model.bn2.running_mean.fill_(-3.0)
         model.bn2.running_var.fill_(0.2)
+        model.bn2.num_batches_tracked.fill_(1425)
     rng = np.random.default_rng(42)
     # Deliberate unequal tail batch when batch_size=16 (4*16 + 2 = 66)
     imgs = rng.normal(loc=0.5, scale=1.5, size=(66, 1, 8, 8)).astype(np.float32)
@@ -117,26 +119,6 @@ def test_train_mode_diagnostic_does_not_mutate_buffers():
         assert torch.equal(before[k], after[k]), f"Buffer {k} mutated!"
 
 
-def test_misclassification_overlap_exact_and_chance():
-    labels = np.array([0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2])
-    preds = {
-        "a": np.array([1, 1, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2]),  # misses 2/4 class 0
-        "b": np.array([1, 0, 2, 0, 1, 1, 1, 0, 2, 2, 2, 2]),  # misses 2/4 class 0 (1 shared), 1/4 class 1
-    }
-    res = rbn.misclassification_overlap_matrix(preds, labels, ["no_sub", "cdm", "axion"])
-    c0 = res["pairs"]["a__b"]["no_sub"]
-    assert c0["n"] == 4
-    assert c0["errors_a"] == 2
-    assert c0["errors_b"] == 2
-    assert c0["shared_errors"] == 1
-    assert c0["expected_shared_chance"] == pytest.approx(1.0)
-    assert c0["excess_over_chance"] == pytest.approx(0.0)
-    assert c0["jaccard"] == pytest.approx(1 / 3)
-    assert res["pairs"]["a__b"]["axion"]["jaccard"] is None
-    assert res["pairs"]["a__b"]["all"]["shared_errors"] == 1
-    assert res["pairs"]["a__b"]["all"]["expected_shared_chance"] == pytest.approx(2 * 3 / 12)
-
-
 def test_d4_augment_array_shape():
     imgs = np.zeros((3, 1, 8, 8), dtype=np.float32)
     aug = rbn.d4_augment_array(imgs)
@@ -152,51 +134,158 @@ def test_primary_equal_eight_batches_of_225():
     assert int(recal.bn2.num_batches_tracked) == 8
 
 
-def test_replay_schedule_matches_real_trainer_loop():
-    from torch.utils.data import DataLoader, TensorDataset
+def test_replay_schedule_matches_real_trainer_loop(tmp_path: pathlib.Path, monkeypatch):
+    """Compare trainer_epoch_schedule directly against TorchTrainBackend.train() (rng_isolation=False)."""
+    from dlens.schemas._downstream import DatasetRef
+    from dlens.schemas._model_design import ArchitectureSpec, TrainingConfig
+    from dlens.tools._torch_backends import TorchTrainBackend, _load_images, _normalization_stats, _normalize_images
 
-    n_samples, epochs, batch_size, base_seed = 1800, 25, 32, 1
-    imgs = np.arange(n_samples * 16, dtype=np.float32).reshape(n_samples, 1, 4, 4)
+    ds_dir = tmp_path / "ds"
+    ds_dir.mkdir()
+    rng = np.random.default_rng(7)
+    for cls in ("no_sub", "cdm", "axion"):
+        for i in range(6):
+            arr = rng.normal(size=(8, 8)).astype(np.float32)
+            # Tag each image uniquely in corner so batch order & orientation are unambiguous
+            arr[0, 0] = 100.0 + (0 if cls == "no_sub" else 20 if cls == "cdm" else 40) + i
+            np.save(ds_dir / f"{cls}_{i:03d}.npy", arr)
 
-    # Mirror dlens.tools._torch_backends with rng_isolation=True, augment_mode='batch'
-    data_gen = torch.Generator(device="cpu").manual_seed(rbn.derive_stream_seed(base_seed, "data_order"))
-    aug_gen = torch.Generator(device="cpu").manual_seed(rbn.derive_stream_seed(base_seed, "augmentation"))
-    loader = DataLoader(
-        TensorDataset(torch.from_numpy(imgs)),
-        batch_size=batch_size,
-        shuffle=True,
-        drop_last=False,
-        generator=data_gen,
+    ref = DatasetRef(
+        root=str(ds_dir),
+        class_names=("no_sub", "cdm", "axion"),
+        num_samples=18,
+        image_shape=(8, 8),
+        format="npy",
     )
-    ref_batches = []
-    for ep in range(epochs):
-        cur = []
-        for (xb,) in loader:
-            if int(torch.randint(0, 2, (1,), generator=aug_gen)) == 1:
-                xb = torch.flip(xb, dims=[3])
-            if int(torch.randint(0, 2, (1,), generator=aug_gen)) == 1:
-                xb = torch.flip(xb, dims=[2])
-            turns = int(torch.randint(0, 4, (1,), generator=aug_gen))
-            xb = torch.rot90(xb, k=turns, dims=[2, 3])
-            cur.append(xb)
-        if ep == epochs - 1:
-            ref_batches = cur
+    arch = ArchitectureSpec(
+        name="tiny_cnn",
+        family="cnn",
+        channels=1,
+        num_classes=3,
+        input_shape=(8, 8),
+        depths=[1, 1],
+        widths=[8, 16],
+    )
+    cfg = TrainingConfig(
+        epochs=3,
+        batch_size=5,
+        learning_rate=1e-3,
+        loss="cross_entropy",
+        augment=True,
+        dropout=0.0,
+        early_stop_patience=0,
+    )
 
-    sched = rbn.trainer_epoch_schedule(n_samples, base_seed=base_seed, epochs=epochs, batch_size=batch_size)
-    assert len(sched) == len(ref_batches) == 57
-    for step, ref_xb in zip(sched, ref_batches):
-        xb = torch.as_tensor(imgs[step["indices"]])
+    seen_batches: list[torch.Tensor] = []
+    real_rot90 = torch.rot90
+
+    def _spy_rot90(inp, *args, **kwargs):
+        out = real_rot90(inp, *args, **kwargs)
+        seen_batches.append(out.detach().cpu().clone())
+        return out
+
+    monkeypatch.setattr(torch, "rot90", _spy_rot90)
+    TorchTrainBackend(
+        output_root=str(tmp_path / "out"), device="cpu", seed=1, rng_isolation=False
+    ).train(ref, arch, cfg)
+    monkeypatch.setattr(torch, "rot90", real_rot90)
+
+    # 18 images, bs=5 -> 4 batches/epoch -> last epoch is last 4 batches
+    raw_x, _ = _load_images(ref)
+    mean, std = _normalization_stats(raw_x)
+    norm_x = _normalize_images(raw_x, mean, std)
+
+    sched = rbn.trainer_epoch_schedule(
+        len(norm_x),
+        base_seed=1,
+        epochs=cfg.epochs,
+        batch_size=cfg.batch_size,
+        architecture=arch,
+        dropout=cfg.dropout,
+        rng_isolation=False,
+    )
+    last_epoch_real = seen_batches[-len(sched) :]
+    assert len(sched) == 4
+    for step, real_xb in zip(sched, last_epoch_real):
+        xb = torch.as_tensor(norm_x[step["indices"]])
         xb_aug = rbn.apply_batch_turn(xb, hflip=step["hflip"], vflip=step["vflip"], turns=step["turns"])
-        assert torch.equal(xb_aug, ref_xb)
+        assert torch.equal(xb_aug, real_xb)
+
+
+def test_hand_computed_rebn_primary_mean_checks_reset_and_permutation():
+    """Verify bn1.running_mean equals exact hand-computed average over permuted batches."""
+    model = TinyBNNet().eval()
+    with torch.no_grad():
+        # Identity-like single-channel conv so bn1 sees input values directly on channel 0
+        model.conv1.weight.zero_()
+        model.conv1.weight[0, 0, 1, 1] = 1.0
+        model.bn1.running_mean.fill_(99.0)
+        model.bn1.num_batches_tracked.fill_(1425)
+    # 6 constant-value images -> permutation changes batch means noticeably with bs=2
+    vals = np.array([0.0, 2.0, 10.0, 20.0, 100.0, 200.0], dtype=np.float32)
+    imgs = np.zeros((6, 1, 4, 4), dtype=np.float32)
+    for i, v in enumerate(vals):
+        imgs[i, 0, :, :] = v
+    # Verify permutation actually differs from identity for seed 783
+    perm = np.random.default_rng(783).permutation(6)
+    assert not np.array_equal(perm, np.arange(6))
+    # For equal batch sizes (2,2,2), average of batch means == overall mean; test UNEQUAL (bs=4 -> 4,2)
+    # so permutation genuinely shifts the cumulative average!
+    b0_mean = vals[perm[:4]].mean()
+    b1_mean = vals[perm[4:]].mean()
+    expected_perm = 0.5 * (b0_mean + b1_mean)
+    unperm = 0.5 * (vals[:4].mean() + vals[4:].mean())
+    assert abs(expected_perm - unperm) > 1.0
+
+    recal = rbn.recalibrate_bn_cumulative(model, imgs, batch_size=4, shuffle_seed=783)
+    assert float(recal.bn1.running_mean[0]) == pytest.approx(expected_perm, abs=1e-4)
+    assert int(recal.bn1.num_batches_tracked) == 2
+
+
+def test_hand_computed_replay_ema_mean_checks_order_and_no_reset():
+    """Verify replay bn1.running_mean matches exact momentum=0.1 EMA from saved buffer in order."""
+    model = TinyBNNet().eval()
+    with torch.no_grad():
+        model.conv1.weight.zero_()
+        model.conv1.weight[0, 0, 1, 1] = 1.0
+        model.bn1.running_mean.fill_(50.0)
+        model.bn1.num_batches_tracked.fill_(1425)
+    vals = np.array([1.0, 5.0, 25.0, 250.0, 2.0, 10.0], dtype=np.float32)
+    imgs = np.zeros((6, 1, 4, 4), dtype=np.float32)
+    for i, v in enumerate(vals):
+        imgs[i, 0, :, :] = v
+
+    recal, sched = rbn.replay_last_epoch_bn(
+        model,
+        imgs,
+        base_seed=1,
+        epochs=1,
+        batch_size=3,
+        apply_turns=False,
+        reset_stats=False,
+        momentum=0.1,
+        rng_isolation=True,
+    )
+    assert len(sched) == 2
+    expected = 50.0
+    for step in sched:
+        expected = 0.9 * expected + 0.1 * float(vals[step["indices"]].mean())
+    reversed_expected = 50.0
+    for step in reversed(sched):
+        reversed_expected = 0.9 * reversed_expected + 0.1 * float(vals[step["indices"]].mean())
+    assert abs(expected - reversed_expected) > 0.5
+    assert float(recal.bn1.running_mean[0]) == pytest.approx(expected, abs=1e-4)
+    assert int(recal.bn1.num_batches_tracked) == 1427
 
 
 def test_replay_last_epoch_bn_preserves_weights_and_distinguishes_turns():
     torch.manual_seed(7)
     model = TinyBNNet().eval()
-    # Set intentionally distinct saved buffers so reset_stats=False differs from True
+    # Set intentionally distinct saved buffers with realistic num_batches_tracked=1425
     with torch.no_grad():
         model.bn1.running_mean.fill_(10.0)
         model.bn1.running_var.fill_(4.0)
+        model.bn1.num_batches_tracked.fill_(1425)
     rng = np.random.default_rng(11)
     imgs = rng.normal(loc=0.0, scale=0.5, size=(180, 1, 8, 8)).astype(np.float32)
     imgs[:, :, :, :4] += 5.0
@@ -204,13 +293,14 @@ def test_replay_last_epoch_bn_preserves_weights_and_distinguishes_turns():
 
     # Default EMA mode: momentum=0.1, no reset (matches trainer)
     recal_turns, sched_t = rbn.replay_last_epoch_bn(
-        model, imgs, base_seed=1, epochs=3, batch_size=32, apply_turns=True
+        model, imgs, base_seed=1, epochs=3, batch_size=32, apply_turns=True, rng_isolation=True
     )
     recal_up, sched_u = rbn.replay_last_epoch_bn(
-        model, imgs, base_seed=1, epochs=3, batch_size=32, apply_turns=False
+        model, imgs, base_seed=1, epochs=3, batch_size=32, apply_turns=False, rng_isolation=True
     )
     recal_plain, _ = rbn.replay_last_epoch_bn(
-        model, imgs, base_seed=1, epochs=3, batch_size=32, apply_turns=True, reset_stats=True, momentum=None
+        model, imgs, base_seed=1, epochs=3, batch_size=32, apply_turns=True,
+        reset_stats=True, momentum=None, rng_isolation=True,
     )
     assert len(sched_t) == len(sched_u) == 6
     rbn.assert_non_buffer_weights_identical(before, rbn.snapshot_state(recal_turns))
@@ -219,6 +309,7 @@ def test_replay_last_epoch_bn_preserves_weights_and_distinguishes_turns():
     assert not torch.allclose(recal_turns.bn1.running_mean, before["bn1.running_mean"], atol=1e-4)
     assert not torch.allclose(recal_turns.bn1.running_mean, recal_up.bn1.running_mean, atol=1e-4)
     assert not torch.allclose(recal_turns.bn1.running_mean, recal_plain.bn1.running_mean, atol=1e-4)
+    assert int(recal_turns.bn1.num_batches_tracked) == 1431
     assert int(recal_plain.bn1.num_batches_tracked) == 6
 
 

@@ -178,6 +178,7 @@ def run_recalibration_study(
             "batch_class_counts": batch_class_counts,
         },
         "replay_thresholds": {"close_tol": 0.03, "better_tol": 0.05},
+        "replay_rng_isolation": False,
         "seeds": seeds,
         "verified_checkpoints": verified_hashes,
         "recipes": {},
@@ -233,6 +234,9 @@ def run_recalibration_study(
                     apply_turns=kw["apply_turns"],
                     reset_stats=kw["reset_stats"],
                     momentum=kw["momentum"],
+                    architecture=arch,
+                    dropout=float(ckpt["dropout"]),
+                    rng_isolation=False,
                     device=device,
                 )
             probs_by_recipe[rname][s] = _eval_probs(recal, x_val, device=device)
@@ -275,11 +279,6 @@ def run_recalibration_study(
                 "outcome": rbn.classify_replay_outcome(o, t, u),
             }
         results["replay_reading_mom01"] = readings
-
-    preds_orig = {f"seed{s}": probs_by_recipe["ORIG"][s].argmax(axis=1) for s in seeds}
-    results["orig_misclassification_overlap"] = rbn.misclassification_overlap_matrix(
-        preds_orig, val_labels, list(CLASSES)
-    )
 
     out_dir.mkdir(parents=True, exist_ok=False)
     for s in seeds:
