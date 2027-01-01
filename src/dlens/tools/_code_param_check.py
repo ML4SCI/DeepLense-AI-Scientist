@@ -64,7 +64,9 @@ Where each field is looked for:
 * ``kwargs_lens``/``kwargs_source``: the arguments of the last
   ``ImageModel.image(...)`` call, positional or by keyword, since that is what
   is rendered (an argument the call leaves out is missing); without such a
-  call, assignments to those names.
+  call, assignments to those names. The other render arguments
+  (``kwargs_lens_light``, ``kwargs_ps``, ``kwargs_extinction``,
+  ``kwargs_special``) must be absent or ``None``.
 * ``lens_model_list``/``source_model_list``: the ``LensModel``/``LightModel``
   passed to the ``ImageModel`` that renders (UNRESOLVED if that argument, or the
   ImageModel itself, cannot be followed); with no ImageModel at all, the only one
@@ -1936,6 +1938,76 @@ def _shadowed_exit_names(tree: ast.Module) -> frozenset[str]:
     return frozenset(shadowed)
 
 
+def _is_lenstronomy_module(name: str | None) -> bool:
+    return name is not None and (name == "lenstronomy" or name.startswith("lenstronomy."))
+
+
+@dataclass(frozen=True)
+class _BuilderProvenance:
+    """Whole-script provenance of lenstronomy builder names and module roots."""
+
+    direct: frozenset[str]
+    module_roots: frozenset[str]
+
+
+def _builder_provenance(
+    tree: ast.Module, binding_sites: Counter[str] | None = None
+) -> _BuilderProvenance:
+    """Determine which builder names and attribute roots provably come from lenstronomy."""
+    sites = binding_sites if binding_sites is not None else _binding_sites(tree)
+    direct_ok: Counter[str] = Counter()
+    module_ok: Counter[str] = Counter()
+    foreign_star = False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if _is_lenstronomy_module(alias.name):
+                    module_ok[alias.asname or alias.name.split(".")[0]] += 1
+        elif (
+            isinstance(node, ast.ImportFrom)
+            and node.level == 0
+            and _is_lenstronomy_module(node.module)
+        ):
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+                bound = alias.asname or alias.name
+                module_ok[bound] += 1
+                if alias.name == bound and bound in _BUILDERS:
+                    direct_ok[bound] += 1
+        elif isinstance(node, ast.ImportFrom) and any(alias.name == "*" for alias in node.names):
+            foreign_star = True
+    # A name the script never binds still counts, unless another module's star import may bind it.
+    direct = frozenset(
+        name for name in _BUILDERS
+        if direct_ok[name] == sites[name] and (sites[name] or not foreign_star)
+    )
+    module_roots = frozenset(
+        name for name, count in module_ok.items() if count == sites[name]
+    )
+    return _BuilderProvenance(direct=direct, module_roots=module_roots)
+
+
+def _is_valid_builder_call(
+    call: ast.Call,
+    provenance: _BuilderProvenance | None,
+) -> bool:
+    """True when ``call`` invokes a lenstronomy builder with provable provenance."""
+    func = call.func
+    if isinstance(func, ast.Name):
+        if func.id not in _BUILDERS:
+            return False
+        return True if provenance is None else func.id in provenance.direct
+    if isinstance(func, ast.Attribute):
+        if func.attr not in _BUILDERS:
+            return False
+        root = _root_name(func.value)
+        if root is None:
+            return False
+        return True if provenance is None else root in provenance.module_roots
+    return False
+
+
 def _root_name(node: ast.AST) -> str | None:
     while isinstance(node, ast.Attribute):
         node = node.value
@@ -1964,7 +2036,7 @@ def _has_lenstronomy_escape(tree: ast.Module) -> bool:
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.name == "lenstronomy" or alias.name.startswith("lenstronomy."):
+                if _is_lenstronomy_module(alias.name):
                     if _in_class_body_scope(node):
                         return True
                     name = alias.asname or "lenstronomy"
@@ -1973,11 +2045,7 @@ def _has_lenstronomy_escape(tree: ast.Module) -> bool:
                     if alias.asname is None or alias.name == "lenstronomy":
                         packages.add(name)
         elif isinstance(node, ast.ImportFrom):
-            if (
-                node.level == 0
-                and node.module is not None
-                and (node.module == "lenstronomy" or node.module.startswith("lenstronomy."))
-            ):
+            if node.level == 0 and _is_lenstronomy_module(node.module):
                 if _in_class_body_scope(node):
                     return True
                 for alias in node.names:
@@ -2096,24 +2164,25 @@ def _resolve(
     built: dict[int, Any] | None = None,
     mutated: set[int] | None = None,
     bound: frozenset[str] = frozenset(),
+    builder_provenance: _BuilderProvenance | None = None,
 ) -> Any:
     """Resolve a node to a Python value, UNRESOLVED, or containers thereof."""
     if isinstance(node, ast.Constant):
         return node.value
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
-        val = _resolve(node.operand, symbols, alloc, built, mutated, bound)
+        val = _resolve(node.operand, symbols, alloc, built, mutated, bound, builder_provenance)
         if isinstance(val, (int, float)) and not isinstance(val, bool):
             return -val if isinstance(node.op, ast.USub) else val
         return UNRESOLVED
     if isinstance(node, ast.Name):
         return symbols.get(node.id, UNRESOLVED)
     if isinstance(node, ast.NamedExpr):
-        return _resolve(node.target, symbols, alloc, built, mutated, bound)
+        return _resolve(node.target, symbols, alloc, built, mutated, bound, builder_provenance)
     if isinstance(node, ast.BinOp) and isinstance(
         node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Pow)
     ):
-        left = _resolve(node.left, symbols, alloc, built, mutated, bound)
-        right = _resolve(node.right, symbols, alloc, built, mutated, bound)
+        left = _resolve(node.left, symbols, alloc, built, mutated, bound, builder_provenance)
+        right = _resolve(node.right, symbols, alloc, built, mutated, bound, builder_provenance)
         if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (left, right)):
             try:
                 if isinstance(node.op, ast.Add):
@@ -2131,14 +2200,14 @@ def _resolve(
     if isinstance(node, ast.Subscript):
         # Still fully static: a dict or list literal reached through a name and
         # indexed by a constant (including negative indices or constant slices).
-        base = _resolve(node.value, symbols, alloc, built, mutated, bound)
+        base = _resolve(node.value, symbols, alloc, built, mutated, bound, builder_provenance)
         if isinstance(node.slice, ast.Slice) and isinstance(base, (list, tuple)):
             bounds: list[int | None] = []
             for bound_node in (node.slice.lower, node.slice.upper, node.slice.step):
                 if bound_node is None:
                     bounds.append(None)
                 else:
-                    val = _resolve(bound_node, symbols, alloc, built, mutated, bound)
+                    val = _resolve(bound_node, symbols, alloc, built, mutated, bound, builder_provenance)
                     if val is None:
                         bounds.append(None)
                     elif isinstance(val, int) and not isinstance(val, bool):
@@ -2151,7 +2220,7 @@ def _resolve(
             if isinstance(base, list):
                 return _TrackedList(sliced, _new_ids(alloc)) if alloc else list(sliced)
             return tuple(sliced)
-        key = _resolve(node.slice, symbols, alloc, built, mutated, bound)
+        key = _resolve(node.slice, symbols, alloc, built, mutated, bound, builder_provenance)
         if isinstance(base, dict) and isinstance(key, (str, int, float)) and key in base:
             return base[key]
         if (
@@ -2166,12 +2235,12 @@ def _resolve(
         items: list[Any] = []
         for el in node.elts:
             if isinstance(el, ast.Starred):
-                seq = _resolve(el.value, symbols, alloc, built, mutated, bound)
+                seq = _resolve(el.value, symbols, alloc, built, mutated, bound, builder_provenance)
                 if not isinstance(seq, (list, tuple)):
                     return UNRESOLVED
                 items.extend(seq)
             else:
-                items.append(_resolve(el, symbols, alloc, built, mutated, bound))
+                items.append(_resolve(el, symbols, alloc, built, mutated, bound, builder_provenance))
         if isinstance(node, ast.Tuple):
             return tuple(items)
         return _TrackedList(items, _new_ids(alloc)) if alloc else items
@@ -2180,15 +2249,15 @@ def _resolve(
         for k, v in zip(node.keys, node.values):
             if k is None:
                 # **mapping: merged in order, so it can override an earlier key.
-                mapping = _resolve(v, symbols, alloc, built, mutated, bound)
+                mapping = _resolve(v, symbols, alloc, built, mutated, bound, builder_provenance)
                 if not isinstance(mapping, dict):
                     return UNRESOLVED
                 out.update(mapping)
                 continue
-            key = _resolve(k, symbols, alloc, built, mutated, bound)
+            key = _resolve(k, symbols, alloc, built, mutated, bound, builder_provenance)
             if key == UNRESOLVED or not isinstance(key, (str, int, float, bool, type(None))):
                 return UNRESOLVED  # an unknown key could override any of the others
-            out[key] = _resolve(v, symbols, alloc, built, mutated, bound)
+            out[key] = _resolve(v, symbols, alloc, built, mutated, bound, builder_provenance)
         return _TrackedDict(out, _new_ids(alloc)) if alloc else out
     if isinstance(node, ast.Call):
         if built is not None and id(node) in built:
@@ -2198,7 +2267,7 @@ def _resolve(
         # while giving the new outer container its own fresh identity.
         if (isinstance(node.func, ast.Attribute) and node.func.attr == "copy"
                 and not node.args and not node.keywords):
-            recv = _resolve(node.func.value, symbols, alloc, built, mutated, bound)
+            recv = _resolve(node.func.value, symbols, alloc, built, mutated, bound, builder_provenance)
             if isinstance(recv, list):
                 return _TrackedList(recv, _new_ids(alloc)) if alloc else list(recv)
             if isinstance(recv, dict):
@@ -2206,14 +2275,14 @@ def _resolve(
         if (isinstance(node.func, ast.Name) and node.func.id in _COPY_BUILTINS
                 and node.func.id not in bound and len(node.args) == 1 and not node.keywords):
             if not isinstance(node.args[0], ast.Starred):
-                arg_val = _resolve(node.args[0], symbols, alloc, built, mutated, bound)
+                arg_val = _resolve(node.args[0], symbols, alloc, built, mutated, bound, builder_provenance)
                 if node.func.id == "list" and isinstance(arg_val, (list, tuple)):
                     return _TrackedList(arg_val, _new_ids(alloc)) if alloc else list(arg_val)
                 if node.func.id == "tuple" and isinstance(arg_val, (list, tuple)):
                     return tuple(arg_val)
                 if node.func.id == "dict" and isinstance(arg_val, dict):
                     return _TrackedDict(arg_val, _new_ids(alloc)) if alloc else dict(arg_val)
-        return _build(node, symbols, alloc, built, mutated, bound)
+        return _build(node, symbols, alloc, built, mutated, bound, builder_provenance)
     return UNRESOLVED
 
 
@@ -2389,6 +2458,7 @@ def _arguments(
     bound: frozenset[str] = frozenset(),
     given_twice: set[str] | None = None,
     extra_positional: str | None = None,
+    builder_provenance: _BuilderProvenance | None = None,
 ) -> dict[str, Any]:
     """The call's arguments, resolved and bound to the callee's leading parameter ``names``.
 
@@ -2416,14 +2486,14 @@ def _arguments(
             opaque = True
             break
         if i < len(names):
-            bind(names[i], _resolve(arg, symbols, alloc, built, mutated, bound))
+            bind(names[i], _resolve(arg, symbols, alloc, built, mutated, bound, builder_provenance))
         elif extra_positional is not None:
             out[extra_positional] = UNRESOLVED
     for keyword in call.keywords:
         if keyword.arg is not None:
-            bind(keyword.arg, _resolve(keyword.value, symbols, alloc, built, mutated, bound))
+            bind(keyword.arg, _resolve(keyword.value, symbols, alloc, built, mutated, bound, builder_provenance))
             continue
-        mapping = _resolve(keyword.value, symbols, alloc, built, mutated, bound)
+        mapping = _resolve(keyword.value, symbols, alloc, built, mutated, bound, builder_provenance)
         if isinstance(mapping, dict):
             for k, v in mapping.items():
                 if isinstance(k, str):
@@ -2488,11 +2558,12 @@ def _build(
     built: dict[int, Any] | None = None,
     mutated: set[int] | None = None,
     bound: frozenset[str] = frozenset(),
+    builder_provenance: _BuilderProvenance | None = None,
 ) -> Any:
     """What a call returns, as far as the check follows it."""
-    name = _call_name(call)
-    if name not in _BUILDERS:
+    if not _is_valid_builder_call(call, builder_provenance):
         return UNRESOLVED
+    name = _call_name(call)
     if name == "ImageData":
         # Followed when built as ImageData(**kwargs_data) from data_configure_simple.
         # **kwargs_data unpacks at call time, so snapshot its config into a fresh _Built:
@@ -2501,7 +2572,7 @@ def _build(
         # array values of kwargs_data (tracked via value_ids) still invalidate it.
         expansions = [k.value for k in call.keywords if k.arg is None]
         config = (
-            _resolve(expansions[0], symbols, alloc, built, mutated, bound)
+            _resolve(expansions[0], symbols, alloc, built, mutated, bound, builder_provenance)
             if len(expansions) == 1 and not call.args
             else UNRESOLVED
         )
@@ -2515,7 +2586,7 @@ def _build(
         extras = {
             k.arg: UNRESOLVED
             if k.arg in _KWARGS_DATA_KEYS
-            else _resolve(k.value, symbols, alloc, built, mutated, bound)
+            else _resolve(k.value, symbols, alloc, built, mutated, bound, builder_provenance)
             for k in call.keywords
             if k.arg is not None
         }
@@ -2528,6 +2599,7 @@ def _build(
     args = _arguments(
         call, symbols, _PARAMETERS[name], alloc, built, mutated, bound, given_twice,
         extra_positional=_EXTRA_POSITIONAL if name in _BUILDER_SIGNATURES else None,
+        builder_provenance=builder_provenance,
     )
     if given_twice:
         # Python raises TypeError on this call, so it builds nothing.
@@ -3207,6 +3279,7 @@ class _Walker:
         numpy_aliases: frozenset[str] = frozenset(),
         binding_sites: Counter[str] | None = None,
         skippable_defs: frozenset[int] = frozenset(),
+        builder_provenance: _BuilderProvenance | None = None,
     ) -> None:
         self.bound_names = bound_names
         self.own_operator_methods: frozenset[str] = frozenset()
@@ -3214,6 +3287,7 @@ class _Walker:
         self.binding_sites = binding_sites or Counter()
         self.shadowed_exits = shadowed_exits
         self.numpy_aliases = numpy_aliases
+        self.builder_provenance = builder_provenance
         self.functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
         self._shadowed_builders: set[str] = set()
         # Names that may hold another function than the def in ``functions``.
@@ -4368,7 +4442,10 @@ class _Walker:
         if self.calls(node, state, built_now):
             return True
         if isinstance(node, ast.Assign):
-            value = _resolve(node.value, state.symbols, self._alloc, built_now, state.mutated, self.bound_names)
+            value = _resolve(
+                node.value, state.symbols, self._alloc, built_now, state.mutated,
+                self.bound_names, self.builder_provenance,
+            )
             alias_ids = self._expr_aliases(node.value, state) if value == UNRESOLVED else set()
             value_alias_ids = self._expr_value_aliases(node.value, state) - _all_tracked_ids(value)
             render_provenance = self._render_provenance(node.value, state, built_now)
@@ -4377,7 +4454,10 @@ class _Walker:
                 self._bind_render_provenance(target, render_provenance, state)
         elif isinstance(node, ast.AnnAssign):
             if node.value is not None:  # a bare annotation binds nothing
-                value = _resolve(node.value, state.symbols, self._alloc, built_now, state.mutated, self.bound_names)
+                value = _resolve(
+                    node.value, state.symbols, self._alloc, built_now, state.mutated,
+                    self.bound_names, self.builder_provenance,
+                )
                 alias_ids = self._expr_aliases(node.value, state) if value == UNRESOLVED else set()
                 value_alias_ids = self._expr_value_aliases(node.value, state) - _all_tracked_ids(value)
                 render_provenance = self._render_provenance(
@@ -4414,7 +4494,10 @@ class _Walker:
                 render_provenance = self._render_provenance(render_current, state, built_now)
                 self.bind(
                     node.target,
-                    _resolve(current, symbols, self._alloc, built_now, state.mutated, self.bound_names),
+                    _resolve(
+                        current, symbols, self._alloc, built_now, state.mutated,
+                        self.bound_names, self.builder_provenance,
+                    ),
                     state,
                 )
                 self._bind_render_provenance(node.target, render_provenance, state)
@@ -4746,7 +4829,10 @@ class _Walker:
         # resolving the default again at the call would read names rebound since.
         values: dict[str, Any] = dict.fromkeys(reads, UNRESOLVED)
         for name, expr in pairs:
-            value = _resolve(expr, state.symbols, mutated=state.mutated, bound=self.bound_names)
+            value = _resolve(
+                expr, state.symbols, mutated=state.mutated, bound=self.bound_names,
+                builder_provenance=self.builder_provenance,
+            )
             if _is_scalar(value):
                 values[name] = value
             elif _has_unresolved(value):
@@ -5599,7 +5685,10 @@ class _Walker:
         if isinstance(node, ast.NamedExpr):
             if self.calls(node.value, state, built, walrus_state=walrus_state):
                 return True
-            value = _resolve(node.value, state.symbols, self._alloc, built, state.mutated, self.bound_names)
+            value = _resolve(
+                node.value, state.symbols, self._alloc, built, state.mutated,
+                self.bound_names, self.builder_provenance,
+            )
             alias_ids = self._expr_aliases(node.value, state) if value == UNRESOLVED else set()
             value_alias_ids = self._expr_value_aliases(node.value, state) - _all_tracked_ids(value)
             render_provenance = self._render_provenance(node.value, state, built)
@@ -5923,6 +6012,9 @@ class _Walker:
         in_loop_iter: bool = False,
     ) -> bool:
         name = _call_name(call)
+        if name in _BUILDERS and not _is_valid_builder_call(call, self.builder_provenance):
+            # Not provably lenstronomy's, so the script has no "only object" of this kind to fall back to.
+            state.found[f"built:{name}"] = UNRESOLVED
         shadowed = (
             isinstance(call.func, ast.Name) and call.func.id in self._shadowed_builders
         ) or (
@@ -5930,7 +6022,7 @@ class _Walker:
             and isinstance(call.func.value, ast.Name)
             and call.func.value.id in self._shadowed_builders
         )
-        if name in _BUILDERS and not shadowed:
+        if _is_valid_builder_call(call, self.builder_provenance) and not shadowed:
             self._model_builder_call(call, name, state, built)
             modeled = True
         elif name == "image" and isinstance(call.func, ast.Attribute):
@@ -6008,7 +6100,10 @@ class _Walker:
         found = state.found
         key = f"built:{name}"
         previous = found.get(key, ())
-        obj = _build(call, state.symbols, self._alloc, built, state.mutated, self.bound_names)
+        obj = _build(
+            call, state.symbols, self._alloc, built, state.mutated,
+            self.bound_names, self.builder_provenance,
+        )
         self._record_built(obj)
         if built is not None:
             built[id(call)] = obj
@@ -6020,9 +6115,13 @@ class _Walker:
     ) -> None:
         """Record a render call, <receiver>.image(...)."""
         found = state.found
-        recv_val = _resolve(call.func.value, state.symbols, self._alloc, built, state.mutated, self.bound_names)
+        recv_val = _resolve(
+            call.func.value, state.symbols, self._alloc, built, state.mutated,
+            self.bound_names, self.builder_provenance,
+        )
         args = _arguments(
-            call, state.symbols, _PARAMETERS["image"], self._alloc, built, state.mutated, self.bound_names
+            call, state.symbols, _PARAMETERS["image"], self._alloc, built, state.mutated,
+            self.bound_names, builder_provenance=self.builder_provenance,
         )
         self._next_render_id += 1
         render_id = self._next_render_id
@@ -6400,7 +6499,8 @@ class _Walker:
         positional = [p.arg for p in (*a.posonlyargs, *a.args)]
         given_twice: set[str] = set()
         given = _arguments(
-            call, state.symbols, tuple(positional), self._alloc, built, state.mutated, self.bound_names, given_twice
+            call, state.symbols, tuple(positional), self._alloc, built, state.mutated,
+            self.bound_names, given_twice, builder_provenance=self.builder_provenance,
         )
         if given_twice:
             # The parameter is UNRESOLVED, so edits the body makes through it can't be followed.
@@ -6524,7 +6624,8 @@ class _Walker:
                     default_val = captured_values[p]
                 else:
                     default_val = _resolve(
-                        defaults[p], state.symbols, self._alloc, built, state.mutated, self.bound_names
+                        defaults[p], state.symbols, self._alloc, built, state.mutated,
+                        self.bound_names, self.builder_provenance,
                     )
                     self._record_built(default_val)
                 local.symbols[p] = default_val
@@ -6870,13 +6971,15 @@ def extract_lenstronomy_inputs(code: str) -> _Extracted:
         for attr in _ALL_EXTRACTED_FIELDS:
             setattr(found, attr, UNRESOLVED)
         return found
+    binding_sites = _binding_sites(tree)
     state = _State()
     walker = _Walker(
         _bound_names(tree),
         _shadowed_exit_names(tree),
         _numpy_aliases(tree),
-        _binding_sites(tree),
+        binding_sites,
         _skippable_defs(tree),
+        _builder_provenance(tree, binding_sites),
     )
     (
         walker.numpy_save_modules,
