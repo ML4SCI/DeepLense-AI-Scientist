@@ -13,7 +13,7 @@ import math
 import time
 import warnings
 from dataclasses import asdict
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 import torch
 from torch import nn
@@ -850,6 +850,15 @@ def _write_state(path: Path, state: dict) -> None:
     temporary.replace(path)
 
 
+def _check_run_id(run_id: str) -> str:
+    if (not isinstance(run_id, str) or not run_id or run_id in {".", ".."}
+            or PurePosixPath(run_id).name != run_id
+            or PureWindowsPath(run_id).name != run_id
+            or run_id != run_id.rstrip(". ")):
+        raise ValueError(f"invalid run id: {run_id!r}")
+    return run_id
+
+
 def _legacy_validation_ids(root: Path, state: dict) -> list[str]:
     """Recover validation membership without trusting a possibly overwritten CSV alone."""
     def read_ids(path: Path) -> list[str]:
@@ -901,6 +910,10 @@ def _restore_state(path: Path, args: argparse.Namespace, baseline: dict,
         raise ValueError("resume state uses a different validation baseline")
     if state.get("training_sample_ids") != train_ids:
         raise ValueError("resume state uses different training sample IDs")
+    for run in state["runs"]:
+        _check_run_id(run["id"])
+        if run.get("resumed_from") is not None:
+            _check_run_id(run["resumed_from"])
     saved_val_ids = (state["validation_sample_ids"] if "validation_sample_ids" in state
                      else _legacy_validation_ids(args.out_dir, state))
     if saved_val_ids != val_ids:
@@ -1006,6 +1019,13 @@ def main() -> None:
         parser.error("output directory has saved progress; pass --resume to continue")
     if args.resume and not has_saved_state:
         parser.error("--resume requested but sr_scientist_state.json is missing")
+    if not has_saved_state:
+        stale_trial = next(args.out_dir.glob("*/run.json"), None)
+        if stale_trial is not None:
+            parser.error(
+                f"output directory contains trial artifacts ({stale_trial}); "
+                "choose a clean output directory for a new campaign"
+            )
 
     model_settings = ModelSettings.from_env() if args.use_llm else None
     llm_identity = ({"provider": model_settings.provider, "model": model_settings.model,
@@ -1149,9 +1169,9 @@ def main() -> None:
                 raise ValueError(f"saved run {run_id} differs from the requested experiment")
             return existing
         completed_path = args.out_dir / run_id / "run.json"
-        if completed_path.is_file():
+        if has_saved_state and completed_path.is_file():
             recovered = _load_run_record(completed_path)
-            expected = {"architecture": asdict(spec), "stage": kwargs["stage"],
+            expected = {"id": run_id, "architecture": asdict(spec), "stage": kwargs["stage"],
                         "epochs_this_stage": kwargs["epochs"],
                         "learning_rate": kwargs["learning_rate"],
                         "loss_l1_weight": kwargs["loss_l1_weight"],

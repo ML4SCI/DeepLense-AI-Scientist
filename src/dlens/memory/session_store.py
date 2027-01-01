@@ -21,6 +21,15 @@ class InMemorySessionStore:
     """Simple in-memory session store for conversation history."""
 
     def __init__(self, max_messages_per_session: int = 20):
+        if (
+            isinstance(max_messages_per_session, bool)
+            or not isinstance(max_messages_per_session, int)
+            or max_messages_per_session < 1
+        ):
+            raise ValueError(
+                "max_messages_per_session must be a positive integer, "
+                f"got {max_messages_per_session!r}"
+            )
         self._sessions: Dict[str, List[ModelMessage]] = {}
         self._max_messages = max_messages_per_session
 

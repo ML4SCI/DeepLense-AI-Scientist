@@ -2,11 +2,12 @@ import logging
 
 logging.basicConfig(level=logging.DEBUG)
 
-from dlens.agents._base import DLensBaseAgent, BaseAgentConfig, OutputSchema
-from dlens.agents._models import LlamaCppModel
-from pydantic import Field
-import asyncio
-from loguru import logger
+# Logging is configured before these imports on purpose.
+from dlens.agents._base import DLensBaseAgent, BaseAgentConfig, OutputSchema  # noqa: E402
+from dlens.agents._models import LlamaCppModel  # noqa: E402
+from pydantic import Field  # noqa: E402
+import asyncio  # noqa: E402
+from loguru import logger  # noqa: E402
 
 config = BaseAgentConfig(
     name="Generic QA Agent",

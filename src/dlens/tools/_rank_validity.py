@@ -146,6 +146,10 @@ def paired_bootstrap_ci(
         raise ValueError(f"alpha must be a float in (0, 1), got {alpha!r}")
     if not isinstance(seed, int) or isinstance(seed, bool):
         raise ValueError(f"seed must be an integer, got {seed!r}")
+    if not isinstance(min_n, int) or isinstance(min_n, bool) or min_n < 1:
+        raise ValueError(f"min_n must be a positive integer, got {min_n!r}")
+    if not _finite(min_valid_frac) or not 0 <= min_valid_frac <= 1:
+        raise ValueError(f"min_valid_frac must be a finite number in [0, 1], got {min_valid_frac!r}")
     n = len(x)
     if n < min_n:
         return None
@@ -156,7 +160,7 @@ def paired_bootstrap_ci(
         tau = kendall_tau_b([x[i] for i in idx], [y[i] for i in idx])
         if not math.isnan(tau):
             taus.append(tau)
-    if len(taus) < min_valid_frac * n_boot:
+    if not taus or len(taus) < min_valid_frac * n_boot:
         return None
     taus.sort()
     m = len(taus)
@@ -245,9 +249,12 @@ def judge_ranks(search: Mapping[str, Any]) -> dict[str, Optional[int]]:
 
     The judge ranks indices into the candidates left after the dropped ones are
     removed (``dropped_unbuildable``, and ``dropped_duplicate`` in a round record),
-    so ranks are mapped onto that list, never onto ``proposed``. Dropped and
-    later-round candidates are not in the result. A candidate the judge left out of
-    its ranking maps to ``None``. A repeated index keeps its first position, as the
+    and after candidates that failed before judging (``failed`` entries with stage
+    ``build`` or ``probe`` in a round record) are removed, so ranks are mapped onto
+    that list, never onto ``proposed``. Dropped, pre-judge-failed and later-round
+    candidates are not in the result; a candidate that failed at the ``evaluate``
+    stage was judged and stays ranked. A candidate the judge left out of its
+    ranking maps to ``None``. A repeated index keeps its first position, as the
     search does.
 
     The result keeps the judged order. Raises ``ValueError`` when round 1's names
@@ -259,7 +266,11 @@ def judge_ranks(search: Mapping[str, Any]) -> dict[str, Optional[int]]:
         first = records[0]
         proposed = first["proposed"]
         ranking = first["judge_ranking"]
-        dropped = [*first.get("dropped_unbuildable", []), *first.get("dropped_duplicate", [])]
+        dropped = [
+            *first.get("dropped_unbuildable", []),
+            *first.get("dropped_duplicate", []),
+            *(f["name"] for f in first.get("failed", []) if f["stage"] in {"build", "probe"}),
+        ]
     else:
         rounds = search.get("rounds") or search.get("shortlist_rounds")
         if (not search.get("proposed") and search.get("candidates")
@@ -285,12 +296,15 @@ def judge_ranks(search: Mapping[str, Any]) -> dict[str, Optional[int]]:
             judged.append(name)
 
     ranks: dict[str, Optional[int]] = dict.fromkeys(judged)
-    for position, index in enumerate(dict.fromkeys(ranking), start=1):
+    # Check every entry first: True and 1.0 hash like 1, so deduplication would hide them.
+    ranking = list(ranking)  # read twice below; a one-shot iterator would be used up
+    for index in ranking:
         if (not isinstance(index, int) or isinstance(index, bool)
                 or not 0 <= index < len(judged)):
             raise ValueError(
                 f"judge_ranking index {index!r} is outside the {len(judged)} judged candidates"
             )
+    for position, index in enumerate(dict.fromkeys(ranking), start=1):
         ranks[judged[index]] = position
     return ranks
 

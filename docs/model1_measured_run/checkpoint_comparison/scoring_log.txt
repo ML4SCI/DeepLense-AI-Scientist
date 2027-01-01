@@ -1,0 +1,6 @@
+seed 0: reused checkpoint infer 13s acc=0.8563888888888889
+seed 1: reused checkpoint infer 13s acc=0.6505555555555556
+seed 2: reused checkpoint infer 12s acc=0.7908333333333334
+seed 3: reused checkpoint infer 13s acc=0.7691666666666667
+seed 4: reused checkpoint infer 12s acc=0.8202777777777778
+accuracy mean 0.7774444444444445 over seeds [0, 1, 2, 3, 4]

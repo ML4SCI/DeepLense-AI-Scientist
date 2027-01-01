@@ -9,9 +9,9 @@ from one or more ``SimOutput`` batches produced by the Simulation Agent.
 from __future__ import annotations
 
 from enum import Enum
-from typing import Optional
+from typing import Annotated, Literal, Optional
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from dlens.schemas._simulation import SimOutput
 
@@ -37,16 +37,30 @@ class ArchFamily(str, Enum):
 class DatasetCharacteristics(BaseModel):
     """What the model-design agent needs to know about the data."""
 
+    model_config = ConfigDict(extra="forbid")
+
     task: TaskType = Field(default=TaskType.CLASSIFICATION, description="Learning task.")
-    image_shape: tuple[int, int] = Field(description="(H, W) of each image.")
-    channels: int = Field(default=1, ge=1, description="Number of image channels.")
+    # Bounds mirror ``ArchitectureSpec`` (the fields these values are copied into by
+    # ``recommend_baseline``), so out-of-range input fails here, naming the field the
+    # caller actually set, rather than later on an ``ArchitectureSpec`` field.
+    image_shape: tuple[
+        Annotated[int, Field(ge=1, le=4096)], Annotated[int, Field(ge=1, le=4096)]
+    ] = Field(description="(H, W) of each image.")
+    channels: int = Field(default=1, ge=1, le=64, description="Number of image channels.")
     num_classes: Optional[int] = Field(
-        default=None, description="Number of classes (classification)."
+        default=None, ge=1, le=1000, description="Number of classes (classification)."
     )
+    # ge=0 (not 1): characteristics_from_sim_outputs sums SimOutput.num_generated,
+    # which has no lower bound.
     num_samples: Optional[int] = Field(
-        default=None, description="Total number of samples available."
+        default=None, ge=0, description="Total number of samples available."
     )
     notes: str = Field(default="", description="Free-form notes (e.g. class names, SNR).")
+
+
+# Upper bound of TrainingConfig.epochs. Code that takes an epoch budget and only
+# builds a TrainingConfig later checks against this up front.
+MAX_EPOCHS = 1000
 
 
 # Families the torch backend can actually construct and train. Broadened
@@ -73,11 +87,17 @@ class ArchitectureSpec(BaseModel):
     inside that space.
     """
 
+    model_config = ConfigDict(extra="forbid")
+
     name: str = Field(description="Concrete architecture label, e.g. 'resnet18' or 'cnn_s3w64'.")
     family: ArchFamily = Field(description="Architecture family.")
-    input_shape: tuple[int, int] = Field(description="(H, W) the model expects.")
-    channels: int = Field(default=1, description="Input channels.")
-    num_classes: Optional[int] = Field(default=None, description="Output classes, if classification.")
+    input_shape: tuple[
+        Annotated[int, Field(ge=1, le=4096)], Annotated[int, Field(ge=1, le=4096)]
+    ] = Field(description="(H, W) the model expects.")
+    channels: int = Field(default=1, ge=1, le=64, description="Input channels.")
+    num_classes: Optional[int] = Field(
+        default=None, ge=1, le=1000, description="Output classes, if classification."
+    )
     depths: Optional[list[int]] = Field(
         default=None,
         description=(
@@ -123,25 +143,39 @@ class ArchitectureSpec(BaseModel):
 class TrainingConfig(BaseModel):
     """Training hyperparameters (the ``training_config`` slot)."""
 
-    loss: str = Field(description="Loss function, e.g. 'cross_entropy' or 'mse'.")
-    optimizer: str = Field(default="adamw", description="Optimizer.")
+    model_config = ConfigDict(extra="forbid")
+
+    loss: Literal["cross_entropy", "mse"] = Field(
+        description="Loss function ('cross_entropy' or 'mse')."
+    )
+    optimizer: Literal["adamw", "adam", "sgd"] = Field(
+        default="adamw", description="Optimizer."
+    )
     learning_rate: float = Field(
         default=3e-4,
         gt=0,
+        le=1.0,
         allow_inf_nan=False,
         description="Learning rate.",
     )
-    batch_size: int = Field(default=64, ge=1, description="Batch size.")
-    epochs: int = Field(default=30, ge=1, description="Number of epochs.")
+    batch_size: int = Field(default=64, ge=1, le=4096, description="Batch size.")
+    epochs: int = Field(default=30, ge=1, le=MAX_EPOCHS, description="Number of epochs.")
     weight_decay: float = Field(
         default=1e-4,
         ge=0,
+        le=1.0,
         allow_inf_nan=False,
         description="Weight decay.",
     )
-    lr_scheduler: str = Field(default="cosine", description="LR schedule.")
+    lr_scheduler: Literal["cosine", "none"] = Field(
+        default="cosine", description="LR schedule."
+    )
     # Regularization knobs (available to the experiment planner):
-    dropout: float = Field(default=0.0, ge=0, lt=1, description="Dropout before the classifier head.")
+    dropout: float = Field(
+        default=0.0, ge=0, lt=1,
+        description="Dropout before the classifier, and also inside every block for "
+        "vit, hybrid and mlpmixer.",
+    )
     augment: bool = Field(default=False, description="Random flip/90-degree-rotation augmentation.")
     early_stop_patience: int = Field(
         default=0, ge=0,

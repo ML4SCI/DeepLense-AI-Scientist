@@ -37,6 +37,15 @@ class SRMetricsTests(unittest.TestCase):
         self.assertAlmostEqual(float(scores[0]), 0.0, places=6)
         self.assertAlmostEqual(float(scores[1]), 20 * math.log10(2), places=6)
 
+    def test_psnr_extreme_data_range_stays_finite(self) -> None:
+        target = torch.zeros((1, 1, 16, 16))
+        prediction = torch.ones_like(target)
+        # MSE is 1, so PSNR is 20 * log10(data_range): 4000 dB and -4000 dB.
+        for data_range, expected in ((1e200, 4000.0), (1e-200, -4000.0)):
+            score = psnr_per_image(prediction, target, data_range=data_range)
+            self.assertAlmostEqual(float(score[0]), expected, places=6)
+        self.assertTrue(torch.isinf(psnr_per_image(target, target, data_range=1e200)).all())
+
     def test_identical_images(self) -> None:
         image = torch.rand((2, 1, 16, 16), generator=torch.Generator().manual_seed(7))
         self.assertTrue(torch.isinf(psnr_per_image(image, image)).all())

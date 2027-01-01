@@ -16,17 +16,28 @@ supports any claim about which architecture the search "converged on".
     .venv/bin/python scripts/run_budget_validity.py \\
         --data-root ~/GSoC/deeplense_data/model1 \\
         --train-dir train --val-dir val --epochs 25 \\
-        --out docs/broader_search/e4_budget_validity.json
+        --out /tmp/e4_budget_validity.json
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import time
+from pathlib import Path
 
 from dlens.tools._rank_validity import kendall_tau_b
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+PUBLISHED_E4_ARTIFACTS = (
+    _REPO_ROOT / "docs" / "broader_search" / "e4_budget_validity.json",
+    _REPO_ROOT / "docs" / "broader_search" / "e4_shortlist_50ep.json",
+    _REPO_ROOT / "docs" / "broader_search" / "e4_rejected_10ep.json",
+    _REPO_ROOT / "docs" / "broader_search" / "e4_rejected_25ep.json",
+    _REPO_ROOT / "docs" / "broader_search" / "e4_rejected_50ep.json",
+)
 
 # The round-1 shortlist of the 2026-08-15 broadened search, with the validation
 # accuracy each reached at the 10-epoch budget. Specs are transcribed from the
@@ -67,18 +78,47 @@ def main() -> int:
     p.add_argument("--classes", default="no_sub,cdm,axion")
     p.add_argument("--epochs", type=int, default=25)
     p.add_argument("--set", choices=["shortlist", "rejected"], default="shortlist")
-    p.add_argument("--out", required=True)
+    p.add_argument("--out", type=os.path.expanduser, required=True)
     args = p.parse_args()
+
+    if not 1 <= args.epochs <= 1000:
+        p.error(f"argument --epochs: must be between 1 and 1000 (got {args.epochs})")
+
+    classes = [c.strip() for c in args.classes.split(",")]
+    if not all(classes) or len(set(classes)) != len(classes):
+        p.error("--classes must contain unique, nonempty class names")
+
+    if os.path.isdir(args.out):
+        p.error(
+            f"argument --out: {args.out} is a directory; "
+            f"pass a file path such as {os.path.join(args.out, 'results.json')}"
+        )
+
+    out_resolved = Path(args.out).expanduser().resolve()
+    for protected in PUBLISHED_E4_ARTIFACTS:
+        protected_resolved = protected.resolve()
+        if out_resolved == protected_resolved or (
+            out_resolved.exists()
+            and protected_resolved.exists()
+            and out_resolved.samefile(protected_resolved)
+        ):
+            p.error(
+                f"argument --out: refusing to overwrite the published E4 artifact "
+                f"{protected}; pass a separate output path"
+            )
 
     from dlens.agents._architecture_search import _params_m
     from dlens.schemas._model_design import ArchitectureSpec, TrainingConfig
     from dlens.tools._analysis import compute_analysis
     from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
+    from dlens.tools._training import require_distinct_dirs
 
     root = os.path.expanduser(args.data_root)
-    classes = [c.strip() for c in args.classes.split(",")]
-    train_ref = _ref(os.path.join(root, args.train_dir), classes)
-    val_ref = _ref(os.path.join(root, args.val_dir), classes)
+    train_path = os.path.join(root, args.train_dir)
+    val_path = os.path.join(root, args.val_dir)
+    require_distinct_dirs(p, "--train-dir", train_path, "--val-dir", val_path)
+    train_ref = _ref(train_path, classes)
+    val_ref = _ref(val_path, classes)
 
     # This branch predates the multi-seed backend: training is seeded internally
     # with torch.manual_seed(0), which is exactly what the search itself used, so
@@ -106,10 +146,13 @@ def main() -> int:
         t0 = time.monotonic()
         tr = train_backend.train(train_ref, spec, cfg)
         ir = infer_backend.infer(tr.weights_path, val_ref)
+        val_acc = ir.accuracy
+        if val_acc is None:
+            raise ValueError(f"Missing validation accuracy for {name}.")
+        val_acc = float(val_acc)
         ar = compute_analysis(ir, val_ref.class_names)
         dt = round(time.monotonic() - t0, 1)
         train_acc = float(tr.metrics.get("train_accuracy", float("nan")))
-        val_acc = float("nan") if ir.accuracy is None else float(ir.accuracy)
         row = {
             "name": name, "family": family, "params_m": _params_m(spec),
             "short_val_accuracy": short_val, "short_train_seconds": short_s,
@@ -135,27 +178,43 @@ def main() -> int:
         return 0
     short_rank = [r["name"] for r in sorted(res, key=lambda r: -r["short_val_accuracy"])]
     full_rank = [r["name"] for r in sorted(res, key=lambda r: -r["full_val_accuracy"])]
+    short_acc = {r["name"]: r["short_val_accuracy"] for r in res}
+    full_acc = {r["name"]: r["full_val_accuracy"] for r in res}
     s = [r["short_val_accuracy"] for r in res]
     f = [r["full_val_accuracy"] for r in res]
+    tau = kendall_tau_b(s, f)
     conv = [r for r in res if r["family"] in ("cnn", "resnet")]
     other = [r for r in res if r["family"] not in ("cnn", "resnet")]
     out["comparison"] = {
         "short_budget_ranking": short_rank,
         "full_budget_ranking": full_rank,
-        "kendall_tau": round(kendall_tau_b(s, f), 4),
+        "kendall_tau": None if math.isnan(tau) else round(tau, 4),
         "winner_preserved": short_rank[0] == full_rank[0],
         "mean_delta_convolutional": (
             round(sum(r["delta"] for r in conv) / len(conv), 4) if conv else None),
         "mean_delta_non_convolutional": (
             round(sum(r["delta"] for r in other) / len(other), 4) if other else None),
     }
+    # A tied top score has no single winner, so whether the winner is preserved is
+    # undetermined. The key is added only on a tie, so untied output is unchanged.
+    tie_at_top = {}
+    for budget, rank, acc in (("short", short_rank, short_acc), ("full", full_rank, full_acc)):
+        tied = [n for n in rank if acc[n] == acc[rank[0]]]
+        if len(tied) > 1:
+            tie_at_top[budget] = tied
+    if tie_at_top:
+        out["comparison"]["winner_preserved"] = None
+        out["comparison"]["tie_at_top"] = tie_at_top
     with open(args.out, "w") as fh:
         json.dump(out, fh, indent=2)
 
     c = out["comparison"]
+    kendall = c["kendall_tau"]
     print(f"\n  short-budget ranking : {short_rank}")
     print(f"  full-budget ranking  : {full_rank}")
-    print(f"  Kendall tau          : {c['kendall_tau']:+.4f}")
+    print(f"  Kendall tau          : {'n/a' if kendall is None else f'{kendall:+.4f}'}")
+    if tie_at_top:
+        print(f"  tie at the top       : {tie_at_top}")
     print(f"  winner preserved     : {c['winner_preserved']}")
     print(f"  mean gain, conv      : {c['mean_delta_convolutional']:+.4f}")
     print(f"  mean gain, non-conv  : {c['mean_delta_non_convolutional']:+.4f}")

@@ -16,6 +16,7 @@ Per prompt it persists:
   * the complete field-by-field AST comparison: matched / diverged / missing /
     unresolved, with expected-vs-actual for every divergence
   * extraction attempts and codegen passes, and per-phase wall time
+  * the reason, when a request isn't supported because it asks for substructure
 
     DLENS_LLM=gpt-5.2 OPENAI_API_KEY=... .venv/bin/python scripts/run_two_stage_eval.py \\
         --out-dir docs/two_stage --prompts Model_I_no_sub,var_redshifts_1,var_hst_cdm_z
@@ -30,15 +31,31 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from collections import Counter
 import json
+import math
 import os
+from pathlib import Path
 import platform
 import subprocess
 import sys
 import time
 
-from dlens.config import _env
+from dlens.config import _env, needs_responses_api
+from dlens.tools._console import escape_unencodable_stdout
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _build_openai_model(model_id: str):
+    """Build the OpenAI model for an id (gpt-5.6* needs the Responses API)."""
+    if needs_responses_api(model_id):
+        from pydantic_ai.models.openai import OpenAIResponsesModel
+
+        return OpenAIResponsesModel(model_id)
+    from dlens.agents._models import OpenAIModel
+
+    return OpenAIModel(model_name=model_id)
 
 def _prompt_table() -> dict[str, dict]:
     """All known prompts by name: the 9 canonical + the 28-prompt expanded suite."""
@@ -58,9 +75,24 @@ def _prompt_table() -> dict[str, dict]:
 def _git_rev() -> str:
     try:
         return subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True,
-                              text=True, check=True).stdout.strip()
+                              text=True, check=True, cwd=REPO_ROOT).stdout.strip()
     except Exception:
         return "unknown"
+
+
+def _previous_run_files(out_dir: str) -> list[str]:
+    """Files an earlier run saved in ``out_dir``: its JSON and its programs (#1031).
+
+    A second run would replace that JSON and leave the programs next to it, so the
+    folder would hold programs its JSON doesn't list. Other files don't count.
+    """
+    if not os.path.isdir(out_dir):
+        return []
+    return sorted(
+        name for name in os.listdir(out_dir)
+        if name == "two_stage_eval.json"
+        or name.endswith((".generated.py", ".REJECTED.py"))
+    )
 
 
 def _comparison_summary(cmp_) -> dict:
@@ -85,9 +117,18 @@ def _comparison_summary(cmp_) -> dict:
     }
 
 
+def _verdict(run: dict) -> str:
+    """A request the path can't handle isn't a failure of the model (#1262)."""
+    if run["ok"]:
+        return "PASSED"
+    return "NOT SUPPORTED" if run["unsupported_reason"] else "FAILED"
+
+
 async def main() -> int:
+    escape_unencodable_stdout()
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--out-dir", required=True)
+    p.add_argument("--out-dir", type=os.path.expanduser, required=True,
+                   help="Folder for the results; each run needs a new or empty folder.")
     p.add_argument("--prompts", required=True,
                    help="Comma list of prompt names (see dlens.data.sim_prompts / eval_prompts)")
     p.add_argument("--model", default=_env("DLENS_LLM") or "gpt-5.2")
@@ -98,6 +139,29 @@ async def main() -> int:
     p.add_argument("--offline", action="store_true",
                    help="Scripted models + LocalSandbox: plumbing check only, no LLM/Docker.")
     args = p.parse_args()
+    if args.max_extraction_retries < 0:
+        p.error(
+            f"argument --max-extraction-retries: must be at least 0 "
+            f"(got {args.max_extraction_retries})"
+        )
+    if args.max_codegen_passes < 1:
+        p.error("--max-codegen-passes must be at least 1")
+
+    if args.max_codegen_retries < 1:
+        p.error(
+            f"argument --max-codegen-retries: must be at least 1 "
+            f"(got {args.max_codegen_retries})"
+        )
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        p.error(
+            f"argument --timeout: must be a finite positive number (got {args.timeout})"
+        )
+    previous = _previous_run_files(args.out_dir)
+    if previous:
+        p.error(
+            f"argument --out-dir: {args.out_dir} already holds files from an earlier "
+            f"run ({', '.join(previous)}); choose a new or empty folder"
+        )
 
     from dlens.agents._param_extraction import ParamExtractionAgent
     from dlens.agents._simulation_codegen import SimulationCodegenAgent
@@ -111,32 +175,42 @@ async def main() -> int:
         print(f"unknown prompt name(s): {unknown}\nknown: {sorted(table)}", file=sys.stderr)
         return 2
 
+    # Reject empty or repeated names before any output or agent work can start.
+    duplicates = sorted(name for name, count in Counter(names).items() if count > 1)
+    if not names:
+        print("--prompts must contain at least one prompt name", file=sys.stderr)
+        return 2
+    if duplicates:
+        print(f"duplicate prompt name(s): {duplicates}", file=sys.stderr)
+        return 2
+
     os.makedirs(args.out_dir, exist_ok=True)
 
     if args.offline:
         from dlens.agents._scripted_codegen import make_scripted_codegen_model
         from dlens.agents._scripted_param_extraction import (
-            GOOD_PARAMS, make_scripted_extraction_model, render_offline_program,
+            GOOD_PARAMS,
+            OfflineSandbox,
+            make_scripted_extraction_model,
+            render_offline_program,
         )
-        from dlens.tools._sandbox import LocalSandbox
         sandbox_name = "local(offline)"
         def make_agent() -> TwoStageSimulationAgent:
             return TwoStageSimulationAgent(
                 extractor=ParamExtractionAgent(model=make_scripted_extraction_model()),
                 codegen=SimulationCodegenAgent(
                     model=make_scripted_codegen_model(code=render_offline_program(GOOD_PARAMS)),
-                    sandbox=LocalSandbox(), max_retries=args.max_codegen_retries,
+                    sandbox=OfflineSandbox(), max_retries=args.max_codegen_retries,
                     timeout=args.timeout),
                 max_extraction_retries=args.max_extraction_retries,
                 max_codegen_passes=args.max_codegen_passes,
             )
     else:
-        from dlens.agents._models import OpenAIModel
         from dlens.tools._sandbox import get_sandbox
         sandbox = get_sandbox("docker")
         sandbox_name = sandbox.name
         def make_agent() -> TwoStageSimulationAgent:
-            model = OpenAIModel(model_name=args.model)
+            model = _build_openai_model(args.model)
             return TwoStageSimulationAgent(
                 extractor=ParamExtractionAgent(model=model),
                 codegen=SimulationCodegenAgent(
@@ -186,6 +260,7 @@ async def main() -> int:
         record = {
             "prompt": q,
             "ok": res.ok,
+            "unsupported_reason": res.unsupported_reason,
             "wall_s": wall,
             "extraction_attempts": res.extraction_attempts,
             "codegen_passes": res.codegen_passes,
@@ -251,7 +326,9 @@ async def main() -> int:
                           f"validated={d.expected!r}", flush=True)
                 for f in c.missing + c.unresolved:
                     print(f"        unmatched {f}", flush=True)
-        print(f"  RESULT        : {'PASSED' if res.ok else 'FAILED'} ({wall}s)", flush=True)
+        if res.unsupported_reason:
+            print(f"  reason        : {res.unsupported_reason}", flush=True)
+        print(f"  RESULT        : {_verdict(record)} ({wall}s)", flush=True)
 
         with open(os.path.join(args.out_dir, "two_stage_eval.json"), "w") as fh:
             json.dump({"meta": meta, "runs": per_prompt}, fh, indent=2)
@@ -268,7 +345,7 @@ async def main() -> int:
             continue
         c = r["code_param_comparison"]
         matched = f"{c['n_matched']}/{c['n_fields_compared']}" if c.get("ran") else "n/a"
-        print(f"  {name:<22} {'PASSED' if r['ok'] else 'FAILED':<7} "
+        print(f"  {name:<22} {_verdict(r):<13} "
               f"fields {matched:<8} extraction={r['extraction_attempts']} "
               f"codegen_passes={r['codegen_passes']} codegen_attempts={r['codegen_attempts']}")
     print(f"\nartifacts -> {out}")

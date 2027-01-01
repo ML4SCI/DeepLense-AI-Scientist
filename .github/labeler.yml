@@ -1,9 +1,10 @@
-# Path rules for .github/workflows/labeler.yml.
+# Path rules for the labeler step in .github/workflows/pr-report.yml.
 #
 # Only labels that already exist in the repository may be used here: the
 # workflow's token can't create labels, so a rule for a missing label makes the
-# run fail. To add a rule for a new label, create the label first
-# (Issues -> Labels -> New label).
+# labeler step fail. The step has continue-on-error, so the run stays green:
+# check the step's annotations. To add a rule for a new label, create the
+# label first (Issues -> Labels -> New label).
 
 documentation:
   - changed-files:

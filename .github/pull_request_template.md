@@ -16,7 +16,7 @@ Fixes #
 
 - [ ] The description links an issue with `Fixes #N` or `Closes #N` (or says why there isn't one).
 - [ ] I added or updated tests. Bug fixes include a regression test that fails without the fix.
-- [ ] `uv run ruff check <files I changed>` passes.
+- [ ] `uv run ruff check .` passes.
 - [ ] `uv run pytest` passes locally.
 - [ ] Docs are updated if behavior changed.
 - [ ] If this changes behavior, the methodology or dependencies, a maintainer agreed in the issue first.

@@ -19,14 +19,58 @@ from __future__ import annotations
 import json
 import inspect
 import asyncio
+import functools
+import traceback
 from typing import Any, Callable, Optional
 from mcp.server.fastmcp import FastMCP
 from loguru import logger
+
+from dlens.tools._rest_client import redact_secrets
 
 
 def _safe_json_dumps(obj: Any, *, indent: int = 2) -> str:
     """JSON dump with a couple of safe defaults for tool outputs."""
     return json.dumps(obj, indent=indent, ensure_ascii=False, default=str)
+
+
+def _globals_of(rest_fn: Callable) -> dict:
+    """The namespace a callable's own annotations were written against."""
+    target = rest_fn
+    while isinstance(target, functools.partial):
+        target = target.func
+    target = inspect.unwrap(target)
+
+    globals_dict = getattr(target, "__globals__", None)
+    if globals_dict is not None:
+        return globals_dict
+    if not isinstance(target, type):
+        call = getattr(target, "__call__", None)
+        if call is not None:
+            return getattr(inspect.unwrap(call), "__globals__", {})
+    return {}
+
+
+def _signature_per_parameter(rest_fn: Callable) -> inspect.Signature:
+    """The signature with each annotation resolved on its own, Any where it will not.
+
+    Resolving the whole mapping at once loses every annotation when one name is
+    unresolvable, so each parameter is evaluated separately and only the ones that
+    fail become Any.
+    """
+    sig = inspect.signature(rest_fn)
+    namespace = _globals_of(rest_fn)
+    parameters = []
+
+    for parameter in sig.parameters.values():
+        annotation = parameter.annotation
+        if isinstance(annotation, str):
+            try:
+                annotation = eval(annotation, namespace)  # noqa: S307
+            except Exception:
+                annotation = Any
+        parameters.append(parameter.replace(annotation=annotation))
+
+    return sig.replace(parameters=parameters)
 
 
 def mcp_rest_tool(
@@ -65,24 +109,23 @@ def mcp_rest_tool(
         except Exception as e:
             if not wrap_exceptions:
                 raise
-            logger.exception(
-                "Tool {} failed calling {}",
+            logger.error(
+                "Tool {} failed calling {}\n{}",
                 name,
                 getattr(rest_fn, "__name__", str(rest_fn)),
+                redact_secrets(traceback.format_exc()),
             )
-            return {"error": f"{name} failed: {e}"}
+            return {"error": f"{name} failed: {redact_secrets(str(e))}"}
 
     _handler.__name__ = name
     _handler.__doc__ = tool_doc
 
     # Signature copying to make the generic wrapper look like the original function to the Pydantic AI model.
     try:
-        # eval_str=True also unwraps functools.partial / __wrapped__ and resolves
-        # string annotations against the underlying callable's globals.
-        sig = inspect.signature(rest_fn, eval_str=True).replace(return_annotation=Any)
-        _handler.__signature__ = sig
+        sig = inspect.signature(rest_fn, eval_str=True)
     except Exception as e:
-        logger.exception(f"Error resolving signature for tool {name}: {e}")
-        pass
+        logger.warning(f"Resolving annotations one at a time for tool {name}: {e}")
+        sig = _signature_per_parameter(rest_fn)
+    _handler.__signature__ = sig.replace(return_annotation=Any)
 
     return mcp.tool(name)(_handler)

@@ -47,6 +47,9 @@ LENSTRONOMY API CHEAT-SHEET (verified against the sandbox's installed version, l
     image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)\
 """
 
+# Note: in the pinned DeepLenseSim (a0c0191), set_instrument('hst') does nothing
+# and simple_sim_2() requires z_source <= 1.0. The prompt text below is kept
+# unchanged because the 168-run grounding ablation used this exact wording.
 CODEGEN_SYSTEM_PROMPT_UNGROUNDED = """\
 You write a single, self-contained Python script that simulates a strong
 gravitational-lensing image described in natural language, using lenstronomy.

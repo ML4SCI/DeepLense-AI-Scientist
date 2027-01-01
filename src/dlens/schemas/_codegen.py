@@ -35,6 +35,11 @@ class ValidationResult(BaseModel):
         default=None, description="Shape of the produced image array, if any."
     )
     message: str = Field(default="", description="Human-readable summary / failure reason.")
+    provenance: Optional[dict[str, object]] = Field(
+        default=None,
+        description="Sandbox image provenance (image ID and version labels) carried "
+        "from the sandbox execution so eval scripts can persist it with the run.",
+    )
 
 
 class CodegenResult(BaseModel):
@@ -50,3 +55,8 @@ class CodegenResult(BaseModel):
     ok: bool = Field(description="True if validation passed.")
     attempts: int = Field(description="How many generate/validate attempts were made.")
     validation: ValidationResult
+    provenance: Optional[dict[str, object]] = Field(
+        default=None,
+        description="Sandbox image provenance for the run (image ID and version "
+        "labels). Mirrors validation.provenance for easy persistence by eval scripts.",
+    )

@@ -28,6 +28,13 @@ Closed loop AI agents that discover compact models for dark matter gravitational
   <a href="https://deeplense.org/"><strong>DeepLense</strong></a>
 </p>
 
+<p align="center">
+  Follow&nbsp;
+  <a href="https://www.linkedin.com/company/deeplense/" title="Follow DeepLense on LinkedIn"><img src="docs/assets/social-linkedin.svg" width="16" height="16" align="absmiddle" alt="">&nbsp;LinkedIn</a>&nbsp;&nbsp;·&nbsp;
+  <a href="https://x.com/DeepLenseAI" title="Follow DeepLense on X"><img src="docs/assets/social-x.svg" width="16" height="16" align="absmiddle" alt="X"></a>&nbsp;&nbsp;·&nbsp;
+  <a href="https://bsky.app/profile/deeplense.org" title="Follow DeepLense on Bluesky"><img src="docs/assets/social-bluesky.svg" width="16" height="16" align="absmiddle" alt="">&nbsp;Bluesky</a>
+</p>
+
 ## What it does
 
 DLens is a multi-agent framework, built on [Pydantic AI](https://ai.pydantic.dev/), that runs machine learning experiments on simulated strong gravitational lenses. Language-model agents make the decisions; Python tools do the work and compute every metric.
@@ -162,7 +169,9 @@ The tag predates the `.python-version` pin, so `--python 3.12` keeps the environ
 | [Agent Tracker](docs/AGENT_TRACKER.md) | Every agent, with its source code and tests |
 | [Model configuration](docs/CONFIGURATION.md) | Settings for local and hosted models |
 | [Paper run results](docs/PAPER_RUN_RESULTS.md) | Protocol, tuning trajectories and per-class metrics |
+| [Model I reading notes](docs/model1_reading_notes.md) | Dated notes on how to read the published Model I results |
 | [Agent reliability](docs/AGENT_RELIABILITY.md) | What the agents' decisions are actually worth |
+| [Dataset split-integrity audit](docs/DATASET_SPLIT_AUDIT.md) | Detecting byte-identical `.npy` files within and across dataset splits |
 | [Super-resolution workflow](docs/SR_WORKFLOW.md) | Data contract, baseline and scientist commands |
 
 The [docs folder](docs/) holds the other experiment write-ups.
@@ -173,9 +182,15 @@ Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first.
 
 - Comment on an issue and wait to be assigned before you start. One assigned issue per person at a time.
 - Bug fixes need a regression test that fails without the fix.
-- Before opening a pull request, run `uv run pytest` and `uv run ruff check` on the files you changed.
+- Before opening a pull request, run `uv run pytest` and `uv run ruff check .` (CI lints the whole repository).
 
 New here? Pick one of the [unassigned good first issues](https://github.com/ML4SCI/DeepLense-AI-Scientist/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22%20no%3Aassignee).
+
+Questions? Use GitHub issues and pull requests. See [Community](CONTRIBUTING.md#community) for the ML4SCI chat and how to reach the mentors.
+
+## Maintainer
+
+[Aatmaj Salunke](https://github.com/aatmaj28), a Google Summer of Code 2026 contributor with ML4SCI, maintains this repository day to day. He reviews pull requests, triages issues and guides new contributors. Questions and ideas are welcome: open an issue. To contribute code, follow the steps in [Contributing](#contributing).
 
 ## Citation
 

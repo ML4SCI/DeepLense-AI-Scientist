@@ -5,6 +5,32 @@
 Raw: `docs/broader_search/` (`run_partial.log`, `e4_budget_validity.json`,
 `e4_rejected_10ep.json`, `e4_rejected_25ep.json`).
 
+> **CORRECTION 2026-12-27 — the training-cost figures didn't match the raw files.**
+> The accuracy, gap, gain and Kendall tau figures are unaffected. So are the
+> conclusions: the equivariant models still dominate the cost of the search. The
+> original text is in the
+> [`dlens-aaai-fss-2026`](https://github.com/ML4SCI/DeepLense-AI-Scientist/releases/tag/dlens-aaai-fss-2026)
+> release.
+>
+> - **`equivariant_c4_wider`: "no recorded time" instead of ~1,080 s/epoch.**
+>   `run_partial.log` ends after 7 of its 10 epochs, without a time, and
+>   `round3.json` only has a projection. The ~40x and the ~72 minutes built on it are
+>   gone. `equivariant_c4_big` at 11x `cnn_deeper_s4` (316 and 28.5 s/epoch) takes the
+>   place of the 40x. The note in `BUDGET_FAIRNESS.md` has an estimate for this model.
+> - **Equivariant share of the training time in rounds 1 and 2: 77%, not 88%.** In
+>   `run_partial.log` it is 3,855.9 of 5,003.3 s. Leaving out the last two candidates
+>   of round 2 gives 88%.
+> - **Two slips in the text:** the eight evaluated candidates come from three families,
+>   not four, and in round 3 the judge ranked nine candidates, not ten, because a
+>   duplicate was dropped.
+> - **"A factor of roughly 450" is gone (2026-12-28).** It divided the gain of
+>   `hybrid_conv2_attn6` from 10 to 25 epochs (0.28) by that of `cnn_deeper_s4`
+>   (0.0006), which is a single validation image of 1,800. The text now gives the mean
+>   gains of the two groups in percentage points. The conclusion isn't affected
+>   ([#987](https://github.com/ML4SCI/DeepLense-AI-Scientist/issues/987)).
+> - **The judge's first choices (2026-12-28):** the measurements contradict them in
+>   rounds 1 and 2, not "every time", because round 3's first choice was never trained.
+
 Two changes, both requested by the mentor: broaden the buildable space beyond
 convnets, and make the search genuinely iterative. Then run it once for real.
 
@@ -43,7 +69,7 @@ is enabled anywhere in the pipeline.
 
 N=10, k=4, R=3, `candidate_epochs=10`. **Rounds 1 and 2 completed; round 3 was
 stopped partway** — see the runtime note at the end. Eight candidates were fully
-evaluated across four families.
+evaluated across three families.
 
 | Round | Candidate | Family | Params | Val @10ep | Train time |
 |---|---|---|---|---|---|
@@ -65,10 +91,11 @@ winner (0.8983) was *worse* than round 1's and the code correctly kept round 1's
 
 ### The judge disagreed with the measurements, consistently
 
-The LLM judge ranked an **equivariant model first out of ten in all three
-rounds**. Measured, those models finished last (0.7206) and second-last (0.8056)
-of the eight evaluated. Its stated reasoning is a capacity-and-inductive-bias
-argument; the outcome contradicts it every time.
+The LLM judge ranked an **equivariant model first in all three rounds**, out of ten
+candidates in rounds 1 and 2 and nine in round 3. Measured, those models finished
+last (0.7206) and second-last (0.8056) of the eight evaluated. Its stated reasoning is
+a capacity-and-inductive-bias argument; the outcome contradicts it in both rounds
+where its first choice was trained.
 
 This is the same shape as the judge result in `docs/AGENT_RELIABILITY.md`
 (stable but not valid), on a different search and a broader space.
@@ -101,11 +128,11 @@ Kendall tau between the two budgets is **+1.000 on the shortlist** (winner
 preserved) and **+0.905 over all seven** — the only swap is `hybrid` overtaking
 `mlpmixer`. By the usual proxy-fidelity test, this budget looks sound.
 
-It is not. The same proxy under-measures attention-based models by ~0.28
-accuracy while under-measuring convnets by ~0.0006 — a factor of roughly 450.
-At 10 epochs `vit_small_8b_d192` scores **0.3967 on a 3-class problem**, barely
-above the 0.333 chance floor: the search was not measuring its quality, it was
-measuring an untrained network.
+It is not. From 10 to 25 epochs the attention-based models gain +27.03 percentage
+points on average and the convolutional ones +0.04, so the same proxy under-measures
+the first group and not the second. At 10 epochs `vit_small_8b_d192` scores **0.3967
+on a 3-class problem**, barely above the 0.333 chance floor: the search was not
+measuring its quality, it was measuring an untrained network.
 
 **This is the finding.** A low-fidelity proxy can preserve rank almost perfectly
 while being catastrophically family-biased in magnitude. Rank correlation — the
@@ -145,13 +172,13 @@ convnet, and group convolution carries 4 orientation channels throughout.
 | `cnn_deeper_s4` | 1.367 M | 28.5 |
 | `equivariant_c4_mid` | 0.287 M | 69.5 |
 | `equivariant_c4_big` | 1.920 M | 316 |
-| `equivariant_c4_wider` | 0.769 M | ~1,080 |
+| `equivariant_c4_wider` | 0.769 M | no recorded time |
 
-A 0.769 M equivariant model costs ~40x a 1.8 M CNN. Because the judge shortlisted
-an equivariant candidate in every round, every round paid that tax: 88% of round
-1–2 training time went to two equivariant models. Round 3's candidate was
-projected at ~72 minutes on its own and the run was stopped there in favour of
-the E4 measurement, which gates whether the search result is usable at all.
+`equivariant_c4_big` (1.920 M) costs 11x `cnn_deeper_s4` (1.367 M). Because the judge
+shortlisted an equivariant candidate in every round, every round paid that tax: 77% of
+round 1–2 training time went to two equivariant models. In round 3 the run was stopped
+after 7 of that candidate's 10 epochs, in favour of the E4 measurement, which gates
+whether the search result is usable at all.
 
 Two consequences worth recording:
 

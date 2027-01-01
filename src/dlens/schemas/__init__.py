@@ -7,6 +7,15 @@ extraction/validation schemas.
 """
 
 from dlens.schemas._codegen import CodegenResult, SimSpec, ValidationResult
+from dlens.schemas._dataset_plan import (
+    DEFAULT_CLASS_NAME_MAP,
+    ChunkRecord,
+    ChunkStatus,
+    DatasetClassSpec,
+    DatasetManifest,
+    DatasetPlan,
+    DatasetPlanStatus,
+)
 from dlens.schemas._lens_params import (
     CodeParamComparison,
     FieldComparison,
@@ -23,6 +32,14 @@ from dlens.schemas._simulation import (
     SimOutput,
     SubstructureType,
 )
+from dlens.schemas._run_manifest import (
+    ArtifactReference,
+    DatasetIdentity,
+    HardwareInfo,
+    RunManifest,
+    StageRecordReference,
+    TrainingRunProvenance,
+)
 from dlens.schemas._super_resolution import SRDatasetRef
 
 __all__ = [
@@ -32,6 +49,14 @@ __all__ = [
     "CosmologyParams",
     "SimConfig",
     "SimOutput",
+    # Multi-class dataset plans (#423)
+    "DEFAULT_CLASS_NAME_MAP",
+    "ChunkRecord",
+    "ChunkStatus",
+    "DatasetClassSpec",
+    "DatasetManifest",
+    "DatasetPlan",
+    "DatasetPlanStatus",
     # V2 code generation
     "SimSpec",
     "ValidationResult",
@@ -46,4 +71,11 @@ __all__ = [
     "TwoStageResult",
     # Paired super-resolution data
     "SRDatasetRef",
+    # Reproducible experiment run manifests (#606)
+    "RunManifest",
+    "HardwareInfo",
+    "DatasetIdentity",
+    "TrainingRunProvenance",
+    "ArtifactReference",
+    "StageRecordReference",
 ]

@@ -1,6 +1,5 @@
 from dlens.agents._base import DLensConversationalAgent, BaseAgentConfig
 from dlens.agents._models import LlamaCppModel
-from pydantic import Field
 import asyncio
 
 config = BaseAgentConfig(

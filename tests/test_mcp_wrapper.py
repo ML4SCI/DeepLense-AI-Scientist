@@ -97,6 +97,173 @@ def test_partial_rest_fn_resolves_string_annotations():
     assert schema["required"] == ["url", "params"]
 
 
+def test_unresolvable_annotation_keeps_the_rest_fn_parameters():
+    def get_moon(name: "Planet", craters: bool = False) -> dict:  # noqa: F821
+        """Look up a moon."""
+        return {"name": name, "craters": craters}
+
+    mcp = FastMCP("test")
+    mcp_rest_tool(mcp=mcp, name="get_moon", rest_fn=get_moon)
+
+    schema = _only_tool(mcp).inputSchema
+
+    assert set(schema["properties"]) == {"name", "craters"}
+    assert schema["properties"]["craters"]["type"] == "boolean"
+    assert schema["required"] == ["name"]
+    assert json.loads(_call(mcp, "get_moon", {"name": "io"})) == {
+        "name": "io",
+        "craters": False,
+    }
+
+
+def _postponed_module(source: str) -> dict:
+    """A namespace compiled with postponed annotations, so every annotation is a string."""
+    namespace: dict = {}
+    exec(
+        compile("from __future__ import annotations\n" + source, "<fixture>", "exec"),
+        namespace,
+    )
+
+    return namespace
+
+
+def test_resolvable_annotations_keep_their_type_beside_an_unresolvable_one():
+    namespace = _postponed_module(
+        "def lookup(name: Planet, limit: int = 3) -> dict:\n"
+        "    'Look something up.'\n"
+        "    return {'name': name, 'limit': limit}\n"
+    )
+
+    mcp = FastMCP("test")
+    mcp_rest_tool(mcp=mcp, name="lookup", rest_fn=namespace["lookup"])
+
+    schema = _only_tool(mcp).inputSchema
+
+    assert schema["properties"]["limit"]["type"] == "integer"
+    assert "type" not in schema["properties"]["name"]
+    assert json.loads(_call(mcp, "lookup", {"name": "mars", "limit": 2})) == {
+        "name": "mars",
+        "limit": 2,
+    }
+
+
+def test_partial_annotations_resolve_against_the_wrapped_function():
+    namespace = _postponed_module(
+        "def lookup(client: Planet, name: str, limit: int = 3) -> dict:\n"
+        "    'Look something up.'\n"
+        "    return {'name': name, 'limit': limit}\n"
+    )
+
+    mcp = FastMCP("test")
+    mcp_rest_tool(
+        mcp=mcp,
+        name="lookup",
+        rest_fn=functools.partial(namespace["lookup"], client=None),
+    )
+
+    schema = _only_tool(mcp).inputSchema
+
+    assert schema["properties"]["limit"]["type"] == "integer"
+    assert schema["properties"]["name"]["type"] == "string"
+
+
+def test_callable_object_annotations_resolve_against_call_method():
+    from pathlib import Path
+
+    namespace = _postponed_module(
+        "from pathlib import Path\n"
+        "class Lookup:\n"
+        "    def __init__(self):\n"
+        "        self.seen = None\n"
+        "    def __call__(self, client: Planet, path: Path, limit: int = 3) -> dict:\n"
+        "        self.seen = path\n"
+        "        return {'is_path': isinstance(path, Path), 'limit': limit}\n"
+    )
+    tool_obj = namespace["Lookup"]()
+
+    mcp = FastMCP("test")
+    mcp_rest_tool(mcp=mcp, name="lookup", rest_fn=tool_obj)
+
+    schema = _only_tool(mcp).inputSchema
+
+    assert "type" not in schema["properties"]["client"]
+    assert schema["properties"]["path"]["type"] == "string"
+    assert schema["properties"]["limit"]["type"] == "integer"
+    assert json.loads(
+        _call(mcp, "lookup", {"client": None, "path": "/data/x", "limit": 2})
+    ) == {"is_path": True, "limit": 2}
+    assert isinstance(tool_obj.seen, Path)
+    assert tool_obj.seen == Path("/data/x")
+
+
+def test_partial_and_decorated_callable_object_annotations_resolve():
+    from pathlib import Path
+
+    def passthrough(fn):
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            return fn(*args, **kwargs)
+
+        return wrapper
+
+    source = (
+        "from pathlib import Path\n"
+        "class Lookup:\n"
+        "    def __init__(self):\n"
+        "        self.seen = None\n"
+        "    def __call__(self, client: Planet, path: Path, limit: int = 3) -> dict:\n"
+        "        self.seen = path\n"
+        "        return {'is_path': isinstance(path, Path), 'limit': limit}\n"
+    )
+
+    partial_obj = _postponed_module(source)["Lookup"]()
+    mcp_partial = FastMCP("test")
+    mcp_rest_tool(
+        mcp=mcp_partial,
+        name="lookup_partial",
+        rest_fn=functools.partial(partial_obj, client=None),
+    )
+
+    partial_schema = _only_tool(mcp_partial).inputSchema
+    assert partial_schema["properties"]["path"]["type"] == "string"
+    assert partial_schema["properties"]["limit"]["type"] == "integer"
+    assert json.loads(
+        _call(mcp_partial, "lookup_partial", {"path": "/data/x", "limit": 4})
+    ) == {"is_path": True, "limit": 4}
+    assert isinstance(partial_obj.seen, Path)
+    assert partial_obj.seen == Path("/data/x")
+
+    decorated_cls = _postponed_module(source)["Lookup"]
+    decorated_cls.__call__ = passthrough(decorated_cls.__call__)
+    decorated_obj = decorated_cls()
+    mcp_decorated = FastMCP("test")
+    mcp_rest_tool(mcp=mcp_decorated, name="lookup_decorated", rest_fn=decorated_obj)
+
+    decorated_schema = _only_tool(mcp_decorated).inputSchema
+    assert "type" not in decorated_schema["properties"]["client"]
+    assert decorated_schema["properties"]["path"]["type"] == "string"
+    assert decorated_schema["properties"]["limit"]["type"] == "integer"
+    assert json.loads(
+        _call(mcp_decorated, "lookup_decorated", {"client": None, "path": "/data/x"})
+    ) == {"is_path": True, "limit": 3}
+    assert isinstance(decorated_obj.seen, Path)
+    assert decorated_obj.seen == Path("/data/x")
+
+
+def test_builtin_callable_can_still_be_registered():
+    mcp = FastMCP("test")
+    mcp_rest_tool(mcp=mcp, name="length", rest_fn=len)
+
+    assert _only_tool(mcp).name == "length"
+
+
+def test_a_callable_without_a_signature_is_not_registered():
+    mcp = FastMCP("test")
+
+    with pytest.raises(ValueError):
+        mcp_rest_tool(mcp=mcp, name="make_range", rest_fn=range)
+
+
 def test_async_callable_object_is_awaited():
     import asyncio
     import warnings

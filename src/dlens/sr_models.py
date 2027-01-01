@@ -133,9 +133,19 @@ class TokenFeatures(nn.Module):
                 f"{self.spec.family} requires square inputs (height == width), "
                 f"got ({height}, {width})"
             )
+        # The position and token-mixing weights are sized for image_size's padded
+        # patch grid, so compare grids: sizes that pad to the same grid still work.
+        p = self.patch
+        expected = -(-self.spec.image_size // p)
+        received = -(-height // p)
+        if received != expected:
+            raise ValueError(
+                f"{self.spec.family} was built for image_size={self.spec.image_size} "
+                f"({expected}x{expected} patch grid with patch={p}), "
+                f"got a {height}x{width} input ({received}x{received} grid)"
+            )
         if self.stem is not None:
             x = x + self.stem(x)
-        p = self.patch
         x = F.pad(x, (0, (-width) % p, 0, (-height) % p))
         grid = self.embed(x)
         batch, channels, gh, gw = grid.shape
@@ -144,7 +154,7 @@ class TokenFeatures(nn.Module):
             tokens = self.blocks(tokens + self.position)
         else:
             for block in self.blocks:
-                tokens = tokens + block(tokens)
+                tokens = block(tokens)
         grid = tokens.transpose(1, 2).reshape(batch, channels, gh, gw)
         return self.decode(grid)[..., :height, :width]
 

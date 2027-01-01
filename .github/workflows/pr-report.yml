@@ -1,7 +1,11 @@
 name: pr-report
 
 # Posts the results of a pr-checks run as one comment on the pull request and
-# updates that same comment on every later run.
+# updates that same comment on every later run. The comment also welcomes
+# someone on their first pull request here, and the workflow labels the pull
+# request from the paths it changes (rules in .github/labeler.yml). Both used
+# to be pull_request_target workflows, which this repository's Actions policy
+# blocks.
 #
 # workflow_run runs from the default branch with a token that can write, which
 # is what lets it comment on pull requests from forks. To keep that safe it
@@ -32,7 +36,9 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: read # download the artifact from the pr-checks run
-      pull-requests: write # find the pull request and write the comment
+      contents: read # the labeler reads .github/labeler.yml
+      issues: read # list the author's earlier pull requests
+      pull-requests: write # find the pull request, write the comment and add labels
     steps:
       - name: Download the pr-checks results
         id: download
@@ -45,6 +51,7 @@ jobs:
           github-token: ${{ github.token }}
 
       - name: Post or update the comment
+        id: comment
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           RESULTS_DIR: ${{ runner.temp }}/pr-checks-results
@@ -77,6 +84,7 @@ jobs:
               core.info(`No open pull request has head ${run.head_sha} (it was updated or closed); nothing to do.`);
               return;
             }
+            core.setOutput('pr_numbers', prs.map((pr) => String(pr.number)).join('\n'));
 
             // 2. Read the summary. Everything in it came from pull request code, so it is untrusted.
             let summary = null;
@@ -121,9 +129,8 @@ jobs:
             }
 
             const sha = run.head_sha.slice(0, 7);
-            const body = [MARKER];
-            body.push(`### pr-checks: ${passed ? '✅ all checks passed' : '❌ some checks failed'}`);
-            body.push('');
+            const header = `### pr-checks: ${passed ? '✅ all checks passed' : '❌ some checks failed'}`;
+            const body = [];
             body.push(`Results for commit ${sha} ([workflow run](${run.html_url})). This comment updates after every push.`);
             body.push('');
             if (summary) {
@@ -154,20 +161,43 @@ jobs:
               body.push('The run finished without saving its results, so there are no details here. Open the workflow run above to see what happened.', '');
             }
 
-            body.push('**Next steps**', '');
-            if (passed) {
-              body.push('- Nothing to fix. A maintainer will review the pull request.');
-              body.push('- Make sure the description links the issue with `Fixes #N`.');
-            } else {
-              body.push('- Run the same checks locally: `uv sync`, then `uv run pytest` and `uv run ruff check <your files>`.');
-              body.push('- Push a fix to this branch; the checks run again and this comment updates.');
-              body.push('- If a failure looks unrelated to your change, say so in a comment and a maintainer will take a look.');
+            // 4. Per pull request: welcome someone on their first pull request here.
+            async function isFirstPullRequest(pr) {
+              if (['OWNER', 'MEMBER', 'COLLABORATOR'].includes(pr.author_association)) return false;
+              try {
+                const opened = await github.paginate(github.rest.issues.listForRepo, {
+                  owner, repo, creator: pr.user.login, state: 'all', per_page: 100,
+                });
+                return !opened.some((i) => i.pull_request && i.number !== pr.number);
+              } catch (error) {
+                // The welcome line is optional: a failed lookup must never stop the comment.
+                core.warning(`Could not check whether #${pr.number} is a first pull request: ${error.message}`);
+                return false;
+              }
             }
-            body.push(`- See [CONTRIBUTING.md](${contributing}#setup-and-checks) for setup and what a pull request needs.`);
-            const text = body.join('\n');
 
-            // 4. Create the comment, or update the one this workflow posted before.
+            // 5. Create the comment, or update the one this workflow posted before.
             for (const pr of prs) {
+              const bot = !pr.user || pr.user.type === 'Bot';
+              const first = !bot && await isFirstPullRequest(pr);
+
+              const lines = [MARKER, header, ''];
+              if (first) {
+                lines.push(`👋 Welcome, @${pr.user.login}, and thanks for your first pull request here! Bug fixes need a regression test that fails without the fix, and [CONTRIBUTING.md](${contributing}) has the full checklist.`, '');
+              }
+              lines.push(...body);
+              lines.push('**Next steps**', '');
+              if (passed) {
+                lines.push('- Nothing to fix. A maintainer will review the pull request.');
+                lines.push('- Make sure the description links the issue with `Fixes #N`.');
+              } else {
+                lines.push('- Run the same checks locally: `uv sync`, then `uv run pytest` and `uv run ruff check .`.');
+                lines.push('- Push a fix to this branch; the checks run again and this comment updates.');
+                lines.push('- If a failure looks unrelated to your change, say so in a comment and a maintainer will take a look.');
+              }
+              lines.push(`- See [CONTRIBUTING.md](${contributing}#setup-and-checks) for setup and what a pull request needs.`);
+              const text = lines.join('\n');
+
               const comments = await github.paginate(github.rest.issues.listComments, {
                 owner, repo, issue_number: pr.number, per_page: 100,
               });
@@ -180,3 +210,12 @@ jobs:
                 core.info(`Posted a comment on #${pr.number}.`);
               }
             }
+
+      # Never removes labels. Runs even if the comment step failed, as long as it
+      # found the pull request.
+      - name: Label the pull request from the paths it changes
+        if: ${{ !cancelled() && steps.comment.outputs.pr_numbers != '' }}
+        continue-on-error: true
+        uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
+        with:
+          pr-number: ${{ steps.comment.outputs.pr_numbers }}

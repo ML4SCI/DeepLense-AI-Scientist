@@ -23,7 +23,13 @@ the default (my 168-run grounding ablation depends on its exact behavior):
 3. **`TwoStageSimulationAgent`** (`agents/_two_stage_codegen.py`): runs extraction,
    validates, retries extraction with the failure messages (bounded), then hands
    the validated set to the **unchanged** `SimulationCodegenAgent` as binding
-   constraints. Codegen never runs on unvalidated parameters.
+   constraints. Caller-provided `SimSpec.notes` are preserved as a separate
+   advisory section after the validated parameters on both the initial and retry
+   codegen passes (validated values take precedence); empty notes leave the
+   stage-2 notes unchanged. Codegen never runs on unvalidated parameters. The sandbox check
+   also requires the saved image to be `numPix` x `numPix`, so a script that
+   crops or resamples the image fails, and the retry feedback gives the expected
+   and actual shape.
 4. **`compare_code_to_params`** (`tools/_code_param_check.py`) — closes the loop:
    the validated parameters used to bind only via prompt. After codegen passes the
    sandbox, this parses the lenstronomy input dicts back OUT of the generated
@@ -82,9 +88,11 @@ It now predicts the brightest pixel from the source profile itself:
 - **signal:** the profile's centre blurred by the PSF and the pixel. A Sersic's
   amp is its brightness at R_sersic, rising toward amp x exp(b_n) at the centre
   (flattened inside 0.001", as lenstronomy 1.9.2 does). In the source plane
-  the lens shrinks that blur along the arc by its tangential stretch, treated as
-  an SIS (mu_t = 1 + theta_E / beta), so a stretched source keeps more of its
-  central light. A Gaussian source (amp = total flux) has a closed form.
+  the lens shrinks that blur along the arc by its tangential stretch
+  (mu_t = 1 + theta_E / beta for an SIE or SIS), so a stretched source keeps more
+  of its central light. With several lenses, the stretch comes from the one with
+  the largest Einstein radius (on a tie, the one closest to the source), whatever
+  their order. A Gaussian source (amp = total flux) has a closed form.
 - **noise:** the recipe's, which clips the Gaussian background at zero before
   its Poisson draw, so the corners the SNR is measured from are quieter than
   the arc. One calibrated constant (`snr_noise_excess` = 1.35, how far the
@@ -102,6 +110,19 @@ per source). A parameter set with several source profiles is not estimated, sinc
 overlapping sources add up and the brightest alone would understate the peak; the
 SNR check is then left out. The acceptance band is [14, 60]: floor = measured p5, ceiling = a
 ~3x-p95 runaway-amp guard (heuristic).
+
+**EPL and NFW lenses** have their own magnification. The outer image solves
+theta - alpha(theta) = beta, which gives mu_t = theta / beta along the arc and
+mu_r = 1 / (1 - d alpha / d theta) across it, each capped at 10^4. (An SIE or SIS
+has mu_r = 1.) An NFW's Einstein radius, used to pick the main lens, solves
+alpha(theta) = theta. An EPL slope outside 1 to 3 is treated as an SIS, and an NFW
+with Rs or alpha_Rs at 0 or below as no lens. Limits: the lens is treated as
+round, only the main lens counts, and the outer image is assumed to be inside the
+frame, so the estimate is too high when it is cut off (large rings, or EPL slopes
+near 1). For an NFW weaker than the blur (alpha(sigma) < sigma, with sigma the width
+of the PSF and pixel blur), both factors are limited to sigma / (sigma - alpha(sigma)),
+the mean stretch of the blur itself, and the estimate can then be too low for a very
+compact source.
 
 **Flag for Lucca:** real DeepLenseSim Model_I images measure ~18 peak SNR — a
 strict ">= 25" threshold would reject *every real image the recipe produces*.
@@ -121,7 +142,21 @@ real-image statistics above; `1.9.2` = introspected lenstronomy;
 | z guards | (0,5) / (0,10) | **heuristic** (recipe fixes single values; OM10 medians not verifiable enough to cite) |
 | Einstein radius | 0.12–13.0" | derived: recipe mass_to_radius (lens.py:69-101) over the halo rails: 1e10->0.128", 1e12->1.281" (canonical), 1e14->12.8". Corroborated by Collett 2015: Euclid-discoverable theta_E ~ 0.66+/-0.40" |
 | \|e\| = sqrt(e1² + e2²) | <= 0.5 (axis ratio q >= 1/3) | **heuristic**; bounds \|e\| rather than each component, so the check does not depend on the position angle; recipe fixes lens (0.1, 0) (lens.py:113), source (-0.1, 0.1) (lens.py:196) |
+| SHEAR \|γ\| = sqrt(γ1² + γ2²) | < 1 | physics: external shear has det A = 1 − \|γ\|², which is <= 0 over the whole field at \|γ\| >= 1; bounds \|γ\| rather than each component, so the check does not depend on the shear angle. A tighter maximum is still open (a methodology choice, like #142) |
+| lens mass profile | at least one of SIE, SIS, EPL, NFW | physics: SHEAR alone has no mass and cannot form a strong lens (NFW counts, though it has no theta_E) |
 | n_sersic | 0.36–8 | floor: lenstronomy numerics; upper **heuristic**; recipe fixes n=1 (lens.py:196) |
+| source light in the image | within 3 × (R_sersic or sigma) + PSF fwhm of a source centre, plus 1 × \|e\| × the lens's deflection (`source_margin_*`) | **heuristic**; traces image positions back to the source plane with each theta_E lens as a round power law (SIS, or the EPL's own slope; NFW and SHEAR exact). Calibrated per setup below on at least 600 random geometries each, rendered noiseless with lenstronomy 1.14.2 (64/100/150 px, 0.05–0.1", Gaussian PSF fwhm 0.15", supersampling 2); visible means a peak of at least 3 × `background_rms` (0.01). Source sizes were 0.03–0.5" and amplitudes 0.25–490, set so that the estimated SNR is 15–59. The check does not look at brightness, so this holds inside the SNR band: a far brighter source can still be visible from outside the margin |
+| — SIE, \|e\| = 0.1 | | **heuristic**; flags 384 of 482 invisible sets, wrongly rejects 0 of 118 visible ones |
+| — SIE, \|e\| 0.3–0.5 | | **heuristic**; flags 298 of 463 invisible sets, wrongly rejects 0 of 137 visible ones |
+| — SIE, n = 4 Sersic or Gaussian source | | **heuristic**; flags 385 of 482 invisible sets, wrongly rejects 0 of 118 visible ones |
+| — EPL, slope 1.4–2.6, \|e\| up to 0.1 | | **heuristic**; flags 777 of 960 invisible sets, wrongly rejects 0 of 240 visible ones. Known limit, for all EPL rows: in a targeted search at slopes 2.1–2.6, 5 of about 11,000 rejected sets were faintly visible counter-images (3.0–4.5σ). A slope outside 1–3 is not traced and passes |
+| — EPL, slope 1.4–2.6, \|e\| up to 0.5 | | **heuristic**; flags 315 of 481 invisible sets, wrongly rejects 0 of 119 visible ones |
+| — EPL 1–8" outside the image, slope 1.4–2.6, \|e\| up to 0.1 | | **heuristic**; flags 318 of 549 invisible sets, wrongly rejects 0 of 651 visible ones |
+| — EPL 1–8" outside the image, slope 1.4–2.6, \|e\| up to 0.5 | | **heuristic**; flags 129 of 273 invisible sets, wrongly rejects 0 of 327 visible ones |
+| — SIE + SHEAR, \|γ\| up to 0.3 | | **heuristic**; flags 372 of 467 invisible sets, wrongly rejects 0 of 133 visible ones |
+| — two lenses, SIE + SIS | | **heuristic**; flags 394 of 492 invisible sets, wrongly rejects 0 of 108 visible ones |
+| — NFW only | | **heuristic**; flags 418 of 477 invisible sets, wrongly rejects 0 of 123 visible ones |
+| probably not strongly lensed (a note; never changes `passed`) | every source further from the lens than theta_E + 1 × (R_sersic or sigma) (`single_image_margin_sizes`) | **heuristic**; only for exactly one SIE or SIS, with or without SHEAR. Measured on 400 random sets per setup from `GOOD_PARAMS`: a main SIE at the centre with theta_E 0.5–2.0", the source centre uniform over the image, amp 2–30, keeping the sets that passed. "Not strongly lensed" means that the source centre and 8 points one R_sersic around it each have one image in lenstronomy 1.14.2's lens equation solver. SIE, \|e\| up to 0.1: notes 193 of 193 such sets, and 0 of 64 strongly lensed ones. SIE, \|e\| up to 0.5: 182 of 187, and 1 of 74. SIE + SHEAR, \|e\| and \|γ\| up to 0.3: 180 of 183, and 2 of 68 |
 | numPix | 16–1024 | guard around recipe 150 (lens.py:231) and 64 (lens.py:295) |
 | deltaPix | 0.01–0.5" | spans recipe 0.05 (lens.py:232) + 1.9.2 configs: HST 0.08, Euclid 0.101, LSST 0.2, DES 0.263 (margins **heuristic**; no Roman config exists in 1.9.2) |
 | PSF | fwhm>0, pixel_size==deltaPix | 1.9.2 API; recipe fwhm=0.087 (lens.py:233) |
@@ -136,6 +171,13 @@ subhalos are 25 (Poisson) point masses drawn from 1e6–1e10 M_sun with beta=-0.
 (lens.py:52) placed at r ~ U(0.25, 2.0)" (lens.py:179); the vortex is 100 point
 masses along a de-Broglie-length line (lens.py:131); source centers are drawn
 U(-0.35, 0.35)" (lens.py:193).
+
+Until the set can hold them, a request for subhalos or a vortex stops after the
+extraction, before any code is written, with `ok=False` and the reason in
+`TwoStageResult.unsupported_reason` (#1262). This has two limits: it relies on the
+extractor's `substructure` answer, so a wrong `no_sub` still gets through, and it also
+stops a request whose subhalos were written as `NFW` clumps, which the validator and
+the code check would accept.
 
 ## Live results (gpt-5.2)
 
@@ -153,7 +195,10 @@ U(-0.35, 0.35)" (lens.py:193).
 Unchanged: `write_job()` emits program + sbatch script, all site specifics in
 `SlurmJobConfig`, never submits (no submit function exists); `check_sbatch()`
 dry-runs via `sbatch --test-only` where available. Still untested on a real
-cluster — I have no access.
+cluster — I have no access. A single-node WSL 2 smoke test (`.sif` conversion,
+unprivileged Apptainer, and an 8-task seed-alignment run) is recorded in
+[SLURM_SMOKE_TEST.md](SLURM_SMOKE_TEST.md); that run does not substitute for a
+real multi-node cluster test.
 
 ## Still pending from Michael / Lucca
 

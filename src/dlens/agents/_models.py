@@ -1,8 +1,35 @@
 from __future__ import annotations
+from openai.types.chat import ChatCompletionAssistantMessageParam
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.providers.ollama import OllamaProvider
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.providers.litellm import LiteLLMProvider
+
+
+def needs_responses_api(model_id: str) -> bool:
+    """Whether an OpenAI model id must use the Responses API, not chat completions.
+
+    gpt-5.6* models reject function tools on chat completions when reasoning
+    is enabled (HTTP 400), which breaks pydantic-ai structured output.
+    """
+    return model_id.startswith("gpt-5.6")
+def _validate_local_port(port: int | str) -> str:
+    if isinstance(port, bool):
+        valid = False
+    elif isinstance(port, int):
+        valid = 1 <= port <= 65535
+    elif isinstance(port, str) and port.isascii() and port.isdigit():
+        valid = 1 <= int(port) <= 65535
+    else:
+        valid = False
+
+    if not valid:
+        raise ValueError(
+            "port must be a whole number from 1 to 65535, "
+            f"got {port!r} (check the port argument, DLENS_MODEL_PORT or --planner-port)"
+        )
+
+    return str(port)
 
 
 # Wrapper for OpenAI model (when you want to use OpenAI API)
@@ -14,7 +41,21 @@ class OpenAIModel(OpenAIChatModel):
 
 # Wrapper for Ollama model
 class OllamaModel(OpenAIChatModel):
-    def __init__(self, model_name: str = "gpt-oss:20b", port: str = "11434"):
+    class _MapModelResponseContext(OpenAIChatModel._MapModelResponseContext):
+        def _into_message_param(self) -> ChatCompletionAssistantMessageParam | None:
+            message = super()._into_message_param()
+            # Ollama rejects null content when there are no tool calls, including
+            # when a reasoning-only response is replayed during an output retry.
+            if (
+                message is not None
+                and message.get("content") is None
+                and not message.get("tool_calls")
+            ):
+                message["content"] = ""
+            return message
+
+    def __init__(self, model_name: str = "gpt-oss:20b", port: int | str = "11434"):
+        port = _validate_local_port(port)
         super().__init__(
             model_name=model_name,
             provider=OllamaProvider(base_url=f"http://localhost:{port}/v1"),
@@ -23,10 +64,22 @@ class OllamaModel(OpenAIChatModel):
 
 # Wrapper for Llama cpp model
 class LlamaCppModel(OpenAIChatModel):
-    def __init__(self, model_name: str = "gpt-oss:20b", port: str = "8080"):
+    def __init__(
+        self,
+        model_name: str = "gpt-oss:20b",
+        port: int | str = "8080",
+        api_key: str | None = None,
+    ):
+        port = _validate_local_port(port)
+        # Pass the key explicitly: with none, the OpenAI client reads
+        # OPENAI_API_KEY from the environment itself and would send the hosted
+        # key to the local server.
         super().__init__(
             model_name=model_name,
-            provider=OpenAIProvider(base_url=f"http://localhost:{port}/v1"),
+            provider=OpenAIProvider(
+                base_url=f"http://localhost:{port}/v1",
+                api_key=(api_key or "").strip() or "local",
+            ),
         )
 
 
@@ -81,7 +134,8 @@ class VLLMProvider(OpenAIProvider):
 
 
 class VLLMModel(OpenAIChatModel):
-    def __init__(self, model_name: str = "gpt-oss:20b", port: str = "8000"):
+    def __init__(self, model_name: str = "gpt-oss:20b", port: int | str = "8000"):
+        port = _validate_local_port(port)
         super().__init__(
             model_name=model_name,
             provider=VLLMProvider(base_url=f"http://localhost:{port}/v1"),
@@ -90,7 +144,8 @@ class VLLMModel(OpenAIChatModel):
 
 # Wrapper for LiteLLM model [Work in progress]
 class LiteLLMModel(OpenAIChatModel):
-    def __init__(self, model_name: str = "local-ollama", port: str = "4000"):
+    def __init__(self, model_name: str = "local-ollama", port: int | str = "4000"):
+        port = _validate_local_port(port)
         super().__init__(
             model_name=model_name,
             provider=LiteLLMProvider(

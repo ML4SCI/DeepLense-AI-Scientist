@@ -1,18 +1,32 @@
 name: CI
 
+# Lint and the full offline test suite on every push. Pull requests get the same
+# lint and tests once per update from the pr-checks workflow (it reads the lint
+# command below, so both always match), and pr-report posts the results as a
+# comment. A pull request that changes this file also runs it, so a broken step
+# shows up before it reaches main.
+
 on:
   push:
   pull_request:
+    paths:
+      - ".github/workflows/ci.yml"
+
+permissions:
+  contents: read
 
 jobs:
   lint-and-test:
     name: Lint + offline tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      # Same pinned versions as pr-checks.yml; update both together.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: "3.12"
           enable-cache: true
@@ -20,21 +34,8 @@ jobs:
       - name: Install dependencies
         run: uv sync
 
-      # Lint is scoped to the modules added by this PR so it neither touches nor
-      # depends on existing code style.
-      - name: Lint (ruff, new modules only)
-        run: >
-          uv run ruff check
-          src/dlens/schemas
-          src/dlens/config.py
-          src/dlens/prompts/_simulation.py
-          src/dlens/tools/_sim_backends.py
-          src/dlens/tools/_sim_runner.py
-          src/dlens/tools/_simulation.py
-          src/dlens/agents/_data_simulation.py
-          src/dlens/agents/_scripted.py
-          tests
-          scripts/data_simulation_demo.py
+      - name: Lint (ruff, whole repository)
+        run: uv run ruff check .
 
       - name: Tests (fully offline — scripted model + mock backend)
         run: uv run pytest

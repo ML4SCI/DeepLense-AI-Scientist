@@ -35,6 +35,7 @@ def test_paper_experiment_wrong_model_raises_runtime_error(tmp_path, monkeypatch
     from scripts import run_paper_experiment as script
 
     _make_dataset_dirs(tmp_path, "train_small", "val")
+    (tmp_path / "test").mkdir()
     monkeypatch.setattr(
         script, "build_llm", lambda model_id=None: SimpleNamespace(model_name="gpt-5.6-luna")
     )
@@ -64,7 +65,66 @@ def test_finish_broader_search_tune_requires_test_root_at_parse_time(tmp_path, m
     assert exc_info.value.code == 2
     assert "--test-root is required for --stage tune" in capsys.readouterr().err
 
+@pytest.mark.parametrize("stage", ["round3", "tune"])
+def test_finish_broader_search_rejects_negative_seed_at_parse_time(
+    stage, tmp_path, monkeypatch, capsys
+):
+    import dlens.tools._torch_backends as tb
+    from scripts import finish_broader_search as script
 
+    def _fail(*args, **kwargs):
+        raise AssertionError("TorchTrainBackend must not be built for an invalid --seed")
+
+    monkeypatch.setattr(tb, "TorchTrainBackend", _fail)
+    _make_dataset_dirs(tmp_path, "train", "val")  # valid data: only the guard should stop the run
+
+    argv = [
+        "finish_broader_search.py",
+        "--stage", stage,
+        "--data-root", str(tmp_path),
+        "--seed", "-1",
+        "--out", str(tmp_path / "out.json"),
+    ]
+    if stage == "tune":
+        test_dir = tmp_path / "test"
+        test_dir.mkdir()
+        argv += ["--test-root", str(test_dir)]
+    monkeypatch.setattr("sys.argv", argv)
+
+    with pytest.raises(SystemExit) as exc_info:
+        asyncio.run(script.main())
+
+    assert exc_info.value.code == 2
+    assert "--seed must be >= 0" in capsys.readouterr().err
+
+
+def test_finish_broader_search_tune_rejects_missing_test_root_at_parse_time(
+    tmp_path, monkeypatch, capsys
+):
+    import dlens.tools._torch_backends as tb
+    from scripts import finish_broader_search as script
+
+    def _fail(*args, **kwargs):
+        raise AssertionError("TorchTrainBackend must not be built for a missing --test-root")
+
+    monkeypatch.setattr(tb, "TorchTrainBackend", _fail)
+    _make_dataset_dirs(tmp_path, "train", "val")  # valid data: only the guard should stop the run
+
+    missing = tmp_path / "tset"  # typo for "test"
+    monkeypatch.setattr("sys.argv", [
+        "finish_broader_search.py",
+        "--stage", "tune",
+        "--data-root", str(tmp_path),
+        "--test-root", str(missing),
+        "--out", str(tmp_path / "out.json"),
+    ])
+
+    with pytest.raises(SystemExit) as exc_info:
+        asyncio.run(script.main())
+
+    assert exc_info.value.code == 2
+    assert str(missing) in capsys.readouterr().err
+    
 def test_data_simulation_demo_show_outputs_raises_runtime_error_without_metadata(tmp_path):
     from scripts import data_simulation_demo as script
 
@@ -108,6 +168,7 @@ def test_guarded_scripts_contain_no_assert_statements():
 def test_runtime_guards_survive_python_optimize_flag(tmp_path):
     """All four runtime guards must still raise under `python -O`."""
     _make_dataset_dirs(tmp_path, "train_small", "val")
+    (tmp_path / "test").mkdir()
     empty_run = tmp_path / "empty_run"
     empty_run.mkdir()
 
@@ -194,3 +255,125 @@ except RuntimeError as exc:
         check=False,
     )
     assert proc.returncode == 0, f"stdout={proc.stdout!r}\nstderr={proc.stderr!r}"
+
+@pytest.mark.parametrize(
+    ("flag", "value"),
+    [
+        ("--num-candidates", "0"),
+        ("--top-k", "0"),
+        ("--rounds", "0"),
+        ("--candidate-epochs", "0"),
+        ("--tune-epochs", "0"),
+        ("--tune-iterations", "0"),
+        # Above TrainingConfig's limit: used to fail only after Phase A.
+        ("--candidate-epochs", "1001"),
+        ("--tune-epochs", "1001"),
+    ],
+)
+def test_run_paper_experiment_rejects_nonpositive_numeric_flags(
+    flag: str,
+    value: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from scripts import run_paper_experiment as script
+
+    _make_dataset_dirs(tmp_path, "train_small", "val", "test")
+    out_json = tmp_path / "paper_run.json"
+
+    def _fail_if_called(*args, **kwargs):
+        raise AssertionError("Should not be called for invalid numeric flag")
+
+    monkeypatch.setattr(script, "build_llm", _fail_if_called)
+    monkeypatch.setattr(script, "ArchitectureSearch", _fail_if_called)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run_paper_experiment.py",
+            "--data-root",
+            str(tmp_path),
+            "--test-root",
+            str(tmp_path / "test"),
+            "--out-json",
+            str(out_json),
+            flag,
+            value,
+        ],
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        asyncio.run(script.main())
+
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert flag in err
+    if value == "1001":
+        assert f"{flag} must be <= 1000" in err
+    assert not out_json.exists()
+
+
+@pytest.mark.parametrize("flag", ["--candidate-epochs", "--tune-epochs"])
+def test_run_paper_experiment_accepts_epochs_at_the_training_config_limit(
+    flag: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts import run_paper_experiment as script
+
+    class ChecksPassed(Exception):
+        pass
+
+    def stop(root, classes):
+        raise ChecksPassed
+
+    _make_dataset_dirs(tmp_path, "train_small", "val", "test")
+    monkeypatch.setattr(script, "_ref", stop)  # the first data step after the flag checks
+    monkeypatch.setattr(sys, "argv", [
+        "run_paper_experiment.py", "--data-root", str(tmp_path),
+        "--test-root", str(tmp_path / "test"), "--out-json", str(tmp_path / "p.json"),
+        flag, "1000",
+    ])
+    with pytest.raises(ChecksPassed):
+        asyncio.run(script.main())
+
+
+def test_run_paper_experiment_rejects_missing_test_root(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from scripts import run_paper_experiment as script
+
+    _make_dataset_dirs(tmp_path, "train_small", "val")
+    missing_test = tmp_path / "missing_test"
+    out_json = tmp_path / "paper_run.json"
+
+    def _fail_if_called(*args, **kwargs):
+        raise AssertionError("ArchitectureSearch should not be called when --test-root is missing")
+
+    monkeypatch.setattr(
+        script,
+        "build_llm",
+        lambda *a, **kw: SimpleNamespace(model_name="gpt-5.2"),
+    )
+    monkeypatch.setattr(script, "ArchitectureSearch", _fail_if_called)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "run_paper_experiment.py",
+            "--data-root",
+            str(tmp_path),
+            "--test-root",
+            str(missing_test),
+            "--out-json",
+            str(out_json),
+        ],
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        asyncio.run(script.main())
+
+    assert exc.value.code == 2
+    assert str(missing_test) in capsys.readouterr().err
+    assert not out_json.exists()

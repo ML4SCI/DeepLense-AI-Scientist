@@ -23,31 +23,62 @@ import argparse
 import asyncio
 import json
 import os
+import sys
 import time
+import traceback
+from typing import Any
 
-from dlens.agents._architecture_search import ArchitectureGenerator, ArchitectureJudge, ArchitectureSearch
-from dlens.agents._experiment_loop import ExperimentLoop
+from dlens.agents._architecture_search import (
+    ArchitectureGenerator,
+    ArchitectureJudge,
+    ArchitectureSearch,
+    SearchCallError,
+)
+from dlens.agents._experiment_loop import (
+    ExperimentLoop,
+    ExperimentLoopError,
+    RunFailedError,
+)
 from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStrategy
 from dlens.config import _llm_model_id, build_llm
 from dlens.schemas._experiment import ExperimentState
-from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
+from dlens.schemas._model_design import MAX_EPOCHS, ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.tools._analysis import compute_analysis
+from dlens.tools._console import escape_unencodable_stdout
 from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
 from dlens.tools._training import build_dataset_ref as _ref
+from dlens.tools._training import require_distinct_dirs
 
 RULE = "=" * 78
 _ARMS_COMPLETE = {"done": False}  # set only after both tuning arms finish
+_TRAJECTORY_EXCLUDE = {
+    "runs": {"__all__": {"infer_result": {"predictions", "probabilities", "true_labels"}}}
+}
+
+
+def _save_partial(out: str, payload: dict[str, Any], error_class: str, message: str) -> int:
+    """Save finished work beside ``out`` without touching it, and return exit code 1."""
+    root, ext = os.path.splitext(out)
+    path = (root if ext.lower() == ".json" else out) + ".partial.json"
+    payload.update(completed=False, error_class=error_class)
+    with open(path, "w") as fh:
+        json.dump(payload, fh, indent=2)
+    print(f"{message}; the run is incomplete", file=sys.stderr)
+    print(f"  partial log -> {path}")
+    return 1
 
 
 def _best_val_run(state: ExperimentState):
     """Select the iteration with the best VAL accuracy (selection happens on val only)."""
-    return max(state.runs, key=lambda r: r.infer_result.accuracy or -1.0)
+    return max(state.runs, key=lambda r: r.infer_result.accuracy)
 
 
 def _print_state(tag: str, state: ExperimentState) -> None:
     for r in state.runs:
         tr = r.train_result.metrics.get("train_accuracy", float("nan"))
-        va = r.infer_result.accuracy or float("nan")
+        va = r.infer_result.accuracy
+        if va is None:
+            raise ValueError(f"Missing validation accuracy for {tag} iteration {r.iteration}.")
         d = r.planner_decision
         auc_str = (
             f"{r.analysis_result.macro_auc:.4f}"
@@ -79,9 +110,10 @@ def final_test_evaluation(test_root: str, classes: list[str], arms: dict[str, di
 
 
 async def main() -> int:
+    escape_unencodable_stdout()
     p = argparse.ArgumentParser(description="Definitive paper run (gpt-5.2 end to end)")
-    p.add_argument("--data-root", required=True)
-    p.add_argument("--test-root", required=True)
+    p.add_argument("--data-root", type=os.path.expanduser, required=True)
+    p.add_argument("--test-root", type=os.path.expanduser, required=True)
     p.add_argument("--train-dir", default="train_small")
     p.add_argument("--val-dir", default="val")
     p.add_argument("--classes", default="no_sub,cdm,axion")
@@ -92,19 +124,50 @@ async def main() -> int:
     p.add_argument("--candidate-epochs", type=int, default=10)
     p.add_argument("--tune-epochs", type=int, default=25)
     p.add_argument("--tune-iterations", type=int, default=4)
-    p.add_argument("--out-json", default=None)
+    p.add_argument("--out-json", type=os.path.expanduser, default=None)
     args = p.parse_args()
     classes = [c.strip() for c in args.classes.split(",")]
     if not all(classes) or len(set(classes)) != len(classes):
         p.error("--classes must contain unique, nonempty class names")
-    if args.top_k < 1:
-        p.error("--top-k must be >= 1")
+    for flag, value in (
+        ("--num-candidates", args.num_candidates),
+        ("--top-k", args.top_k),
+        ("--rounds", args.rounds),
+        ("--candidate-epochs", args.candidate_epochs),
+        ("--tune-epochs", args.tune_epochs),
+        ("--tune-iterations", args.tune_iterations),
+    ):
+        if value < 1:
+            p.error(f"{flag} must be >= 1, got {value}")
+    for flag, val in (
+        ("--candidate-epochs", args.candidate_epochs),
+        ("--tune-epochs", args.tune_epochs),
+    ):
+        if val > MAX_EPOCHS:
+            p.error(f"{flag} must be <= {MAX_EPOCHS} (the TrainingConfig limit), got {val}")
+    if not os.path.isdir(args.data_root):
+        p.error(
+            f"--data-root does not exist or is not a directory: {args.data_root}"
+        )
 
     out = args.out_json or os.path.join(args.data_root, "paper_run.json")
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
 
-    train_ref = _ref(os.path.join(args.data_root, args.train_dir), classes)
-    val_ref = _ref(os.path.join(args.data_root, args.val_dir), classes)
+    if os.path.isdir(out):
+        p.error(
+            f"argument --out-json: {out} is a directory; "
+            f"pass a file path such as {os.path.join(out, 'results.json')}"
+        )
+
+    train_path = os.path.join(args.data_root, args.train_dir)
+    val_path = os.path.join(args.data_root, args.val_dir)
+    require_distinct_dirs(p, "--train-dir", train_path, "--val-dir", val_path)
+    require_distinct_dirs(p, "--test-root", args.test_root, "--train-dir", train_path)
+    require_distinct_dirs(p, "--test-root", args.test_root, "--val-dir", val_path)
+    if not os.path.isdir(args.test_root):
+        p.error(f"--test-root does not exist or is not a directory: {args.test_root}")
+    train_ref = _ref(train_path, classes)
+    val_ref = _ref(val_path, classes)
 
     llm = build_llm()  # from DLENS_LLM
     llm_id = _llm_model_id()
@@ -140,7 +203,17 @@ async def main() -> int:
         f"Both underfitting and overfitting have been observed on this data depending "
         f"on configuration — judge capacity on the numbers, not by assumption."
     )
-    result = await search.search(task_description=task, train_ref=train_ref, val_ref=val_ref)
+    try:
+        result = await search.search(task_description=task, train_ref=train_ref, val_ref=val_ref)
+    except SearchCallError as exc:
+        timings["phase_a_s"] = round(time.monotonic() - t0, 1)
+        error_class = type(exc.__cause__ or exc).__name__
+        partial = {
+            "llm": llm_id,
+            "search": exc.result.model_dump(mode="json"),
+            "timings_s": timings,
+        }
+        return _save_partial(out, partial, error_class, str(exc))
     timings["phase_a_s"] = round(time.monotonic() - t0, 1)
 
     # ---------- Phase B: two tuning arms, same protocol ----------
@@ -163,12 +236,48 @@ async def main() -> int:
             strategy=ReActPlannerStrategy(ExperimentPlanner(model=llm)),
             train_backend=train_backend, infer_backend=infer_backend,
         )
-        state = await loop.run(
-            hypothesis=f"Tune '{spec.name}' to close any generalization gap (arm: {arm}).",
-            train_ref=train_ref, val_ref=val_ref,
-            architecture=spec, training_config=base_cfg,
-            max_iterations=args.tune_iterations,
-        )
+        try:
+            state = await loop.run(
+                hypothesis=f"Tune '{spec.name}' to close any generalization gap (arm: {arm}).",
+                train_ref=train_ref, val_ref=val_ref,
+                architecture=spec, training_config=base_cfg,
+                max_iterations=args.tune_iterations,
+            )
+        except Exception as exc:
+            timings[f"phase_b_{arm}_s"] = round(time.monotonic() - t0, 1)
+            # Use __cause__ only for wrapper errors (matching #1113); keep raw errors as-is.
+            if isinstance(exc, ExperimentLoopError):
+                error_class = type(exc.__cause__ or exc).__name__
+                message = str(exc)
+                if isinstance(exc, RunFailedError):
+                    traceback.print_exception(exc.__cause__)
+            else:
+                error_class = type(exc).__name__
+                message = f"tuning arm '{arm}' failed ({error_class})"
+                traceback.print_exception(exc)
+            arms_partial = {
+                done_arm: {
+                    "final": arms_final[done_arm],
+                    "trajectory": arm_states[done_arm].model_dump(
+                        mode="json", exclude=_TRAJECTORY_EXCLUDE
+                    ),
+                }
+                for done_arm in arms_final
+            }
+            if isinstance(exc, ExperimentLoopError):
+                arms_partial[arm] = {
+                    "trajectory": exc.state.model_dump(
+                        mode="json", exclude=_TRAJECTORY_EXCLUDE
+                    )
+                }
+            partial = {
+                "llm": llm_id,
+                "search": result.model_dump(mode="json"),
+                "arms": arms_partial,
+                "failed_arm": arm,
+                "timings_s": timings,
+            }
+            return _save_partial(out, partial, error_class, message)
         timings[f"phase_b_{arm}_s"] = round(time.monotonic() - t0, 1)
         arm_states[arm] = state
         best = _best_val_run(state)

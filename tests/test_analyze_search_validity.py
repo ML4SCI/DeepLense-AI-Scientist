@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import shutil
 import subprocess
 import sys
@@ -41,9 +42,27 @@ def edit(docs: Path, name: str, fn) -> None:
     p.write_text(json.dumps(d))
 
 
+def _child_env(pythonpath: str) -> dict[str, str]:
+    """The parent's environment with PYTHONPATH replaced. A bare environment breaks the
+    CLI on Windows: without SYSTEMROOT, `import asyncio` fails (WinError 10106), and
+    without USERPROFILE, `Path.home()` does."""
+    return {**os.environ, "PYTHONPATH": pythonpath}
+
+
 def run_cli(docs: Path | None = None):
     args = [sys.executable, str(SCRIPT), "--check"] + (["--docs", str(docs)] if docs else [])
-    return subprocess.run(args, capture_output=True, text=True, cwd=ROOT, env={"PYTHONPATH": str(ROOT / "src")})
+    return subprocess.run(args, capture_output=True, text=True, cwd=ROOT,
+                          env=_child_env(str(ROOT / "src")))
+
+
+def test_child_env_keeps_the_environment_and_replaces_pythonpath(monkeypatch):
+    monkeypatch.setenv("SYSTEMROOT", r"C:\Windows")
+    monkeypatch.setenv("USERPROFILE", r"C:\Users\someone")
+    monkeypatch.setenv("PYTHONPATH", "elsewhere")
+    env = _child_env("src")
+    assert env["PYTHONPATH"] == "src"
+    assert env["SYSTEMROOT"] == r"C:\Windows"
+    assert env["USERPROFILE"] == r"C:\Users\someone"
 
 
 def digest() -> dict:
@@ -124,7 +143,8 @@ def test_stored_caveat_text_is_not_compared(docs):
 
 
 def test_missing_dlens_import_does_not_look_like_a_mismatch():
-    r = subprocess.run([sys.executable, "-S", str(SCRIPT), "--check"], capture_output=True, text=True, cwd=ROOT, env={"PYTHONPATH": ""})
+    r = subprocess.run([sys.executable, "-S", str(SCRIPT), "--check"], capture_output=True, text=True, cwd=ROOT,
+                       env=_child_env(""))
     assert r.returncode == 2 and "cannot import dlens" in r.stderr and r.stdout == ""
 
 

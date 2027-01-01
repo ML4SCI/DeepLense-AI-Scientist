@@ -13,7 +13,10 @@ candidate lands in the top-4 (the cut that actually matters, since only the top-
 are trained), and the full reasoning text for every trial.
 
     DLENS_LLM=gpt-5.2 .venv/bin/python scripts/run_judge_reliability.py \\
-        --out docs/agent_reliability/e2_judge.json --trials 20
+        --out /tmp/e2_judge.json --trials 20
+
+Refuses to write over the published ``docs/agent_reliability/e2_judge.json``:
+trials are written as they finish, so a failed run would replace it at once.
 """
 
 from __future__ import annotations
@@ -24,14 +27,20 @@ import itertools
 import json
 import os
 import statistics
+import sys
 import time
 from collections import Counter
+from pathlib import Path
 
 from dlens.config import _env
+from dlens.tools._console import escape_unencodable_stdout
 from dlens.tools._rank_validity import kendall_tau_b
 
 PILOT = os.path.expanduser(
     "~/GSoC/deeplense_artifacts/pilot/experiment_b/expB_run0_seed0/metrics.json"
+)
+PUBLISHED_E2_ARTIFACT = (
+    Path(__file__).resolve().parent.parent / "docs" / "agent_reliability" / "e2_judge.json"
 )
 TASK = (
     "Classify 150x150 grayscale strong-lensing images into 3 dark-matter "
@@ -63,19 +72,47 @@ def clean_ranking(raw: list[int], n: int) -> list[int]:
 
 
 async def main() -> int:
+    escape_unencodable_stdout()
     p = argparse.ArgumentParser()
-    p.add_argument("--out", required=True)
+    p.add_argument("--out", type=os.path.expanduser, required=True)
     p.add_argument("--trials", type=int, default=20)
     p.add_argument("--model", default=_env("DLENS_LLM") or "gpt-5.2")
     p.add_argument("--top-k", type=int, default=4)
-    p.add_argument("--source", default=PILOT)
+    p.add_argument("--source", type=os.path.expanduser, default=PILOT)
     args = p.parse_args()
+
+    if args.trials < 1:
+        p.error(f"argument --trials: must be at least 1 (got {args.trials})")
+
+    out_path = Path(args.out).expanduser().resolve()
+    published_path = PUBLISHED_E2_ARTIFACT.resolve()
+    
+    if  out_path == published_path or (
+        out_path.exists()
+        and published_path.exists() 
+        and out_path.samefile(published_path)
+    ):
+        p.error(
+            f"argument --out: refusing to overwrite the published E2 artifact "
+            f"{PUBLISHED_E2_ARTIFACT}; pass a separate output path"
+        )
+    source_path = Path(args.source).expanduser().resolve()
+    if out_path == source_path or (
+        out_path.exists() and source_path.exists() and out_path.samefile(source_path)
+    ):
+        p.error("--out and --source must be different files")
 
     from dlens.agents._architecture_search import ArchitectureJudge, _params_m
     from dlens.agents._models import OpenAIModel
     from dlens.schemas._model_design import ArchitectureSpec
 
     rec = json.load(open(args.source))
+    n_candidates = len(rec["candidates"])
+    if not 1 <= args.top_k <= n_candidates:
+        p.error(
+            f"argument --top-k: must be between 1 and {n_candidates}, "
+            f"the number of candidates (got {args.top_k})"
+        )
     # The recorded candidate dicts carry name/family/depths/widths/params_m; rebuild
     # specs so the listing is byte-identical in shape to production.
     specs = []
@@ -124,6 +161,7 @@ async def main() -> int:
     name = {i: c.name for i, c in enumerate(specs)}
     out["summary"] = {
         "n_rankings": len(rankings),
+        "attempted": args.trials,
         "n_pairs": len(taus),
         "kendall_tau_mean": round(statistics.mean(taus), 4) if taus else None,
         "kendall_tau_min": round(min(taus), 4) if taus else None,
@@ -145,6 +183,10 @@ async def main() -> int:
     print(f"  top-{args.top_k} frequency: {s['top_k_frequency']}")
     print(f"  ranked #1 frequency: {s['rank1_frequency']}")
     print(f"\nartifacts -> {args.out}")
+    if not rankings:
+        print("error: no successful trial; see the per-trial errors in the artifact",
+              file=sys.stderr)
+        return 1
     return 0
 
 

@@ -5,10 +5,12 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import warnings
 from pathlib import Path
 
 import torch
 from iterative_model import SimpleUnet, predict_pair
+from iterative_train import _check_split_ids
 from torch.utils.data import DataLoader
 
 from dlens.data.sr_dataset import SRPairDataset
@@ -35,10 +37,22 @@ def main() -> None:
     history = [json.loads(line) for line in (args.out_dir / "history.jsonl").read_text().splitlines()]
     if len(history) != config["epochs"]:
         parser.error("history does not contain all training epochs")
+    pairs = SRPairDataset(args.splits_root / "val", augment=False)
+    val_ids = [sample_id for _, _, sample_id in pairs._pairs]
+    try:
+        verified = _check_split_ids(
+            checkpoint, {"validation_sample_ids": val_ids}, "evaluation checkpoint")
+    except ValueError as exc:
+        parser.error(str(exc))
+    if not verified:
+        warnings.warn(
+            "Checkpoint has no validation sample IDs; the original validation split cannot "
+            "be verified. Evaluating the supplied split.",
+            RuntimeWarning, stacklevel=2,
+        )
     model = SimpleUnet(config["base_width"]).to(device)
     model.load_state_dict(checkpoint["model"])
     model.eval()
-    pairs = SRPairDataset(args.splits_root / "val", augment=False)
     loader = DataLoader(pairs, batch_size=1, shuffle=False, num_workers=0)
     def predict(lr: torch.Tensor, hr: torch.Tensor, index: int) -> torch.Tensor:
         return predict_pair(model, lr, hr, timesteps=config["timesteps"],

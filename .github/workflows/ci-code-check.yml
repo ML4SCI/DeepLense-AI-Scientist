@@ -1,0 +1,79 @@
+name: CI (code check corpus)
+
+# On pull requests that touch the lenstronomy code check, runs the code check
+# corpus (tests/code_check_corpus/) on the base branch and on the pull request,
+# and fails if a case the base branch catches now passes: a new false pass.
+# The code check, the corpus and the corpus runner are also checked out from
+# the base branch. The base branch's runner does both runs and the comparison,
+# so editing the runner can't change how a pull request is judged (its own code
+# still runs here, so reviewing the diff still matters); a change to the runner
+# takes effect here once it merges (its unit tests run in pr-checks). The runs
+# use the pull request's cases, and the comparison fails if the pull request
+# removed or changed a base case (cases can only be added), so a regression
+# can't be hidden by editing the corpus.
+#
+# It also lints the code check module. pr-checks reads the ruff command below
+# (like those in the other ci*.yml workflows), so every pull request lints the
+# module too.
+
+on:
+  pull_request:
+    paths:
+      - "src/dlens/tools/_code_param_check.py"
+      - "src/dlens/schemas/_lens_params.py"
+      - "tests/code_check_corpus/**"
+      - "scripts/code_check_corpus.py"
+      - ".github/workflows/ci-code-check.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  corpus:
+    name: Code check corpus (no new false passes)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check out the base branch's src, corpus and corpus runner
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .base
+          sparse-checkout: |
+            src
+            scripts
+            tests/code_check_corpus
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync
+
+      - name: Lint (ruff, code check module)
+        run: uv run ruff check src/dlens/tools/_code_param_check.py
+
+      # Every step below runs the base branch's runner on this pull request's cases.
+      - name: Corpus on the base branch
+        run: >-
+          uv run python .base/scripts/code_check_corpus.py --corpus tests/code_check_corpus/cases.json
+          run --src .base/src --out "$RUNNER_TEMP/base.json"
+
+      - name: Corpus on this pull request
+        run: >-
+          uv run python .base/scripts/code_check_corpus.py --corpus tests/code_check_corpus/cases.json
+          run --src src --out "$RUNNER_TEMP/head.json"
+
+      - name: Compare (fails on a new false pass, a missing case or an edited base case)
+        run: >-
+          uv run python .base/scripts/code_check_corpus.py --corpus tests/code_check_corpus/cases.json
+          compare "$RUNNER_TEMP/base.json" "$RUNNER_TEMP/head.json"
+          --base-corpus .base/tests/code_check_corpus/cases.json

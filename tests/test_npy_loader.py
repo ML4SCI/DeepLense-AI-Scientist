@@ -11,6 +11,7 @@ import pytest
 
 from dlens.schemas._downstream import DatasetRef
 from dlens.tools._npy import load_npy
+from dlens.tools._training import build_dataset_ref
 
 _IMAGE = np.arange(256, dtype=np.float64).reshape(16, 16)
 _DATA = Path(__file__).parent / "data"
@@ -56,8 +57,10 @@ def test_a_plain_numeric_file_loads_unchanged(tmp_path):
 
 def test_a_crafted_file_raises_without_running_its_payload(tmp_path):
     marker = tmp_path / "ran.txt"
-    with pytest.raises(ValueError, match="refusing to load"):
-        load_npy(str(_crafted(tmp_path / "axion_0.npy", marker)))
+    path = _crafted(tmp_path / "axion_0.npy", marker)
+    with pytest.raises(ValueError, match="refusing to load") as exc_info:
+        load_npy(str(path))
+    assert str(exc_info.value).count(path.name) == 1
     assert not marker.exists()
 
 
@@ -115,3 +118,52 @@ def test_the_torch_loader_reads_an_axion_file_written_by_numpy_1_26(tmp_path, na
     ref = DatasetRef(root=str(tmp_path), class_names=["cdm", "axion"], image_shape=(16, 16))
     x, y = _load_images(ref)
     assert x.shape == (2, 1, 16, 16) and y.tolist() == [0, 1]
+
+
+@pytest.mark.parametrize("name", _WRITTEN_BY_NUMPY_1_26)
+@pytest.mark.parametrize("classes", [["axion", "cdm"], ["cdm", "axion"]])
+def test_build_dataset_ref_takes_the_image_shape_from_an_axion_file(tmp_path, name, classes):
+    # #395: with axion first, the shape was read with a plain np.load, which refuses object arrays.
+    np.save(tmp_path / "cdm_0.npy", _IMAGE)
+    shutil.copy(_DATA / name, tmp_path / "axion_0.npy")
+    ref = build_dataset_ref(str(tmp_path), classes)
+    assert ref.image_shape == (16, 16) and ref.num_samples == 2
+
+
+def test_build_dataset_ref_refuses_a_crafted_first_file_without_running_its_payload(tmp_path):
+    marker = tmp_path / "ran.txt"
+    np.save(tmp_path / "cdm_0.npy", _IMAGE)
+    _crafted(tmp_path / "axion_0.npy", marker)
+    with pytest.raises(ValueError, match="refusing to load"):
+        build_dataset_ref(str(tmp_path), ["axion", "cdm"])
+    assert not marker.exists()
+
+
+def test_a_truncated_numeric_file_names_the_file(tmp_path):
+    path = tmp_path / "cdm_truncated.npy"
+    np.save(path, _IMAGE)
+    path.write_bytes(path.read_bytes()[:-10])
+    with pytest.raises(ValueError, match=path.name):
+        load_npy(str(path))
+
+
+def test_an_empty_file_names_the_file(tmp_path):
+    path = tmp_path / "empty.npy"
+    path.write_bytes(b"")
+    with pytest.raises(ValueError, match=path.name):
+        load_npy(str(path))
+
+
+def test_a_non_npy_file_names_the_file(tmp_path):
+    path = tmp_path / "not_an_array.npy"
+    path.write_bytes(b"not an npy file")
+    with pytest.raises(ValueError, match=path.name):
+        load_npy(str(path))
+
+
+def test_an_axion_file_cut_after_its_header_names_the_file(tmp_path):
+    path = _axion(tmp_path / "axion_truncated.npy", 1e-23)
+    header_end = path.read_bytes().index(b"\n") + 1
+    path.write_bytes(path.read_bytes()[:header_end])
+    with pytest.raises(ValueError, match=path.name):
+        load_npy(str(path))

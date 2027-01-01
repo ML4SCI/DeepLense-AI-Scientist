@@ -92,6 +92,7 @@ def test_run_multi_seed_records_resolved_llm_id(tmp_path, monkeypatch, env_val):
     from scripts import run_multi_seed as script
 
     _make_dataset_dirs(tmp_path, "train", "val")
+    (tmp_path / "test").mkdir()
     art_root = tmp_path / "artifacts"
     monkeypatch.setenv("DLENS_LLM", env_val)
     monkeypatch.setattr(script, "build_llm", lambda model_id=None: SimpleNamespace(model_name="gpt-5.2"))
@@ -113,7 +114,7 @@ def test_run_multi_seed_records_resolved_llm_id(tmp_path, monkeypatch, env_val):
 def test_run_paper_experiment_records_resolved_llm_id(tmp_path, monkeypatch, env_val):
     from scripts import run_paper_experiment as script
 
-    _make_dataset_dirs(tmp_path, "train_small", "val")
+    _make_dataset_dirs(tmp_path, "train_small", "val", "test")
     out_json = tmp_path / "paper_run.json"
     winner = ArchitectureSpec(
         name="cnn_stub",

@@ -1,18 +1,23 @@
 """Complete the broadened search: round 3, ReAct tuning of the winner, held-out test.
 
-The 2026-08-15 run finished rounds 1 and 2 and was stopped partway through round 3
-because its first candidate, an equivariant model, was projected at ~180 minutes
-for a 10-epoch evaluation. This script finishes what is affordable and records
-what is not, rather than quietly re-running the whole search.
+The 2026-08-15 run finished rounds 1 and 2 and was stopped partway through round 3,
+after 7 of 10 epochs of its first candidate, an equivariant model. This script trains
+the other three candidates and records the one it leaves out, rather than quietly
+re-running the whole search.
 
   --stage round3  train round 3's remaining candidates at the search's own budget
   --stage tune    ReAct-tune the global winner, then evaluate ONCE on the held-out
                   test set
 
-Round 3's equivariant candidate is deliberately NOT trained here. At ~1080 s/epoch
-a 10-epoch evaluation costs ~3 hours, roughly 36x the three convolutional
-candidates in the same shortlist combined. That is recorded as a result about the
-search's affordability, not hidden as a gap.
+In the tune output, `winner` is the architecture tuning started from. The test
+numbers come from the best-val iteration (`best_iteration`), and
+`best_architecture` / `best_architecture_spec` is the architecture that iteration
+trained. `architecture_changed` is true when that is a different model from
+`winner`, which happens when the planner switched the architecture while tuning.
+
+Round 3's equivariant candidate is deliberately NOT trained here, so it was never
+evaluated. The output lists it under "deferred" to keep that gap visible. No raw file
+has a training time for it: see the correction note in docs/BUDGET_FAIRNESS.md.
 """
 
 from __future__ import annotations
@@ -22,6 +27,7 @@ import asyncio
 import json
 import os
 import time
+from pathlib import Path
 
 # Round 3's shortlist, transcribed from docs/broader_search/run_partial.log.
 ROUND3 = [
@@ -31,7 +37,8 @@ ROUND3 = [
 ]
 # Not trained; see the module docstring.
 ROUND3_DEFERRED = [
-    ("equivariant_c4_wider", "equivariant", [4, 3, 2], [24, 48, 96], "~1080 s/epoch"),
+    ("equivariant_c4_wider", "equivariant", [4, 3, 2], [24, 48, 96],
+     "never evaluated: the original run stopped after 7 of 10 epochs, with no recorded time"),
 ]
 
 # Best of rounds 1-2, from the same log.
@@ -54,16 +61,17 @@ def _spec(name, family, depths, widths, shape, n_classes):
 
 def trajectory_json(state) -> list[dict]:
     """Flatten the tuning trajectory while retaining its existing decision fields."""
-    return [
-        {
+    trajectory = []
+    for r in state.runs:
+        val_acc = r.infer_result.accuracy
+        if val_acc is None:
+            raise ValueError(f"Missing validation accuracy for iteration {r.iteration}.")
+        train_acc = r.train_result.metrics.get("train_accuracy")
+        trajectory.append({
             "iteration": r.iteration,
-            "train_accuracy": r.train_result.metrics.get("train_accuracy"),
-            "val_accuracy": r.infer_result.accuracy,
-            "gap": round(
-                (r.train_result.metrics.get("train_accuracy") or 0)
-                - (r.infer_result.accuracy or 0),
-                4,
-            ),
+            "train_accuracy": train_acc,
+            "val_accuracy": val_acc,
+            "gap": round((train_acc or 0) - val_acc, 4),
             "macro_auc": r.analysis_result.macro_auc,
             "planner_action": (
                 r.planner_decision.action.value if r.planner_decision else None
@@ -82,12 +90,14 @@ def trajectory_json(state) -> list[dict]:
                 if r.planner_decision and r.planner_decision.planner_decision
                 else None
             ),
-        }
-        for r in state.runs
-    ]
+        })
+    return trajectory
 
 
 async def main() -> int:
+    from dlens.tools._console import escape_unencodable_stdout
+
+    escape_unencodable_stdout()
     p = argparse.ArgumentParser()
     p.add_argument("--stage", choices=["round3", "tune"], required=True)
     p.add_argument("--data-root", required=True)
@@ -98,26 +108,68 @@ async def main() -> int:
     p.add_argument("--candidate-epochs", type=int, default=10)
     p.add_argument("--tune-epochs", type=int, default=25)
     p.add_argument("--tune-iterations", type=int, default=4)
-    p.add_argument("--round3-json", default=None,
+    p.add_argument("--round3-json", type=os.path.expanduser, default=None,
                    help="Round-3 results, so the tune stage picks the true global "
                         "winner. Deriving this from --out by string substitution was "
                         "brittle and silently tuned the wrong architecture.")
     p.add_argument("--seed", type=int, default=0,
                    help="Training seed; the pilot protocol uses 0 and 1.")
-    p.add_argument("--out", required=True)
+    p.add_argument("--out", type=os.path.expanduser, required=True)
     args = p.parse_args()
+
+    if os.path.isdir(args.out):
+        p.error(
+            f"argument --out: {args.out} is a directory; "
+            f"pass a file path such as {os.path.join(args.out, 'results.json')}"
+        )
+
+    if args.round3_json is not None:
+        out_path = Path(args.out).expanduser().resolve()
+        round3_path = Path(args.round3_json).expanduser().resolve()
+        if out_path == round3_path or (
+            out_path.exists() and round3_path.exists() and out_path.samefile(round3_path)
+        ):
+            p.error("--out and --round3-json must be different files")
     if args.stage == "tune" and not args.test_root:
         p.error("--test-root is required for --stage tune")
+    if args.seed < 0:
+        p.error("--seed must be >= 0")
+    if args.seed >= 2**64:
+        p.error("--seed requires an unsigned 64-bit integer")
+    classes = [c.strip() for c in args.classes.split(",")]
+    if not all(classes) or len(set(classes)) != len(classes):
+        p.error("--classes must contain unique, nonempty class names")
 
-    from dlens.agents._architecture_search import _params_m
+    for flag, value in (
+        ("--candidate-epochs", args.candidate_epochs),
+        ("--tune-epochs", args.tune_epochs),
+    ):
+        if not 1 <= value <= 1000:
+            p.error(f"argument {flag}: must be between 1 and 1000 (got {value})")
+    if args.tune_iterations < 1:
+        p.error(
+            f"argument --tune-iterations: must be at least 1 "
+            f"(got {args.tune_iterations})"
+        )
+    if args.stage == "tune" and not os.path.isdir(os.path.expanduser(args.test_root)):
+        p.error(f"--test-root {args.test_root} is not an existing directory")
+
+    from dlens.agents._architecture_search import _params_m, _structure_key
     from dlens.schemas._model_design import TrainingConfig
     from dlens.tools._analysis import compute_analysis
     from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
+    from dlens.tools._training import require_distinct_dirs
 
     root = os.path.expanduser(args.data_root)
-    classes = [c.strip() for c in args.classes.split(",")]
-    train_ref = _ref(os.path.join(root, args.train_dir), classes)
-    val_ref = _ref(os.path.join(root, args.val_dir), classes)
+    train_path = os.path.join(root, args.train_dir)
+    val_path = os.path.join(root, args.val_dir)
+    require_distinct_dirs(p, "--train-dir", train_path, "--val-dir", val_path)
+    if args.stage == "tune":
+        test_path = os.path.expanduser(args.test_root)
+        require_distinct_dirs(p, "--test-root", test_path, "--train-dir", train_path)
+        require_distinct_dirs(p, "--test-root", test_path, "--val-dir", val_path)
+    train_ref = _ref(train_path, classes)
+    val_ref = _ref(val_path, classes)
     train_backend = TorchTrainBackend(
         output_root=os.path.join(root, f"finish_runs_s{args.seed}"), seed=args.seed)
     infer_backend = TorchInferBackend()
@@ -129,18 +181,20 @@ async def main() -> int:
                "n_train": train_ref.num_samples, "n_val": val_ref.num_samples,
                "results": [],
                "deferred": [{"name": n, "family": f, "depths": d, "widths": w,
-                             "reason": f"projected {c} -> ~3 h for a 10-epoch evaluation"}
-                            for n, f, d, w, c in ROUND3_DEFERRED]}
+                             "reason": reason}
+                            for n, f, d, w, reason in ROUND3_DEFERRED]}
         print(f"=== ROUND 3 (remaining candidates, {args.candidate_epochs} epochs) ===", flush=True)
         for name, fam, depths, widths in ROUND3:
             spec = _spec(name, fam, depths, widths, train_ref.image_shape, len(classes))
             t0 = time.monotonic()
             tr = train_backend.train(train_ref, spec, cfg)
             ir = infer_backend.infer(tr.weights_path, val_ref)
+            va = ir.accuracy
+            if va is None:
+                raise ValueError(f"Missing validation accuracy for {name}.")
             ar = compute_analysis(ir, val_ref.class_names)
             dt = round(time.monotonic() - t0, 1)
             ta = float(tr.metrics.get("train_accuracy", float("nan")))
-            va = float(ir.accuracy or float("nan"))
             out["results"].append({
                 "name": name, "family": fam, "params_m": _params_m(spec),
                 "train_accuracy": ta, "val_accuracy": va, "gap": round(ta - va, 4),
@@ -171,18 +225,30 @@ async def main() -> int:
     winner = _spec(*INCUMBENT[:4], train_ref.image_shape, len(classes))
     winner_val = INCUMBENT[4]
     r3_path = args.round3_json
-    if r3_path and os.path.exists(r3_path):
-        r3 = json.load(open(r3_path))
-        best = max(r3["results"], key=lambda r: r["val_accuracy"])
+    if r3_path:
+        if not os.path.exists(r3_path):
+            raise SystemExit(f"--round3-json {r3_path} does not exist; refusing to "
+                             "guess the winner")
+        with open(r3_path) as fh:
+            r3 = json.load(fh)
+        if not isinstance(r3, dict) or r3.get("stage", "round3") != "round3":
+            raise SystemExit(f"--round3-json {r3_path}: expected round3 output")
+        if "round3_winner" not in r3:
+            raise SystemExit(f"--round3-json {r3_path}: incomplete search (missing round3_winner)")
+        results = r3.get("results")
+        if not isinstance(results, list) or not results:
+            raise SystemExit(f"--round3-json {r3_path}: missing or empty results")
+        candidates = {candidate[0]: candidate for candidate in ROUND3}
+        for row in results:
+            name = row.get("name") if isinstance(row, dict) else None
+            if not isinstance(name, str) or name not in candidates:
+                raise SystemExit(f"--round3-json {r3_path}: unknown architecture {name!r}")
+        best = max(results, key=lambda r: r["val_accuracy"])
         if best["val_accuracy"] > winner_val:
-            winner = _spec(best["name"], best["family"],
-                           next(c[2] for c in ROUND3 if c[0] == best["name"]),
-                           next(c[3] for c in ROUND3 if c[0] == best["name"]),
+            _, _, depths, widths = candidates[best["name"]]
+            winner = _spec(best["name"], best["family"], depths, widths,
                            train_ref.image_shape, len(classes))
             winner_val = best["val_accuracy"]
-    if args.round3_json and not os.path.exists(args.round3_json):
-        raise SystemExit(f"--round3-json {args.round3_json} does not exist; refusing to "
-                         "guess the winner")
     print(f"=== TUNING {winner.name} (search val {winner_val:.4f}) seed={args.seed} ===",
           flush=True)
 
@@ -202,16 +268,29 @@ async def main() -> int:
     )
 
     # Select on validation only, then touch the test set exactly once.
-    best_run = max(state.runs, key=lambda r: r.infer_result.accuracy or -1.0)
-    test_ref = _ref(os.path.expanduser(args.test_root), classes)
+    trajectory = trajectory_json(state)
+    best_run = max(state.runs, key=lambda r: r.infer_result.accuracy)
+    # The planner may switch the architecture while tuning (design_model), so the
+    # run whose test numbers are reported is not always the winner it started from.
+    # Compare the built model, not the name: a family-only switch keeps the name.
+    best_arch = best_run.architecture
+    architecture_changed = _structure_key(best_arch) != _structure_key(winner)
+    if architecture_changed:
+        print(f"  note: the best-val run trained '{best_arch.name}' "
+              f"({best_arch.family.value}), a different model from the starting "
+              f"'{winner.name}' ({winner.family.value})", flush=True)
+    test_ref = _ref(test_path, classes)
     ir = infer_backend.infer(best_run.train_result.weights_path, test_ref)
     ar = compute_analysis(ir, classes)
 
     out = {
         "stage": "tune", "seed": args.seed, "winner": winner.model_dump(mode="json"),
         "search_val_accuracy": winner_val,
-        "trajectory": trajectory_json(state),
+        "trajectory": trajectory,
         "best_iteration": best_run.iteration,
+        "best_architecture": best_arch.name,
+        "best_architecture_spec": best_arch.model_dump(mode="json"),
+        "architecture_changed": architecture_changed,
         "best_val_accuracy": best_run.infer_result.accuracy,
         "test": {"n_test": test_ref.num_samples, "test_accuracy": ir.accuracy,
                  "test_macro_auc": ar.macro_auc, "per_class": ar.per_class,

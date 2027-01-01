@@ -22,8 +22,6 @@ from dlens.agents._data_simulation import (
     DataSimulationAgent,
     SimClarification,
     SimReport,
-    extract_plan,
-    format_plan,
 )
 from dlens.agents._scripted import make_scripted_sim_model
 from dlens.tools._sim_backends import deeplense_available, get_backend
@@ -48,8 +46,8 @@ async def drive(agent: DataSimulationAgent, opening: str, answers: list[str]):
         result = await agent.arun(answer)
 
     if isinstance(result.output, DeferredToolRequests):
-        plan = extract_plan(result.output)
-        print(f"[agent proposes a plan]\n{format_plan(plan) if plan else result.output}")
+        box = agent.format_pending_plan()
+        print(f"[agent proposes a plan]\n{box or result.output}")
         print("[human-in-the-loop] approving the plan")
         result = await agent.approve()
 

@@ -29,30 +29,49 @@ import argparse
 import asyncio
 import glob
 import json
+import math
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
 import time
 from contextlib import contextmanager
+from numbers import Integral
+from pathlib import Path
 from typing import Optional
 
 from dlens.agents._architecture_search import (
     ArchitectureGenerator,
     ArchitectureJudge,
     ArchitectureSearch,
+    SearchCallError,
     _params_m,
+    _structure_key,
 )
-from dlens.agents._experiment_loop import ExperimentLoop, best_run_by_val_accuracy
+from dlens.agents._experiment_loop import (
+    ExperimentLoop,
+    ExperimentLoopError,
+    best_run_by_val_accuracy,
+)
 from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStrategy
 from dlens.config import _llm_model_id, build_llm
 from dlens.schemas._downstream import DatasetRef
-from dlens.schemas._model_design import ArchFamily, ArchitectureSpec, TrainingConfig
+from dlens.schemas._model_design import MAX_EPOCHS, ArchFamily, ArchitectureSpec, TrainingConfig
 from dlens.tools._analysis import compute_analysis
-from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
+from dlens.tools._console import escape_unencodable_stdout
+from dlens.tools._seed_intervals import (
+    MIN_N_FOR_INTERVAL,
+    SEED_METRICS,
+    seed_interval,
+    summarize_seeds,
+)
+from dlens.tools._torch_backends import _device, TorchInferBackend, TorchTrainBackend
 from dlens.tools._training import build_dataset_ref as dataset_ref
+from dlens.tools._training import require_distinct_dirs
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
 RULE = "=" * 78
 
 # The two architectures Experiment A takes as given: the agent's pick from the
@@ -68,7 +87,7 @@ class Tee:
     """Duplicate stdout into a per-run log file (full training logs are artifacts)."""
 
     def __init__(self, path: str) -> None:
-        self._fh = open(path, "w", buffering=1)
+        self._fh = open(path, "w", buffering=1, encoding="utf-8")
         self._stdout = sys.stdout
 
     def write(self, data):
@@ -112,6 +131,10 @@ class TestSetGuard:
     def __init__(self) -> None:
         self._unlocked: set[str] = set()
         self._used: set[str] = set()
+
+    def reset(self) -> None:
+        self._unlocked.clear()
+        self._used.clear()
 
     def unlock(self, run_id: str) -> None:
         self._unlocked.add(run_id)
@@ -179,7 +202,7 @@ def collect_checkpoints(run_dir: str, backend_root: str) -> list[dict]:
     dest = os.path.join(run_dir, "checkpoints")
     os.makedirs(dest, exist_ok=True)
     out = []
-    for src in sorted(glob.glob(os.path.join(backend_root, "*", "model.pt"))):
+    for src in sorted(glob.glob(os.path.join(glob.escape(backend_root), "*", "model.pt"))):
         tag = os.path.basename(os.path.dirname(src))
         target = os.path.join(dest, f"{tag}.pt")
         shutil.copy2(src, target)
@@ -192,7 +215,7 @@ def environment_info(llm_id: str) -> dict:
     import torch
     try:
         commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True,
-                                text=True).stdout.strip()
+                                text=True, check=True, cwd=REPO_ROOT).stdout.strip()
     except Exception:
         commit = "unknown"
     return {
@@ -200,7 +223,7 @@ def environment_info(llm_id: str) -> dict:
         "llm": llm_id,
         "python": platform.python_version(),
         "torch": torch.__version__,
-        "device": "mps" if torch.backends.mps.is_available() else "cpu",
+        "device": _device(torch).type,
         "platform": platform.platform(),
     }
 
@@ -261,12 +284,16 @@ async def tune_and_test(*, run_id: str, run_dir: str, arch: ArchitectureSpec,
                          batch_size=32, epochs=tune_epochs, weight_decay=1e-4,
                          lr_scheduler="cosine")
     t0 = time.monotonic()
-    state = await loop.run(
-        hypothesis=(f"Tune '{arch.name}' (seed {seed}) to close any generalization "
-                    "gap on DeepLense Model_I."),
-        train_ref=train_ref, val_ref=val_ref, architecture=arch, training_config=cfg,
-        max_iterations=tune_iterations,
-    )
+    try:
+        state = await loop.run(
+            hypothesis=(f"Tune '{arch.name}' (seed {seed}) to close any generalization "
+                        "gap on DeepLense Model_I."),
+            train_ref=train_ref, val_ref=val_ref, architecture=arch, training_config=cfg,
+            max_iterations=tune_iterations,
+        )
+    except ExperimentLoopError as exc:
+        write_json(os.path.join(run_dir, "trajectory.partial.json"), trajectory_json(exc.state))
+        raise
     tune_s = time.monotonic() - t0
 
     best = best_run_by_val_accuracy(state)
@@ -279,6 +306,16 @@ async def tune_and_test(*, run_id: str, run_dir: str, arch: ArchitectureSpec,
     best_val = best.infer_result.accuracy
     print(f"    best-val iteration: it{best.iteration} val={best_val:.4f} "
           f"(of {len(state.runs)} iterations, {tune_s/60:.1f} min)", flush=True)
+    # The planner may switch the architecture while tuning (design_model), so the
+    # reported run is not always the starting one. Compare the built model, not the
+    # name: a family-only switch keeps the name, and a new name on a searched spec
+    # (explicit depths/widths) builds the same model.
+    best_arch = best.architecture
+    architecture_changed = _structure_key(best_arch) != _structure_key(arch)
+    if architecture_changed:
+        print(f"    note: the best-val run trained '{best_arch.name}' "
+              f"({best_arch.family.value}), a different model from the starting "
+              f"'{arch.name}' ({arch.family.value})", flush=True)
 
     # Selection and tuning are done -> the test set may be opened, once.
     GUARD.unlock(run_id)
@@ -296,6 +333,9 @@ async def tune_and_test(*, run_id: str, run_dir: str, arch: ArchitectureSpec,
         "tuning_seconds": round(tune_s, 1),
         "iterations": len(state.runs),
         "best_iteration": best.iteration,
+        "best_architecture": best_arch.name,
+        "best_architecture_spec": best_arch.model_dump(mode="json"),
+        "architecture_changed": architecture_changed,
         "val_accuracy": best_val,
         "val_macro_auc": best.analysis_result.macro_auc,
         "train_accuracy": best.train_result.metrics.get("train_accuracy"),
@@ -428,6 +468,202 @@ async def experiment_b(args, classes, train_ref, val_ref, llm, llm_id, art_root)
 
 
 # --------------------------------------------------------------------------- #
+# Run/seed summary (added output; manifest.json and the rest are unchanged)
+# --------------------------------------------------------------------------- #
+
+def _finite_metric_value(value) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
+
+
+def _experiment_a_paired_summary(rows: list[dict]) -> dict:
+    """Summarise candidate-minus-baseline differences at matching Experiment A seeds."""
+    candidate = "cnn_medium_s4"
+    baseline = "resnet34"
+    arms: dict[str, dict[int, dict]] = {candidate: {}, baseline: {}}
+    duplicate_seeds: dict[str, set[int]] = {candidate: set(), baseline: set()}
+    malformed_record_count = 0
+
+    for row in rows:
+        if not isinstance(row, dict):
+            malformed_record_count += 1
+            continue
+
+        architecture = row.get("architecture")
+        if not isinstance(architecture, str) or not architecture:
+            malformed_record_count += 1
+            continue
+        if architecture not in arms:
+            malformed_record_count += 1
+            continue
+
+        seed = row.get("seed")
+        if (
+            not isinstance(seed, Integral)
+            or isinstance(seed, bool)
+            or seed < 0
+        ):
+            malformed_record_count += 1
+            continue
+        seed = int(seed)
+        if seed in arms[architecture]:
+            duplicate_seeds[architecture].add(seed)
+        else:
+            arms[architecture][seed] = row
+
+    missing_arm_seeds = []
+    for seed in sorted(set(arms[candidate]) - set(arms[baseline])):
+        missing_arm_seeds.append({
+            "seed": seed,
+            "missing_architecture": baseline,
+            "reason": f"{baseline} missing or unsuccessful",
+        })
+    for seed in sorted(set(arms[baseline]) - set(arms[candidate])):
+        missing_arm_seeds.append({
+            "seed": seed,
+            "missing_architecture": candidate,
+            "reason": f"{candidate} missing or unsuccessful",
+        })
+    missing_arm_seeds.sort(key=lambda item: item["seed"])
+
+    metric_summaries = {}
+    for metric in SEED_METRICS:
+        included_seeds = []
+        differences = {}
+        excluded_seeds = []
+
+        for seed in sorted(set(arms[candidate]) & set(arms[baseline])):
+            duplicate_reasons = []
+            if seed in duplicate_seeds[candidate]:
+                duplicate_reasons.append("duplicate candidate records")
+            if seed in duplicate_seeds[baseline]:
+                duplicate_reasons.append("duplicate baseline records")
+            if duplicate_reasons:
+                excluded_seeds.append({
+                    "seed": seed,
+                    "reason": " and ".join(duplicate_reasons),
+                })
+                continue
+
+            candidate_value = arms[candidate][seed].get(metric)
+            baseline_value = arms[baseline][seed].get(metric)
+            candidate_valid = _finite_metric_value(candidate_value)
+            baseline_valid = _finite_metric_value(baseline_value)
+
+            if not candidate_valid and not baseline_valid:
+                reason = "candidate and baseline metric missing or non-finite"
+            elif not candidate_valid:
+                reason = "candidate metric missing or non-finite"
+            elif not baseline_valid:
+                reason = "baseline metric missing or non-finite"
+            else:
+                difference = candidate_value - baseline_value
+                if not math.isfinite(difference):
+                    reason = "paired difference is non-finite"
+                else:
+                    included_seeds.append(seed)
+                    differences[str(seed)] = difference
+                    continue
+
+            excluded_seeds.append({"seed": seed, "reason": reason})
+
+        interval = seed_interval([differences[str(seed)] for seed in included_seeds])
+        metric_summaries[metric] = interval | {
+            "included_seeds": included_seeds,
+            "differences": differences,
+            "excluded_seeds": excluded_seeds,
+        }
+
+    duplicate_arm_seeds = sorted(
+        set(duplicate_seeds[candidate]) | set(duplicate_seeds[baseline])
+    )
+    return {
+        "experiment": "A",
+        "candidate": candidate,
+        "baseline": baseline,
+        "difference": "cnn_medium_s4 - resnet34",
+        "metrics": metric_summaries,
+        "missing_arm_seeds": missing_arm_seeds,
+        "duplicate_arm_seeds": [
+            {
+                "seed": seed,
+                "architectures": [
+                    architecture
+                    for architecture in (candidate, baseline)
+                    if seed in duplicate_seeds[architecture]
+                ],
+                "reason": "duplicate architecture/seed records; excluded",
+            }
+            for seed in duplicate_arm_seeds
+        ],
+        "malformed_seed_record_count": malformed_record_count,
+    }
+
+
+def seed_summary(manifest: dict) -> dict:
+    """Summarise Experiment A seeds and Experiment B pipeline runs.
+
+    Experiment A is grouped by architecture and has one observation per unique seed.
+    ``experiment_a_paired`` reports same-seed differences for
+    ``cnn_medium_s4 - resnet34`` across every metric, including only seeds with finite
+    values in both arms and recording the seeds used and dropped. The difference
+    compares the architectures the runs started from; when a run's best model was a
+    different architecture, that run is listed in
+    ``experiment_a_architecture_changed`` (present only when such a run exists).
+    Experiment B pools pipeline runs, including repeated training seeds; its per-metric
+    ``unit`` and run/seed counts make that unit explicit. Existing statistics are
+    calculated from every finite pipeline-run result, since fresh LLM sampling is part
+    of Experiment B's measurement.
+    """
+    experiment_b = summarize_seeds(manifest["experiment_b"])
+    for metric in experiment_b.values():
+        finite_runs = [(seed, value) for seed, value in
+                       zip(metric["seeds"], metric["values"], strict=True)
+                       if value is not None]
+        metric.update(
+            unit="pipeline_run",
+            n_runs=len(finite_runs),
+            n_distinct_seeds=len({seed for seed, _ in finite_runs if seed is not None}),
+        )
+    summary = {
+        "method": "student_t",
+        "confidence": 0.95,
+        "min_n_for_interval": MIN_N_FOR_INTERVAL,
+        "metrics": list(SEED_METRICS),
+        "experiment_a": summarize_seeds(
+            manifest["experiment_a"],
+            group_by="architecture",
+        ),
+        "experiment_a_paired": _experiment_a_paired_summary(manifest["experiment_a"]),
+        "experiment_b": experiment_b,
+    }
+    changed = [
+        {
+            "run_id": row.get("run_id"),
+            "architecture": row.get("architecture"),
+            "seed": row.get("seed"),
+            "best_architecture": row.get("best_architecture"),
+        }
+        for row in manifest["experiment_a"]
+        if row.get("architecture_changed")
+    ]
+    if changed:
+        summary["experiment_a_architecture_changed"] = changed
+    return summary
+
+
+def _note_repeated_experiment_b_seeds(rows: list[dict]) -> None:
+    """Clarify when the Experiment B run-level summary reuses seed values."""
+    seeds = [row["seed"] for row in rows]
+    if len(set(seeds)) < len(seeds):
+        print("Note: Experiment B repeats training seeds; seed-summary intervals pool "
+              "pipeline runs and include LLM sampling variability.", flush=True)
+
+
+# --------------------------------------------------------------------------- #
 
 MANIFEST_README = """# DeepLense AI-Scientist — multi-seed artifacts
 
@@ -439,6 +675,7 @@ the code.
 
     manifest.json                  index of every run: seed, winner, headline metrics
     README.md                      this file
+    seed_summary.json              Experiment A seed intervals and Experiment B run intervals
     experiment_a/<run_id>/         fixed architecture x seed (is the gap robust?)
     experiment_b/<run_id>/         full pipeline run (what does the agent pick?)
 
@@ -458,6 +695,16 @@ Each `<run_id>/` directory is self-describing:
                                    prune/refine outcome, winner
     _train_runs/, _search_runs/    raw backend output the checkpoints were copied from
 
+`seed_summary.json` uses one observation per seed for Experiment A, grouped by
+architecture. Experiment B reports one observation per pipeline run, with `unit`,
+`n_runs`, and `n_distinct_seeds` on every metric. Repeated seeds are still distinct
+pipeline runs because fresh LLM sampling is part of that experiment.
+`experiment_a_paired` gives the same-seed difference cnn_medium_s4 - resnet34 for
+each metric, over the seeds where both arms have a finite value, with the seeds used
+and dropped. That difference compares the architectures the runs started from; when a
+run's best model was a different architecture, `experiment_a_architecture_changed`
+lists the run (present only when such a run exists).
+
 ## Reading a trajectory
 
 `metrics.json -> trajectory[]` has one entry per tuning iteration with the metrics
@@ -466,19 +713,100 @@ the planner saw (`train_accuracy`, `val_accuracy`, `gap`, `val_macro_auc`,
 `planner_updated_params`) and its stated `planner_reasoning`. `stop_reason` records
 why the loop terminated.
 
+`architecture` names the run's starting architecture (its arm). The reported
+val/test numbers come from the best-val iteration (`best_iteration`), and
+`best_architecture` (with `best_architecture_spec` in `metrics.json`) is the
+architecture that iteration trained. `architecture_changed` is true when that
+iteration built a different model from the starting one, which happens when the
+planner switched the architecture while tuning (`design_model`). It compares the
+built models, not the names: a switch of `family` alone keeps the name, and a new
+name on a spec with explicit depths/widths builds the same model.
+
 ## Test-set discipline
 
 The held-out test set is opened exactly once per run, after all selection and
 tuning, by `evaluate_on_test()`. A guard object refuses a second evaluation or any
 evaluation before tuning completes, so accidental reuse fails loudly rather than
-silently leaking. `manifest.json -> test_evaluations` records the total count.
+silently leaking. `manifest.json -> test_evaluations` records the total count for this campaign.
 """
 
 
+def campaign_manifest(args, train_ref, val_ref, llm_id, total_s, rows_a, rows_b) -> dict:
+    """The index of every finished run, with its headline metrics."""
+    return {
+        "generated": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "environment": environment_info(llm_id),
+        "protocol": vars(args) | {"seeds": args.seeds},
+        "dataset": {"n_train": train_ref.num_samples, "n_val": val_ref.num_samples,
+                    "train_dir": args.train_dir, "test_root": args.test_root},
+        "total_seconds": round(total_s, 1),
+        "test_evaluations": GUARD.evaluations,
+        "experiment_a": [
+            {k: r.get(k) for k in ("run_id", "architecture", "best_architecture",
+                                   "architecture_changed", "seed", "iterations",
+                                   "best_iteration", "val_accuracy", "val_macro_auc",
+                                   "gap", "stop_reason", "tuning_seconds")}
+            | {"test_accuracy": r["test"]["test_accuracy"],
+               "test_macro_auc": r["test"]["test_macro_auc"]}
+            for r in rows_a
+        ],
+        "experiment_b": [
+            {k: r.get(k) for k in ("run_id", "architecture", "best_architecture",
+                                   "architecture_changed", "winner_params_m", "seed",
+                                   "iterations", "best_iteration", "val_accuracy",
+                                   "val_macro_auc", "gap", "stop_reason",
+                                   "search_seconds", "tuning_seconds")}
+            | {"test_accuracy": r["test"]["test_accuracy"],
+               "test_macro_auc": r["test"]["test_macro_auc"]}
+            for r in rows_b
+        ],
+    }
+
+
+def finished_runs(art_root: str, experiment: str) -> tuple[list[dict], Optional[str]]:
+    """The metrics of the finished runs on disk, and the ID of the run that has none."""
+    folder = Path(art_root, experiment)
+    # The numbers in a run ID (architecture, seed) follow the order of the runs.
+    run_dirs = sorted(
+        folder.iterdir() if folder.is_dir() else [],
+        key=lambda run_dir: [int(n) for n in re.findall(r"\d+", run_dir.name)],
+    )
+    rows, failed_run_id = [], None
+    for run_dir in run_dirs:
+        metrics = run_dir / "metrics.json"
+        if metrics.is_file():
+            rows.append(json.loads(metrics.read_text()))
+        else:
+            failed_run_id = run_dir.name
+    return rows, failed_run_id
+
+
+def save_partial_campaign(args, train_ref, val_ref, llm_id, total_s, art_root: str,
+                          exc: Exception) -> None:
+    """Save the manifest and the seed summary of the runs that finished before ``exc``."""
+    rows_a, failed_a = finished_runs(art_root, "experiment_a")
+    rows_b, failed_b = finished_runs(art_root, "experiment_b")
+    wrapped = isinstance(exc, (ExperimentLoopError, SearchCallError))
+    manifest = campaign_manifest(
+        args, train_ref, val_ref, llm_id, total_s, rows_a, rows_b
+    ) | {
+        "completed": False,
+        "error_class": type(exc.__cause__ if wrapped else exc).__name__,
+        "failed_run_id": failed_a or failed_b,
+    }
+    write_json(os.path.join(art_root, "manifest.partial.json"), manifest)
+    write_json(os.path.join(art_root, "seed_summary.partial.json"),
+               seed_summary(manifest) | {"completed": False})
+    print(f"\n  campaign stopped; {len(rows_a) + len(rows_b)} finished runs saved -> "
+          f"{os.path.join(art_root, 'manifest.partial.json')}", flush=True)
+
+
 async def main() -> int:
+    escape_unencodable_stdout()
+    GUARD.reset()
     p = argparse.ArgumentParser(description="Multi-seed replication + artifact capture")
-    p.add_argument("--data-root", required=True)
-    p.add_argument("--test-root", required=True)
+    p.add_argument("--data-root", type=os.path.expanduser, required=True)
+    p.add_argument("--test-root", type=os.path.expanduser, required=True)
     p.add_argument("--artifact-root", required=True)
     p.add_argument("--train-dir", default="train")
     p.add_argument("--val-dir", default="val")
@@ -499,16 +827,45 @@ async def main() -> int:
     classes = [c.strip() for c in args.classes.split(",")]
     if not all(classes) or len(set(classes)) != len(classes):
         p.error("--classes must contain unique, nonempty class names")
-    if args.top_k < 1:
-        p.error("--top-k must be >= 1")
-    args.seeds = [int(s) for s in args.seeds.split(",") if s.strip() != ""]
+    for flag, val in (
+        ("--top-k", args.top_k),
+        ("--pipeline-runs", args.pipeline_runs),
+        ("--num-candidates", args.num_candidates),
+        ("--rounds", args.rounds),
+        ("--candidate-epochs", args.candidate_epochs),
+        ("--tune-epochs", args.tune_epochs),
+        ("--tune-iterations", args.tune_iterations),
+    ):
+        if val < 1:
+            p.error(f"{flag} must be >= 1")
+    for flag, val in (
+        ("--candidate-epochs", args.candidate_epochs),
+        ("--tune-epochs", args.tune_epochs),
+    ):
+        if val > MAX_EPOCHS:
+            p.error(f"{flag} must be <= {MAX_EPOCHS} (the TrainingConfig limit), got {val}")
+    try:
+        args.seeds = [int(s) for s in args.seeds.split(",") if s.strip() != ""]
+    except ValueError:
+        p.error("--seeds requires comma-separated integers")
+    if not args.seeds:
+        p.error("--seeds must contain at least one seed")
     if any(s < 0 for s in args.seeds):
         p.error("--seeds must contain only non-negative integers")
     if len(set(args.seeds)) != len(args.seeds):
         p.error("--seeds must contain unique integers")
+    if any(s >= 2**64 for s in args.seeds):
+        p.error("--seeds requires distinct unsigned 64-bit integers")
 
-    train_ref = dataset_ref(os.path.join(args.data_root, args.train_dir), classes)
-    val_ref = dataset_ref(os.path.join(args.data_root, args.val_dir), classes)
+    train_path = os.path.join(args.data_root, args.train_dir)
+    val_path = os.path.join(args.data_root, args.val_dir)
+    require_distinct_dirs(p, "--train-dir", train_path, "--val-dir", val_path)
+    require_distinct_dirs(p, "--test-root", args.test_root, "--train-dir", train_path)
+    require_distinct_dirs(p, "--test-root", args.test_root, "--val-dir", val_path)
+    if not os.path.isdir(args.test_root):
+        p.error(f"--test-root does not exist or is not a directory: {args.test_root}")
+    train_ref = dataset_ref(train_path, classes)
+    val_ref = dataset_ref(val_path, classes)
 
     llm = build_llm()  # DLENS_LLM
     llm_id = _llm_model_id()
@@ -517,6 +874,16 @@ async def main() -> int:
     art_root = os.path.expanduser(args.artifact_root)
     if args.tag:
         art_root = os.path.join(art_root, args.tag)
+    markers = (
+        "manifest.json", "seed_summary.json", "experiment_a", "experiment_b",
+        "README.md", "experiment_a_full.json", "experiment_b_full.json",
+    )
+    conflicts = [name for name in markers if os.path.exists(os.path.join(art_root, name))]
+    if conflicts:
+        p.error(
+            f"Refusing to overwrite existing paths in {art_root!r}: {', '.join(conflicts)}. "
+            "Use a fresh --artifact-root or a new --tag."
+        )
     os.makedirs(art_root, exist_ok=True)
 
     print(RULE)
@@ -526,7 +893,7 @@ async def main() -> int:
     print(f"  data            : {train_ref.num_samples} train / {val_ref.num_samples} val "
           f"| {train_ref.image_shape}px | classes={classes}")
     print(f"  torch           : {torch.__version__} | device="
-          f"{'mps' if torch.backends.mps.is_available() else 'cpu'}")
+          f"{_device(torch).type}")
     print(f"  seeds           : {args.seeds} | pipeline runs: {args.pipeline_runs}")
     print(f"  protocol        : tune {args.tune_epochs} epochs x <= {args.tune_iterations} "
           f"iterations | candidates {args.num_candidates} -> top {args.top_k}")
@@ -538,43 +905,26 @@ async def main() -> int:
         raise SystemExit("refusing to run: Luna detected. Set DLENS_LLM=gpt-5.2.")
 
     t_start = time.monotonic()
-    rows_a = [] if args.skip_a else await experiment_a(
-        args, classes, train_ref, val_ref, llm, llm_id, art_root)
-    rows_b = [] if args.skip_b else await experiment_b(
-        args, classes, train_ref, val_ref, llm, llm_id, art_root)
+    try:
+        rows_a = [] if args.skip_a else await experiment_a(
+            args, classes, train_ref, val_ref, llm, llm_id, art_root)
+        rows_b = [] if args.skip_b else await experiment_b(
+            args, classes, train_ref, val_ref, llm, llm_id, art_root)
+    except Exception as exc:
+        save_partial_campaign(args, train_ref, val_ref, llm_id, time.monotonic() - t_start,
+                              art_root, exc)
+        raise
+    if not args.skip_b:
+        _note_repeated_experiment_b_seeds(rows_b)
     total_s = time.monotonic() - t_start
 
-    manifest = {
-        "generated": time.strftime("%Y-%m-%dT%H:%M:%S"),
-        "environment": environment_info(llm_id),
-        "protocol": vars(args) | {"seeds": args.seeds},
-        "dataset": {"n_train": train_ref.num_samples, "n_val": val_ref.num_samples,
-                    "train_dir": args.train_dir, "test_root": args.test_root},
-        "total_seconds": round(total_s, 1),
-        "test_evaluations": GUARD.evaluations,
-        "experiment_a": [
-            {k: r.get(k) for k in ("run_id", "architecture", "seed", "iterations",
-                                   "best_iteration", "val_accuracy", "val_macro_auc",
-                                   "gap", "stop_reason", "tuning_seconds")}
-            | {"test_accuracy": r["test"]["test_accuracy"],
-               "test_macro_auc": r["test"]["test_macro_auc"]}
-            for r in rows_a
-        ],
-        "experiment_b": [
-            {k: r.get(k) for k in ("run_id", "architecture", "winner_params_m", "seed",
-                                   "iterations", "best_iteration", "val_accuracy",
-                                   "val_macro_auc", "gap", "stop_reason",
-                                   "search_seconds", "tuning_seconds")}
-            | {"test_accuracy": r["test"]["test_accuracy"],
-               "test_macro_auc": r["test"]["test_macro_auc"]}
-            for r in rows_b
-        ],
-    }
+    manifest = campaign_manifest(args, train_ref, val_ref, llm_id, total_s, rows_a, rows_b)
     write_json(os.path.join(art_root, "manifest.json"), manifest)
     with open(os.path.join(art_root, "README.md"), "w") as fh:
         fh.write(MANIFEST_README)
     write_json(os.path.join(art_root, "experiment_a_full.json"), rows_a)
     write_json(os.path.join(art_root, "experiment_b_full.json"), rows_b)
+    write_json(os.path.join(art_root, "seed_summary.json"), seed_summary(manifest))
 
     print(f"\n{RULE}\n  DONE in {total_s/60:.1f} min | test evaluations: "
           f"{GUARD.evaluations} | artifacts -> {art_root}\n{RULE}", flush=True)

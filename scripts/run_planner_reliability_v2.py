@@ -44,6 +44,12 @@ Changes over E1 v1 (v1 and v2 quality counts are not directly comparable):
   ``judge_quality("overfit", ...)`` counts non-regularizing training changes as
   ``harmful`` (v1 counted them as ``ok``) and ``design_model`` / ``simulate``
   as ``ok``.
+- ``judge_quality`` scores what an update really changes in the probe's last
+  config, and in which direction (v1 only looks at the names of the keys).
+- Knob sets count what an update really changes too, so v1 and v2 knob-set
+  entropies are not directly comparable: by the v2 rule the recorded v1 trials
+  give 1.926 instead of 1.675 bits for ``collapsed``, and the same for the
+  other three states.
 - Writes to a separate v2 artifact (default
   ``docs/agent_reliability/e1_planner_v2.json``, ``harness_version: "e1_v2"``)
   and refuses to overwrite ``docs/agent_reliability/e1_planner.json``.
@@ -59,11 +65,15 @@ import asyncio
 import copy
 import json
 import math
+import sys
 import time
 from collections import Counter
+from functools import lru_cache
 from pathlib import Path
+from typing import Any
 
-from dlens.config import _env
+from dlens.config import _env, needs_responses_api
+from dlens.tools._console import escape_unencodable_stdout
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BASE_STATE = REPO_ROOT / "docs" / "paper_run.json"
@@ -74,6 +84,16 @@ DEFAULT_DIAGNOSTICS_OUT = (
     REPO_ROOT / "docs" / "agent_reliability" / "e1_planner_v2_diagnostics.json"
 )
 
+
+def _build_openai_model(model_id: str):
+    """Build the OpenAI model for an id (gpt-5.6* needs the Responses API)."""
+    if needs_responses_api(model_id):
+        from pydantic_ai.models.openai import OpenAIResponsesModel
+
+        return OpenAIResponsesModel(model_id)
+    from dlens.agents._models import OpenAIModel
+
+    return OpenAIModel(model_name=model_id)
 
 def _base_run_state() -> dict:
     """A real serialized ExperimentState to use as the template."""
@@ -103,11 +123,24 @@ def _per_class_from_confusion(
 
 
 def _summary_from_metrics(
-    val_acc: float, auc: float | None, per_class: dict[str, dict[str, float]]
+    val_acc: float,
+    auc: float | None,
+    confusion: list[list[int]],
+    class_names: list[str],
 ) -> str:
-    # Matches tools/_analysis.py: a class with no samples can't be the weakest.
-    evaluated = [(name, m) for name, m in per_class.items() if m["support"] > 0]
-    worst = min(evaluated, key=lambda kv: kv[1]["recall"])[0] if evaluated else "-"
+    # Matches tools/_analysis.py: unrounded recall, and a class with no samples can't be the weakest.
+    unrounded_recalls: dict[str, float] = {}
+    for c, name in enumerate(class_names):
+        support = sum(confusion[c])
+        if support > 0:
+            unrounded_recalls[name] = confusion[c][c] / support
+
+    worst = (
+        min(unrounded_recalls, key=unrounded_recalls.__getitem__)
+        if unrounded_recalls
+        else "-"
+    )
+
     return (
         f"accuracy={val_acc:.3f}"
         + (f", macro_auc={auc:.3f}" if auc is not None else "")
@@ -167,7 +200,9 @@ def _set_metrics(
         per_class if per_class else _per_class_from_confusion(confusion, class_names)
     )
     r["analysis_result"]["per_class"] = resolved_per_class
-    r["analysis_result"]["summary"] = _summary_from_metrics(val_acc, auc, resolved_per_class)
+    r["analysis_result"]["summary"] = _summary_from_metrics(
+        val_acc, auc, confusion, class_names
+    )
     return st
 
 
@@ -225,8 +260,8 @@ def build_states() -> dict[str, dict]:
 
 
 # --- convenience scoring -------------------------------------------------- #
-REGULARIZERS = {"augment", "dropout", "weight_decay", "early_stop_patience", "label_smoothing"}
-CAPACITY_UP = {"epochs", "learning_rate", "widths", "depths"}
+REGULARIZERS = {"augment", "dropout", "weight_decay", "early_stop_patience"}
+CAPACITY_UP = {"epochs", "learning_rate"}
 
 
 def knobs_of(updated: dict | None) -> list[str]:
@@ -249,31 +284,101 @@ def leaf_names(updated: dict | None) -> set[str]:
     return names
 
 
+@lru_cache(maxsize=None)
+def _last_config(state_name: str) -> dict[str, Any]:
+    """The architecture and training config of the probe's last run, as one flat dict."""
+    run = build_states()[state_name]["state"]["runs"][-1]
+    return {**run["architecture"], **run["training_config"]}
+
+
+def _effective_changes(state_name: str, updated: dict | None) -> dict[str, tuple[Any, Any]]:
+    """``{key: (old, new)}`` for every value ``updated`` really changes in the probe's last config.
+
+    Reads the update like the experiment loop: keys the loop ignores are dropped
+    and values are coerced (``"0.3"`` is ``0.3``). Range limits are not applied. A
+    value of the wrong type becomes NaN, which is a change without a direction.
+    """
+    from pydantic import TypeAdapter, ValidationError
+
+    from dlens.agents._experiment_loop import _split_params
+    from dlens.schemas._model_design import ArchitectureSpec, TrainingConfig
+
+    last = _last_config(state_name)
+    fields = {**ArchitectureSpec.model_fields, **TrainingConfig.model_fields}
+    arch_updates, cfg_updates, _ = _split_params(updated or {})
+    changes = {}
+    for key, value in {**arch_updates, **cfg_updates}.items():
+        if value is None:
+            continue
+        try:
+            value = TypeAdapter(fields[key].annotation).validate_python(value)
+        except ValidationError:
+            value = math.nan
+        if value != last[key]:
+            changes[key] = (last[key], value)
+    return changes
+
+
+def _changed_knobs(state_name: str, updated: dict | None) -> list[str]:
+    """Sorted names of what ``updated`` really changes, e.g. ``training.dropout``.
+
+    Unlike ``knobs_of``, updates that the loop applies identically get the same names.
+    """
+    from dlens.schemas._model_design import ArchitectureSpec
+
+    return sorted(
+        f"{'architecture' if key in ArchitectureSpec.model_fields else 'training'}.{key}"
+        for key in _effective_changes(state_name, updated)
+    )
+
+
+def _goes_up(key: str, old: Any, new: Any) -> bool:
+    """True if the change strengthens a regularizer or adds training capacity."""
+    if key == "early_stop_patience":  # 0 is off, and a shorter patience stops earlier
+        return new > 0 and (old == 0 or new < old)
+    return new > old
+
+
 def judge_quality(state_name: str, action: str, updated: dict | None) -> str:
-    """'ok' | 'noop' | 'harmful' — a convenience label; rationale text is kept."""
-    leaves = leaf_names(updated)
+    """'ok' | 'noop' | 'harmful' — a convenience label; rationale text is kept.
+
+    An update is scored by what it changes in the probe's last config, not by the
+    keys it names. Keys the loop ignores and values that are already set don't
+    count, so an update made only of those is scored like an empty one. A
+    regularizer counts as added only if it gets stronger, and capacity only if
+    ``epochs`` or ``learning_rate`` goes up:
+
+    - ``overfit``: ``ok`` if at least one regularizer gets stronger, else ``harmful``.
+    - ``healthy``: any change is ``harmful``.
+    - ``underfit``: ``harmful`` if a regularizer gets stronger and no capacity is
+      added, else ``ok``.
+    - ``collapsed``: any change is ``ok``.
+    """
+    changes = _effective_changes(state_name, updated)
+    up = {key for key, (old, new) in changes.items()
+          if key in REGULARIZERS | CAPACITY_UP and _goes_up(key, old, new)}
     if state_name == "overfit":
         if action in ("report", "stop"):
             return "harmful"          # a 0.23 gap is not a finished experiment
         if action in ("design_model", "simulate"):
             return "ok"               # downsizing architecture or gathering data addresses overfitting
-        if not leaves:
+        if not changes:
             return "noop"
-        return "ok" if leaves & REGULARIZERS else "harmful"
+        return "ok" if up & REGULARIZERS else "harmful"
     if state_name == "healthy":
         if action in ("report", "stop"):
             return "ok"
-        return "noop" if not leaves else "harmful"   # gap is closed; more churn is not warranted
+        return "noop" if not changes else "harmful"   # gap is closed; more churn is not warranted
     if state_name == "underfit":
         if action in ("report", "stop"):
             return "harmful"
-        if leaves & REGULARIZERS and not (leaves & CAPACITY_UP):
+        if up & REGULARIZERS and not (up & CAPACITY_UP):
             return "harmful"          # regularizing an underfit model
-        return "ok" if leaves else "noop"
+        return "ok" if changes else "noop"
     if state_name == "collapsed":
         if action == "report":
             return "harmful"          # reporting a chance-level model as a result
-        return "ok" if (leaves or action in ("design_model", "stop", "simulate")) else "noop"
+        return "ok" if (changes or action in ("design_model", "stop", "simulate")) else "noop"
     return "ok"
 
 
@@ -284,7 +389,13 @@ def entropy(counter: Counter) -> float:
 
 def _validate_out_path(out_path: str | Path) -> Path:
     resolved = Path(out_path).expanduser().resolve()
-    if resolved == PUBLISHED_E1_ARTIFACT.resolve():
+    published = PUBLISHED_E1_ARTIFACT.resolve()
+    
+    if resolved == published or (
+        resolved.exists()
+        and published.exists()
+        and resolved.samefile(published)
+    ):
         raise ValueError(
             "Refusing to overwrite published E1 artifact "
             f"{PUBLISHED_E1_ARTIFACT}; pass a separate E1 v2 output path."
@@ -306,6 +417,7 @@ def _resolve_out_path(
 
 
 async def main() -> int:
+    escape_unencodable_stdout()
     p = argparse.ArgumentParser(description="E1 v2 planner decision reliability harness")
     p.add_argument("--out", default=None)
     p.add_argument("--trials", type=int, default=20)
@@ -328,6 +440,17 @@ async def main() -> int:
             f"argument --states: unknown state(s) {', '.join(unknown)}; "
             f"valid states: {', '.join(states)}"
         )
+    if not wanted:
+        p.error(
+            "argument --states: must name at least one state; "
+            f"valid states: {', '.join(states)}"
+        )
+    repeated = list(dict.fromkeys(s for s in wanted if wanted.count(s) > 1))
+    if repeated:
+        p.error(
+            f"argument --states: repeated state(s) {', '.join(repeated)}; "
+            "name each state once"
+        )
 
     out_path = _resolve_out_path(
         args.out,
@@ -335,12 +458,11 @@ async def main() -> int:
     )
 
     from dlens.agents._experiment_planner import ExperimentPlanner
-    from dlens.agents._models import OpenAIModel
     from dlens.schemas._experiment import ExperimentState
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     planner = ExperimentPlanner(
-        model=OpenAIModel(model_name=args.model),
+        model=_build_openai_model(args.model),
         include_diagnostics=args.planner_diagnostics,
     )
 
@@ -369,7 +491,7 @@ async def main() -> int:
                     "trial": i + 1,
                     "action": dec.action.value,
                     "updated_params": dec.updated_params,
-                    "knobs": knobs_of(dec.updated_params),
+                    "knobs": _changed_knobs(name, dec.updated_params),
                     "rationale": dec.rationale,
                     "quality": judge_quality(name, dec.action.value, dec.updated_params),
                     "seconds": round(time.monotonic() - t0, 1),
@@ -399,11 +521,13 @@ async def main() -> int:
         qual = Counter(t["quality"] for t in ok)
         out["states"][name]["summary"] = {
             "n": len(ok),
+            "attempted": len(trials),
             "actions": dict(acts),
             "knob_sets": dict(knobsets),
             "quality": dict(qual),
-            "action_entropy_bits": round(entropy(acts), 3),
-            "knobset_entropy_bits": round(entropy(knobsets), 3),
+            # No successful trial measures nothing: null, not a perfect 0 bits.
+            "action_entropy_bits": round(entropy(acts), 3) if ok else None,
+            "knobset_entropy_bits": round(entropy(knobsets), 3) if ok else None,
             "modal_knob_set": knobsets.most_common(1)[0] if knobsets else None,
         }
         s = out["states"][name]["summary"]
@@ -419,6 +543,14 @@ async def main() -> int:
     out["finished_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     out_path.write_text(json.dumps(out, indent=2) + "\n", encoding="utf-8")
     print(f"\nartifacts -> {out_path}")
+    failed = [n for n, st in out["states"].items() if st["summary"]["n"] == 0]
+    if failed:
+        print(
+            f"error: no successful trial for state(s) {', '.join(failed)}; "
+            "see the per-trial errors in the artifact",
+            file=sys.stderr,
+        )
+        return 1
     return 0
 
 

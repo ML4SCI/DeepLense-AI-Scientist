@@ -17,6 +17,11 @@ from dlens.config import build_model_from_env
 from dlens.prompts._planner import REPORT_SYSTEM_PROMPT
 from dlens.schemas._experiment import ExperimentState
 from dlens.schemas._report import ReportDocument
+from dlens.tools._report_verifier import (
+    ReportVerification,
+    build_report_evidence,
+    verify_report_document,
+)
 
 
 class ReportAgent(DLensBaseAgent):
@@ -46,3 +51,13 @@ class ReportAgent(DLensBaseAgent):
     async def write(self, state: ExperimentState):
         """Convenience: run the report agent on the compact final experiment state."""
         return await self.arun(json.dumps(compact_state(state)))
+
+    async def write_with_verification(
+        self, state: ExperimentState
+    ) -> tuple[ReportDocument, ReportVerification]:
+        """Opt-in: ``write`` the report, then check its structured fields.
+
+        The report is returned unchanged whatever the verification finds.
+        """
+        report = (await self.write(state)).output
+        return report, verify_report_document(report, build_report_evidence(state))

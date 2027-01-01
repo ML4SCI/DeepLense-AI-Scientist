@@ -17,6 +17,7 @@ import numpy as np
 from pydantic_ai import Agent, RunContext
 
 from dlens.schemas._downstream import AnalysisResult, InferResult
+from dlens.tools._calibration import _PROB_SUM_TOL
 
 
 def _average_ranks(values: np.ndarray) -> np.ndarray:
@@ -65,6 +66,16 @@ def _macro_auc(probs: np.ndarray, y: np.ndarray, k: int) -> Optional[float]:
     return float(np.mean(aucs)) if aucs else None
 
 
+def _validate_infer_sample_count(infer: InferResult) -> None:
+    """Reject a declared count that does not describe the prediction array."""
+    prediction_count = len(infer.predictions)
+    if infer.num_samples != prediction_count:
+        raise ValueError(
+            f"InferResult.num_samples ({infer.num_samples}) must match "
+            f"InferResult.predictions length ({prediction_count})."
+        )
+
+
 def compute_analysis(infer: InferResult, class_names: Optional[list[str]] = None) -> AnalysisResult:
     """Evaluate predictions against ground truth into an :class:`AnalysisResult`."""
     if infer.true_labels is None:
@@ -95,6 +106,7 @@ def compute_analysis(infer: InferResult, class_names: Optional[list[str]] = None
             f"InferResult.predictions length ({pred.size}) must match "
             f"InferResult.true_labels length ({y.size})."
         )
+    _validate_infer_sample_count(infer)
 
     for values, field_name in ((y, "true_labels"), (pred, "predictions")):
         invalid = (values < 0) | (values >= k)
@@ -128,17 +140,57 @@ def compute_analysis(infer: InferResult, class_names: Optional[list[str]] = None
             )
             probs = None
 
+    if probs is not None:
+        # Rows named probabilities must be probabilities: the calibration
+        # validator rejects values outside [0, 1] and rows that do not sum
+        # to ~1, but analysis accepted both, so a stale logits array (or
+        # all-zero rows) still produced a normal-looking macro_auc summary.
+        # Non-finite rows never reach here: they keep the warning path above.
+        out_of_range = (probs < 0.0) | (probs > 1.0)
+        if out_of_range.any():
+            bad_row = int(np.flatnonzero(out_of_range.any(axis=1))[0])
+            raise ValueError(
+                f"InferResult.probabilities row {bad_row} contains values "
+                "outside [0.0, 1.0]; probabilities must lie within [0.0, 1.0]."
+            )
+        row_sums = probs.sum(axis=1)
+        bad_sum = ~np.isclose(row_sums, 1.0, rtol=0.0, atol=_PROB_SUM_TOL)
+        if bad_sum.any():
+            bad_row = int(np.flatnonzero(bad_sum)[0])
+            raise ValueError(
+                f"InferResult.probabilities row {bad_row} sums to "
+                f"{row_sums[bad_row]:.6f}, expected ~1.0."
+            )
+        # Accuracy comes from predictions and macro AUC from probabilities, so
+        # a prediction below its row's maximum means the two fields disagree
+        # (rows out of order, or predictions from another run) and the summary
+        # can claim total failure and perfect ranking at once. Ties are a
+        # valid prediction. Mirrors the calibration validator.
+        for idx in range(pred.size):
+            pred_prob = float(probs[idx, int(pred[idx])])
+            max_prob = float(probs[idx].max())
+            if pred_prob < max_prob:
+                raise ValueError(
+                    f"InferResult.predictions[{idx}]={int(pred[idx])} "
+                    f"({names[int(pred[idx])]!r}) has probability {pred_prob!r}, "
+                    f"below the row maximum {max_prob!r}; "
+                    "predictions must match the probability rows."
+                )
+
     cm = np.zeros((k, k), dtype=int)
     for t, p in zip(y, pred):
         cm[t, p] += 1
 
     per_class: dict[str, dict[str, float]] = {}
+    unrounded_recalls: dict[str, float] = {}
     for c in range(k):
         tp = int(cm[c, c])
         fp = int(cm[:, c].sum() - tp)
         fn = int(cm[c, :].sum() - tp)
         precision = tp / (tp + fp) if (tp + fp) else 0.0
         recall = tp / (tp + fn) if (tp + fn) else 0.0
+        if tp + fn > 0:
+            unrounded_recalls[names[c]] = recall
         f1 = 2 * precision * recall / (precision + recall) if (precision + recall) else 0.0
         per_class[names[c]] = {
             "precision": round(precision, 4),
@@ -151,8 +203,11 @@ def compute_analysis(infer: InferResult, class_names: Optional[list[str]] = None
     macro_auc = _macro_auc(probs, y, k) if probs is not None else None
 
     # Recall is undefined for a class with no samples, so it can't be the weakest.
-    evaluated = [(name, m) for name, m in per_class.items() if m["support"] > 0]
-    worst = min(evaluated, key=lambda kv: kv[1]["recall"])[0] if evaluated else "-"
+    worst = (
+        min(unrounded_recalls, key=unrounded_recalls.__getitem__)
+        if unrounded_recalls
+        else "-"
+    )
     summary = (
         f"accuracy={accuracy:.3f}"
         + (f", macro_auc={macro_auc:.3f}" if macro_auc is not None else "")

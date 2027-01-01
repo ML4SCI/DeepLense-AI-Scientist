@@ -4,7 +4,8 @@
 Returns a fixed, physically valid parameter set so extract -> validate ->
 codegen can be exercised with no LLM. ``fail_first`` makes the first attempt
 physically invalid (z_lens > z_source) to test the validation-retry loop —
-same pattern as _scripted_codegen.
+same pattern as _scripted_codegen. ``substructure`` is what the model reports
+the request asks for.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from typing import Optional
 from pydantic_ai import ModelResponse, ToolCallPart
 from pydantic_ai.messages import ModelMessage
 from pydantic_ai.models.function import AgentInfo, FunctionModel
+from dlens.tools._sandbox import ExecResult, LocalSandbox
 
 # Canonical DeepLense-style configuration; passes every default validator range.
 GOOD_PARAMS: dict = {
@@ -41,18 +43,20 @@ _BAD_PARAMS: dict = {**GOOD_PARAMS, "z_lens": 1.5, "z_source": 1.0}
 
 
 def render_offline_program(params: dict) -> str:
-    """A runnable no-lenstronomy program that EMBEDS the parameter set.
+    """A runnable program that EMBEDS the parameter set.
 
-    Lets offline tests exercise the AST verification loop: the script defines
-    the lenstronomy input dicts as literals (so _code_param_check can recover
-    them) and writes a small image to DLENS_OUTPUT (so the LocalSandbox run and
-    output validation pass) — without importing lenstronomy.
+    Lets offline tests exercise the AST verification loop: the script imports
+    ``PSF`` from ``lenstronomy.Data.psf`` (provided as a stand-in by
+    ``OfflineSandbox``), defines the lenstronomy input dicts as literals (so
+    _code_param_check can recover them), and writes a small image to
+    DLENS_OUTPUT (so the sandbox run and output validation pass).
     """
     data = params["kwargs_data"]
     psf = params["kwargs_psf"]
     lines = [
         "import os",
         "import numpy as np",
+        "from lenstronomy.Data.psf import PSF",
         f"numPix = {data['numPix']}",
         f"deltaPix = {data['deltaPix']}",
         f"exposure_time = {data['exposure_time']}",
@@ -61,8 +65,6 @@ def render_offline_program(params: dict) -> str:
         f"kwargs_lens = {params['kwargs_lens']!r}",
         f"source_model_list = {params['source_model_list']!r}",
         f"kwargs_source = {params['kwargs_source']!r}",
-        "def PSF(**kwargs):",
-        "    return kwargs",
         f"psf_class = PSF(psf_type={psf['psf_type']!r}, fwhm={psf['fwhm']}, "
         "pixel_size=deltaPix)",
         "rng = np.random.default_rng(0)",
@@ -72,8 +74,22 @@ def render_offline_program(params: dict) -> str:
     return "\n".join(lines) + "\n"
 
 
+_LENSTRONOMY_STAND_IN = (
+    "import sys, types; "
+    "_mods = {n: types.ModuleType(n) for n in ('lenstronomy', 'lenstronomy.Data', 'lenstronomy.Data.psf')}; "
+    "_mods['lenstronomy.Data.psf'].PSF = dict; sys.modules.update(_mods)\n"
+)
+
+
+class OfflineSandbox(LocalSandbox):
+    """LocalSandbox for ``render_offline_program``: lenstronomy's PSF is a stand-in."""
+
+    def run(self, code: str, **kwargs) -> ExecResult:
+        return super().run(_LENSTRONOMY_STAND_IN + code, **kwargs)
+
+
 def make_scripted_extraction_model(
-    params: Optional[dict] = None, *, fail_first: bool = False
+    params: Optional[dict] = None, *, fail_first: bool = False, substructure: str = "no_sub"
 ) -> FunctionModel:
     good = params if params is not None else GOOD_PARAMS
     state = {"n": 0}
@@ -85,7 +101,8 @@ def make_scripted_extraction_model(
             parts=[
                 ToolCallPart(
                     info.output_tools[0].name,
-                    {"reasoning": "scripted offline parameters", "params": payload},
+                    {"reasoning": "scripted offline parameters",
+                     "substructure": substructure, "params": payload},
                 )
             ]
         )

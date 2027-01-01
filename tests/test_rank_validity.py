@@ -156,11 +156,28 @@ def test_bootstrap_returns_none_when_too_small_or_mostly_undefined():
     assert paired_bootstrap_ci([1, 2, 3, 4], [1, 2, 3, 4]) is None  # n < 5
     assert paired_bootstrap_ci([1, 2, 3, 4], [1, 2, 3, 4], min_n=2) is not None
     assert paired_bootstrap_ci([1] * 6, list(range(6))) is None  # always undefined
+    assert paired_bootstrap_ci([1] * 6, list(range(6)), min_valid_frac=0.0) is None
     assert paired_bootstrap_ci([0] * 7 + [1], list(range(8)), n_boot=300, min_valid_frac=0.9) is None
+    assert paired_bootstrap_ci(X10, Y10, n_boot=50, min_valid_frac=0) is not None
+    assert paired_bootstrap_ci(X10, Y10, n_boot=50, min_valid_frac=1) is not None
 
 
-@pytest.mark.parametrize("kwargs", [{"n_boot": 0}, {"n_boot": 1.5}, {"alpha": 0.0},
-                                    {"alpha": 1.0}, {"seed": "a"}])
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"n_boot": 0},
+        {"n_boot": 1.5},
+        {"alpha": 0.0},
+        {"alpha": 1.0},
+        {"seed": "a"},
+        {"min_n": 0},
+        {"min_n": True},
+        {"min_valid_frac": -0.1},
+        {"min_valid_frac": 1.5},
+        {"min_valid_frac": float("nan")},
+        {"min_valid_frac": True},
+    ],
+)
 def test_bootstrap_rejects_bad_parameters(kwargs):
     with pytest.raises(ValueError):
         paired_bootstrap_ci(X10, Y10, **kwargs)
@@ -377,6 +394,64 @@ def test_judge_ranks_reject_multiple_rounds_without_round_records(rounds_key):
     }
     with pytest.raises(ValueError, match="multiple shortlist rounds.*no round_records"):
         judge_ranks(search)
+def test_judge_ranks_skip_build_failure_from_a_real_search(monkeypatch):
+    import asyncio
+
+    import dlens.agents._architecture_search as arch
+    from dlens.agents._architecture_search import (
+        ArchitectureGenerator,
+        ArchitectureJudge,
+        ArchitectureSearch,
+    )
+    from dlens.agents._scripted_search import make_scripted_generator, make_scripted_judge
+    from dlens.schemas._downstream import DatasetRef
+    from dlens.tools._inference import MockInferBackend
+    from dlens.tools._training import MockTrainBackend
+
+    def spec(name, depths, widths):
+        return {"name": name, "family": "cnn", "input_shape": (16, 16), "channels": 1,
+                "num_classes": 2, "depths": depths, "widths": widths, "rationale": "x"}
+
+    batch = [spec("a", [1, 1], [8, 16]), spec("boom", [2, 2], [8, 16]),
+             spec("b", [1, 1], [16, 32]), spec("c", [2, 2], [16, 32]),
+             spec("d", [1, 2], [8, 16])]
+
+    def params_m(candidate):
+        if candidate.name == "boom":
+            raise RuntimeError("cannot build boom")
+        return 0.1
+
+    monkeypatch.setattr(arch, "_params_m", params_m)
+    ref = DatasetRef(root="unused", class_names=["x", "y"], image_shape=(16, 16),
+                     num_samples=8)
+    search = ArchitectureSearch(
+        generator=ArchitectureGenerator(model=make_scripted_generator([batch])),
+        judge=ArchitectureJudge(model=make_scripted_judge([3, 2, 1, 0])),
+        train_backend=MockTrainBackend(), infer_backend=MockInferBackend(),
+        num_candidates=5, top_k=2, rounds=1, candidate_epochs=2,
+    )
+    result = asyncio.run(search.search(task_description="x", train_ref=ref, val_ref=ref))
+    payload = result.model_dump(mode="json")
+
+    assert [(f["name"], f["stage"]) for f in payload["round_records"][0]["failed"]] == [
+        ("boom", "build")
+    ]
+    # The judge saw [a, b, c, d] and ranked d > c > b > a; boom was never judged.
+    assert judge_ranks(payload) == {"a": 4, "b": 3, "c": 2, "d": 1}
+
+
+def test_judge_ranks_skip_probe_failure():
+    first = {"proposed": _cands("a", "boom", "b", "c"),
+             "failed": [{"name": "boom", "stage": "probe"}],
+             "judge_ranking": [2, 1, 0]}
+    assert judge_ranks({"round_records": [first]}) == {"a": 3, "b": 2, "c": 1}
+
+
+def test_judge_ranks_keep_evaluate_failure_ranked():
+    first = {"proposed": _cands("a", "boom", "b", "c"),
+             "failed": [{"name": "boom", "stage": "evaluate"}],
+             "judge_ranking": [3, 2, 1, 0]}
+    assert judge_ranks({"round_records": [first]}) == {"a": 4, "boom": 3, "b": 2, "c": 1}
 
 
 def test_judge_ranks_repeated_index_keeps_first_position():
@@ -384,7 +459,16 @@ def test_judge_ranks_repeated_index_keeps_first_position():
     assert judge_ranks(search) == {"a": 2, "b": 1, "c": 3}
 
 
-@pytest.mark.parametrize("ranking", [[0, 3], [0, -1], [0, True], [0, 1.0]])
+def test_judge_ranks_accept_one_shot_iterator():
+    search = {"proposed": _cands("a", "b"), "judge_ranking": iter([1, 0])}
+    assert judge_ranks(search) == {"a": 2, "b": 1}
+
+
+@pytest.mark.parametrize(
+    "ranking",
+    [[0, 3], [0, -1], [0, True], [0, 1.0],
+     [1, 0, True], [1, 0, 1.0], [0, False], [0, 0.0], [0, [1]]],
+)
 def test_judge_ranks_reject_index_outside_judged_list(ranking):
     with pytest.raises(ValueError, match="outside the 3 judged"):
         judge_ranks({"proposed": _cands("a", "b", "c"), "judge_ranking": ranking})

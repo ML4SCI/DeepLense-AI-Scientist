@@ -4,10 +4,10 @@
 
 The Experiment Planner is the reasoning core of the AI-Scientist loop (see
 [WORKFLOW_DESIGN.md](./WORKFLOW_DESIGN.md), agent #6). The earlier version of this
-document proposed two strategies — a ReAct loop vs agentic tree search. **This branch
-implements the ReAct option end to end** and runs it for real; tree search remains an
-open alternative to explore together (the interface below was kept swappable exactly
-for that).
+document proposed two strategies — a ReAct loop vs agentic tree search. **ReAct is the
+default and runs end to end for real.** Random search and a best-first tree search are
+available as opt-in baselines that need no LLM (see [Tree-search strategy](#tree-search-strategy-opt-in)
+below). Whether either beats ReAct at equal compute has not been measured yet (#494).
 
 ## The loop (implemented)
 
@@ -25,9 +25,8 @@ initial (arch, config)
 - **Code:** `agents/_experiment_loop.py` (loop + guards), `agents/_experiment_planner.py`
   (LLM planner + `ReActPlannerStrategy`), `prompts/_planner.py` (metrics-only prompt).
 - **Strategy is swappable:** the loop takes any `PlannerStrategy` (`async decide(state)
-  -> PlannerDecision`). A tree-search strategy (expand several candidate changes,
-  evaluate, prune) can drop in without touching the loop — that's the design space to
-  explore with Pranath.
+  -> PlannerDecision`). Random search (`--strategy random`) and tree search
+  (`--strategy tree`) are opt-in strategies on this same protocol; the loop is unchanged.
 - **Inference is not a decision point** — it only scores the trained model.
 
 ## Knobs the planner can turn (typed, re-validated on application)
@@ -44,6 +43,11 @@ The regularization knobs are implemented for real in `tools/_torch_backends.py`.
 Planner-decided (`report`/`stop`) **plus** code-side guards recorded as
 `[loop guard]` decisions: gap ≤ threshold (default 0.06), no val improvement for 2
 iterations, or the iteration budget (default 4).
+
+If training, the checksum check, inference or the planner's API call fails after the
+first run, the loop raises an `ExperimentLoopError` with the completed runs in `.state`.
+`scripts/run_experiment_loop.py` saves those runs with `"completed": false` and exits 1.
+A diverged training run is still a normal loop-guard stop.
 
 ## How `train_accuracy` is measured
 
@@ -103,13 +107,19 @@ The planner now has TWO cooperating stages:
    generates ~10 buildable candidates -> LLM-as-judge takes the top-4 -> short REAL
    training ranks them -> code-side pruning keeps the best (one optional refinement
    round of variants). Candidates are constrained to the torch backend's buildable
-   space (`resnet`/`cnn` with typed depths/widths) and validated code-side.
+   space (`resnet`/`cnn` with typed depths/widths) and validated code-side. A
+   candidate without `depths` is dropped (listed in `dropped_unbuildable`) unless
+   it is a `resnet`/`cnn` named after a preset (`resnet18`, `resnet34`), because
+   it would train a default-size model under a name that doesn't describe it.
 2. **Closed-loop hyperparameter tuning** (this document's ReAct loop) then tunes
    the winning architecture.
 
 Orchestrated end to end by `scripts/run_ai_scientist.py` (all knobs configurable,
 every phase timed). LLM default is gpt-5.6-luna via the Responses API
-(`dlens.config.build_llm`; gpt-5.2 switchable with DLENS_LLM).
+(`dlens.config.build_llm`; gpt-5.2 switchable with DLENS_LLM). Phase B's planner
+can also run on an open-weight model served locally, with `--planner-provider`
+(see [CONFIGURATION.md](./CONFIGURATION.md#open-weight-planner-opt-in)); Phase A
+and the default stay hosted.
 
 ## Results
 
@@ -147,9 +157,63 @@ requested name. The loop ends with a `[loop guard]` decision instead, also when 
 same decision changes the training config. A custom name set by the caller on the
 starting spec is not checked.
 
+## Tree-search strategy (opt-in)
+
+`TreeSearchPlannerStrategy` (`agents/_tree_planner.py`) is a second non-LLM baseline next to
+random search, built on the same `PlannerStrategy` protocol. It needs no API key and the
+default ReAct path is unchanged.
+
+```
+python scripts/run_experiment_loop.py --strategy tree --planner-seed 0 \
+    --tree-branching 3 --tree-max-depth 3 --max-iterations 8
+```
+
+- The loop still trains one config per iteration, so the budget is the number of training
+  runs (`--max-iterations`). The loop's stop guards (gap closed, patience, collapse,
+  iteration budget) apply exactly as for the other strategies.
+- The strategy keeps a tree of configs. Each node is a training config plus the
+  validation accuracy of the run that trained it. After a node is trained, it is
+  expanded with up to `--tree-branching` children, each one random change to a training
+  field (the same proposer as random search, seeded by `--planner-seed`).
+- The next config trained is the best unevaluated node in the tree: highest parent
+  validation accuracy first, ties to the node created earliest. It can be a sibling or
+  cousin of the config just trained, so the returned update is the difference between the
+  two configs, not a single child step.
+- No config is proposed twice, `--tree-max-depth` caps the depth, and an empty frontier
+  ends the run with a REPORT decision.
+- `experiment_loop_tree.json` records the strategy, seed, branching, depth, epochs run,
+  wall-clock seconds and the full tree (`tree`: node, parent, change, validation accuracy).
+  Decisions are attributed to `tree_search`, never to a model-supplied source.
+
+## Paired planner comparisons
+
+`scripts/compare_planners.py` compares planners under the same training-run
+budget, paired training seeds and stopping conditions. For an offline smoke test
+of the three arms that require no hosted API credentials:
+
+```bash
+uv run python scripts/compare_planners.py --mock --skip-hosted --include-tree \
+    --planner-provider ollama --out-dir results/local_smoke
+```
+
+For real training, replace `--mock` with the dataset arguments and serve the
+selected open-weight model using the [provider settings](CONFIGURATION.md).
+Use `--skip-hosted` with `--planner-provider` or `--include-tree` to omit hosted
+ReAct while comparing at least two strategies. The report records
+`react_model: null` when the hosted arm is omitted.
+
+Tree search and random search use the same seeded proposal generator. Their first
+training change can be identical, and they may share subsequent configurations.
+Differences between the two arms reflect the runs where their search paths diverge.
+
+The report retains the paired differences against random search. When both ReAct
+arms run, `summary.paired_open_weight_minus_react` additionally reports paired
+validation and held-out accuracy differences (open-weight minus hosted), with
+95% seed-level intervals when at least three seeds are available.
+`matched_best_val_accuracy` compares the common completed-run prefix for each pair.
+
 ## Open items (for discussion)
 
-- Tree-search strategy as an alternative `PlannerStrategy` (cost/benefit vs ReAct).
 - Routing `design_model` decisions through the ModelDesignAgent (currently the loop
   applies typed architecture deltas directly — the agent's recommender carries a
   baseline bias we deliberately keep out of the planner's loop).

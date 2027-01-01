@@ -26,10 +26,13 @@ from __future__ import annotations
 import argparse
 import asyncio
 import shutil
+import sys
 import tempfile
 from pathlib import Path
 
-from dlens.agents._experiment_loop import ExperimentLoop
+from pydantic_ai.exceptions import ModelAPIError
+
+from dlens.agents._experiment_loop import ExperimentLoop, PlannerCallError
 from dlens.agents._experiment_planner import ExperimentPlanner, ReActPlannerStrategy
 from dlens.agents._report import ReportAgent
 from dlens.agents._scripted_planner import make_scripted_planner_model, make_scripted_report_model
@@ -50,6 +53,17 @@ def banner(title: str) -> None:
     print(f"\n{RULE}\n  {title}\n{RULE}")
 
 
+def _report_live_error(exc: Exception) -> int:
+    settings = ModelSettings.from_env().describe()
+    print(
+        f"Error: live model call failed ({type(exc).__name__}). "
+        f"Settings: {settings}. "
+        "Start the server, check DLENS_MODEL_* settings, or run without --live.",
+        file=sys.stderr,
+    )
+    return 1
+
+
 def simulate_and_assemble(sim_backend, root: Path, n_images: int = 6) -> DatasetRef:
     """Simulate each substructure class and assemble them into one labelled dataset."""
     raw, dest = root / "raw", root / "dataset"
@@ -60,7 +74,7 @@ def simulate_and_assemble(sim_backend, root: Path, n_images: int = 6) -> Dataset
             substructure_type=cls,
             model_config_name=SimModelConfig.MODEL_II,
             num_images=n_images,
-            z_source=1.5,
+            z_source=1.0,
             axion_mass=1e-23 if cls == SubstructureType.VORTEX else None,
         )
         out = execute_simulation(cfg, backend=sim_backend, output_root=str(raw), make_preview=False)
@@ -81,7 +95,10 @@ async def main() -> int:
     parser.add_argument("--live", action="store_true", help="Use the model from env (API) for planner + report.")
     parser.add_argument("--max-iterations", type=int, default=3)
     args = parser.parse_args()
-
+    if args.max_iterations < 1:
+        parser.error(
+            f"argument --max-iterations: must be at least 1 (got {args.max_iterations})"
+        )
     banner("AI-Scientist pipeline — end to end")
     if args.live:
         print(f"  Mode: LIVE — {ModelSettings.from_env().describe()}")
@@ -125,12 +142,16 @@ async def main() -> int:
             loss="cross_entropy", optimizer="adamw", learning_rate=3e-4,
             batch_size=32, epochs=10, weight_decay=1e-4, lr_scheduler="cosine",
         )
-        state = await loop.run(
-            hypothesis=hypothesis,
-            train_ref=dataset, val_ref=dataset,
-            architecture=architecture, training_config=training_config,
-            max_iterations=args.max_iterations,
-        )
+        try:
+            state = await loop.run(
+                hypothesis=hypothesis,
+                train_ref=dataset, val_ref=dataset,
+                architecture=architecture, training_config=training_config,
+                max_iterations=args.max_iterations,
+            )
+        except PlannerCallError as exc:
+            return _report_live_error(exc)
+
         for run in state.runs:
             acc = run.analysis_result.accuracy if run.analysis_result else None
             decision = run.planner_decision.action.value if run.planner_decision else "-"
@@ -139,7 +160,11 @@ async def main() -> int:
                   f"acc={acc_s}  ->  planner: {decision}")
 
     banner("3. Report")
-    report = (await report_agent.write(state)).output
+    try:
+        report = (await report_agent.write(state)).output
+    except ModelAPIError as exc:
+        return _report_live_error(exc)
+
     print(f"  {report.title}")
     print(f"  best_accuracy     : {report.best_accuracy}")
     print(f"  final_architecture: {report.final_architecture}")

@@ -12,7 +12,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
 from dlens.schemas._downstream import AnalysisResult, InferResult, TrainResult
@@ -33,12 +33,14 @@ class PlannerAction(str, Enum):
 class PlannerDecision(BaseModel):
     """A planner decision: next stage + rationale + parameter overrides."""
 
+    model_config = ConfigDict(extra="forbid")
+
     action: PlannerAction = Field(description="Next stage to route to.")
     rationale: str = Field(description="Why this decision was made.")
     updated_params: dict[str, Any] = Field(
         default_factory=dict, description="Parameter overrides for the next stage."
     )
-    source: SkipJsonSchema[Literal["planner", "loop_guard"]] = Field(
+    source: SkipJsonSchema[Literal["planner", "loop_guard", "random_search", "tree_search"]] = Field(
         default="planner",
         description="Component that generated the effective decision.",
     )
@@ -72,6 +74,23 @@ class ExperimentRun(BaseModel):
     infer_result: Optional[InferResult] = None
     analysis_result: Optional[AnalysisResult] = None
     planner_decision: Optional[PlannerDecision] = None
+    shadow_planner_decision: Optional[PlannerDecision] = Field(
+        default=None,
+        exclude_if=lambda v: v is None,
+        description="Unapplied recommendation from an opt-in shadow planner call.",
+    )
+    shadow_guard_kind: Optional[
+        Literal["gap_closed", "patience", "iteration_budget"]
+    ] = Field(
+        default=None,
+        exclude_if=lambda v: v is None,
+        description="Pre-planner guard kind for an eligible shadow planner attempt.",
+    )
+    shadow_planner_error: Optional[str] = Field(
+        default=None,
+        exclude_if=lambda v: v is None,
+        description="Bounded failure category when a shadow planner call fails.",
+    )
 
 
 class ExperimentState(BaseModel):

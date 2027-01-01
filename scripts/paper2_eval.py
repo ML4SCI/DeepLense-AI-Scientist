@@ -15,14 +15,25 @@ import argparse
 import ast
 import asyncio
 import json
+import math
+import os
 import re
 import time
-import os
 
-from dlens.agents._models import OpenAIModel
+from dlens.agents._models import OpenAIModel, needs_responses_api
 from dlens.agents._simulation_codegen import SimulationCodegenAgent, validate_output
 from dlens.schemas._codegen import SimSpec
 from dlens.tools._sandbox import get_sandbox
+
+
+def _build_openai_model(model_id: str):
+    """Build the OpenAI model for an id (gpt-5.6* needs the Responses API)."""
+    if needs_responses_api(model_id):
+        from pydantic_ai.models.openai import OpenAIResponsesModel
+
+        return OpenAIResponsesModel(model_id)
+    return OpenAIModel(model_name=model_id)
+
 
 FAILURE_PATTERNS = [
     ("wrong_signature", r"unexpected keyword argument|takes \d+ positional|got multiple values"),
@@ -94,8 +105,17 @@ async def main() -> int:
     p.add_argument("--model", default="gpt-5.2")
     p.add_argument("--max-retries", type=int, default=3)
     p.add_argument("--timeout", type=float, default=240.0)
-    p.add_argument("--out", required=True)
+    p.add_argument("--out", type=os.path.expanduser, required=True)
     args = p.parse_args()
+
+    if args.repeats < 1:
+        p.error(f"argument --repeats: must be at least 1 (got {args.repeats})")
+    if args.max_retries < 1:
+        p.error(f"argument --max-retries: must be at least 1 (got {args.max_retries})")
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        p.error(
+            f"argument --timeout: must be a finite positive number (got {args.timeout})"
+        )
 
     arms = [arm.strip() for arm in args.arms.split(",")]
     if (
@@ -106,6 +126,12 @@ async def main() -> int:
         p.error("--arms must contain unique values: grounded and/or ungrounded")
 
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
+
+    if os.path.isdir(args.out):
+        p.error(
+            f"argument --out: {args.out} is a directory; "
+            f"pass a file path such as {os.path.join(args.out, 'results.json')}"
+        )
 
     if args.prompts == "canonical":
         from dlens.data.sim_prompts import SYNTHETIC_PROMPTS
@@ -122,7 +148,7 @@ async def main() -> int:
     for arm in arms:
         grounded = arm == "grounded"
         agent = SimulationCodegenAgent(
-            model=OpenAIModel(model_name=args.model), sandbox=sandbox,
+            model=_build_openai_model(args.model), sandbox=sandbox,
             max_retries=args.max_retries, grounded=grounded,
         )
         print(f"\n===== ARM: {arm} (model={args.model}, prompts={len(prompts)}, "

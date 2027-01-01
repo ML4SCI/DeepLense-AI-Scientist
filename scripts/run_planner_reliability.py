@@ -22,7 +22,10 @@ for the write-up, not ground truth — the rationale text is kept so the
 classification can be re-read by hand.
 
     DLENS_LLM=gpt-5.2 .venv/bin/python scripts/run_planner_reliability.py \\
-        --out docs/agent_reliability/e1_planner.json --trials 20
+        --out /tmp/e1_planner.json --trials 20
+
+Refuses to write over the published ``docs/agent_reliability/e1_planner.json``:
+trials are written as they finish, so a failed run would replace it at once.
 """
 
 from __future__ import annotations
@@ -35,15 +38,23 @@ import math
 import os
 import time
 from collections import Counter
+from pathlib import Path
 
 from dlens.config import _env
+from dlens.tools._console import escape_unencodable_stdout
 
-BASE_STATE = "docs/paper_run.json"
+REPO_ROOT = Path(__file__).resolve().parent.parent
+BASE_STATE = REPO_ROOT / "docs" / "paper_run.json"
+AI_SCIENTIST_STATE = REPO_ROOT / "docs" / "ai_scientist_run.json"
+PUBLISHED_E1_ARTIFACT = (
+    REPO_ROOT / "docs" / "agent_reliability" / "e1_planner.json"
+)
 
 
 def _base_run_state() -> dict:
     """A real serialized ExperimentState to use as the template."""
-    d = json.load(open(BASE_STATE))
+    with open(BASE_STATE, encoding="utf-8") as fh:
+        d = json.load(fh)
     return copy.deepcopy(d["arms"]["resnet34_ref"]["trajectory"])
 
 
@@ -74,8 +85,10 @@ def build_states() -> dict[str, dict]:
     recorded = base["runs"][0]
     rec_conf = recorded["analysis_result"]["confusion_matrix"]
 
-    healthy_src = json.load(open(BASE_STATE))["arms"]["resnet34_ref"]["trajectory"]["runs"][1]
-    ai0 = json.load(open("docs/ai_scientist_run.json"))["tuning"]["runs"][0]
+    with open(BASE_STATE, encoding="utf-8") as fh:
+        healthy_src = json.load(fh)["arms"]["resnet34_ref"]["trajectory"]["runs"][1]
+    with open(AI_SCIENTIST_STATE, encoding="utf-8") as fh:
+        ai0 = json.load(fh)["tuning"]["runs"][0]
 
     states = {
         "overfit": {
@@ -175,20 +188,54 @@ def entropy(counter: Counter) -> float:
 
 
 async def main() -> int:
+    escape_unencodable_stdout()
     p = argparse.ArgumentParser()
-    p.add_argument("--out", required=True)
+    p.add_argument("--out", type=os.path.expanduser, required=True)
     p.add_argument("--trials", type=int, default=20)
     p.add_argument("--model", default=_env("DLENS_LLM") or "gpt-5.2")
     p.add_argument("--states", default="overfit,healthy,underfit,collapsed")
     args = p.parse_args()
+
+    if args.trials < 1:
+        p.error(f"argument --trials: must be at least 1 (got {args.trials})")
+    states = build_states()
+    wanted = [s.strip() for s in args.states.split(",") if s.strip()]
+    unknown = [s for s in wanted if s not in states]
+    if unknown:
+        p.error(
+            f"argument --states: unknown state(s) {', '.join(unknown)}; "
+            f"valid states: {', '.join(states)}"
+        )
+    if not wanted:
+        p.error(
+            "argument --states: must name at least one state; "
+            f"valid states: {', '.join(states)}"
+        )
+    repeated = list(dict.fromkeys(s for s in wanted if wanted.count(s) > 1))
+    if repeated:
+        p.error(
+            f"argument --states: repeated state(s) {', '.join(repeated)}; "
+            "name each state once"
+        )
+
+    out_path = Path(args.out).expanduser().resolve()
+    published_path = PUBLISHED_E1_ARTIFACT.resolve()
+    
+    if out_path == published_path or (
+        out_path.exists()
+        and published_path.exists()
+        and out_path.samefile(published_path)
+    ):
+        p.error(
+            f"argument --out: refusing to overwrite the published E1 artifact "
+            f"{PUBLISHED_E1_ARTIFACT}; pass a separate output path"
+        )
 
     from dlens.agents._experiment_planner import ExperimentPlanner
     from dlens.agents._models import OpenAIModel
     from dlens.schemas._experiment import ExperimentState
 
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
-    states = build_states()
-    wanted = [s.strip() for s in args.states.split(",") if s.strip()]
     planner = ExperimentPlanner(model=OpenAIModel(model_name=args.model))
 
     out = {"model": args.model, "trials": args.trials,

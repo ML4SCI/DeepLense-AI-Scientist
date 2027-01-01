@@ -33,6 +33,9 @@ class InstrumentBlock(BaseModel):
     exposure_time=None, background_rms=None, ...)`` — camelCase in this version.
     """
 
+    # Reject unknown keys so a typo like ``exposure`` fails instead of being dropped.
+    model_config = ConfigDict(extra="forbid")
+
     # Field names intentionally match 1.9.2's camelCase arguments.
     numPix: int = Field(description="Pixels per axis of the simulated image.")
     deltaPix: float = Field(description="Pixel scale in arcsec/pixel.")
@@ -50,6 +53,9 @@ class PSFBlock(BaseModel):
     1.9.2 has NO 'sigma' argument (a common version-blend); Gaussian PSFs take
     ``fwhm``. ``pixel_size`` should equal the grid's ``deltaPix``.
     """
+
+    # Reject unknown keys; ``sigma`` is a common version-blend for ``fwhm``.
+    model_config = ConfigDict(extra="forbid")
 
     psf_type: str = Field(default="GAUSSIAN", description="'GAUSSIAN' | 'PIXEL' | 'NONE'.")
     fwhm: Optional[float] = Field(
@@ -70,7 +76,10 @@ class LensParameterSet(BaseModel):
     inputs, not ImageModel kwargs).
     """
 
-    model_config = ConfigDict(protected_namespaces=())
+    # ``extra="forbid"`` makes a misspelled field (e.g. ``axion_mass_ev``) an
+    # error instead of a silent drop. The per-profile dicts in ``kwargs_lens``
+    # and ``kwargs_source`` stay plain dicts; their keys are the validator's job.
+    model_config = ConfigDict(protected_namespaces=(), extra="forbid")
 
     z_lens: float = Field(description="Lens (deflector) redshift.")
     z_source: float = Field(description="Source galaxy redshift (must exceed z_lens).")
@@ -127,6 +136,12 @@ class ParamValidationResult(BaseModel):
         default=None,
         description="Aperture-integrated SNR estimate, when computable from "
         "amp/R_sersic/exposure/noise.",
+    )
+    notes: list[str] = Field(
+        default_factory=list,
+        exclude_if=lambda v: not v,
+        description="What to expect from a set, whether or not it passes; notes never "
+        "change ``passed``. Left out of the saved result when empty.",
     )
 
 
@@ -207,7 +222,9 @@ class TwoStageResult(BaseModel):
     param_validation: ParamValidationResult
     extraction_attempts: int = Field(description="Extraction attempts made (retries on failure).")
     codegen: Optional[CodegenResult] = Field(
-        default=None, description="Code-generation outcome; None if extraction never validated."
+        default=None,
+        description="Code-generation outcome; None if extraction never validated or the "
+        "request isn't supported (see ``unsupported_reason``).",
     )
     code_param_comparison: Optional[CodeParamComparison] = Field(
         default=None,
@@ -223,6 +240,11 @@ class TwoStageResult(BaseModel):
         default_factory=list,
         description="One record per outer codegen pass, INCLUDING passes L3 "
         "rejected. Runs recorded before 2026-08-10 have an empty log.",
+    )
+    unsupported_reason: Optional[str] = Field(
+        default=None,
+        description="Why the run stopped before code generation: the request asks for "
+        "substructure, which this path can't render yet. None for every other outcome.",
     )
     ok: bool = Field(
         description="True if parameters validated, generated code passed the sandbox, "

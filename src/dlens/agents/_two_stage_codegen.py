@@ -26,6 +26,7 @@ from dlens.schemas._lens_params import (
     ParamValidationResult,
     TwoStageResult,
 )
+from dlens.schemas._simulation import SubstructureType
 from dlens.tools._code_param_check import compare_code_to_params
 from dlens.tools._param_validator import ValidationRanges, validate_parameters
 
@@ -44,8 +45,40 @@ def params_to_codegen_notes(params: LensParameterSet) -> str:
     )
 
 
+_MAX_NOTE_MESSAGE_CHARS = 300
+
+
+def _caller_notes_section(caller_notes: str) -> str:
+    if not caller_notes:
+        return ""
+    return (
+        "\n\nAdditional caller notes (the validated parameter values above "
+        "take precedence if these notes disagree):\n"
+        + caller_notes
+    )
+
+
+def _limit_note_message(message: str) -> str:
+    if len(message) <= _MAX_NOTE_MESSAGE_CHARS:
+        return message
+    overflow = len(message) - _MAX_NOTE_MESSAGE_CHARS
+    return f"{message[:_MAX_NOTE_MESSAGE_CHARS]}... [truncated {overflow} characters]"
+
+
+def _unsupported_reason(substructure: SubstructureType) -> str:
+    return (
+        f"The request asks for {substructure.value!r} substructure, which the two-stage path "
+        "doesn't support yet. DataSimulationAgent and the direct path "
+        "(SimulationCodegenAgent) can render it."
+    )
+
+
 class TwoStageSimulationAgent:
-    """Extract -> validate (deterministic, bounded retries) -> generate code."""
+    """Extract -> validate (deterministic, bounded retries) -> generate code.
+
+    A request for substructure stops before the code stage, with ``ok=False`` and
+    the reason in ``unsupported_reason``.
+    """
 
     def __init__(
         self,
@@ -56,6 +89,24 @@ class TwoStageSimulationAgent:
         max_extraction_retries: int = 3,
         max_codegen_passes: int = 2,
     ) -> None:
+        if (
+            isinstance(max_extraction_retries, bool)
+            or not isinstance(max_extraction_retries, int)
+            or max_extraction_retries < 0
+        ):
+            raise ValueError(
+                f"max_extraction_retries must be a non-negative integer, "
+                f"got {max_extraction_retries!r}"
+            )
+        if (
+            isinstance(max_codegen_passes, bool)
+            or not isinstance(max_codegen_passes, int)
+            or max_codegen_passes < 1
+        ):
+            raise ValueError(
+                f"max_codegen_passes must be an integer >= 1, "
+                f"got {max_codegen_passes!r}"
+            )
         self.extractor = extractor or ParamExtractionAgent()
         self.codegen = codegen or SimulationCodegenAgent()
         self.ranges = ranges
@@ -77,6 +128,16 @@ class TwoStageSimulationAgent:
             extracted = (await self.extractor.extract(query, last_error=last_error)).output
             params, reasoning = extracted.params, extracted.reasoning
             validation = validate_parameters(params, self.ranges)
+            if extracted.substructure is not SubstructureType.NO_SUBSTRUCTURE:
+                # The set has no place for the recipe's subhalos or vortex, so the code check
+                # rejects a script that renders them (#1262). No retry: its feedback asks the
+                # extractor for a fix, and the easiest one is to drop the substructure.
+                return TwoStageResult(
+                    reasoning=reasoning, spec=spec, params=params,
+                    param_validation=validation, extraction_attempts=attempt,
+                    codegen=None, ok=False,
+                    unsupported_reason=_unsupported_reason(extracted.substructure),
+                )
             if validation.passed:
                 break
             last_error = "\n".join(validation.messages)
@@ -91,7 +152,11 @@ class TwoStageSimulationAgent:
         # AST diff proves it used the validated parameters. Divergence triggers
         # a fresh pass carrying the exact per-field feedback (bounded).
         base_notes = params_to_codegen_notes(params)
-        notes = base_notes
+        caller_notes = _caller_notes_section(spec.notes)
+        # The AST diff only reads numPix from the script; the sandbox check must
+        # confirm that the saved image actually has that size.
+        num_pix = params.kwargs_data.numPix
+        notes = base_notes + caller_notes
         codegen_result = None
         comparison = None
         # Every pass is recorded, accepted or not: a rejected program is the
@@ -99,7 +164,9 @@ class TwoStageSimulationAgent:
         pass_log: list[CodegenPassRecord] = []
         for cpass in range(1, self.max_codegen_passes + 1):
             codegen_spec = SimSpec(description=spec.description, notes=notes)
-            codegen_result = await self.codegen.generate_and_validate(codegen_spec)
+            codegen_result = await self.codegen.generate_and_validate(
+                codegen_spec, expected_shape=(num_pix, num_pix)
+            )
             record = CodegenPassRecord(
                 pass_index=cpass,
                 code=codegen_result.code,
@@ -124,8 +191,9 @@ class TwoStageSimulationAgent:
                 base_notes
                 + "\n\nThe previous script did not verifiably use the validated "
                 "parameters:\n- "
-                + "\n- ".join(comparison.messages)
+                + "\n- ".join(_limit_note_message(m) for m in comparison.messages)
                 + "\nRewrite the script using the validated values as literals."
+                + caller_notes
             )
         return TwoStageResult(
             reasoning=reasoning, spec=spec, params=params,
