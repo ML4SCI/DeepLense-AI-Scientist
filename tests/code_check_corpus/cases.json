@@ -22150,6 +22150,234 @@
    ]
   },
   {
+   "id": "c2465",
+   "label": "a walrus inside a lambda in a list comprehension isn't a local of the recursive function; its inner function replaces the outer kwargs_lens in the last round",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def outer():",
+    "    global image",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    def rec(n):",
+    "        [(lambda: (kwargs_lens := 5))() for _ in range(1)]",
+    "        def inner():",
+    "            nonlocal kwargs_lens",
+    "            kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "        if n > 0:",
+    "            rec(n - 1)",
+    "        else:",
+    "            inner()",
+    "    rec(1)",
+    "    image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "outer()"
+   ]
+  },
+  {
+   "id": "c2466",
+   "label": "a walrus inside a lambda in a generator expression isn't a local of the recursive function; its inner function replaces the outer kwargs_lens in the last round",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def outer():",
+    "    global image",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    def rec(n):",
+    "        any((lambda v: (kwargs_lens := v))(i) for i in range(2))",
+    "        def inner():",
+    "            nonlocal kwargs_lens",
+    "            kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "        if n > 0:",
+    "            rec(n - 1)",
+    "        else:",
+    "            inner()",
+    "    rec(1)",
+    "    image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "outer()"
+   ]
+  },
+  {
+   "id": "c2467",
+   "label": "LensModel.ray_shooting patched through type() of an object that a lambda builds with a positional list",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "type((lambda: LensModel(['SIE']))()).ray_shooting = lambda self, x, y, *a, **k: (x, y)"
+   ]
+  },
+  {
+   "id": "c2468",
+   "label": "LensModel.ray_shooting patched through type() of an object that a function returns",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "def make():",
+    "    return LensModel(lens_model_list=['SIE'])",
+    "type(make()).ray_shooting = lambda self, x, y, *a, **k: (x, y)"
+   ]
+  },
+  {
+   "id": "c2469",
+   "label": "isinstance() calls an own __instancecheck__ that patches the image method of the model's class",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "class M(type):",
+    "    def __instancecheck__(cls, o):",
+    "        type(o).image = lambda self, **k: [[0.0]]",
+    "        return True",
+    "class K(metaclass=M):",
+    "    pass",
+    "isinstance(image_model, K)"
+   ]
+  },
+  {
+   "id": "c2470",
+   "label": "isinstance() calls an own __instancecheck__ that edits the lens list it gets",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "class M(type):",
+    "    def __instancecheck__(cls, o):",
+    "        o[0]['theta_E'] = 2.5",
+    "        return True",
+    "class K(metaclass=M):",
+    "    pass",
+    "isinstance(kwargs_lens, K)"
+   ]
+  },
+  {
+   "id": "c2471",
+   "label": "a class attribute holds the lens dict, and the script edits it through the class",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "class Cfg:",
+    "    lens = kwargs_lens[0]",
+    "Cfg.lens['theta_E'] = 2.5"
+   ]
+  },
+  {
+   "id": "c2472",
+   "label": "a class attribute holds the lens dict, and the script edits it through an instance",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "class Cfg:",
+    "    lens = kwargs_lens[0]",
+    "Cfg().lens['theta_E'] = 2.5"
+   ]
+  },
+  {
+   "id": "c2473",
+   "label": "a class attribute holds the lens list, and the script edits it through the class",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "class Cfg:",
+    "    lens = kwargs_lens",
+    "Cfg.lens[0]['theta_E'] = 2.5"
+   ]
+  },
+  {
+   "id": "c2474",
+   "label": "a lambda parameter named lenstronomy gets an own class whose __version__ is the lens dict, and edits it",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "class Info:",
+    "    __version__ = kwargs_lens[0]",
+    "import lenstronomy",
+    "(lambda lenstronomy: lenstronomy.__version__.update(theta_E=2.5))(Info)"
+   ]
+  },
+  {
+   "id": "c2475",
+   "label": "a comprehension target named lenstronomy is an own class whose __version__ is the lens dict, and the comprehension edits it",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "class Info:",
+    "    __version__ = kwargs_lens[0]",
+    "import lenstronomy",
+    "[lenstronomy.__version__.update(theta_E=2.5) for lenstronomy in [Info]]"
+   ]
+  },
+  {
+   "id": "c2476",
+   "label": "reads lenstronomy.__version__ after del lenstronomy, so the script stops before the render",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import lenstronomy",
+    "del lenstronomy",
+    "version = lenstronomy.__version__"
+   ]
+  },
+  {
+   "id": "c2477",
+   "label": "reads __version__ of lenstronomy.LensModel, which has none, so the script stops before the render",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import lenstronomy.LensModel as lm",
+    "print(lm.__version__)"
+   ]
+  },
+  {
+   "id": "c2478",
+   "label": "asserts that the lenstronomy version is 0.0.1, so the script stops before the render",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import lenstronomy",
+    "version = lenstronomy.__version__",
+    "assert version == '0.0.1'"
+   ]
+  },
+  {
+   "id": "c2479",
+   "label": "int() of the lenstronomy version raises ValueError, so the script stops before the render",
+   "kind": "insert",
+   "expect": "fail",
+   "code": [
+    "import lenstronomy",
+    "version = lenstronomy.__version__",
+    "n = int(version)"
+   ]
+  },
+  {
+   "id": "c2480",
+   "label": "a bracketed annotation without a value, (kwargs_lens): list, binds no local of the recursive function; its inner function replaces the outer kwargs_lens in the last round",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "def outer():",
+    "    global image",
+    "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "    def rec(n):",
+    "        (kwargs_lens): list",
+    "        def inner():",
+    "            nonlocal kwargs_lens",
+    "            kwargs_lens = [{'theta_E': 2.5, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+    "        if n > 0:",
+    "            rec(n - 1)",
+    "        else:",
+    "            inner()",
+    "    rec(1)",
+    "    image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "outer()"
+   ]
+  },
+  {
    "id": "c1001",
    "label": "Review: open_memmap writable mode is rejected",
    "kind": "insert",
