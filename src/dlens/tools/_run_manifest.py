@@ -90,7 +90,8 @@ def build_run_manifest(
 
     for run in state.runs:
         train_result = run.train_result
-        if train_result is None:
+        # A reused run trained nothing: its checkpoint is listed under the earlier run.
+        if train_result is None or run.reused_from_iteration is not None:
             continue
 
         provenance = train_result.provenance

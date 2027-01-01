@@ -227,19 +227,22 @@ async def _run_arm(
     score = compute_analysis(prediction, test.class_names)
     trajectory = []
     peak = float("-inf")
-    for run, seconds in zip(state.runs, timed.seconds, strict=True):
+    trained = iter(timed.seconds)
+    for run in state.runs:
+        reused = run.reused_from_iteration is not None
         accuracy = run.analysis_result.accuracy
         peak = max(peak, accuracy)
         trajectory.append(
             {
                 "iteration": run.iteration,
                 "training_config": run.training_config.model_dump(mode="json"),
-                "epochs_run": run.train_result.epochs_run,
-                "training_seconds": seconds,
+                "epochs_run": 0 if reused else run.train_result.epochs_run,
+                "training_seconds": 0.0 if reused else next(trained),
                 "train_accuracy": run.train_result.metrics.get("train_accuracy"),
                 "val_accuracy": accuracy,
                 "best_val_accuracy": peak,
                 "decision": run.planner_decision.model_dump(mode="json"),
+                **({"reused_from_iteration": run.reused_from_iteration} if reused else {}),
             }
         )
     provenance = best.train_result.provenance
@@ -247,8 +250,8 @@ async def _run_arm(
         "arm": arm,
         "seed": seed,
         "provenance": provenance.model_dump(mode="json") if provenance else None,
-        "training_runs": len(state.runs),
-        "epochs_run": sum(run.train_result.epochs_run for run in state.runs),
+        "training_runs": len(timed.seconds),
+        "epochs_run": sum(row["epochs_run"] for row in trajectory),
         "training_seconds": sum(timed.seconds) + sum(timed.diverged_seconds),
         "diverged_training_seconds": sum(timed.diverged_seconds, 0.0),
         "planner_seconds": planner.planner_seconds,
@@ -272,6 +275,12 @@ async def _run_arm(
     return row
 
 
+def _best_after(row: dict, training_runs: int) -> float:
+    """Best validation accuracy after this many training runs; a reused run is not one."""
+    trained = [step for step in row["trajectory"] if "reused_from_iteration" not in step]
+    return trained[training_runs - 1]["best_val_accuracy"]
+
+
 def _paired_difference(by_seed: list[dict], arm: str, reference: str) -> dict:
     """Compare each arm with its reference at the same seed."""
     pairs = [(group[arm], group[reference]) for group in by_seed]
@@ -284,8 +293,7 @@ def _paired_difference(by_seed: list[dict], arm: str, reference: str) -> dict:
         "matched_runs": matched,
         "matched_best_val_accuracy": seed_interval(
             [
-                a["trajectory"][n - 1]["best_val_accuracy"]
-                - b["trajectory"][n - 1]["best_val_accuracy"]
+                _best_after(a, n) - _best_after(b, n)
                 for (a, b), n in zip(pairs, matched, strict=True)
             ]
         ),
@@ -293,7 +301,7 @@ def _paired_difference(by_seed: list[dict], arm: str, reference: str) -> dict:
 
 
 def _summary(by_seed: list[dict]) -> dict:
-    """Pair within each seed, including a comparison at equal completed run counts."""
+    """Pair within each seed, including a comparison at equal training run counts."""
     metrics = (
         "best_val_accuracy",
         "test_accuracy",

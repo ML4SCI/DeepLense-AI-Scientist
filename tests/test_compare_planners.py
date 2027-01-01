@@ -34,7 +34,8 @@ def test_mock_uses_same_budget_and_stop_guards(
     for name in ("build_llm", "build_dataset_ref", "TorchTrainBackend", "TorchInferBackend"):
         monkeypatch.setattr(cli, name, unexpected)
     flags = ["--include-tree"] if include_tree else []
-    report = _run(tmp_path / "out", "--mock", "--seeds", "9", "--max-runs", str(budget), *flags)
+    # At this seed no arm goes back to an earlier setup, so every iteration trains.
+    report = _run(tmp_path / "out", "--mock", "--seeds", "8", "--max-runs", str(budget), *flags)
     assert report["mode"] == "mock" and report["react_model"] == "scripted"
     assert report["max_runs"] == budget
     (group,) = report["runs"]
@@ -113,6 +114,43 @@ def test_training_seconds_unchanged_without_divergence(tmp_path, monkeypatch):
         assert [step["training_seconds"] for step in row["trajectory"]] == [1.0, 2.0, 4.0]
         summary = report["summary"]["arms"][arm]
         assert summary["diverged_training_seconds"]["values"] == [0.0]
+
+
+def test_returning_to_a_measured_config_costs_no_training(tmp_path, monkeypatch):
+    # At seed 9 the random planner's second move takes its first one back.
+    _use_timed_backend(monkeypatch, [1.0, 2.0, 4.0])
+    report = _run(tmp_path / "out", "--mock", "--seeds", "9", "--max-runs", "3")
+    row = report["runs"][0]["random"]
+    first, _, repeat = row["trajectory"]
+    assert repeat["training_config"] == first["training_config"]
+    assert repeat["reused_from_iteration"] == 0 and "reused_from_iteration" not in first
+    assert repeat["val_accuracy"] == first["val_accuracy"]
+    assert [step["training_seconds"] for step in row["trajectory"]] == [1.0, 2.0, 0.0]
+    assert row["training_seconds"] == 3.0
+    assert row["training_runs"] == 2
+    assert repeat["epochs_run"] == 0
+    assert row["epochs_run"] == first["epochs_run"] + row["trajectory"][1]["epochs_run"]
+
+
+def test_matched_comparison_counts_training_runs_not_reused_ones():
+    def arm(*steps):
+        rows = [
+            {"best_val_accuracy": best, **({"reused_from_iteration": 0} if reused else {})}
+            for best, reused in steps
+        ]
+        return {
+            "best_val_accuracy": rows[-1]["best_val_accuracy"],
+            "test_accuracy": 0.5,
+            "training_runs": sum(not reused for _, reused in steps),
+            "trajectory": rows,
+        }
+
+    # Both arms trained three setups; "a" also went back to its first one in between.
+    a = arm((0.5, False), (0.5, False), (0.5, True), (0.75, False))
+    b = arm((0.25, False), (0.5, False), (0.5, False))
+    diff = cli._paired_difference([{"a": a, "b": b}], "a", "b")
+    assert diff["matched_runs"] == [3]
+    assert diff["matched_best_val_accuracy"]["values"] == [0.25]
 
 
 @pytest.fixture

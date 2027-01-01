@@ -157,6 +157,20 @@ def test_random_cli_never_builds_llm(monkeypatch, tmp_path, flags, seed):
     assert not (tmp_path / "experiment_loop_trajectory.json").exists()
 
 
+def test_random_cli_counts_no_epochs_for_a_reused_run(monkeypatch, tmp_path):
+    monkeypatch.setattr(cli, "_ref", lambda *args: dataset())
+    monkeypatch.setattr(cli, "TorchTrainBackend", lambda **kw: MockTrainBackend())
+    monkeypatch.setattr(cli, "TorchInferBackend", MockInferBackend)
+    # At seed 9 the second move takes the first one (12 -> 6 epochs) back.
+    argv = ["run_experiment_loop.py", "--data-root", str(tmp_path), "--strategy", "random"]
+    monkeypatch.setattr(sys, "argv", [*argv, "--planner-seed", "9", "--max-iterations", "3"])
+    assert asyncio.run(cli.main()) == 0
+    data = json.loads((tmp_path / "experiment_loop_random.json").read_text())
+    assert [r.get("reused_from_iteration") for r in data["runs"]] == [None, None, 0]
+    assert [r["train_result"]["epochs_run"] for r in data["runs"]] == [12, 6, 12]
+    assert data["epochs_run"] == 18
+
+
 @pytest.mark.parametrize(
     "flags",
     [

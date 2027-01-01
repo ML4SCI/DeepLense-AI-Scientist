@@ -90,6 +90,8 @@ def trajectory_json(state) -> list[dict]:
                 if r.planner_decision and r.planner_decision.planner_decision
                 else None
             ),
+            **({"reused_from_iteration": r.reused_from_iteration}
+               if r.reused_from_iteration is not None else {}),
         })
     return trajectory
 
