@@ -7399,3 +7399,47 @@ def test_699_valid_lenstronomy_builder_provenance_passes(old, new):
 def test_699_unproven_builder_call_fails(label, prog):
     comp = compare_code_to_params(prog, _PARAMS)
     assert not comp.passed, f"{label} unexpectedly passed"
+
+
+_PSF_LINE = "psf_class = PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)"
+_PSF_IMPORT = "from lenstronomy.Data.psf import PSF"
+_IM_IMPORT = "from lenstronomy.ImSim.image_model import ImageModel"
+_MODEL = _IMAGE_MODEL_PROGRAM[
+    _IMAGE_MODEL_PROGRAM.index("image_model = ImageModel(") : _IMAGE_MODEL_PROGRAM.index(_RENDER)
+]
+_LENS_AND_SOURCE = (
+    "lens_model = LensModel(lens_model_list=lens_model_list)\n"
+    "source_model = LightModel(light_model_list=source_model_list)\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("replacements", "render"),
+    [
+        # A foreign builder must not leave the script's correct, unused lenstronomy objects as "the only ones".
+        ([(_IM_IMPORT, "from mylib import ImageModel"), (_MODEL, _LENS_AND_SOURCE)],
+         "image_model = ImageModel('HST')\nimage = image_model.simulate()"),
+        ([(_IM_IMPORT + "\n", "import mylib\n"), (_MODEL, _LENS_AND_SOURCE)],
+         "other = mylib.PSF(psf_type='GAUSSIAN', fwhm=0.6)\nimage = mylib.render(other)"),
+        ([(_IM_IMPORT, "from mylib import render"), (_MODEL, _LENS_AND_SOURCE.split("\n")[1] + "\n"),
+          ("from lenstronomy.LensModel.lens_model import LensModel", "from mylib import LensModel")],
+         "image = render(LensModel(['SIS']))"),
+        # A foreign builder in a default argument.
+        ([(_PSF_IMPORT, "from mylib import PSF"), (_PSF_LINE + "\n", ""), (_MODEL, "")],
+         "def render(psf_class=" + _PSF_LINE[len("psf_class = "):] + "):\n"
+         + "".join("    " + line + "\n" for line in _MODEL.splitlines())
+         + "    return " + _RENDER[len("image = "):] + "\nimage = render()"),
+        # A builder name that only another module's star import can bind.
+        ([("import sys\n", "import sys\nfrom mylib import *\n"), (_PSF_IMPORT + "\n", "")], _RENDER),
+    ],
+    ids=[
+        "own-image-model", "own-psf-unused-real-one", "own-lens-model-no-image-model", "own-psf-as-default",
+        "own-psf-from-star-import",
+    ],
+)
+def test_699_foreign_builder_leaves_the_component_unresolved(replacements, render):
+    prog = _IMAGE_MODEL_PROGRAM.replace(_RENDER, render)
+    for old, new in replacements:
+        assert old in prog
+        prog = prog.replace(old, new)
+    assert not compare_code_to_params(prog, _PARAMS).passed

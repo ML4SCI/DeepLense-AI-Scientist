@@ -1911,6 +1911,7 @@ def _builder_provenance(
     sites = binding_sites if binding_sites is not None else _binding_sites(tree)
     direct_ok: Counter[str] = Counter()
     module_ok: Counter[str] = Counter()
+    foreign_star = False
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
@@ -1928,8 +1929,12 @@ def _builder_provenance(
                 module_ok[bound] += 1
                 if alias.name == bound and bound in _BUILDERS:
                     direct_ok[bound] += 1
+        elif isinstance(node, ast.ImportFrom) and any(alias.name == "*" for alias in node.names):
+            foreign_star = True
+    # A name the script never binds still counts, unless another module's star import may bind it.
     direct = frozenset(
-        name for name in _BUILDERS if sites[name] == 0 or direct_ok[name] == sites[name]
+        name for name in _BUILDERS
+        if direct_ok[name] == sites[name] and (sites[name] or not foreign_star)
     )
     module_roots = frozenset(
         name for name, count in module_ok.items() if count == sites[name]
@@ -4626,7 +4631,10 @@ class _Walker:
         # resolving the default again at the call would read names rebound since.
         values: dict[str, Any] = dict.fromkeys(reads, UNRESOLVED)
         for name, expr in pairs:
-            value = _resolve(expr, state.symbols, mutated=state.mutated, bound=self.bound_names)
+            value = _resolve(
+                expr, state.symbols, mutated=state.mutated, bound=self.bound_names,
+                builder_provenance=self.builder_provenance,
+            )
             if _is_scalar(value):
                 values[name] = value
             elif _has_unresolved(value):
@@ -5755,6 +5763,9 @@ class _Walker:
         in_loop_iter: bool = False,
     ) -> bool:
         name = _call_name(call)
+        if name in _BUILDERS and not _is_valid_builder_call(call, self.builder_provenance):
+            # Not provably lenstronomy's, so the script has no "only object" of this kind to fall back to.
+            state.found[f"built:{name}"] = UNRESOLVED
         shadowed = (
             isinstance(call.func, ast.Name) and call.func.id in self._shadowed_builders
         ) or (
@@ -6313,7 +6324,8 @@ class _Walker:
                     default_val = captured_values[p]
                 else:
                     default_val = _resolve(
-                        defaults[p], state.symbols, self._alloc, built, state.mutated, self.bound_names
+                        defaults[p], state.symbols, self._alloc, built, state.mutated,
+                        self.bound_names, self.builder_provenance,
                     )
                     self._record_built(default_val)
                 local.symbols[p] = default_val

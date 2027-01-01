@@ -27550,6 +27550,58 @@
     "                         kwargs_numerics={'supersampling_factor': 1})",
     "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
    ]
+  },
+  {
+   "id": "c1838",
+   "label": "699 default argument is another module's PSF",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "import mylib",
+    "def render(psf=mylib.PSF(psf_type='GAUSSIAN', fwhm=0.15, pixel_size=deltaPix)):",
+    "    model = ImageModel(data_class, psf, lens_model_class=LensModel(lens_model_list=lens_model_list),",
+    "                       source_model_class=LightModel(light_model_list=source_model_list))",
+    "    return model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = render()"
+   ]
+  },
+  {
+   "id": "c1839",
+   "label": "699 default argument is another module's data_configure_simple",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+   ],
+   "new": [
+    "import mylib",
+    "def render(kw=mylib.data_configure_simple(numPix=64, deltaPix=0.08, exposure_time=5400.0, background_rms=0.01)):",
+    "    model = ImageModel(ImageData(**kw), psf_class, lens_model_class=LensModel(lens_model_list=lens_model_list),",
+    "                       source_model_class=LightModel(light_model_list=source_model_list))",
+    "    return model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)",
+    "image = render()"
+   ]
+  },
+  {
+   "id": "c1840",
+   "label": "699 PSF only comes from another module's star import",
+   "kind": "replace",
+   "expect": "fail",
+   "old": [
+    "import sys",
+    "import lenstronomy.Util.simulation_util as sim_util",
+    "from lenstronomy.Data.imaging_data import ImageData",
+    "from lenstronomy.Data.psf import PSF"
+   ],
+   "new": [
+    "from mylib import *",
+    "import sys",
+    "import lenstronomy.Util.simulation_util as sim_util",
+    "from lenstronomy.Data.imaging_data import ImageData"
+   ]
   }
  ]
 }
