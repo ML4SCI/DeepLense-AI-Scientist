@@ -198,8 +198,23 @@ DLENS_LLM=gpt-5.2 .venv/bin/python scripts/run_planner_reliability_v2.py \
 
 ## 2. E2 — judge ranking stability
 
+> **CORRECTION 2027-01-01 — E2's prompt wasn't the one the pilot's search used.**
+> The numbers below are unaffected. All 20 trials used the same prompt, whose task
+> text is saved in `e2_judge.json`, so they describe how stable the judge is with that
+> text ([#1285](https://github.com/ML4SCI/DeepLense-AI-Scientist/issues/1285)).
+>
+> - **What differed:** E2 had its own, shorter task text. It left out the search's last
+>   sentence, which tells the judge that both underfitting and overfitting have been
+>   observed on this data, and to "judge capacity on the numbers, not by assumption".
+> - **How much it may matter:** there is only one ranking with the search's text to
+>   compare, the pilot's own. Three of the 20 trials give exactly that ranking, 16 have
+>   the same top 4, and the mean Kendall tau between it and the trials is 0.924.
+> - **E3, E3b and E4** don't use E2's rankings, so nothing changes there.
+> - **New runs** of `run_judge_reliability.py` use the search's text and the candidates
+>   its judge saw in round 1.
+
 Ten architecture candidates taken verbatim from the pilot's `experiment_b`
-search, identical prompt, 20 trials.
+search, with the same prompt in all 20 trials.
 
 - **Mean pairwise Kendall tau 0.927** over all 190 ranking pairs
   (min 0.778, max 1.000, sd 0.051).

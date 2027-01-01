@@ -448,6 +448,7 @@ async def experiment_b(args, classes, train_ref, val_ref, llm, llm_id, art_root)
             )
         res.update({
             "run_id": run_id, "seed": seed, "architecture": sr.winner.name,
+            "task": task,
             "winner_params_m": sr.winner_eval.params_m,
             "search_seconds": round(search_s, 1),
             "candidates": [
