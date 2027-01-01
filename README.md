@@ -28,6 +28,13 @@ Closed loop AI agents that discover compact models for dark matter gravitational
   <a href="https://deeplense.org/"><strong>DeepLense</strong></a>
 </p>
 
+<p align="center">
+  Follow&nbsp;
+  <a href="https://www.linkedin.com/company/deeplense/" title="Follow DeepLense on LinkedIn"><img src="docs/assets/social-linkedin.svg" width="16" height="16" align="absmiddle" alt="">&nbsp;LinkedIn</a>&nbsp;&nbsp;·&nbsp;
+  <a href="https://x.com/DeepLenseAI" title="Follow DeepLense on X"><img src="docs/assets/social-x.svg" width="16" height="16" align="absmiddle" alt="X"></a>&nbsp;&nbsp;·&nbsp;
+  <a href="https://bsky.app/profile/deeplense.org" title="Follow DeepLense on Bluesky"><img src="docs/assets/social-bluesky.svg" width="16" height="16" align="absmiddle" alt="">&nbsp;Bluesky</a>
+</p>
+
 ## What it does
 
 DLens is a multi-agent framework, built on [Pydantic AI](https://ai.pydantic.dev/), that runs machine learning experiments on simulated strong gravitational lenses. Language-model agents make the decisions; Python tools do the work and compute every metric.
