@@ -2465,3 +2465,85 @@ def test_train_stops_immediately_when_step_overflows_without_early_stopping(
     assert "epoch 1/3" in str(excinfo.value)
     assert str(step_state["poisoned"]) in str(excinfo.value)
     assert not list(out_root.rglob("*.pt"))
+
+
+def _patch_eval_scores_to_nan(monkeypatch, only_pass: int | None = None) -> None:
+    """Make the model's scores NaN in eval mode, while its weights stay finite.
+
+    ``only_pass`` limits this to one eval-mode forward pass, counted from 1.
+    """
+    from dlens.tools import _torch_backends
+
+    real_build = _torch_backends._build_resnet
+    passes = {"eval": 0}
+
+    def build(spec, dropout=0.0):
+        model = real_build(spec, dropout=dropout)
+
+        def scores_to_nan(module, _inputs, scores):
+            if module.training:
+                return scores
+            passes["eval"] += 1
+            if only_pass is not None and passes["eval"] != only_pass:
+                return scores
+            return torch.full_like(scores, float("nan"))
+
+        model.register_forward_hook(scores_to_nan)
+        return model
+
+    monkeypatch.setattr(_torch_backends, "_build_resnet", build)
+
+
+def test_train_keeps_best_epoch_when_holdout_scores_are_not_finite(tmp_path: Path, monkeypatch, capsys):
+    ds = _tiny_dataset(tmp_path, n_per=10)
+    out_root = tmp_path / "models"
+    cfg = TrainingConfig(
+        loss="cross_entropy", epochs=3, batch_size=8, learning_rate=1e-3, early_stop_patience=3
+    )
+    _bias_holdout_toward_class_zero_trap(monkeypatch)
+    _patch_eval_scores_to_nan(monkeypatch, only_pass=2)
+
+    tr = TorchTrainBackend(output_root=str(out_root), device="cpu").train(
+        ds, _divergence_arch(), cfg
+    )
+
+    assert tr.epochs_run == 2
+    assert tr.metrics["best_epoch"] == 1.0
+    assert tr.metrics["holdout_accuracy"] == 0.0
+    assert "(the model's scores are not finite); restoring epoch 1" in capsys.readouterr().out
+
+
+def test_train_saves_nothing_when_final_scores_are_not_finite(tmp_path: Path, monkeypatch):
+    from dlens.tools._training import TrainingDivergedError
+
+    ds = _tiny_dataset(tmp_path, n_per=10)
+    out_root = tmp_path / "models"
+    cfg = TrainingConfig(
+        loss="cross_entropy", epochs=1, batch_size=8, early_stop_patience=0
+    )
+    _patch_eval_scores_to_nan(monkeypatch)
+
+    with pytest.raises(TrainingDivergedError, match="epoch 1/1: the model's scores are not finite"):
+        TorchTrainBackend(output_root=str(out_root), device="cpu").train(
+            ds, _divergence_arch(), cfg
+        )
+
+    assert not list(out_root.rglob("*.pt"))
+
+
+def test_train_raises_when_first_holdout_scores_are_not_finite(tmp_path: Path, monkeypatch):
+    from dlens.tools._training import TrainingDivergedError
+
+    ds = _tiny_dataset(tmp_path, n_per=10)
+    out_root = tmp_path / "models"
+    cfg = TrainingConfig(
+        loss="cross_entropy", epochs=3, batch_size=8, early_stop_patience=3
+    )
+    _patch_eval_scores_to_nan(monkeypatch, only_pass=1)
+
+    with pytest.raises(TrainingDivergedError, match="epoch 1/3: the model's scores are not finite"):
+        TorchTrainBackend(output_root=str(out_root), device="cpu").train(
+            ds, _divergence_arch(), cfg
+        )
+
+    assert not list(out_root.rglob("*.pt"))
