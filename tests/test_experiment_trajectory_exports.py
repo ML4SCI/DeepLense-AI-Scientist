@@ -7,9 +7,10 @@ from scripts.run_multi_seed import trajectory_json as multi_seed_trajectory_json
 from dlens.schemas._experiment import PlannerAction, PlannerDecision
 
 
-def _state(decision):
+def _state(decision, reused_from_iteration=None):
     run = SimpleNamespace(
         iteration=0,
+        reused_from_iteration=reused_from_iteration,
         architecture=SimpleNamespace(model_dump=lambda **kwargs: {"name": "test"}),
         training_config=SimpleNamespace(model_dump=lambda **kwargs: {"epochs": 2}),
         train_result=SimpleNamespace(
@@ -87,3 +88,9 @@ def test_trajectory_export_handles_missing_decision(exporter, rationale_field):
     assert row["planner_updated_params"] is None
     assert row["planner_source"] is None
     assert row["planner_decision"] is None
+
+
+@pytest.mark.parametrize("exporter", [multi_seed_trajectory_json, broader_trajectory_json])
+def test_trajectory_export_marks_only_a_reused_run(exporter):
+    assert "reused_from_iteration" not in exporter(_state(None))[0]
+    assert exporter(_state(None, reused_from_iteration=0))[0]["reused_from_iteration"] == 0
