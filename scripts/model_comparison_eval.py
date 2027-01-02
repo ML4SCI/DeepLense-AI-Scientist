@@ -172,7 +172,7 @@ async def main() -> int:
         "--max-retries",
         type=int,
         default=3,
-        help="Total number of attempts for each model call (default: %(default)s).",
+        help="Maximum attempts per prompt, including program execution; 1 means no retry (default: %(default)s).",
     )
 
     p.add_argument(
@@ -189,7 +189,6 @@ async def main() -> int:
         p.error(
             f"argument --timeout: must be a finite positive number (got {args.timeout})"
         )
-        
     if os.path.isdir(args.out):
         p.error(
             f"argument --out: {args.out} is a directory; "

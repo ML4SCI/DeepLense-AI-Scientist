@@ -96,6 +96,7 @@ async def eval_one(agent: SimulationCodegenAgent, prompt: dict, max_retries: int
         rec["final_category"] = rec["attempts"][-1].get("category", "other")
     return rec
 
+
 async def main() -> int:
     p = argparse.ArgumentParser(description="Paper-2 evaluation harness")
 

@@ -63,6 +63,8 @@ REJECTED_NONCONV = [
     ("vit_small_8b_d192",      "vit",      [2, 2, 2, 2], [192, 192, 192, 192], None, None),
     ("mlpmixer_small_8b_d256", "mlpmixer", [4, 4],       [256, 256],         None, None),
 ]
+
+
 def _ref(root: str, classes: list[str]):
     from dlens.tools._training import build_dataset_ref
     return build_dataset_ref(root, classes)
