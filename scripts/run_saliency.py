@@ -191,6 +191,17 @@ def _finite_or_none(v: float) -> Optional[float]:
     return v if v == v else None  # nan -> None for strict JSON
 
 
+def _summarize_members(
+    members: list[dict[str, Any]], keys: list[str]
+) -> dict[str, Any]:
+    out: dict[str, Any] = {"n": len(members)}
+    for key in keys:
+        values = [m[key] for m in members]
+        out[f"mean_{key}"] = _mean(values)
+        out[f"n_{key}"] = sum(v is not None for v in values)
+    return out
+
+
 def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
     """Per annulus width and class: ``n`` and the mean of each annulus number."""
     out: dict[str, Any] = {}
@@ -199,10 +210,8 @@ def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
         out[width] = {}
         for label in dict.fromkeys(r["label"] for r in rows):
             members = [r["annuli"][width] for r in rows if r["label"] == label]
-            out[width][label] = {"n": len(members)} | {
-                f"mean_{key}": _mean([m[key] for m in members])
-                for key in members[0] if key != "area_fraction"
-            }
+            keys = [key for key in members[0] if key != "area_fraction"]
+            out[width][label] = _summarize_members(members, keys)
     return out
 
 
@@ -210,9 +219,7 @@ def summarize_sanity(rows: list[dict[str, Any]]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for label in dict.fromkeys(r["label"] for r in rows):
         members = [r["sanity"] for r in rows if r["label"] == label]
-        out[label] = {"n": len(members)} | {
-            f"mean_{key}": _mean([m[key] for m in members]) for key in members[0]
-        }
+        out[label] = _summarize_members(members, list(members[0]))
     return out
 
 
