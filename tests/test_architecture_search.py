@@ -3200,23 +3200,31 @@ class _RecordingPromptGenerator:
 
 
 class _RungFailureTrainBackend:
-    """Records (name, epochs) and raises on configured (name, epochs) pairs."""
+    """Records (name, epochs) and raises or times out on configured (name, epochs) pairs."""
 
-    def __init__(self, fail_on: dict[tuple[str, int], Exception] | None = None) -> None:
+    def __init__(
+        self,
+        fail_on: dict[tuple[str, int], Exception] | None = None,
+        time_out_on: set[tuple[str, int]] | None = None,
+    ) -> None:
         self.fail_on = fail_on or {}
+        self.time_out_on = time_out_on or set()
         self.calls: list[tuple[str, int]] = []
 
     def train(self, train_ref, arch, cfg, **kwargs):
         self.calls.append((arch.name, cfg.epochs))
         if (arch.name, cfg.epochs) in self.fail_on:
             raise self.fail_on[(arch.name, cfg.epochs)]
+        metrics = {"train_accuracy": 0.9}
+        if (arch.name, cfg.epochs) in self.time_out_on:
+            metrics["timed_out"] = 1.0
         return TrainResult(
             run_id=f"{arch.name}-{cfg.epochs}",
             backend="mock",
-            weights_path=f"{arch.name}/model.pt",
+            weights_path=f"{arch.name}/{cfg.epochs}.pt",
             num_classes=train_ref.num_classes,
             epochs_run=cfg.epochs,
-            metrics={"train_accuracy": 0.9},
+            metrics=metrics,
         )
 
 
@@ -3250,6 +3258,9 @@ def _halving_later_rung_failure_search(
     recheck_top_n: int = 0,
     recheck_epochs: int | None = None,
     rounds: int = 1,
+    halving_rungs: tuple[int, ...] = (2, 4),
+    time_out_on: set[tuple[str, int]] | None = None,
+    infer_backend=None,
 ):
     monkeypatch.setattr("dlens.agents._architecture_search._params_m", lambda spec: 0.1)
     cands = [
@@ -3260,12 +3271,12 @@ def _halving_later_rung_failure_search(
     ]
     batches = [cands] if rounds == 1 else [cands, []]
     gen = _RecordingPromptGenerator(ArchitectureGenerator(model=make_scripted_generator(batches)))
-    backend = _RungFailureTrainBackend(fail_on)
+    backend = _RungFailureTrainBackend(fail_on, time_out_on)
     search = ArchitectureSearch(
         generator=gen,
         judge=ArchitectureJudge(model=make_scripted_judge([0, 1, 2, 3])),
         train_backend=backend,
-        infer_backend=_ScoreMapInferBackend(
+        infer_backend=infer_backend or _ScoreMapInferBackend(
             {"cand_a": 0.9, "cand_b": 0.7, "cand_c": 0.6, "cand_d": 0.5}
         ),
         num_candidates=4,
@@ -3273,8 +3284,9 @@ def _halving_later_rung_failure_search(
         rounds=rounds,
         candidate_epochs=4,
         strategy="halving",
-        halving_rungs=[2, 4],
+        halving_rungs=list(halving_rungs),
         halving_eta=2,
+        time_cap_s=None if time_out_on is None else 60.0,
         recheck_top_n=recheck_top_n,
         recheck_epochs=recheck_epochs,
     )
@@ -3351,6 +3363,96 @@ def test_halving_without_later_rung_failure_keeps_prompt_and_recheck_order(monke
     recheck_calls = [name for name, ep in backend.calls if ep == 6]
     assert recheck_calls == ["cand_a", "cand_b"]
     assert result.winner.name == "cand_a"
+
+
+@pytest.mark.parametrize(
+    ("crashes", "later_rungs"),
+    [
+        ([("cand_a", 4)], [["cand_a", "cand_b"], ["cand_b"]]),
+        ([("cand_a", 4), ("cand_b", 4)], [["cand_a", "cand_b"], ["cand_c"]]),
+        ([("cand_a", 2), ("cand_b", 2)], [["cand_c"], ["cand_c"]]),
+    ],
+    ids=["finalist", "first-two-finalists", "whole-middle-rung"],
+)
+def test_halving_trains_next_best_when_every_promoted_candidate_crashes(
+    monkeypatch, crashes, later_rungs
+):
+    search, backend, _gen = _halving_later_rung_failure_search(
+        monkeypatch,
+        fail_on={crash: RuntimeError("boom") for crash in crashes},
+        halving_rungs=(1, 2, 4),
+    )
+
+    result = _run(search)
+
+    record = result.round_records[0]
+    assert [[ev.name for ev in rung] for rung in record.rung_evals or []][1:] == later_rungs
+    assert [f.name for f in record.failed] == [name for name, _ in crashes]
+    assert result.winner.name == later_rungs[-1][0]
+    assert result.winner_eval.epochs_completed == 4
+    trained = sum(len(rung) for rung in record.rung_evals or [])
+    assert len(backend.calls) == trained + len(crashes)
+
+
+def test_halving_next_best_prefers_the_candidate_that_got_furthest(monkeypatch):
+    scores = {("cand_a", 1): 0.9, ("cand_b", 1): 0.8, ("cand_c", 1): 0.7, ("cand_d", 1): 0.6}
+    scores |= {("cand_a", 2): 0.9, ("cand_b", 2): 0.5, ("cand_b", 4): 0.5}
+    search, backend, _gen = _halving_later_rung_failure_search(
+        monkeypatch,
+        fail_on={("cand_a", 4): RuntimeError("boom")},
+        halving_rungs=(1, 2, 4),
+        infer_backend=_EpochScoreInferBackend(scores),
+    )
+
+    assert _run(search).winner.name == "cand_b"
+    assert [name for name, ep in backend.calls if ep == 4] == ["cand_a", "cand_b"]
+
+
+def test_halving_does_not_replace_a_crash_when_another_promoted_candidate_finishes(monkeypatch):
+    search, backend, _gen = _halving_later_rung_failure_search(
+        monkeypatch,
+        fail_on={("cand_a", 2): RuntimeError("boom")},
+        halving_rungs=(1, 2, 4),
+    )
+
+    assert _run(search).winner.name == "cand_b"
+    assert backend.calls[4:] == [("cand_a", 2), ("cand_b", 2), ("cand_b", 4)]
+
+
+def test_halving_raises_when_every_candidate_crashes_at_the_last_rung(monkeypatch):
+    names = ["cand_a", "cand_b", "cand_c", "cand_d"]
+    search, backend, _gen = _halving_later_rung_failure_search(
+        monkeypatch,
+        fail_on={(name, 4): RuntimeError("boom") for name in names},
+        halving_rungs=(1, 2, 4),
+    )
+
+    with pytest.raises(RuntimeError, match="no evaluable candidate"):
+        _run(search)
+    assert [name for name, ep in backend.calls if ep == 4] == names
+
+
+@pytest.mark.parametrize(
+    ("crashes", "timeouts"),
+    [
+        ([], [("cand_a", 4)]),
+        ([("cand_a", 4)], [("cand_b", 4)]),
+        ([], [("cand_a", 2), ("cand_b", 2)]),
+    ],
+    ids=["finalist", "replacement", "whole-middle-rung"],
+)
+def test_halving_does_not_replace_a_candidate_that_times_out(monkeypatch, crashes, timeouts):
+    search, backend, _gen = _halving_later_rung_failure_search(
+        monkeypatch,
+        fail_on={crash: RuntimeError("boom") for crash in crashes},
+        halving_rungs=(1, 2, 4),
+        time_out_on=set(timeouts),
+    )
+
+    with pytest.raises(RuntimeError, match="no evaluable candidate"):
+        _run(search)
+    last = [*crashes, *timeouts]
+    assert backend.calls[-len(last):] == last
 
 
 _FAILED_HEADER = "TRIED BUT FAILED (no score; repeats are discarded):"
