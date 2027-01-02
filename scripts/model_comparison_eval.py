@@ -154,10 +154,33 @@ async def eval_prompt(
 async def main() -> int:
     p = argparse.ArgumentParser(description="V2 code-gen model comparison")
     p.add_argument("--models", required=True, help="Comma-separated OpenAI model ids.")
-    p.add_argument("--sandbox", default="docker", choices=["docker"])
-    p.add_argument("--out", type=os.path.expanduser, required=True)
-    p.add_argument("--max-retries", type=int, default=3)
-    p.add_argument("--timeout", type=float, default=240.0)
+    p.add_argument(
+        "--sandbox",
+        default="docker",
+        choices=["docker"],
+        help="Select where generated programs run; Docker is the only choice (default: %(default)s).",
+    )
+
+    p.add_argument(
+        "--out",
+        type=os.path.expanduser,
+        required=True,
+        help="JSON file for evaluation results, saved after each model; an existing file is replaced.",
+    )
+
+    p.add_argument(
+        "--max-retries",
+        type=int,
+        default=3,
+        help="Maximum attempts per prompt, including program execution; 1 means no retry (default: %(default)s).",
+    )
+
+    p.add_argument(
+        "--timeout",
+        type=float,
+        default=240.0,
+        help="Maximum execution time in seconds for a generated program, not its model response (default: %(default)s).",
+    )
     args = p.parse_args()
 
     if args.max_retries < 1:
@@ -166,7 +189,6 @@ async def main() -> int:
         p.error(
             f"argument --timeout: must be a finite positive number (got {args.timeout})"
         )
-        
     if os.path.isdir(args.out):
         p.error(
             f"argument --out: {args.out} is a directory; "

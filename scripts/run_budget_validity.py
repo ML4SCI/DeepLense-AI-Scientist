@@ -71,14 +71,54 @@ def _ref(root: str, classes: list[str]):
 
 
 def main() -> int:
-    p = argparse.ArgumentParser()
-    p.add_argument("--data-root", required=True)
-    p.add_argument("--train-dir", default="train")
-    p.add_argument("--val-dir", default="val")
-    p.add_argument("--classes", default="no_sub,cdm,axion")
-    p.add_argument("--epochs", type=int, default=25)
-    p.add_argument("--set", choices=["shortlist", "rejected"], default="shortlist")
-    p.add_argument("--out", type=os.path.expanduser, required=True)
+    p = argparse.ArgumentParser(
+        description="Train and evaluate selected models for budget validity experiments."
+    )
+
+    p.add_argument(
+        "--data-root",
+        required=True,
+        help="Root folder containing the training and validation folders; trained models are saved in e4_runs/ inside it.",
+    )
+
+    p.add_argument(
+        "--train-dir",
+        default="train",
+        help="Name of the training folder inside --data-root (default: %(default)s).",
+    )
+
+    p.add_argument(
+        "--val-dir",
+        default="val",
+        help="Name of the validation folder inside --data-root (default: %(default)s).",
+    )
+
+    p.add_argument(
+        "--classes",
+        default="no_sub,cdm,axion",
+        help="Comma-separated class names; images must be named <class>_*.npy (default: %(default)s).",
+    )
+
+    p.add_argument(
+        "--epochs",
+        type=int,
+        default=25,
+        help="Number of training epochs per model (1 to 1000; default: %(default)s).",
+    )
+
+    p.add_argument(
+        "--set",
+        choices=["shortlist", "rejected"],
+        default="shortlist",
+        help="Choose shortlist (4 models with a 10-epoch result to compare) or rejected (3 models without one) (default: %(default)s).",
+    )
+
+    p.add_argument(
+        "--out",
+        type=os.path.expanduser,
+        required=True,
+        help="JSON results file, saved after each model; an existing file is replaced.",
+    )
     args = p.parse_args()
 
     if not 1 <= args.epochs <= 1000:
