@@ -158,20 +158,30 @@ def test_random_cli_never_builds_llm(monkeypatch, tmp_path, flags, seed):
 
 
 @pytest.mark.parametrize(
-    "flags",
+    ("flags", "message"),
     [
-        ["--strategy", "random", "--planner-diagnostics"],
-        ["--planner-seed", "7"],
-        ["--strategy", "random", "--planner-seed", "-42"],
+        (
+            ["--strategy", "random", "--planner-diagnostics"],
+            "--planner-diagnostics requires the ReAct planner",
+        ),
+        (
+            ["--planner-seed", "7"],
+            "--planner-seed requires --strategy random or tree",
+        ),
+        (
+            ["--strategy", "random", "--planner-seed", "-42"],
+            "--planner-seed must be nonnegative",
+        ),
     ],
 )
-def test_reject_incompatible_planner_options(monkeypatch, flags):
+def test_reject_incompatible_planner_options(monkeypatch, tmp_path, capsys, flags, message):
     monkeypatch.setattr(
-        sys, "argv", ["run_experiment_loop.py", "--data-root", "unused", *flags]
+        sys, "argv", ["run_experiment_loop.py", "--data-root", str(tmp_path), *flags]
     )
     with pytest.raises(SystemExit) as error:
         asyncio.run(cli.main())
     assert error.value.code == 2
+    assert message in capsys.readouterr().err
 
 
 def test_random_search_rejects_missing_baseline():

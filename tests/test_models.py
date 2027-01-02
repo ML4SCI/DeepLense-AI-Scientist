@@ -159,6 +159,22 @@ def test_llamacpp_model_passes_an_explicit_api_key():
     assert model.client.api_key == "gw-key"
 
 
+@pytest.mark.parametrize("api_key", (None, "", "   "))
+def test_vllm_model_without_a_key_uses_the_local_placeholder(monkeypatch, api_key):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-hosted")
+
+    model = VLLMModel(api_key=api_key)
+
+    assert model.client.api_key == "local"
+
+
+def test_vllm_model_passes_an_explicit_api_key():
+    model = VLLMModel(model_name="gpt-oss:20b", port="8090", api_key="gw-key")
+
+    assert str(model.provider.base_url) == "http://localhost:8090/v1/"
+    assert model.client.api_key == "gw-key"
+
+
 def test_litellm_model_uses_local_default_configuration():
     model = LiteLLMModel()
 

@@ -52,6 +52,25 @@ class TestRedactSecrets:
         assert SECRET not in redact_secrets(f"https://host/?API_KEY={SECRET}")
         assert SECRET not in redact_secrets(f"https://host/?Access_Token={SECRET}")
 
+    @pytest.mark.parametrize(
+    "name",
+    [
+        "auth_token", "auth-token", "AUTH_TOKEN",
+        "refresh_token", "refresh-token", "REFRESH_TOKEN",
+        "id_token", "id-token", "ID_TOKEN",
+        "x_api_key", "x-api-key", "X_API_KEY",
+    ],
+)
+    def test_masks_new_sensitive_query_parameters(self, name: str) -> None:
+        text = f"https://host/path?{name}={SECRET}&date=2024-01-01"
+        assert redact_secrets(text) == (
+            f"https://host/path?{name}={REDACTED}&date=2024-01-01"
+        )
+
+    def test_leaves_page_token_and_max_tokens_alone(self) -> None:
+        text = "https://host/?page_token=abc&max_tokens=100&tokens=3"
+        assert redact_secrets(text) == text
+
     def test_leaves_other_parameters_and_lookalike_names_alone(self) -> None:
         text = "https://host/?keyword=mars&monkey=1&query=key&page=2"
         assert redact_secrets(text) == text
@@ -112,6 +131,22 @@ class TestRedactParams:
     def test_non_container_values_pass_through(self) -> None:
         assert _redact_params(None) is None
         assert _redact_params(5) == 5
+    @pytest.mark.parametrize(
+            "name",
+            [
+                "auth_token", "auth-token", "AUTH_TOKEN",
+                "refresh_token", "refresh-token", "REFRESH_TOKEN",
+                "id_token", "id-token", "ID_TOKEN",
+                "x_api_key", "x-api-key", "X_API_KEY",
+            ],
+        )
+    def test_masks_new_sensitive_params(self, name: str) -> None:
+        assert _redact_params({name: SECRET}) == {name: REDACTED}
+
+    def test_leaves_page_token_and_max_tokens_params_alone(self) -> None:
+        params = {"page_token": "abc", "max_tokens": 100}
+        assert _redact_params(params) == params
+    
 
 
 class TestRestClientErrorLogging:

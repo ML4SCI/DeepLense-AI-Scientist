@@ -242,6 +242,28 @@ def _validate_source_redshift(config: SimConfig) -> None:
         )
 
 
+def _validate_render_limits(config: SimConfig) -> None:
+    """Reject a source behind z=4.0 or an Om0 above 1.0 before rendering (#1291).
+
+    DeepLenseSim builds a pyHalo realization for every image, and pyHalo's
+    redshift tables stop at z = 4, so a larger z_source fails inside scipy. A
+    lens above 4 is covered too, since the source is always behind it. With
+    Om0 > 1 the Einstein radius comes out complex and lenstronomy fails.
+    Shared by the in-process and Docker backends; keep the messages in sync
+    with sandbox/render_deeplense.py.
+    """
+    if config.z_source > 4.0:
+        raise ValueError(
+            "z_source must be <= 4.0 (pyHalo, used by DeepLenseSim, has redshift "
+            f"tables up to z = 4); got z_source={config.z_source}"
+        )
+    if config.cosmology.Om0 > 1.0:
+        raise ValueError(
+            "cosmology.Om0 must be <= 1.0 (DeepLenseSim's Einstein radius is "
+            f"complex above it); got Om0={config.cosmology.Om0}"
+        )
+
+
 class DeepLensBackend:
     """Wraps DeepLenseSim's ``DeepLens`` class (verified call sequence per image):
 
@@ -270,6 +292,7 @@ class DeepLensBackend:
         axion_masses: Sequence[float] | None = None,
     ) -> list[np.ndarray]:
         _validate_source_redshift(config)
+        _validate_render_limits(config)
         masses = _check_axion_masses(config, axion_masses)
 
         from deeplense.lens import DeepLens  # lazy: heavy scientific deps
@@ -459,6 +482,7 @@ class DeepLensDockerBackend:
             raise ValueError(f"seed must be a non-negative integer, got {seed!r}")
 
         _validate_source_redshift(config)
+        _validate_render_limits(config)
         masses = _check_axion_masses(config, axion_masses)
 
         n_px = _SHAPE_BY_MODEL[config.model_config_name]

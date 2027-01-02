@@ -2099,3 +2099,8 @@ def test_sim_system_prompt_documents_model_ii_iii_source_redshift_limit():
     assert "z_source <= 1.0" in SIM_SYSTEM_PROMPT
     assert "Model_II" in SIM_SYSTEM_PROMPT
     assert "Model_III" in SIM_SYSTEM_PROMPT
+
+
+def test_sim_system_prompt_documents_z_source_and_om0_render_limits():
+    assert "z_source > 4.0" in SIM_SYSTEM_PROMPT
+    assert "Om0 > 1.0" in SIM_SYSTEM_PROMPT

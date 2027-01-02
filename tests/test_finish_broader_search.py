@@ -321,3 +321,150 @@ def test_valid_numeric_boundaries_pass_validation(
 
     with pytest.raises(DatasetCheckReached):
         asyncio.run(script.main())
+
+
+def _tuning_state(architecture, accuracies):
+    from dlens.schemas._downstream import AnalysisResult, TrainResult
+    from dlens.schemas._experiment import ExperimentRun, ExperimentState
+
+    runs = []
+    for i, acc in enumerate(accuracies):
+        runs.append(ExperimentRun(
+            iteration=i, architecture=architecture,
+            train_result=TrainResult(run_id=str(i), weights_path=f"w{i}.pt",
+                                     backend="fake", num_classes=3,
+                                     metrics={"train_accuracy": 1.0}),
+            infer_result=InferResult(
+                run_id=str(i), num_samples=3, num_classes=3,
+                predictions=[0, 1, 2], probabilities=[[1.0, 0.0, 0.0]] * 3,
+                true_labels=[0, 1, 2], accuracy=acc, backend="fake"),
+            analysis_result=AnalysisResult(
+                accuracy=acc or 0.0, macro_auc=None,
+                confusion_matrix=[[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+                per_class={}, summary="fake"),
+        ))
+    return ExperimentState(hypothesis="tune", runs=runs)
+
+
+def _run_tune_failure(tmp_path, monkeypatch, loop_run, infer=None, ref=None):
+    """Drive --stage tune with a stub loop; return (exit, out, partial, ref_roots)."""
+    (tmp_path / "test").mkdir(exist_ok=True)
+    dataset = DatasetRef(root=str(tmp_path), class_names=["no_sub", "cdm", "axion"],
+                         image_shape=(150, 150), num_samples=6)
+    ref_roots = []
+
+    def recording_ref(root, classes):
+        ref_roots.append(root)
+        if ref is not None:
+            return ref(root, classes, dataset)
+        return dataset
+
+    class StubLoop:
+        def __init__(self, **kwargs):
+            pass
+
+        async def run(self, *, architecture, **kwargs):
+            return await loop_run(architecture)
+
+    class StubInfer:
+        def infer(self, weights_path, dataset):
+            if infer is not None:
+                return infer(weights_path, dataset)
+            raise AssertionError("test evaluation must not run")
+
+    monkeypatch.setattr(script, "_ref", recording_ref)
+    monkeypatch.setattr(_torch_backends, "TorchTrainBackend", lambda **kw: object())
+    monkeypatch.setattr(_torch_backends, "TorchInferBackend", StubInfer)
+    monkeypatch.setattr("dlens.config.build_llm", lambda model_id=None: None)
+    monkeypatch.setattr("dlens.agents._experiment_loop.ExperimentLoop", StubLoop)
+    out = tmp_path / "tune.json"
+    out.write_bytes(b"previous completed result")
+    monkeypatch.setattr("sys.argv", [
+        "finish_broader_search.py", "--stage", "tune", "--data-root", str(tmp_path),
+        "--test-root", str(tmp_path / "test"), "--seed", "1", "--out", str(out),
+    ])
+    return asyncio.run(script.main()), out, tmp_path / "tune.partial.json", ref_roots
+
+
+@pytest.mark.parametrize(
+    "case, accuracies, error_type, original, traceback_expected",
+    [
+        ("planner-call-1", [0.8], "PlannerCallError", ConnectionError, False),
+        ("planner-call-2", [0.9, 0.8], "PlannerCallError", ConnectionError, False),
+        ("second-run-training", [0.8], "RunFailedError", RuntimeError, True),
+    ],
+)
+def test_tune_loop_failure_saves_partial(
+    tmp_path, monkeypatch, capsys, case, accuracies, error_type, original,
+    traceback_expected,
+):
+    from dlens.agents import _experiment_loop as loop_mod
+
+    async def fail(architecture):
+        state = _tuning_state(architecture, accuracies)
+        raise getattr(loop_mod, error_type)(
+            "loop failed", state=state) from original("original failure")
+
+    code, out, partial, ref_roots = _run_tune_failure(tmp_path, monkeypatch, fail)
+    assert code == 1
+    assert out.read_bytes() == b"previous completed result"
+    # The held-out test folder is never read on a loop failure.
+    assert str(tmp_path / "test") not in ref_roots
+    saved = json.loads(partial.read_text())
+    assert saved["stage"] == "tune" and saved["seed"] == 1
+    assert saved["winner"]["name"] == script.INCUMBENT[0]
+    assert saved["search_val_accuracy"] == script.INCUMBENT[4]
+    assert saved["completed"] is False
+    assert saved["error_class"] == original.__name__
+    assert saved["best_iteration"] == accuracies.index(max(accuracies))
+    assert len(saved["tuning"]["runs"]) == len(accuracies)
+    raw = partial.read_text()
+    for leaked in ("predictions", "probabilities", "true_labels"):
+        assert leaked not in raw
+    err = capsys.readouterr().err
+    # A local error prints its traceback (here just the chained original, which
+    # has no frames of its own); a planner call error prints none of it.
+    assert ("original failure" in err) is traceback_expected
+
+
+@pytest.mark.parametrize("where", ["test-folder", "test-evaluation"])
+def test_tune_post_tuning_failure_saves_all_runs(tmp_path, monkeypatch, capsys, where):
+    async def succeed(architecture):
+        return _tuning_state(architecture, [0.8, 0.9])
+
+    def bad_ref(root, classes, dataset):
+        if root == str(tmp_path / "test"):
+            raise ValueError("no images for class axion")
+        return dataset
+
+    def bad_infer(weights_path, dataset):
+        raise RuntimeError("test evaluation failed")
+
+    code, out, partial, ref_roots = _run_tune_failure(
+        tmp_path, monkeypatch, succeed,
+        infer=bad_infer if where == "test-evaluation" else None,
+        ref=bad_ref if where == "test-folder" else None,
+    )
+    assert code == 1
+    assert out.read_bytes() == b"previous completed result"
+    saved = json.loads(partial.read_text())
+    assert saved["completed"] is False
+    assert saved["error_class"] == (
+        "ValueError" if where == "test-folder" else "RuntimeError")
+    assert saved["best_iteration"] == 1
+    assert len(saved["tuning"]["runs"]) == 2
+    raw = partial.read_text()
+    for leaked in ("predictions", "probabilities", "true_labels"):
+        assert leaked not in raw
+    assert "Traceback" in capsys.readouterr().err
+
+
+def test_tune_first_training_failure_stays_as_is(tmp_path, monkeypatch):
+    # No finished run exists, so nothing is lost and no partial is written.
+    async def fail(architecture):
+        raise RuntimeError("first training failed")
+
+    with pytest.raises(RuntimeError, match="first training failed"):
+        _run_tune_failure(tmp_path, monkeypatch, fail)
+    assert (tmp_path / "tune.json").read_bytes() == b"previous completed result"
+    assert not (tmp_path / "tune.partial.json").exists()

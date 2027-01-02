@@ -526,3 +526,82 @@ def test_deeplens_still_renders_supported_source_redshifts(
 def test_mock_backend_has_no_source_redshift_limit():
     cfg = _cfg(model_config_name=SimModelConfig.MODEL_II, z_source=1.5)
     assert [im.shape for im in MockBackend(seed=0).generate(cfg)] == [(64, 64)] * 3
+
+
+# --- DeepLensBackend z_source and Om0 limits (#1291) -------------------------
+
+
+def _cosmology(om0):
+    return {"H0": 70.0, "Om0": om0, "Ob0": 0.05}
+
+
+def _z_source_limit_message(z_source):
+    return (
+        "z_source must be <= 4.0 (pyHalo, used by DeepLenseSim, has redshift "
+        f"tables up to z = 4); got z_source={z_source}"
+    )
+
+
+def _om0_limit_message(om0):
+    return (
+        "cosmology.Om0 must be <= 1.0 (DeepLenseSim's Einstein radius is "
+        f"complex above it); got Om0={om0}"
+    )
+
+
+@pytest.mark.parametrize("seed", [None, 7])
+@pytest.mark.parametrize(
+    ("overrides", "expected"),
+    [
+        ({"z_source": 4.03}, _z_source_limit_message(4.03)),
+        ({"z_source": 6.0}, _z_source_limit_message(6.0)),
+        (
+            {"z_source": math.nextafter(4.0, 5.0)},
+            _z_source_limit_message(math.nextafter(4.0, 5.0)),
+        ),
+        ({"cosmology": _cosmology(1.2)}, _om0_limit_message(1.2)),
+        (
+            {"cosmology": _cosmology(math.nextafter(1.0, 2.0))},
+            _om0_limit_message(math.nextafter(1.0, 2.0)),
+        ),
+        (
+            {"model_config_name": SimModelConfig.MODEL_III, "cosmology": _cosmology(1.2)},
+            _om0_limit_message(1.2),
+        ),
+    ],
+)
+def test_deeplens_rejects_z_source_above_4_and_om0_above_1(
+    spy_deeplense, overrides, expected, seed
+):
+    with pytest.raises(ValueError) as exc_info:
+        DeepLensBackend().generate(_cfg(**overrides), seed=seed)
+    assert str(exc_info.value) == expected
+    assert spy_deeplense == []  # rejected before the simulator is constructed
+
+
+def test_deeplens_model_ii_source_above_4_keeps_the_model_ii_message(spy_deeplense):
+    cfg = _cfg(model_config_name=SimModelConfig.MODEL_II, z_source=6.0)
+    with pytest.raises(ValueError, match="Model_II supports z_source <= 1.0 only"):
+        DeepLensBackend().generate(cfg)
+    assert spy_deeplense == []
+
+
+@pytest.mark.parametrize(
+    ("model", "overrides"),
+    [
+        (SimModelConfig.MODEL_I, {"z_source": 4.0}),
+        (SimModelConfig.MODEL_I, {"cosmology": _cosmology(1.0)}),
+        (SimModelConfig.MODEL_II, {"cosmology": _cosmology(1.0)}),
+    ],
+)
+def test_deeplens_still_renders_z_source_4_and_om0_1(spy_deeplense, model, overrides):
+    cfg = _cfg(model_config_name=model, num_images=1, **overrides)
+    images = DeepLensBackend().generate(cfg)
+    assert len(images) == 1
+    assert spy_deeplense[0][1]["z_gal"] == cfg.z_source
+    assert spy_deeplense[0][1]["Om0"] == cfg.cosmology.Om0
+
+
+def test_mock_backend_has_no_z_source_or_om0_limit():
+    cfg = _cfg(z_source=6.0, cosmology=_cosmology(1.2))
+    assert [im.shape for im in MockBackend(seed=0).generate(cfg)] == [(150, 150)] * 3

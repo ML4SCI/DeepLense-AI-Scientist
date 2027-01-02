@@ -38,7 +38,7 @@ from dlens.tools._torch_backends import TorchInferBackend, TorchTrainBackend
 from dlens.tools._training import build_dataset_ref as _ref
 from dlens.tools._training import require_distinct_dirs
 from dlens.tools._dataset_integrity import dataset_sha256_from_hashes, loader_file_sha256s
-from dlens.tools._dataset_plan import load_manifest
+from dlens.tools._dataset_plan import _write_text_atomic, load_manifest
 from dlens.tools._run_manifest import build_run_manifest, write_run_manifest
 
 
@@ -382,8 +382,9 @@ async def main() -> int:
         )
     if error_class is not None:
         compact.update(completed=False, error_class=error_class)
-    with open(out, "w") as fh:
-        json.dump(compact, fh, indent=2)
+    # Publish only a complete trajectory, so a failed write leaves no file
+    # behind to block a rerun (#1306).
+    _write_text_atomic(Path(out), json.dumps(compact, indent=2))
     print(f"trajectory -> {out}")
     if error_class is not None:
         # No run manifest: it describes a completed experiment-loop run.

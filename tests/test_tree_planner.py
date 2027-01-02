@@ -433,20 +433,40 @@ def test_tree_cli_reports_when_branching_and_depth_are_one(monkeypatch, tmp_path
 
 
 @pytest.mark.parametrize(
-    "flags",
+    ("flags", "message"),
     [
-        ["--strategy", "tree", "--planner-diagnostics"],
-        ["--tree-branching", "2"],
-        ["--strategy", "random", "--tree-max-depth", "2"],
-        ["--strategy", "tree", "--tree-branching", "0"],
-        ["--strategy", "tree", "--tree-max-depth", "0"],
-        ["--strategy", "tree", "--planner-seed", "-1"],
+        (
+            ["--strategy", "tree", "--planner-diagnostics"],
+            "--planner-diagnostics requires the ReAct planner",
+        ),
+        (
+            ["--tree-branching", "2"],
+            "--tree-branching and --tree-max-depth require --strategy tree",
+        ),
+        (
+            ["--strategy", "random", "--tree-max-depth", "2"],
+            "--tree-branching and --tree-max-depth require --strategy tree",
+        ),
+        (
+            ["--strategy", "tree", "--tree-branching", "0"],
+            "--tree-branching must be at least 1",
+        ),
+        (
+            ["--strategy", "tree", "--tree-max-depth", "0"],
+            "--tree-max-depth must be at least 1",
+        ),
+        (
+            ["--strategy", "tree", "--planner-seed", "-1"],
+            "--planner-seed must be nonnegative",
+        ),
     ],
 )
-def test_reject_incompatible_tree_options(monkeypatch, flags):
+def test_reject_incompatible_tree_options(monkeypatch, tmp_path, capsys, flags, message):
     monkeypatch.setattr(
-        sys, "argv", ["run_experiment_loop.py", "--data-root", "unused", *flags]
+        sys, "argv", ["run_experiment_loop.py", "--data-root", str(tmp_path), *flags]
     )
     with pytest.raises(SystemExit) as error:
         asyncio.run(cli.main())
     assert error.value.code == 2
+    assert message in capsys.readouterr().err
+    
