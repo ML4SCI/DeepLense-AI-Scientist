@@ -473,13 +473,19 @@ def parse_seeds(raw: str) -> list[int]:
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    p.add_argument("--raw-root", required=True, type=Path)
-    p.add_argument("--train-dir", required=True, type=Path)
-    p.add_argument("--out-dir", required=True, type=Path)
-    p.add_argument("--seeds", type=parse_seeds, default=list(DEFAULT_SEEDS))
-    p.add_argument("--epochs", type=int, default=25)
+    p.add_argument("--raw-root", required=True, type=Path,
+                   help="folder with no_sub/, cdm/ and axion/, 3,600 generated images in each")
+    p.add_argument("--train-dir", required=True, type=Path,
+                   help="folder with the 1,800 documented training images, checked before anything else")
+    p.add_argument("--out-dir", required=True, type=Path,
+                   help="new folder for the results")
+    p.add_argument("--seeds", type=parse_seeds, default=list(DEFAULT_SEEDS),
+                   help="training seeds separated by commas, one model per seed (default: 0,1,2,3,4)")
+    p.add_argument("--epochs", type=int, default=25,
+                   help="epochs per training, 1 to 1000; with --checkpoints-dir, the number those models were trained with (default: %(default)s)")
     p.add_argument("--device", default=None, help="cpu, cuda or mps (default: auto)")
-    p.add_argument("--bootstrap-replicates", type=int, default=DEFAULT_BOOTSTRAP_REPLICATES)
+    p.add_argument("--bootstrap-replicates", type=int, default=DEFAULT_BOOTSTRAP_REPLICATES,
+                   help="number of resamples for the uncertainty intervals, 0 means no intervals (default: %(default)s)")
     p.add_argument(
         "--checkpoints-dir", type=Path, default=None,
         help="score existing checkpoints instead of training: an evaluator checkpoints/ folder "
