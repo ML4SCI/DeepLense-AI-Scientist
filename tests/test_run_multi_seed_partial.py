@@ -167,6 +167,78 @@ def test_completed_campaign_writes_no_partial_files(campaign):
         assert "completed" not in json.loads((campaign.out / name).read_text())
 
 
+def test_failed_test_evaluation_keeps_trajectory_partial(campaign, monkeypatch, tmp_path):
+    """An empty test folder fails in evaluate_on_test() after tuning finishes (#1344)."""
+    test_root = str(tmp_path / "test")
+    base_dataset_ref = script.dataset_ref
+
+    def empty_test_ref(root, classes):
+        if root == test_root:
+            raise ValueError(f"No .npy samples found under {root!r} for class(es) {classes}")
+        return base_dataset_ref(root, classes)
+
+    monkeypatch.setattr(script, "dataset_ref", empty_test_ref)
+
+    with pytest.raises(ValueError, match="No .npy samples found"):
+        campaign.run("--seeds", "0", "--skip-b")
+
+    manifest, _ = _load_partial(campaign.out)
+    assert manifest["error_class"] == "ValueError"
+    assert manifest["failed_run_id"] == "expA_cnn_medium_s4_seed0"
+    assert manifest["experiment_a"] == []
+    assert manifest["test_evaluations"] == 1
+
+    failed_run = campaign.out / "experiment_a" / "expA_cnn_medium_s4_seed0"
+    trajectory = json.loads((failed_run / "trajectory.partial.json").read_text())
+    assert [step["iteration"] for step in trajectory] == [0]
+    assert trajectory[0]["val_accuracy"] is not None
+    assert not (failed_run / "predictions_test.json").exists()
+    assert not (failed_run / "metrics.json").exists()
+
+
+def test_failed_post_test_validation_keeps_trajectory_partial(campaign, monkeypatch):
+    """If validation after test evaluation fails, trajectory.partial.json is still saved."""
+    failed_run = campaign.out / "experiment_a" / "expA_cnn_medium_s4_seed0"
+
+    class FailingPostTestInfer(MockInferBackend):
+        def infer(self, weights_path, dataset):
+            if (failed_run / "predictions_test.json").is_file():
+                raise OSError("disk full")
+            return super().infer(weights_path, dataset)
+
+    monkeypatch.setattr(script, "TorchInferBackend", FailingPostTestInfer)
+
+    with pytest.raises(OSError, match="^disk full$"):
+        campaign.run("--seeds", "0", "--skip-b")
+
+    manifest, _ = _load_partial(campaign.out)
+    assert manifest["error_class"] == "OSError"
+    assert manifest["failed_run_id"] == "expA_cnn_medium_s4_seed0"
+    assert manifest["experiment_a"] == []
+
+    trajectory = json.loads((failed_run / "trajectory.partial.json").read_text())
+    assert [step["iteration"] for step in trajectory] == [0]
+    assert trajectory[0]["val_accuracy"] is not None
+    assert (failed_run / "predictions_test.json").is_file()
+    assert not (failed_run / "metrics.json").exists()
+
+
+def test_keyboard_interrupt_during_test_eval_writes_no_trajectory(campaign, monkeypatch):
+    """Ctrl+C during test evaluation propagates without writing trajectory.partial.json."""
+    def interrupt(*args, **kwargs):
+        raise KeyboardInterrupt()
+
+    monkeypatch.setattr(script, "evaluate_on_test", interrupt)
+
+    with pytest.raises(KeyboardInterrupt):
+        campaign.run("--seeds", "0", "--skip-b")
+
+    failed_run = campaign.out / "experiment_a" / "expA_cnn_medium_s4_seed0"
+    assert not (failed_run / "trajectory.partial.json").exists()
+    assert not (failed_run / "predictions_test.json").exists()
+    assert not (failed_run / "metrics.json").exists()
+
+
 def test_completed_campaign_writes_utf8_readme_under_cp932_locale(campaign, monkeypatch):
     """README.md is UTF-8 even where the locale encoding can't encode its em dash (#1335)."""
 
