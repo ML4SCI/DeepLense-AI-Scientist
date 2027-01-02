@@ -438,6 +438,52 @@ def test_per_class_metric_trends_single_run_has_no_trend():
     assert "per_class" not in trends
 
 
+@pytest.fixture
+def per_class_window_trends():
+    # Only iterations 1 through 5 belong to the trend window.
+    runs = [
+        _make_run(
+            0,
+            per_class={
+                "outside": {"f1": 0.90},
+                "single": {"f1": 0.80},
+                "sparse": {"f1": 0.95},
+                "continuous": {"f1": 0.90},
+            },
+        ),
+        _make_run(1, per_class={"sparse": {"f1": 0.60}, "continuous": {"f1": 0.50}}),
+        _make_run(2, per_class={"continuous": {"f1": 0.55}}),
+        _make_run(3, per_class={"single": {"f1": 0.70}, "continuous": {"f1": 0.60}}),
+        _make_run(4, per_class={"continuous": {"f1": 0.65}}),
+        _make_run(5, per_class={"sparse": {"f1": 0.85}, "continuous": {"f1": 0.80}}),
+    ]
+    state = ExperimentState(hypothesis="per-class trend window", runs=runs)
+    return build_diagnostic_summary(state)["metric_trends"]["per_class"]
+
+
+def test_per_class_window_excludes_older_classes(per_class_window_trends):
+    assert "outside" not in per_class_window_trends
+
+
+def test_per_class_window_counts_only_recent_values(per_class_window_trends):
+    trend = per_class_window_trends["single"]["f1"]
+    assert trend["status"] == "insufficient_finite_values"
+    assert trend["finite_points"] == 1
+
+
+def test_per_class_window_keeps_sparse_endpoints(per_class_window_trends):
+    trend = per_class_window_trends["sparse"]["f1"]
+    assert trend["from_iteration"] == 1
+    assert trend["to_iteration"] == 5
+    assert trend["latest_delta"] == pytest.approx(0.25)
+
+
+def test_per_class_window_starts_net_delta_at_oldest_recent_run(per_class_window_trends):
+    trend = per_class_window_trends["continuous"]["f1"]
+    assert trend["net_from_iteration"] == 1
+    assert trend["net_delta"] == pytest.approx(0.30)
+
+
 def test_multi_run_trends_and_non_causal_interventions():
     runs = [
         _make_run(0, train_acc=0.70, val_acc=0.60, final_loss=0.80, weight_decay=1e-4, dropout=0.0),
