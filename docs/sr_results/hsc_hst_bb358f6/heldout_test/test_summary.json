@@ -1,0 +1,94 @@
+{
+  "split": "test",
+  "pairs": 293,
+  "commit": "bb358f60928a08b6a5719feacf0a596818438f95",
+  "metric_policy": {
+    "data_range": 1.0,
+    "clamp": false,
+    "ssim_window": 11,
+    "ssim_sigma": 1.5,
+    "psnr_cap_db": 150.0
+  },
+  "device": "cpu",
+  "torch": "2.13.0+cu130",
+  "checkpoint": {
+    "edsr": {
+      "id": "round_01_tune_round_01_screen_01_02",
+      "architecture": {
+        "family": "edsr",
+        "width": 64,
+        "depth": 4,
+        "patch": 5,
+        "image_size": 64
+      },
+      "loss": "l1_ssim",
+      "sha256": "08960dbd771abe1ac27a2def6df82a11d30c539d1d7255b6dec2466f369d4fe8"
+    },
+    "iterative_autoencoder": {
+      "path": "iterative_autoencoder_baseline/best_model.pt",
+      "epoch": 49,
+      "sha256": "8ea7345f17e3334e1e209abcfea13c000c06e6e9fe97397a3c427993ad0ddfb7",
+      "inference_steps": 8
+    }
+  },
+  "train_val_sha256": "7eecac7d5c100b339e77bc8562c5d38509e7f31dc957887a68ed65b51cc51def",
+  "test_sha256": "24d2b265d30e10043f5397e890994a5aa766cea958e8ebae07fadcea6a121b17",
+  "source_blobs": {
+    "src/dlens/sr_models.py": "b4ba805e59e9e26784bffeedf77d761890858215",
+    "src/dlens/sr_advanced_models.py": "bd89760744df15026e7581040ab8f82f9cee9667",
+    "src/dlens/sr_metrics.py": "c5f9c5e9e527e3b4fec8da5fae62ae75433fd0f0",
+    "src/dlens/data/sr_dataset.py": "1e26c0d19212b883a87d0ab93d479e0587478dec",
+    "src/dlens/schemas/_super_resolution.py": "7e92faa16fecce448c08c1dfb45445ad53fd64b3",
+    "baselines/atal_gupta/iterative_model.py": "72b9ddf86437179c16d08387ae672517f371a750"
+  },
+  "metrics": {
+    "bicubic": {
+      "psnr_db": {
+        "mean": 22.43364955293337,
+        "std": 5.274367517592252,
+        "median": 22.98305598320578,
+        "min": 3.6203651923068785,
+        "max": 33.615625681898706
+      },
+      "ssim": {
+        "mean": 0.3914275464423815,
+        "std": 0.20220483806369222,
+        "median": 0.34881365299224854,
+        "min": 0.007694015745073557,
+        "max": 0.9895058274269104
+      }
+    },
+    "iterative_autoencoder": {
+      "psnr_db": {
+        "mean": 31.3642703527721,
+        "std": 4.833171344465493,
+        "median": 31.989833726580976,
+        "min": 2.8486814607498383,
+        "max": 41.620638368430804
+      },
+      "ssim": {
+        "mean": 0.7502537080859162,
+        "std": 0.16693092858760905,
+        "median": 0.7725312113761902,
+        "min": 0.03547503054141998,
+        "max": 0.9848945736885071
+      }
+    },
+    "edsr": {
+      "psnr_db": {
+        "mean": 34.6942877414545,
+        "std": 6.291680398246612,
+        "median": 35.49523116266381,
+        "min": 2.7089952450463133,
+        "max": 48.31617455314964
+      },
+      "ssim": {
+        "mean": 0.8511473019782186,
+        "std": 0.1761523182284445,
+        "median": 0.9109609127044678,
+        "min": 0.01823420077562332,
+        "max": 0.9928174614906311
+      }
+    }
+  }
+}

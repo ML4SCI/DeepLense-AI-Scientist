@@ -1,0 +1,54 @@
+{
+  "commit": "bb358f60928a08b6a5719feacf0a596818438f95",
+  "commit_url": "https://github.com/ML4SCI/DeepLense-AI-Scientist/commit/bb358f60928a08b6a5719feacf0a596818438f95",
+  "dataset": "hsc_hst_legacy_80_10_10",
+  "pair_counts": {
+    "train": 2339,
+    "val": 292,
+    "test": 293
+  },
+  "test_split_used": false,
+  "baseline": {
+    "model": "Iterative Auto Encoder",
+    "epochs_planned": 50,
+    "epochs_completed": 50,
+    "optimizer_steps": 10000,
+    "steps_per_epoch": 200,
+    "train_pairs_available": 2339,
+    "checkpoint_val_pairs": 128,
+    "checkpoint_epoch": 49,
+    "validation_pairs": 292,
+    "inference_steps": 8,
+    "metric_policy": {
+      "data_range": 1.0,
+      "clamp": false,
+      "ssim_window": 11,
+      "ssim_sigma": 1.5,
+      "psnr_cap_db": 150.0
+    },
+    "normalization": "none",
+    "model_validation": {
+      "psnr_db": 31.84617688187047,
+      "ssim": 0.7649952558934535
+    },
+    "bicubic_validation": {
+      "psnr_db": 22.662468774863786,
+      "ssim": 0.4021586386442235
+    },
+    "beats_bicubic_on_both": true
+  },
+  "baseline_checkpoint": {
+    "path": "iterative_autoencoder_baseline/best_model.pt",
+    "epoch": 49,
+    "sha256": "8ea7345f17e3334e1e209abcfea13c000c06e6e9fe97397a3c427993ad0ddfb7"
+  },
+  "status": "complete",
+  "rounds_completed": 2,
+  "round_winners": {
+    "1": "round_01_tune_round_01_screen_01_02",
+    "2": "round_02_tune_round_02_screen_02_02"
+  },
+  "selected_id": "round_01_tune_round_01_screen_01_02",
+  "selected_family": "edsr",
+  "model_stages_completed": 34
+}

@@ -125,3 +125,4 @@ Run checks with `uv run pytest tests`.
 - `tests/`: focused code checks
 
 Training datasets, checkpoints, experiment outputs, and cached files are excluded from Git.
+The [HSC/HST results package](sr_results/hsc_hst_bb358f6/README.md) is a documented exception for experiment summaries and supporting scores.

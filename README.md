@@ -61,6 +61,8 @@ On a three-class dark matter substructure benchmark (no substructure, cold dark 
 
 Both models were scored once on a separate 1,800-image test set. The complete search and tuning pipeline ran in 21.0 minutes on a single workstation. [Protocol and per-class results](docs/PAPER_RUN_RESULTS.md)
 
+[HSC/HST 2× super-resolution results](docs/sr_results/hsc_hst_bb358f6/README.md)
+
 ## Quick start
 
 After the two install steps, everything in this section runs offline, with no API key, GPU or network.
