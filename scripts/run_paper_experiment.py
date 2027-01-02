@@ -298,7 +298,30 @@ async def main() -> int:
 
     # ---------- Phase C: the single test evaluation ----------
     t0 = time.monotonic()
-    test_results = final_test_evaluation(args.test_root, classes, arms_final)
+    try:
+        test_results = final_test_evaluation(args.test_root, classes, arms_final)
+    except Exception as exc:
+        timings["phase_c_s"] = round(time.monotonic() - t0, 1)
+        error_class = type(exc).__name__
+        message = f"final test evaluation failed ({error_class})"
+        traceback.print_exception(exc)
+        arms_partial = {
+            done_arm: {
+                "final": arms_final[done_arm],
+                "trajectory": arm_states[done_arm].model_dump(
+                    mode="json", exclude=_TRAJECTORY_EXCLUDE
+                ),
+            }
+            for done_arm in arms_final
+        }
+        partial = {
+            "llm": llm_id,
+            "search": result.model_dump(mode="json"),
+            "arms": arms_partial,
+            "failed_phase": "test_evaluation",
+            "timings_s": timings,
+        }
+        return _save_partial(out, partial, error_class, message)
     timings["phase_c_s"] = round(time.monotonic() - t0, 1)
     timings["total_s"] = round(sum(v for k, v in timings.items() if k != "total_s"), 1)
 
