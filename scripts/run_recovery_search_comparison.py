@@ -479,6 +479,17 @@ def _guard_output_path(
             f"argument {flag}: refusing to write inside docs/ ({resolved}); "
             "pass a path outside docs/ or set --allow-docs-new for a new file"
         )
+    # An existing ancestor that is not a directory (for example a regular
+    # file) would make parent creation and the final write fail only after
+    # the search work is done, so reject it during argument validation.
+    for ancestor in resolved.parents:
+        if ancestor.exists():
+            if not ancestor.is_dir():
+                p.error(
+                    f"argument {flag}: parent of {resolved} ({ancestor}) is not a "
+                    "directory; choose a different output path"
+                )
+            break
     if resolved.is_dir():
         p.error(f"argument {flag}: {resolved} is a directory; pass a file path")
     if resolved.exists() and (in_docs or not overwrite):

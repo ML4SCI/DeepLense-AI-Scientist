@@ -394,3 +394,90 @@ def test_main_allows_resummarize_in_place_with_overwrite(tmp_path: Path) -> None
     after = json.loads(saved.read_text(encoding="utf-8"))
     for key in ("baseline", "recovery", "winner_eval_details"):
         assert after[key] == before[key]
+
+
+# --- output path with a non-directory parent ---
+
+
+@pytest.mark.parametrize("flag", ["--out", "--md-out"])
+def test_guard_rejects_parent_that_is_a_file(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    flag: str,
+) -> None:
+    parser = argparse.ArgumentParser(prog="run_recovery_search_comparison.py")
+    blocker = tmp_path / "blocker"
+    blocker.write_text("not a directory", encoding="utf-8")
+    out = blocker / "report.json"
+
+    with pytest.raises(SystemExit) as exc_info:
+        script._guard_output_path(parser, flag, str(out))
+
+    assert exc_info.value.code == 2
+    err = capsys.readouterr().err
+    assert flag in err
+    assert f"parent of {out.resolve()} ({blocker.resolve()}) is not a directory" in err
+
+
+def test_guard_rejects_nested_path_below_file_ancestor(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    parser = argparse.ArgumentParser(prog="run_recovery_search_comparison.py")
+    blocker = tmp_path / "blocker"
+    blocker.write_text("not a directory", encoding="utf-8")
+    out = blocker / "missing" / "report.json"
+
+    with pytest.raises(SystemExit) as exc_info:
+        script._guard_output_path(parser, "--out", str(out))
+
+    assert exc_info.value.code == 2
+    assert "is not a directory" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("mode", ["source", "resummarize"])
+@pytest.mark.parametrize("flag", ["--out", "--md-out"])
+def test_main_rejects_file_parent_before_data_or_models(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    mode: str,
+    flag: str,
+) -> None:
+    import dlens.agents._architecture_search as arch_search
+    import dlens.tools._torch_backends as torch_backends
+    import dlens.tools._training as training
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Invalid output path must fail before data, hashing, model, or training calls")
+
+    monkeypatch.setattr(training, "require_distinct_dirs", unexpected)
+    monkeypatch.setattr(training, "build_dataset_ref", unexpected)
+    monkeypatch.setattr(script, "_dir_filelist_sha256", unexpected)
+    monkeypatch.setattr(arch_search, "ArchitectureGenerator", unexpected)
+    monkeypatch.setattr(arch_search, "ArchitectureJudge", unexpected)
+    monkeypatch.setattr(torch_backends, "TorchTrainBackend", unexpected)
+
+    blocker = tmp_path / "blocker"
+    blocker.write_text("not a directory", encoding="utf-8")
+    bad_out = blocker / "report.json"
+    if flag == "--out":
+        good_out = tmp_path / "good.md"
+        args = ["--out", str(bad_out), "--md-out", str(good_out)]
+    else:
+        good_out = tmp_path / "good.json"
+        args = ["--out", str(good_out), "--md-out", str(bad_out)]
+    if mode == "source":
+        args += ["--source", SOURCE, "--data-root", str(tmp_path)]
+    else:
+        args += ["--resummarize", str(REPO / "docs" / "recovery_search_comparison.json")]
+
+    with pytest.raises(SystemExit) as exc_info:
+        script.main(args)
+
+    assert exc_info.value.code == 2
+    err = capsys.readouterr().err
+    assert flag in err
+    assert "is not a directory" in err
+    assert not bad_out.exists()
+    assert not good_out.exists()
