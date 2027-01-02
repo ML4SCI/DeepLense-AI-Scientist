@@ -34,11 +34,11 @@ from typing import Any, TypeVar
 
 from dlens.agents._analysis import AnalysisAgent
 from dlens.agents._inference import InferAgent
-from dlens.agents._model_design import ModelDesignAgent
+from dlens.agents._model_design import ModelDesignAgent, ModelDesignReport
 from dlens.agents._models import OpenAIModel
 from dlens.config import needs_responses_api
 from dlens.agents._train import TrainAgent
-from dlens.schemas._downstream import DatasetRef, InferResult, TrainResult
+from dlens.schemas._downstream import AnalysisResult, DatasetRef, InferResult, TrainResult
 from dlens.schemas._model_design import (
     ArchitectureSpec,
     DatasetCharacteristics,
@@ -277,6 +277,37 @@ def _require_result(
     return result
     
 
+def _results_payload(
+    dataset: dict[str, Any],
+    design: ModelDesignReport,
+    train_result: TrainResult | None,
+    infer_result: InferResult | None,
+    analysis_result: AnalysisResult | None,
+) -> dict[str, Any]:
+    """Assemble the results JSON from the stages that finished."""
+    payload = {"dataset": dataset, "design": design.model_dump(mode="json")}
+    if train_result is not None:
+        payload["train"] = train_result.model_dump(mode="json")
+    if infer_result is not None:
+        payload["infer_summary"] = {
+            "num_samples": infer_result.num_samples,
+            "accuracy": infer_result.accuracy,
+        }
+    if analysis_result is not None:
+        payload["analysis"] = analysis_result.model_dump(mode="json")
+    return payload
+
+
+def _save_partial(out: str, payload: dict[str, Any], exc: Exception) -> None:
+    """Save what finished beside ``out``, so an earlier complete result is kept."""
+    root, ext = os.path.splitext(out)
+    path = (root if ext.lower() == ".json" else out) + ".partial.json"
+    payload.update(completed=False, error_class=type(exc).__name__)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh, indent=2)
+    print(f"\npartial results -> {path}")
+
+
 async def main() -> int:
     escape_unencodable_stdout()
     p = argparse.ArgumentParser(description="Real DeepLense classification pipeline")
@@ -335,45 +366,52 @@ async def main() -> int:
           f"lr={cfg.learning_rate}, batch={cfg.batch_size}, epochs={cfg.epochs}, loss={cfg.loss}")
     print(f"    reasoning: {design.output.reasoning[:200]}")
 
-    # 2. Real training
-    t0 = time.monotonic()
-    train_agent = TrainAgent(
-        model=llm, backend=TorchTrainBackend(output_root=os.path.join(args.data_root, "runs"))
-    )
-    await train_agent.train(train_ref, arch, cfg)
-    tr = _require_result(train_agent.last_result, "TrainAgent", "train_model", "training")
-    print(f"\n[2] Train ({time.monotonic()-t0:.0f}s): run={tr.run_id} backend={tr.backend} "
-          f"metrics={tr.metrics}")
+    dataset = {"train": train_ref.num_samples, "val": val_ref.num_samples,
+               "classes": classes, "image_shape": list(train_ref.image_shape)}
+    train_agent = infer_agent = analysis_agent = None
+    try:
+        # 2. Real training
+        t0 = time.monotonic()
+        train_agent = TrainAgent(
+            model=llm, backend=TorchTrainBackend(output_root=os.path.join(args.data_root, "runs"))
+        )
+        await train_agent.train(train_ref, arch, cfg)
+        tr = _require_result(train_agent.last_result, "TrainAgent", "train_model", "training")
+        print(f"\n[2] Train ({time.monotonic()-t0:.0f}s): run={tr.run_id} backend={tr.backend} "
+              f"metrics={tr.metrics}")
 
-    # 3. Real inference on held-out val
-    t0 = time.monotonic()
-    infer_agent = InferAgent(model=llm, backend=TorchInferBackend())
-    await infer_agent.infer(tr.weights_path, val_ref)
-    ir = _require_result(infer_agent.last_result, "InferAgent", "run_inference", "inference")
-    print(f"\n[3] Infer ({time.monotonic()-t0:.0f}s): {ir.num_samples} samples, "
-          f"val accuracy={ir.accuracy:.4f}")
+        # 3. Real inference on held-out val
+        t0 = time.monotonic()
+        infer_agent = InferAgent(model=llm, backend=TorchInferBackend())
+        await infer_agent.infer(tr.weights_path, val_ref)
+        ir = _require_result(infer_agent.last_result, "InferAgent", "run_inference", "inference")
+        print(f"\n[3] Infer ({time.monotonic()-t0:.0f}s): {ir.num_samples} samples, "
+              f"val accuracy={ir.accuracy:.4f}")
 
-    # 4. Analysis
-    t0 = time.monotonic()
-    analysis_agent = AnalysisAgent(model=llm)
-    report = await analysis_agent.analyze(ir, class_names=classes)
-    ar = _require_result(analysis_agent.last_result, "AnalysisAgent", "analyze_predictions", "analysis")
-    print(f"\n[4] Analysis ({time.monotonic()-t0:.0f}s): {ar.summary}")
-    auc_str = f"{ar.macro_auc:.4f}" if ar.macro_auc is not None else "n/a"
-    print(f"    accuracy={ar.accuracy:.4f}  macro_auc={auc_str}")
-    print(f"    confusion={ar.confusion_matrix}")
-    for name, m in ar.per_class.items():
-        print(f"    {name:<8} P={m['precision']:.3f} R={m['recall']:.3f} F1={m['f1']:.3f} n={int(m['support'])}")
-    print(f"    agent message: {report.output.message}")
+        # 4. Analysis
+        t0 = time.monotonic()
+        analysis_agent = AnalysisAgent(model=llm)
+        report = await analysis_agent.analyze(ir, class_names=classes)
+        ar = _require_result(analysis_agent.last_result, "AnalysisAgent", "analyze_predictions", "analysis")
+        print(f"\n[4] Analysis ({time.monotonic()-t0:.0f}s): {ar.summary}")
+        auc_str = f"{ar.macro_auc:.4f}" if ar.macro_auc is not None else "n/a"
+        print(f"    accuracy={ar.accuracy:.4f}  macro_auc={auc_str}")
+        print(f"    confusion={ar.confusion_matrix}")
+        for name, m in ar.per_class.items():
+            print(f"    {name:<8} P={m['precision']:.3f} R={m['recall']:.3f} F1={m['f1']:.3f} n={int(m['support'])}")
+        print(f"    agent message: {report.output.message}")
+    except Exception as exc:
+        partial = _results_payload(
+            dataset,
+            design.output,
+            getattr(train_agent, "last_result", None),
+            getattr(infer_agent, "last_result", None),
+            getattr(analysis_agent, "last_result", None),
+        )
+        _save_partial(out, partial, exc)
+        raise
 
-    payload = {
-        "dataset": {"train": train_ref.num_samples, "val": val_ref.num_samples,
-                     "classes": classes, "image_shape": list(train_ref.image_shape)},
-        "design": design.output.model_dump(mode="json"),
-        "train": tr.model_dump(mode="json"),
-        "infer_summary": {"num_samples": ir.num_samples, "accuracy": ir.accuracy},
-        "analysis": ar.model_dump(mode="json"),
-    }
+    payload = _results_payload(dataset, design.output, tr, ir, ar)
     with open(out, "w", encoding="utf-8") as fh:
         json.dump(payload, fh, indent=2)
     print(f"\nresults -> {out}")

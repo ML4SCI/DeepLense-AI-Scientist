@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from pydantic_ai.exceptions import ModelHTTPError
 
 from dlens.agents._analysis import AnalysisReport
 from dlens.agents._model_design import ModelDesignReport
@@ -135,6 +136,7 @@ def _patch_pipeline(
     override_infer_result_none: bool = False,
     override_train_result_none: bool = False,
     override_analysis_result_none: bool = False,
+    fail_after: str | None = None,
 ) -> None:
     design_report = bundle["design_report"]
     train_result = bundle["train_result"]
@@ -143,6 +145,10 @@ def _patch_pipeline(
         infer_result = infer_result.model_copy(update={"probabilities": override_probs})
     analysis_result = bundle["analysis_result"]
     analysis_report = bundle["analysis_report"]
+
+    def _maybe_fail(tool_name: str) -> None:
+        if fail_after == tool_name:
+            raise ModelHTTPError(status_code=503, model_name="stub-gpt")
 
     class _FakeModelDesignAgent:
         def __init__(self, *, model=None):
@@ -157,6 +163,7 @@ def _patch_pipeline(
 
         async def train(self, dataset, arch, cfg):
             self.last_result = None if override_train_result_none else train_result
+            _maybe_fail("train_model")
             return SimpleNamespace(output=None)
 
     class _FakeInferAgent:
@@ -167,6 +174,7 @@ def _patch_pipeline(
             if infer_calls is not None:
                 infer_calls.append(1)
             self.last_result = None if override_infer_result_none else infer_result
+            _maybe_fail("run_inference")
             return SimpleNamespace(output=None)
 
     class _FakeAnalysisAgent:
@@ -175,6 +183,7 @@ def _patch_pipeline(
 
         async def analyze(self, ir, class_names=None):
             self.last_result = None if override_analysis_result_none else analysis_result
+            _maybe_fail("analyze_predictions")
             return SimpleNamespace(output=analysis_report)
 
     monkeypatch.setattr(run_classification, "OpenAIModel", lambda model_name="gpt-5.2": model_name)
@@ -645,3 +654,61 @@ def test_main_raises_when_agent_skips_tool(
     with pytest.raises(RuntimeError, match=f"{agent_name}.*{tool_name}"):
         asyncio.run(run_classification.main())
     assert not (data_root / "pipeline_results.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "saved_stages"),
+    [
+        ("train_model", ["train"]),
+        ("run_inference", ["train", "infer_summary"]),
+        ("analyze_predictions", ["train", "infer_summary", "analysis"]),
+    ],
+)
+def test_failed_model_call_saves_finished_stages_in_partial_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tool_name: str,
+    saved_stages: list[str],
+) -> None:
+    data_root = tmp_path / "data"
+    data_root.mkdir()
+    main_out = data_root / "pipeline_results.json"
+    main_out.write_text('{"earlier": "complete run"}', encoding="utf-8")
+    bundle = _sample_objects(tmp_path, true_labels=[0, 0, 1, 2])
+    _patch_pipeline(monkeypatch, bundle, fail_after=tool_name)
+    monkeypatch.setattr(
+        sys, "argv", ["run_classification.py", "--data-root", str(data_root)]
+    )
+
+    with pytest.raises(ModelHTTPError):
+        asyncio.run(run_classification.main())
+
+    assert main_out.read_text(encoding="utf-8") == '{"earlier": "complete run"}'
+    partial = json.loads(
+        (data_root / "pipeline_results.partial.json").read_text(encoding="utf-8")
+    )
+    assert list(partial) == ["dataset", "design", *saved_stages, "completed", "error_class"]
+    assert partial["completed"] is False
+    assert partial["error_class"] == "ModelHTTPError"
+    assert partial["train"] == bundle["train_result"].model_dump(mode="json")
+    if "infer_summary" in saved_stages:
+        assert partial["infer_summary"] == {"num_samples": 4, "accuracy": 0.75}
+    if "analysis" in saved_stages:
+        assert partial["analysis"] == bundle["analysis_result"].model_dump(mode="json")
+
+
+def test_complete_run_writes_no_partial_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data_root = tmp_path / "data"
+    data_root.mkdir()
+    bundle = _sample_objects(tmp_path, true_labels=[0, 0, 1, 2])
+    _patch_pipeline(monkeypatch, bundle)
+    monkeypatch.setattr(
+        sys, "argv", ["run_classification.py", "--data-root", str(data_root)]
+    )
+
+    assert asyncio.run(run_classification.main()) == 0
+
+    assert list(data_root.glob("*.partial.json")) == []
