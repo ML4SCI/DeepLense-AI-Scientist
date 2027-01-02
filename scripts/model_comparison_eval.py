@@ -19,8 +19,11 @@ import asyncio
 import json
 import math
 import os
+import sys
 import time
 from pathlib import Path
+
+from pydantic_ai.exceptions import ModelAPIError
 
 from dlens.agents._models import OpenAIModel, needs_responses_api
 from dlens.agents._simulation_codegen import SimulationCodegenAgent, validate_output
@@ -88,6 +91,11 @@ def build_model(model_id: str):
     return OpenAIModel(model_name=model_id)
 
 
+def _save_results(path: str, results: dict) -> None:
+    with open(path, "w") as fh:
+        json.dump(results, fh, indent=2)
+
+
 async def eval_prompt(
     agent: SimulationCodegenAgent,
     spec: SimSpec,
@@ -103,6 +111,8 @@ async def eval_prompt(
         try:
             program = (await agent.generate(spec, last_error=last_error)).output
             att["schema_ok"] = True
+        except ModelAPIError:
+            raise
         except Exception as exc:  # structured output failed even after pydantic-ai retries
             att["schema_ok"] = False
             att["error"] = f"schema: {type(exc).__name__}: {exc}"[:300]
@@ -208,28 +218,34 @@ async def main() -> int:
         "models": {},
     }
 
-    for model_id in model_ids:
-        print(f"\n===== MODEL: {model_id} =====", flush=True)
-        agent = SimulationCodegenAgent(
-            model=build_model(model_id), sandbox=sandbox, max_retries=args.max_retries
-        )
-        per_prompt: dict = {}
-        for prompt in SYNTHETIC_PROMPTS:
-            t0 = time.monotonic()
-            rec = await eval_prompt(
-                agent,
-                SimSpec(description=prompt["description"]),
-                args.max_retries,
-                args.timeout,
-                approx_shape=prompt["approx_shape"],
+    try:
+        for model_id in model_ids:
+            print(f"\n===== MODEL: {model_id} =====", flush=True)
+            agent = SimulationCodegenAgent(
+                model=build_model(model_id), sandbox=sandbox, max_retries=args.max_retries
             )
-            rec["wall_s"] = round(time.monotonic() - t0, 1)
-            per_prompt[prompt["name"]] = rec
-            status = "PASS" if rec["ok"] else "FAIL"
-            print(f"  {prompt['name']:<22} {status}  attempts={rec['n_attempts']}  wall={rec['wall_s']}s", flush=True)
-        results["models"][model_id] = per_prompt
-        with open(args.out, "w") as fh:
-            json.dump(results, fh, indent=2)
+            per_prompt: dict = {}
+            for prompt in SYNTHETIC_PROMPTS:
+                t0 = time.monotonic()
+                rec = await eval_prompt(
+                    agent,
+                    SimSpec(description=prompt["description"]),
+                    args.max_retries,
+                    args.timeout,
+                    approx_shape=prompt["approx_shape"],
+                )
+                rec["wall_s"] = round(time.monotonic() - t0, 1)
+                per_prompt[prompt["name"]] = rec
+                results["models"][model_id] = per_prompt
+                status = "PASS" if rec["ok"] else "FAIL"
+                print(f"  {prompt['name']:<22} {status}  attempts={rec['n_attempts']}  wall={rec['wall_s']}s", flush=True)
+            _save_results(args.out, results)
+    except ModelAPIError as exc:
+        results["completed"] = False
+        results["error_class"] = type(exc).__name__
+        _save_results(args.out, results)
+        print(f"aborted: {type(exc).__name__} -> {args.out}", file=sys.stderr, flush=True)
+        return 1
 
     print(f"\nresults -> {args.out}")
     return 0

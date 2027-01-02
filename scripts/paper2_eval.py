@@ -18,7 +18,10 @@ import json
 import math
 import os
 import re
+import sys
 import time
+
+from pydantic_ai.exceptions import ModelAPIError
 
 from dlens.agents._models import OpenAIModel, needs_responses_api
 from dlens.agents._simulation_codegen import SimulationCodegenAgent, validate_output
@@ -54,6 +57,11 @@ def categorize(stderr: str, validation_msg: str) -> str:
     return "other"
 
 
+def _save_results(path: str, results: dict) -> None:
+    with open(path, "w") as fh:
+        json.dump(results, fh, indent=2)
+
+
 async def eval_one(agent: SimulationCodegenAgent, prompt: dict, max_retries: int, timeout: float) -> dict:
     spec = SimSpec(description=prompt["description"])
     expected = tuple(prompt["expected_shape"]) if prompt.get("expected_shape") else None
@@ -65,6 +73,8 @@ async def eval_one(agent: SimulationCodegenAgent, prompt: dict, max_retries: int
         try:
             program = (await agent.generate(spec, last_error=last_error)).output
             att["schema_ok"] = True
+        except ModelAPIError:
+            raise
         except Exception as exc:  # structured output failed after pydantic-ai retries
             att.update(schema_ok=False, error=f"schema: {type(exc).__name__}"[:200],
                        gen_s=round(time.monotonic() - t0, 1), category="schema")
@@ -145,27 +155,33 @@ async def main() -> int:
     sandbox = get_sandbox("docker")
     results: dict = {"model": args.model, "max_retries": args.max_retries,
                      "repeats": args.repeats, "arms": {}}
-    for arm in arms:
-        grounded = arm == "grounded"
-        agent = SimulationCodegenAgent(
-            model=_build_openai_model(args.model), sandbox=sandbox,
-            max_retries=args.max_retries, grounded=grounded,
-        )
-        print(f"\n===== ARM: {arm} (model={args.model}, prompts={len(prompts)}, "
-              f"repeats={args.repeats}) =====", flush=True)
-        arm_out: dict = {}
-        for prompt in prompts:
-            runs = []
-            for rep in range(args.repeats):
-                rec = await eval_one(agent, prompt, args.max_retries, args.timeout)
-                runs.append(rec)
-                status = "PASS" if rec["ok"] else f"FAIL({rec.get('final_category')})"
-                print(f"  {prompt['name']:<24} rep{rep + 1} {status:<18} "
-                      f"attempts={rec['n_attempts']} wall={rec['wall_s']}s", flush=True)
-            arm_out[prompt["name"]] = {"category": prompt["category"], "runs": runs}
-            results["arms"][arm] = arm_out
-            with open(args.out, "w") as fh:
-                json.dump(results, fh, indent=2)
+    try:
+        for arm in arms:
+            grounded = arm == "grounded"
+            agent = SimulationCodegenAgent(
+                model=_build_openai_model(args.model), sandbox=sandbox,
+                max_retries=args.max_retries, grounded=grounded,
+            )
+            print(f"\n===== ARM: {arm} (model={args.model}, prompts={len(prompts)}, "
+                  f"repeats={args.repeats}) =====", flush=True)
+            arm_out: dict = {}
+            for prompt in prompts:
+                runs: list[dict] = []
+                for rep in range(args.repeats):
+                    rec = await eval_one(agent, prompt, args.max_retries, args.timeout)
+                    runs.append(rec)
+                    status = "PASS" if rec["ok"] else f"FAIL({rec.get('final_category')})"
+                    print(f"  {prompt['name']:<24} rep{rep + 1} {status:<18} "
+                          f"attempts={rec['n_attempts']} wall={rec['wall_s']}s", flush=True)
+                arm_out[prompt["name"]] = {"category": prompt["category"], "runs": runs}
+                results["arms"][arm] = arm_out
+                _save_results(args.out, results)
+    except ModelAPIError as exc:
+        results["completed"] = False
+        results["error_class"] = type(exc).__name__
+        _save_results(args.out, results)
+        print(f"aborted: {type(exc).__name__} -> {args.out}", file=sys.stderr, flush=True)
+        return 1
     print(f"\nresults -> {args.out}")
     return 0
 
