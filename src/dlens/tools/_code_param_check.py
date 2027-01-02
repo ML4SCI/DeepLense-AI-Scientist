@@ -2796,6 +2796,27 @@ def _reachable_shared_writes(
     functions: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
 ) -> tuple[set[str], set[tuple[str, int]], set[str], list[ast.FunctionDef | ast.AsyncFunctionDef]]:
     """Return ``(globals, nonlocals, free_reads, reached_fns)`` reachable from ``fn``."""
+
+    def _escaping_nonlocals(
+        scope: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef,
+    ) -> set[tuple[str, int]]:
+        direct: set[tuple[str, int]] = set()
+        nested: set[tuple[str, int]] = set()
+        stack: list[ast.AST] = list(scope.body)
+        while stack:
+            node = stack.pop()
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                nested.update(_escaping_nonlocals(node))
+            elif isinstance(node, ast.Nonlocal):
+                direct.update((name, id(scope)) for name in node.names)
+            else:
+                stack.extend(ast.iter_child_nodes(node))
+        # A class body is not an enclosing scope for nonlocal, so don't filter by its attributes.
+        if isinstance(scope, ast.ClassDef):
+            return direct | nested
+        local_names = _direct_local_bindings(scope)
+        return direct | {(name, decl_id) for name, decl_id in nested if name not in local_names}
+
     g_names: set[str] = set()
     nl_names: set[tuple[str, int]] = set()
     free_reads: set[str] = set()
@@ -2804,11 +2825,10 @@ def _reachable_shared_writes(
     while todo:
         cur = todo.pop()
         cur_locals = _direct_local_bindings(cur)
+        nl_names.update(_escaping_nonlocals(cur))
         for node in ast.walk(cur):
             if isinstance(node, ast.Global):
                 g_names.update(node.names)
-            elif isinstance(node, ast.Nonlocal):
-                nl_names.update((name, id(cur)) for name in node.names)
             elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
                 if node.id not in cur_locals:
                     free_reads.add(node.id)
