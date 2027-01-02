@@ -391,8 +391,10 @@ class ArchitectureSearch:
                 ``candidate_epochs``.
             halving_eta: Reduction divisor (>= 2, default 2) controlling how
                 many survivors advance per rung when ``strategy="halving"``:
-                ``max(1, math.ceil(len(eligible) / halving_eta))``. Non-default
-                values require ``strategy="halving"``.
+                ``max(1, math.ceil(len(eligible) / halving_eta))``. If all of
+                them crash, the next best candidates are tried one at a time
+                until one finishes or reaches the time cap. Non-default values
+                require ``strategy="halving"``.
             recheck_top_n: If > 0, retrain the top ``recheck_top_n`` uncapped
                 candidates across round history at ``recheck_epochs`` after
                 search rounds finish, and select ``winner`` from those runs.
@@ -1018,25 +1020,32 @@ class ArchitectureSearch:
         """Evaluate ``pool`` via successive halving across epoch rungs."""
         rungs = self._resolve_halving_rungs()
         active_indices = list(range(len(pool)))
+        # Eligible candidates that were not promoted, next best first.
+        reserve: list[int] = []
         latest_by_idx: dict[int, CandidateEval] = {}
         rung_evals: list[list[CandidateEval]] = []
 
         for r_idx, rung_epochs in enumerate(rungs):
-            active_specs = [pool[i] for i in active_indices]
-            stage_evals = await self._evaluate(
-                active_specs,
-                train_ref,
-                val_ref,
-                timings,
-                tag=f"round{rnd}_e{rung_epochs}",
-                epochs=rung_epochs,
-                indices=active_indices,
-                record_epochs=True,
-                failures=failures,
-            )
-            if len(stage_evals) != len(active_indices):
-                dropped = {f.index for f in failures}
-                active_indices = [i for i in active_indices if i not in dropped]
+            while True:
+                active_specs = [pool[i] for i in active_indices]
+                stage_evals = await self._evaluate(
+                    active_specs,
+                    train_ref,
+                    val_ref,
+                    timings,
+                    tag=f"round{rnd}_e{rung_epochs}",
+                    epochs=rung_epochs,
+                    indices=active_indices,
+                    record_epochs=True,
+                    failures=failures,
+                )
+                if len(stage_evals) != len(active_indices):
+                    dropped = {f.index for f in failures}
+                    active_indices = [i for i in active_indices if i not in dropped]
+                if active_indices or not reserve:
+                    break
+                # Every candidate promoted to this rung crashed: try the next best one.
+                active_indices = [reserve.pop(0)]
             if self.explore_k > 0:
                 stage_evals = [
                     ev.model_copy(
@@ -1062,13 +1071,13 @@ class ArchitectureSearch:
                 active_indices = []
                 break
             keep_n = max(1, math.ceil(len(eligible) / self.halving_eta))
-            promoted_set = set(
-                sorted(
-                    eligible,
-                    key=lambda pool_idx: latest_by_idx[pool_idx].val_accuracy,
-                    reverse=True,
-                )[:keep_n]
+            ranked = sorted(
+                eligible,
+                key=lambda pool_idx: latest_by_idx[pool_idx].val_accuracy,
+                reverse=True,
             )
+            promoted_set = set(ranked[:keep_n])
+            reserve = ranked[keep_n:] + reserve
             active_indices = [i for i in active_indices if i in promoted_set]
 
         eval_indices = sorted(latest_by_idx)
