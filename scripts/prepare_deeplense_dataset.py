@@ -25,11 +25,15 @@ def main() -> None:
     p = argparse.ArgumentParser(
         description="Split DeepLense .npy images into train/val"
     )
-    p.add_argument("--src", required=True, type=os.path.expanduser)
-    p.add_argument("--out", required=True, type=os.path.expanduser)
+    p.add_argument("--src", required=True, type=os.path.expanduser,
+                   help="folder with the .npy pictures to split, subfolders are skipped")
+    p.add_argument("--out", required=True, type=os.path.expanduser,
+                   help="new folder where train/ and val/ are made, on the same disk as --src")
     p.add_argument("--classes", required=True, help="Comma-separated class names.")
-    p.add_argument("--val-frac", type=float, default=0.2)
-    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--val-frac", type=float, default=0.2,
+                   help="share of each class that goes to val/, 0 and 1 not allowed (default: %(default)s)")
+    p.add_argument("--seed", type=int, default=0,
+                   help="number that sets the shuffle, the same seed gives the same split (default: %(default)s)")
     p.add_argument("--dry-run", action="store_true",
                    help="Preview split counts and output path status without creating files.")
     args = p.parse_args()

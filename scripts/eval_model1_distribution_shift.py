@@ -2309,7 +2309,8 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--train-dir", type=lambda v: Path(v).expanduser(), help="Directory with nominal training images.")
     parser.add_argument("--benchmark-dir", type=lambda v: Path(v).expanduser(), help="Phase 1 generator output directory.")
     parser.add_argument("--seeds", default="0,1,2,3,4", help="Comma-separated training seeds.")
-    parser.add_argument("--epochs", type=int, default=25)
+    parser.add_argument("--epochs", type=int, default=25,
+                        help="epochs per training, 1 to 1000; with --checkpoints-dir, the number those models were trained with (default: %(default)s)")
     parser.add_argument(
         "--n-boot",
         type=int,
@@ -2322,8 +2323,10 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="Bootstrap RNG seed (default 0 for runs; read from manifest on --recalculate-only).",
     )
-    parser.add_argument("--expected-groups", type=int, default=100)
-    parser.add_argument("--expected-train-per-class", type=int, default=600)
+    parser.add_argument("--expected-groups", type=int, default=100,
+                        help="only a check: stops if the benchmark does not have this many source groups (default: %(default)s)")
+    parser.add_argument("--expected-train-per-class", type=int, default=600,
+                        help="only a check: stops if --train-dir does not have this many images per class (default: %(default)s)")
     parser.add_argument(
         "--saliency-groups",
         default="0,50,99",
