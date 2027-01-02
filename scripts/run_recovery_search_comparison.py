@@ -500,10 +500,14 @@ def _sanitize_cli_args(cli_args: list[str], replacements: dict[str, str]) -> str
             continue
         if tok == "--overwrite":
             continue
-        if tok in replacements and i + 1 < len(cli_args):
-            rendered.append(tok)
-            rendered.append(shlex.quote(replacements[tok]))
-            skip_next = True
+        flag, equals, _ = tok.partition("=")
+        if flag not in replacements and flag.startswith("--"):
+            # argparse has already rejected ambiguous abbreviations.
+            flag = next((known for known in replacements if known.startswith(flag)), flag)
+        if flag in replacements and (equals or i + 1 < len(cli_args)):
+            rendered.append(flag)
+            rendered.append(shlex.quote(replacements[flag]))
+            skip_next = not equals
             continue
         rendered.append(shlex.quote(tok))
     return "uv run python scripts/run_recovery_search_comparison.py " + " ".join(rendered)

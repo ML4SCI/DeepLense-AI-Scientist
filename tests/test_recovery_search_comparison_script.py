@@ -1021,6 +1021,53 @@ def test_resummarize_recomputes_exact_counts_and_records_provenance(tmp_path):
     assert resum_committed["comparison"]["test_accuracy_delta"] == 0.122778
 
 
+@pytest.mark.parametrize(
+    ("flag", "abbreviation", "placeholder"),
+    [("--out", "--ou", "<out.json>"), ("--data-root", "--data-r", "<model1-data>")],
+)
+@pytest.mark.parametrize(
+    ("abbreviated", "inline"),
+    [(False, False), (False, True), (True, False), (True, True)],
+    ids=["full-split", "full-equals", "abbreviated-split", "abbreviated-equals"],
+)
+def test_sanitize_cli_args_normalizes_argument_forms(flag, abbreviation, placeholder, abbreviated, inline):
+    from scripts import run_recovery_search_comparison as script
+
+    option = abbreviation if abbreviated else flag
+    value = "/machine local/run=a=b/report.json"
+    path_args = [f"{option}={value}"] if inline else [option, value]
+    args = [
+        *path_args,
+        "--seed", "7",
+        "--dataset-generator", "release=a=b with spaces",
+        "--prior-replicate-note=trial=a=b",
+        "--overwrite", "--allow-docs-new",
+    ]
+    command = script._sanitize_cli_args(
+        args, {"--out": "<out.json>", "--data-root": "<model1-data>"}
+    )
+    assert command == (
+        "uv run python scripts/run_recovery_search_comparison.py "
+        f"{flag} '{placeholder}' --seed 7 "
+        "--dataset-generator 'release=a=b with spaces' --prior-replicate-note=trial=a=b"
+    )
+
+
+def test_resummarize_sanitizes_equals_output_argument(tmp_path):
+    from scripts import run_recovery_search_comparison as script
+
+    source = REPO / "docs" / "recovery_search_comparison.json"
+    original = json.loads(source.read_text(encoding="utf-8"))
+    out = tmp_path / "report with=a=b.json"
+    assert script.main(["--resummarize", str(source), f"--out={out}"]) == 0
+
+    report = json.loads(out.read_text(encoding="utf-8"))
+    command = report["resummarize"]["command"]
+    assert "--out '<out.json>'" in command
+    assert str(out) not in command
+    assert report["comparison"] == original["comparison"]
+
+
 def test_specs_from_source_replays_duplicate_dropped_and_failed_candidates():
     """Replay returns only judged candidates and indexes into that exact list (#917)."""
     import asyncio
