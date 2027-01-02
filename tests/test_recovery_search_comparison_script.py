@@ -2131,6 +2131,21 @@ def test_replay_judge_skips_out_of_range_indices():
     assert verdict.output.ranking == [1, 0]
 
 
+def test_replay_judge_handles_names_with_spaces():
+    import asyncio
+
+    from scripts import run_recovery_search_comparison as script
+
+    judge = script._ReplayJudge([99, -1, 1, 0], ["wide cnn", "deep resnet"])
+    prompt = (
+        "Candidates:\n"
+        "[0] name=wide cnn family=cnn depths=[2, 2] widths=[16, 32] params=0.1M\n"
+        "[1] name=deep resnet family=resnet depths=[2, 2] widths=[32, 64] params=0.5M\n"
+    )
+    verdict = asyncio.run(judge.arun(prompt))
+    assert verdict.output.ranking == [1, 0]
+
+
 @pytest.mark.parametrize("mode", ["source", "live"])
 def test_main_passes_candidate_names_to_replay_judge(mode, tmp_path, monkeypatch):
     from dlens.agents import _architecture_search as arch_mod

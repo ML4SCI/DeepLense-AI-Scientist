@@ -118,7 +118,7 @@ class _ReplayGenerator:
         )
 
 
-_CANDIDATE_LINE_RE = re.compile(r"^\[(\d+)\] name=(\S+)", re.MULTILINE)
+_CANDIDATE_LINE_RE = re.compile(r"^\[(\d+)\] name=(.+?) family=", re.MULTILINE)
 
 
 class _ReplayJudge:
