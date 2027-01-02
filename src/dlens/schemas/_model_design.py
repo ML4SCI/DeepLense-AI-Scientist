@@ -11,7 +11,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Annotated, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 from dlens.schemas._simulation import SimOutput
 
@@ -38,6 +38,16 @@ class DatasetCharacteristics(BaseModel):
     """What the model-design agent needs to know about the data."""
 
     model_config = ConfigDict(extra="forbid")
+
+    @field_validator("image_shape", "channels", "num_classes", "num_samples", mode="before")
+    @classmethod
+    def _reject_bool_numeric(cls, value: object, info: ValidationInfo) -> object:
+        if isinstance(value, bool) or (
+            isinstance(value, (list, tuple))
+            and any(isinstance(item, bool) for item in value)
+        ):
+            raise ValueError(f"{info.field_name} must be a number not bool")
+        return value
 
     task: TaskType = Field(default=TaskType.CLASSIFICATION, description="Learning task.")
     # Bounds mirror ``ArchitectureSpec`` (the fields these values are copied into by
@@ -90,6 +100,17 @@ class ArchitectureSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str = Field(description="Concrete architecture label, e.g. 'resnet18' or 'cnn_s3w64'.")
+    @field_validator("input_shape", "channels", "num_classes", "depths", "widths", mode="before")
+    @classmethod
+    def _reject_bool_numeric(cls, value: object, info: ValidationInfo) -> object:
+        if isinstance(value, bool) or (
+            isinstance(value, (list, tuple))
+            and any(isinstance(item, bool) for item in value)
+        ):
+            raise ValueError(f"{info.field_name} must be a number not bool")
+        return value
+
+
     family: ArchFamily = Field(description="Architecture family.")
     input_shape: tuple[
         Annotated[int, Field(ge=1, le=4096)], Annotated[int, Field(ge=1, le=4096)]
@@ -144,6 +165,25 @@ class TrainingConfig(BaseModel):
     """Training hyperparameters (the ``training_config`` slot)."""
 
     model_config = ConfigDict(extra="forbid")
+
+    @field_validator(
+        "learning_rate",
+        "batch_size",
+        "epochs",
+        "weight_decay",
+        "dropout",
+        "early_stop_patience",
+        mode="before",
+    )
+    @classmethod
+    def _reject_bool_numeric(cls, value: object, info: ValidationInfo) -> object:
+        if isinstance(value, bool) or (
+            isinstance(value, (list, tuple))
+            and any(isinstance(item, bool) for item in value)
+        ):
+            raise ValueError(f"{info.field_name} must be a number not bool")
+        return value
+
 
     loss: Literal["cross_entropy", "mse"] = Field(
         description="Loss function ('cross_entropy' or 'mse')."
