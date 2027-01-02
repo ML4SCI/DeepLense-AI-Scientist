@@ -2060,3 +2060,156 @@ def test_source_validation_error_stops_before_hashing(tmp_path, monkeypatch):
 
     assert exc_info.value.code == 2
     assert called == []
+
+
+@pytest.mark.parametrize(
+    "fail_rank_pos",
+    [None, 0, 5, 9, 7],
+    ids=[
+        "no_probe_failure",
+        "first_ranked_fails",
+        "middle_ranked_fails",
+        "last_ranked_fails",
+        "index_zero_fails",
+    ],
+)
+def test_replay_judge_preserves_order_when_probe_fails(fail_rank_pos):
+    import asyncio
+
+    from dlens.agents._architecture_search import ArchitectureSearch
+    from dlens.schemas._downstream import DatasetRef
+    from scripts import run_recovery_search_comparison as script
+
+    paper = json.loads((REPO / "docs" / "paper_run.json").read_text(encoding="utf-8"))
+    specs, ranked = script._specs_from_source(paper["search"])
+    names = [c.name for c in specs]
+    fail_name = None if fail_rank_pos is None else specs[ranked[fail_rank_pos]].name
+
+    class _FailingProbeTrain(MockTrainBackend):
+        def train(self, dataset, architecture, config, **kwargs):
+            if architecture.name == fail_name:
+                raise RuntimeError("simulated probe failure")
+            return super().train(dataset, architecture, config, **kwargs)
+
+    search = ArchitectureSearch(
+        generator=script._ReplayGenerator(specs),
+        judge=script._ReplayJudge(ranked, names),
+        train_backend=_FailingProbeTrain(),
+        infer_backend=MockInferBackend(),
+        num_candidates=len(specs),
+        top_k=4,
+        rounds=1,
+        candidate_epochs=1,
+        probe_cost=True,
+    )
+    ref = DatasetRef(
+        root="mock", class_names=list(CLASSES), image_shape=(150, 150), num_samples=6
+    )
+    result = asyncio.run(
+        search.search(task_description="test", train_ref=ref, val_ref=ref)
+    )
+    rr = result.round_records[0]
+
+    surviving = [s.name for s in specs if s.name != fail_name]
+    expected_order = [specs[i].name for i in ranked if specs[i].name != fail_name]
+    actual_order = [surviving[i] for i in rr.judge_ranking]
+
+    assert actual_order == expected_order
+    assert rr.shortlist == expected_order[:4]
+    if fail_name is None:
+        assert rr.judge_ranking == ranked
+
+
+def test_replay_judge_skips_out_of_range_indices():
+    import asyncio
+
+    from scripts import run_recovery_search_comparison as script
+
+    judge = script._ReplayJudge([99, -1, 1, 0], ["cand_a", "cand_b"])
+    prompt = "Candidates:\n[0] name=cand_a family=cnn\n[1] name=cand_b family=resnet\n"
+    verdict = asyncio.run(judge.arun(prompt))
+    assert verdict.output.ranking == [1, 0]
+
+
+def test_replay_judge_handles_names_with_spaces():
+    import asyncio
+
+    from scripts import run_recovery_search_comparison as script
+
+    judge = script._ReplayJudge([99, -1, 1, 0], ["wide cnn", "deep resnet"])
+    prompt = (
+        "Candidates:\n"
+        "[0] name=wide cnn family=cnn depths=[2, 2] widths=[16, 32] params=0.1M\n"
+        "[1] name=deep resnet family=resnet depths=[2, 2] widths=[32, 64] params=0.5M\n"
+    )
+    verdict = asyncio.run(judge.arun(prompt))
+    assert verdict.output.ranking == [1, 0]
+
+
+@pytest.mark.parametrize("mode", ["source", "live"])
+def test_main_passes_candidate_names_to_replay_judge(mode, tmp_path, monkeypatch):
+    from dlens.agents import _architecture_search as arch_mod
+    from scripts import run_recovery_search_comparison as script
+
+    paper = json.loads((REPO / "docs" / "paper_run.json").read_text(encoding="utf-8"))
+    source_path = tmp_path / "source.json"
+    source_path.write_text(json.dumps(paper), encoding="utf-8")
+    specs, ranked = script._specs_from_source(paper["search"])
+    expected_names = [c.name for c in specs]
+
+    train_dir = tmp_path / "train_small"
+    val_dir = tmp_path / "val"
+    for d in (train_dir, val_dir):
+        d.mkdir()
+        for cls in CLASSES:
+            np.save(d / f"{cls}_0000.npy", np.zeros((150, 150), dtype=np.float32))
+
+    recorded: list[tuple[list[int], list[str] | None]] = []
+
+    class _StopAfterJudge(Exception):
+        pass
+
+    class _SpyReplayJudge:
+        def __init__(self, ranking, candidate_names=None):
+            recorded.append(
+                (list(ranking), list(candidate_names) if candidate_names is not None else None)
+            )
+            raise _StopAfterJudge()
+
+    class _FakeGen:
+        async def arun(self, _prompt):
+            return types.SimpleNamespace(output=types.SimpleNamespace(candidates=specs))
+
+    class _FakeJudge:
+        async def arun(self, _prompt):
+            return types.SimpleNamespace(output=types.SimpleNamespace(ranking=ranked))
+
+    monkeypatch.setattr(script, "_ReplayJudge", _SpyReplayJudge)
+    monkeypatch.setattr(arch_mod, "ArchitectureGenerator", _FakeGen)
+    monkeypatch.setattr(arch_mod, "ArchitectureJudge", _FakeJudge)
+
+    argv = [
+        "--data-root",
+        str(tmp_path),
+        "--train-dir",
+        "train_small",
+        "--val-dir",
+        "val",
+        "--top-k",
+        "4",
+        "--candidate-epochs",
+        "1",
+        "--recheck-top-n",
+        "0",
+        "--out",
+        str(tmp_path / "out.json"),
+    ]
+    if mode == "source":
+        argv = ["--source", str(source_path), *argv]
+    else:
+        argv = ["--live-llm", *argv]
+
+    with pytest.raises(_StopAfterJudge):
+        script.main(argv)
+
+    assert recorded == [(ranked, expected_names)]

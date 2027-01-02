@@ -35,13 +35,14 @@ import math
 import os
 import platform
 import random
+import re
 import shlex
 import subprocess
 import sys
 import time
 import types
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -117,18 +118,44 @@ class _ReplayGenerator:
         )
 
 
+_CANDIDATE_LINE_RE = re.compile(r"^\[(\d+)\] name=(.+?) family=", re.MULTILINE)
+
+
 class _ReplayJudge:
     """Deterministic judge stub returning a fixed ranking order."""
 
-    def __init__(self, ranking: list[int]):
+    def __init__(
+        self,
+        ranking: list[int],
+        candidate_names: Optional[Sequence[str]] = None,
+    ):
         self._ranking = list(ranking)
+        self._candidate_names = (
+            list(candidate_names) if candidate_names is not None else None
+        )
 
     async def arun(self, prompt: str, **kwargs):
         from dlens.agents._architecture_search import JudgeVerdict
 
+        if self._candidate_names is None:
+            out_ranking = list(self._ranking)
+        else:
+            # Map original ranked order onto the surviving prompt indices so
+            # probe failures do not shift later candidates onto the wrong rank.
+            present = {
+                name: int(idx_str)
+                for idx_str, name in _CANDIDATE_LINE_RE.findall(prompt)
+            }
+            out_ranking = [
+                present[self._candidate_names[i]]
+                for i in self._ranking
+                if 0 <= i < len(self._candidate_names)
+                and self._candidate_names[i] in present
+            ]
+
         return types.SimpleNamespace(
             output=JudgeVerdict(
-                ranking=list(self._ranking),
+                ranking=out_ranking,
                 reasoning="Replayed fixed judge ranking.",
             )
         )
@@ -1564,7 +1591,7 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     if args.source:
         generator = _ReplayGenerator(specs)
-        judge = _ReplayJudge(ranked)
+        judge = _ReplayJudge(ranked, [c.name for c in specs])
     else:
         if args.n_candidates is None:
             args.n_candidates = 10
@@ -1591,7 +1618,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         )
         ranked = list(judge_out.output.ranking)
         generator = _ReplayGenerator(specs)
-        judge = _ReplayJudge(ranked)
+        judge = _ReplayJudge(ranked, [c.name for c in specs])
 
     out_path = Path(args.out).expanduser()
     runs_dir = out_path.parent / f"{out_path.stem}_runs"
