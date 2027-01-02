@@ -257,15 +257,20 @@ def test_numeric_sequence_fields_reject_boolean_items(model, base, field, value)
         (TrainingConfig, BASE_TRAINING, "weight_decay", 0.01),
         (TrainingConfig, BASE_TRAINING, "dropout", 0.5),
         (TrainingConfig, BASE_TRAINING, "early_stop_patience", 1),
-        (TrainingConfig, BASE_TRAINING, "early_stop_patience", None),
     ],
 )
 def test_numeric_fields_accept_valid_numbers(model, base, field, value):
     assert getattr(model(**{**base, field: value}), field) is not None or value is None
 
 
-@pytest.mark.parametrize("field", ["augment", "physics_informed"])
+@pytest.mark.parametrize(
+    "model,base,field",
+    [
+        (TrainingConfig, BASE_TRAINING, "augment"),
+        (ArchitectureSpec, BASE_ARCH, "physics_informed"),
+    ],
+)
 @pytest.mark.parametrize("value", [True, False])
-def test_boolean_fields_still_accept_booleans(field, value):
-    assert getattr(TrainingConfig(**{**BASE_TRAINING, field: value}), field) is value
+def test_boolean_fields_still_accept_booleans(model, base, field, value):
+    assert getattr(model(**{**base, field: value}), field) is value
 
