@@ -127,6 +127,26 @@ class WindowAttentionBlock(nn.Module):
         self.cross = nn.Conv2d(width, width, 3, padding=1) if kind == "hat" else None
         self.channel_transform = ChannelTransformerBlock(width) if kind == "dat" and shifted else None
 
+    def _shift_mask(self, batch: int, height: int, width: int,
+                    device: torch.device) -> torch.Tensor:
+        """Attention mask for the rolled map, as in Swin.
+
+        Rolling moves the top rows and left columns to the bottom and right, so some
+        windows hold pixels from opposite edges of the image. Each pixel may only
+        attend to pixels from its own region. True means "not allowed".
+        """
+        w, shift = self.window, self.window // 2
+        rows = (torch.arange(height, device=device) >= height - shift).long()
+        cols = (torch.arange(width, device=device) >= width - shift).long()
+        label = 2 * rows[:, None] + cols[None, :]
+        # Padding goes after the roll, so padded pixels join the region next to them.
+        label = F.pad(label[None, None].float(), (0, (-width) % w, 0, (-height) % w),
+                      mode="replicate")[0, 0].long()
+        hp, wp = label.shape
+        windows = label.reshape(hp // w, w, wp // w, w).permute(0, 2, 1, 3).reshape(-1, w * w)
+        mask = windows[:, :, None] != windows[:, None, :]
+        return mask.repeat(batch, 1, 1).repeat_interleave(self.attn.num_heads, 0)
+
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         if self.channel_transform is not None:
             return self.channel_transform(x)
@@ -134,14 +154,17 @@ class WindowAttentionBlock(nn.Module):
         residual = x
         w = self.window
         shift = w // 2 if self.shifted else 0
+        mask = None
         if shift:
             x = torch.roll(x, (-shift, -shift), (-2, -1))
+            mask = self._shift_mask(batch, height, width, x.device)
         x = F.pad(x, (0, (-width) % w, 0, (-height) % w))
         hp, wp = x.shape[-2:]
         tokens = x.reshape(batch, channels, hp // w, w, wp // w, w)
         tokens = tokens.permute(0, 2, 4, 3, 5, 1).reshape(-1, w * w, channels)
         normalized = self.norm1(tokens)
-        attended = self.attn(normalized, normalized, normalized, need_weights=False)[0]
+        attended = self.attn(normalized, normalized, normalized, attn_mask=mask,
+                             need_weights=False)[0]
         tokens = tokens + attended
         tokens = tokens + self.mlp(self.norm2(tokens))
         y = tokens.reshape(batch, hp // w, wp // w, w, w, channels)
