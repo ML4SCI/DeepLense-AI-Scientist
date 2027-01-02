@@ -28,7 +28,10 @@ class InferBackend(Protocol):
 
 
 class CentroidInferBackend:
-    """Real nearest-centroid inference (numpy), matching CentroidTrainBackend."""
+    """Nearest-centroid inference with one checkpoint centroid per dataset class.
+
+    Class names must also match in order when present in the checkpoint.
+    """
 
     name = "centroid"
 
@@ -41,6 +44,12 @@ class CentroidInferBackend:
                         f"Dataset class_names {list(dataset.class_names)} do not match "
                         f"checkpoint class_names {ckpt_classes}"
                     )
+            centroids = data["centroids"]
+            if centroids.shape[0] != dataset.num_classes:
+                raise ValueError(
+                    f"checkpoint class count ({centroids.shape[0]}) does not match "
+                    f"dataset class count ({dataset.num_classes})"
+                )
             if "image_shape" in data.files:
                 ckpt_shape = tuple(int(v) for v in data["image_shape"].tolist())
                 if ckpt_shape != tuple(dataset.image_shape):
@@ -56,7 +65,7 @@ class CentroidInferBackend:
                         f"Dataset image_shape {tuple(dataset.image_shape)} ({dataset_pixels} pixels) "
                         f"does not match checkpoint feature count {ckpt_pixels}"
                     )
-            centroids, mu, sd = data["centroids"], data["mean"], data["std"]
+            mu, sd = data["mean"], data["std"]
             x, y = load_dataset(dataset)
             xn = _normalize_centroid_images(x, mu, sd)
             # Apply the training backend's distance bound during inference too.

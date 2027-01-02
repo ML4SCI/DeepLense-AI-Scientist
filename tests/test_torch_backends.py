@@ -218,6 +218,34 @@ def test_torch_infer_checks_class_order(tmp_path: Path):
         infer.infer(trained.weights_path, swapped)
 
 
+@pytest.mark.parametrize(("saved", "requested"), [(2, 3), (3, 2), (2, 2), (None, 2), (None, 3)])
+def test_torch_legacy_class_count(tmp_path: Path, saved: int | None, requested: int):
+    from dlens.tools._torch_backends import build_model
+
+    arch = ArchitectureSpec(
+        name="tiny", family=ArchFamily.CNN, input_shape=(16, 16),
+        num_classes=saved, depths=[1, 1], widths=[8, 8],
+    )
+    weights = tmp_path / "legacy.pt"
+    torch.save({
+        "architecture": arch.model_dump(mode="json", exclude_none=True),
+        "state_dict": build_model(arch).state_dict(),
+        "mean": 0.0, "std": 1.0,
+    }, weights)
+    infer = TorchInferBackend(device="cpu")
+    if (saved or 2) == requested:
+        ds = _tiny_dataset(tmp_path)
+        result = infer.infer(str(weights), ds)
+        assert result.num_classes == requested
+        assert result.num_samples == ds.num_samples
+        return
+
+    # No images exist, so the mismatch must be detected before loading them.
+    ds = DatasetRef(root=str(tmp_path), class_names=list("abc"[:requested]), image_shape=(16, 16))
+    with pytest.raises(ValueError, match=rf"checkpoint.*{saved or 2}.*dataset.*{requested}"):
+        infer.infer(str(weights), ds)
+
+
 def test_train_resolves_none_num_classes_from_dataset(tmp_path: Path):
     ds = _tiny_dataset(tmp_path, n_per=4, classes=("no_sub", "cdm", "axion"))
     arch = ArchitectureSpec(name="resnet18", family=ArchFamily.RESNET, input_shape=(16, 16))

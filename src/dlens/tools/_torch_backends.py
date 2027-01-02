@@ -812,7 +812,10 @@ class TorchTrainBackend:
 
 
 class TorchInferBackend:
-    """Inference from a TorchTrainBackend checkpoint."""
+    """Inference from a TorchTrainBackend checkpoint with a matching class count.
+
+    Class names must also match in order when present in the checkpoint.
+    """
 
     name = "torch"
 
@@ -832,6 +835,12 @@ class TorchInferBackend:
                 f"checkpoint class_names {list(ckpt_classes)}"
             )
         arch = ArchitectureSpec(**ckpt["architecture"])
+        num_classes = arch.num_classes or 2
+        if num_classes != dataset.num_classes:
+            raise ValueError(
+                f"checkpoint class count ({num_classes}) does not match "
+                f"dataset class count ({dataset.num_classes})"
+            )
         _validate_input_shape(arch, dataset)
         model = _build_resnet(arch, dropout=ckpt.get("dropout", 0.0)).to(device)
         model.load_state_dict(ckpt["state_dict"])
