@@ -1795,6 +1795,23 @@ def test_centroid_infer_checks_class_order(tmp_path: Path):
     assert infer.infer(legacy_path, train_ref).num_samples == 18
 
 
+@pytest.mark.parametrize(("saved", "requested"), [(2, 3), (3, 2), (2, 2)])
+def test_centroid_legacy_class_count(tmp_path: Path, saved: int, requested: int):
+    weights = tmp_path / "legacy.npz"
+    np.savez(weights, centroids=np.zeros((saved, 16)), mean=np.zeros(16), std=np.ones(16))
+    if saved == requested:
+        ds = _make_dataset(tmp_path)
+        result = CentroidInferBackend().infer(str(weights), ds)
+        assert result.num_classes == requested
+        assert result.num_samples == ds.num_samples
+        return
+
+    # No images exist, so the mismatch must be detected before loading them.
+    ds = DatasetRef(root=str(tmp_path), class_names=list("abc"[:requested]), image_shape=(4, 4))
+    with pytest.raises(ValueError, match=rf"checkpoint.*{saved}.*dataset.*{requested}"):
+        CentroidInferBackend().infer(str(weights), ds)
+
+
 def test_centroid_infer_stabilizes_probabilities_per_sample(tmp_path: Path):
     weights = tmp_path / "centroids.npz"
     np.savez(
