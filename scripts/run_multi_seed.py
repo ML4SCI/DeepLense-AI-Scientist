@@ -319,15 +319,20 @@ async def tune_and_test(*, run_id: str, run_dir: str, arch: ArchitectureSpec,
 
     # Selection and tuning are done -> the test set may be opened, once.
     GUARD.unlock(run_id)
-    test = evaluate_on_test(run_id, best.train_result.weights_path, test_root, classes)
-    save_predictions(run_dir, "test", test)
+    try:
+        test = evaluate_on_test(run_id, best.train_result.weights_path, test_root, classes)
+        save_predictions(run_dir, "test", test)
 
-    # Val predictions of the reported model are artifacts too.
-    val_ir = infer_backend.infer(best.train_result.weights_path, val_ref)
-    save_predictions(run_dir, "val", {
-        "predictions": val_ir.predictions, "probabilities": val_ir.probabilities,
-        "true_labels": val_ir.true_labels,
-    })
+        # Val predictions of the reported model are artifacts too.
+        val_ir = infer_backend.infer(best.train_result.weights_path, val_ref)
+        save_predictions(run_dir, "val", {
+            "predictions": val_ir.predictions, "probabilities": val_ir.probabilities,
+            "true_labels": val_ir.true_labels,
+        })
+        checkpoints = collect_checkpoints(run_dir, backend_root)
+    except Exception:
+        write_json(os.path.join(run_dir, "trajectory.partial.json"), trajectory_json(state))
+        raise
 
     return {
         "tuning_seconds": round(tune_s, 1),
@@ -343,7 +348,7 @@ async def tune_and_test(*, run_id: str, run_dir: str, arch: ArchitectureSpec,
         "stop_reason": stop_reason_of(state),
         "trajectory": trajectory_json(state),
         "test": test,
-        "checkpoints": collect_checkpoints(run_dir, backend_root),
+        "checkpoints": checkpoints,
     }
 
 
