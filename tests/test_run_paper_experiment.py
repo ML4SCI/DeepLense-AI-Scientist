@@ -34,7 +34,11 @@ def _run_case(monkeypatch, tmp_path: Path, out: Path, fail_phase: str) -> int:
     data_root = tmp_path / "data"
     _make_dataset_dir(data_root / "train_small")
     _make_dataset_dir(data_root / "val")
-    test_root = _make_dataset_dir(tmp_path / "test")
+    test_root = tmp_path / "test"
+    if fail_phase == "phase_c_empty_test":
+        test_root.mkdir(parents=True, exist_ok=True)
+    else:
+        _make_dataset_dir(test_root)
     out.write_bytes(b"earlier completed result")
 
     cand_a = {
@@ -53,12 +57,19 @@ def _run_case(monkeypatch, tmp_path: Path, out: Path, fail_phase: str) -> int:
         "widths": [8, 16],
         "rationale": "x",
     }
-    calls = {"gen": 0, "plan": 0}
+    calls = {"gen": 0, "plan": 0, "test_infer": 0}
+    phase_c_cases = {
+        "phase_c_empty_test",
+        "phase_c_second_model_fail",
+        "phase_c_success",
+        "phase_c_interrupt",
+    }
     real_ref = MODULE._ref
 
     def guarded_ref(root, classes):
         if Path(root).resolve() == test_root.resolve():
-            raise AssertionError("test_root must never be read on a partial run")
+            if fail_phase not in phase_c_cases or not MODULE._ARMS_COMPLETE["done"]:
+                raise AssertionError("test_root must never be read before Phase C")
         return real_ref(root, classes)
 
     def llm(messages, info):
@@ -120,13 +131,23 @@ def _run_case(monkeypatch, tmp_path: Path, out: Path, fail_phase: str) -> int:
                 raise KeyboardInterrupt()
             return super().train(dataset, architecture, config)
 
+    class FailingInfer(MockInferBackend):
+        def infer(self, weights_path, dataset):
+            if Path(dataset.root).resolve() == test_root.resolve():
+                calls["test_infer"] += 1
+                if fail_phase == "phase_c_second_model_fail" and calls["test_infer"] == 2:
+                    raise RuntimeError("second-model-test-failure")
+                if fail_phase == "phase_c_interrupt":
+                    raise KeyboardInterrupt()
+            return super().infer(weights_path, dataset)
+
     monkeypatch.setattr(MODULE, "_ARMS_COMPLETE", {"done": False})
     monkeypatch.setattr(MODULE, "_ref", guarded_ref)
     monkeypatch.setattr(
         MODULE, "build_llm", lambda *a, **kw: FunctionModel(llm, model_name="gpt-5.2")
     )
     monkeypatch.setattr(MODULE, "TorchTrainBackend", lambda output_root: FailingTrain())
-    monkeypatch.setattr(MODULE, "TorchInferBackend", MockInferBackend)
+    monkeypatch.setattr(MODULE, "TorchInferBackend", FailingInfer)
     monkeypatch.setattr(
         sys,
         "argv",
@@ -258,3 +279,117 @@ def test_phase_b_keyboard_interrupt_propagates_without_partial_save(tmp_path, mo
     assert out.read_bytes() == b"earlier completed result"
     assert not (tmp_path / "paper_run.partial.json").exists()
     assert MODULE._ARMS_COMPLETE["done"] is False
+
+
+def test_phase_c_empty_test_dir_saves_partial_and_keeps_out(
+    tmp_path, monkeypatch, capsys
+):
+    out = tmp_path / "paper_run.json"
+
+    assert _run_case(monkeypatch, tmp_path, out, "phase_c_empty_test") == 1
+
+    assert out.read_bytes() == b"earlier completed result"
+    assert MODULE._ARMS_COMPLETE["done"] is True
+    partial_path = tmp_path / "paper_run.partial.json"
+    text = partial_path.read_text(encoding="utf-8")
+    written = json.loads(text)
+    assert written["completed"] is False
+    assert written["failed_phase"] == "test_evaluation"
+    assert written["error_class"] == "ValueError"
+    assert written["search"]["winner"]["name"] == "cnn_a"
+    assert set(written["arms"]) == {"search_winner", "resnet34_ref"}
+    for arm_data in written["arms"].values():
+        assert set(arm_data) == {"final", "trajectory"}
+        assert "test" not in arm_data
+        infer_res = arm_data["trajectory"]["runs"][0]["infer_result"]
+        assert "predictions" not in infer_res
+        assert "probabilities" not in infer_res
+        assert "true_labels" not in infer_res
+    assert "phase_c_s" in written["timings_s"]
+    assert "total_s" not in written["timings_s"]
+    assert "test_accuracy" not in text
+    assert "test_macro_auc" not in text
+
+    captured = capsys.readouterr()
+    assert "final test evaluation failed (ValueError)" in captured.err
+    assert "Traceback" in captured.err
+    assert "ValueError: No .npy samples found" in captured.err
+
+
+def test_phase_c_second_model_failure_saves_both_arms_without_test_metrics(
+    tmp_path, monkeypatch, capsys
+):
+    out = tmp_path / "paper_run.json"
+
+    assert _run_case(monkeypatch, tmp_path, out, "phase_c_second_model_fail") == 1
+
+    assert out.read_bytes() == b"earlier completed result"
+    assert MODULE._ARMS_COMPLETE["done"] is True
+    partial_path = tmp_path / "paper_run.partial.json"
+    text = partial_path.read_text(encoding="utf-8")
+    written = json.loads(text)
+    assert written["completed"] is False
+    assert written["failed_phase"] == "test_evaluation"
+    assert written["error_class"] == "RuntimeError"
+    assert written["search"]["winner"]["name"] == "cnn_a"
+    assert set(written["arms"]) == {"search_winner", "resnet34_ref"}
+    for arm_data in written["arms"].values():
+        assert set(arm_data) == {"final", "trajectory"}
+        assert "test" not in arm_data
+        infer_res = arm_data["trajectory"]["runs"][0]["infer_result"]
+        assert "predictions" not in infer_res
+        assert "probabilities" not in infer_res
+        assert "true_labels" not in infer_res
+    assert "phase_c_s" in written["timings_s"]
+    assert "total_s" not in written["timings_s"]
+    assert "test_accuracy" not in text
+    assert "test_macro_auc" not in text
+    assert "second-model-test-failure" not in text
+
+    captured = capsys.readouterr()
+    assert "final test evaluation failed (RuntimeError)" in captured.err
+    assert "Traceback" in captured.err
+    assert "RuntimeError: second-model-test-failure" in captured.err
+
+
+def test_phase_c_success_writes_complete_output_without_partial(tmp_path, monkeypatch):
+    out = tmp_path / "paper_run.json"
+
+    assert _run_case(monkeypatch, tmp_path, out, "phase_c_success") == 0
+
+    assert not (tmp_path / "paper_run.partial.json").exists()
+    assert MODULE._ARMS_COMPLETE["done"] is True
+    written = json.loads(out.read_text(encoding="utf-8"))
+    assert "completed" not in written
+    assert "failed_phase" not in written
+    assert written["llm"] == MODULE._llm_model_id()
+    assert written["search"]["winner"]["name"] == "cnn_a"
+    assert set(written["arms"]) == {"search_winner", "resnet34_ref"}
+    for arm_data in written["arms"].values():
+        assert set(arm_data) == {"final", "test", "trajectory"}
+        assert "test_accuracy" in arm_data["test"]
+        assert "test_macro_auc" in arm_data["test"]
+        infer_res = arm_data["trajectory"]["runs"][0]["infer_result"]
+        assert "predictions" not in infer_res
+        assert "probabilities" not in infer_res
+        assert "true_labels" not in infer_res
+    assert {
+        "phase_a_s",
+        "phase_b_search_winner_s",
+        "phase_b_resnet34_ref_s",
+        "phase_c_s",
+        "total_s",
+    }.issubset(written["timings_s"])
+
+
+def test_phase_c_keyboard_interrupt_propagates_without_partial_save(
+    tmp_path, monkeypatch
+):
+    out = tmp_path / "paper_run.json"
+
+    with pytest.raises(KeyboardInterrupt):
+        _run_case(monkeypatch, tmp_path, out, "phase_c_interrupt")
+
+    assert out.read_bytes() == b"earlier completed result"
+    assert not (tmp_path / "paper_run.partial.json").exists()
+    assert MODULE._ARMS_COMPLETE["done"] is True
