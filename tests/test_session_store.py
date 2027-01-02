@@ -9,6 +9,7 @@ the mock backend for the agent-level check.
 from __future__ import annotations
 
 import asyncio
+import pytest
 from pathlib import Path
 
 from pydantic_ai.messages import (
@@ -85,6 +86,37 @@ def test_trim_never_starts_mid_turn():
     calls = {p.tool_call_id for m in history for p in m.parts if isinstance(p, ToolCallPart)}
     returns = {p.tool_call_id for m in history for p in m.parts if isinstance(p, ToolReturnPart)}
     assert calls == returns
+
+@pytest.mark.parametrize("limit", [3, 6, 10])
+def test_trim_does_not_start_at_mixed_tool_return_request(limit):
+    turns = [
+        _turn(1, system=True, tool=True),
+        _turn(2, tool=True),
+        _turn(3, tool=True),
+        _turn(4, tool=True),
+        _turn(5, tool=True),
+        _turn(6, tool=True),
+    ]
+
+    store, sid = _store_with(turns, max_messages=limit)
+    history = store.get_history(sid)
+
+    calls = {
+        p.tool_call_id
+        for message in history
+        for p in message.parts
+        if isinstance(p, ToolCallPart)
+    }
+    returns = {
+        p.tool_call_id
+        for message in history
+        for p in message.parts
+        if isinstance(p, ToolReturnPart)
+    }
+
+    assert returns <= calls
+    assert _has_system_prompt(history[0])
+    assert _first_user_prompt(history[0]).startswith("question")
 
 
 def test_a_single_turn_longer_than_the_limit_is_kept_whole():
@@ -544,3 +576,72 @@ def test_base_agent_config_rejects_invalid_max_history_messages():
 
     default_cfg = BaseAgentConfig(name="conv", description="test", model=TestModel())
     assert default_cfg.max_history_messages == 10
+
+def test_conversational_agent_keeps_tool_calls_and_returns_paired():
+    from dlens.agents._base import BaseAgentConfig, DLensConversationalAgent
+
+    seen = []
+
+    def model_function(messages, info):
+        seen.append(list(messages))
+
+        last = messages[-1]
+        has_tool_return = (
+            isinstance(last, ModelRequest)
+            and any(isinstance(p, ToolReturnPart) for p in last.parts)
+        )
+
+        if has_tool_return:
+            return ModelResponse(parts=[TextPart("done")])
+
+        return ModelResponse(
+            parts=[
+                ToolCallPart(
+                    "lookup",
+                    {},
+                    tool_call_id=f"call-{len(seen)}",
+                )
+            ]
+        )
+
+    def register_tools(agent):
+        @agent.tool_plain
+        def lookup() -> str:
+            return "ok"
+
+    async def run():
+        agent = DLensConversationalAgent(
+            config=BaseAgentConfig(
+                name="conv",
+                description="test conversational agent",
+                model=FunctionModel(model_function),
+            ),
+            register_tools=register_tools,
+        )
+
+        assert agent.config.max_history_messages == 10
+
+        sid = agent.create_session()
+
+        for i in range(6):
+            await agent.arun(f"question {i}", session_id=sid)
+
+    asyncio.run(run())
+
+    assert len(seen) >= 12
+
+    for messages in seen:
+        calls = {
+            p.tool_call_id
+            for m in messages
+            for p in m.parts
+            if isinstance(p, ToolCallPart)
+        }
+        returns = {
+            p.tool_call_id
+            for m in messages
+            for p in m.parts
+            if isinstance(p, ToolReturnPart)
+        }
+
+        assert calls == returns

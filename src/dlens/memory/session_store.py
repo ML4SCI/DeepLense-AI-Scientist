@@ -7,13 +7,16 @@ from pydantic_ai.messages import (
     ModelRequest,
     SystemPromptPart,
     UserPromptPart,
+    ToolReturnPart,
 )
 
 
 def _starts_turn(message: ModelMessage) -> bool:
     """True for a request that carries a new user prompt."""
-    return isinstance(message, ModelRequest) and any(
-        isinstance(part, UserPromptPart) for part in message.parts
+    return (
+        isinstance(message, ModelRequest)
+        and any(isinstance(part, UserPromptPart) for part in message.parts)
+        and not any(isinstance(part, ToolReturnPart) for part in message.parts)
     )
 
 
