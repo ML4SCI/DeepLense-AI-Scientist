@@ -843,7 +843,15 @@ class TorchInferBackend:
         with torch.no_grad():
             for i in range(0, len(x), 256):
                 xb = torch.from_numpy(x[i : i + 256]).to(device)
-                probs_all.append(torch.softmax(model(xb), dim=1).cpu().numpy())
+                logits = model(xb)
+                bad_rows = ~torch.isfinite(logits).all(dim=1)
+                if bad_rows.any():
+                    indices = bad_rows.nonzero(as_tuple=True)[0]
+                    raise ValueError(
+                        f"Non-finite inference outputs for {indices.numel()} sample(s); "
+                        f"first affected sample index: {i + indices[0].item()}"
+                    )
+                probs_all.append(torch.softmax(logits, dim=1).cpu().numpy())
         probs = np.concatenate(probs_all)
         preds = probs.argmax(1)
         return InferResult(
