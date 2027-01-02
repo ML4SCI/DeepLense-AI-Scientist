@@ -528,6 +528,42 @@ def _load_script():
     return module
 
 
+@pytest.mark.parametrize(
+    ("values", "expected"),
+    [
+        (
+            [(1.0, None), (None, 2.0), (3.0, 4.0)],
+            {"n": 3, "mean_first": 2.0, "n_first": 2,
+             "mean_second": 3.0, "n_second": 2},
+        ),
+        (
+            [(None, None), (None, None)],
+            {"n": 2, "mean_first": None, "n_first": 0,
+             "mean_second": None, "n_second": 0},
+        ),
+        (
+            [(1.0, 2.0), (3.0, 4.0)],
+            {"n": 2, "mean_first": 2.0, "n_first": 2,
+             "mean_second": 3.0, "n_second": 2},
+        ),
+    ],
+    ids=["some-undefined", "all-undefined", "none-undefined"],
+)
+def test_summaries_report_defined_counts_beside_each_mean(values, expected):
+    module = _load_script()
+    rows = [
+        {
+            "label": "cdm",
+            "annuli": {"0.5": {"area_fraction": 0.25, "first": first, "second": second}},
+            "sanity": {"first": first, "second": second},
+        }
+        for first, second in values
+    ]
+
+    assert module.summarize(rows) == {"0.5": {"cdm": expected}}
+    assert module.summarize_sanity(rows) == {"cdm": expected}
+
+
 def _write_manifest(root: Path, groups=(0, 1, 50, 99), target=0.5) -> Path:
     root.mkdir()
     rows = []
