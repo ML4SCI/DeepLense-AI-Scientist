@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import copy
+import sys
 import warnings
 
 import pytest
@@ -7619,6 +7620,774 @@ def test_586_ordinary_conditional_helper_still_passes(snippet):
     assert comp.passed, comp.messages
 
 
+_RENDER_ANCHOR = "image = image_model.image("
+
+_MUTATING_POSITIONS = {
+    "except-type": (
+        "try:\n    1 / 0\n"
+        "except (kwargs_lens[0].update(theta_E=2.5) or ZeroDivisionError):\n    pass"
+    ),
+    "except-type-helper": (
+        "def bad():\n    kwargs_lens[0].update(theta_E=2.5)\n    return ZeroDivisionError\n"
+        "try:\n    1 / 0\nexcept bad():\n    pass"
+    ),
+    "except-star-type": (
+        "try:\n    raise ExceptionGroup('e', [ValueError()])\n"
+        "except* (kwargs_lens[0].update(theta_E=2.5) or ValueError):\n    pass"
+    ),
+    "for-target-subscript": (
+        "L = [0]\nfor L[kwargs_lens[0].update(theta_E=2.5) or 0] in [1]:\n    pass"
+    ),
+    "with-as-subscript": (
+        "import contextlib\nL = [0]\n"
+        "with contextlib.nullcontext(1) as L[kwargs_lens[0].update(theta_E=2.5) or 0]:\n    pass"
+    ),
+    "comprehension-target": (
+        "L = [0]\n[0 for L[kwargs_lens[0].update(theta_E=2.5) or 0] in [1]]"
+    ),
+    "function-type-param-bound": (
+        "def f[T: kwargs_lens[0].update(theta_E=2.5)]():\n    pass\n"
+        "f.__type_params__[0].__bound__"
+    ),
+    "class-type-param-bound": (
+        "class C[T: kwargs_lens[0].update(theta_E=2.5)]:\n    pass\n"
+        "C.__type_params__[0].__bound__"
+    ),
+}
+
+_ORDINARY_POSITIONS = {
+    "except-type": "try:\n    1 / 0\nexcept (ZeroDivisionError, ValueError):\n    pass",
+    "except-star-type": (
+        "try:\n    raise ExceptionGroup('e', [ValueError()])\nexcept* ValueError:\n    pass"
+    ),
+    "for-target-subscript": "L = [0]\nfor L[0] in [1]:\n    pass",
+    "with-as-subscript": (
+        "import contextlib\nL = [0]\nwith contextlib.nullcontext(1) as L[0]:\n    pass"
+    ),
+    "comprehension-target": "L = [0]\n[0 for L[0] in [1]]",
+    "function-type-param-bound": "def f[T: int]():\n    pass\nf.__type_params__[0].__bound__",
+    "class-type-param-bound": "class C[T: int]:\n    pass\nC.__type_params__[0].__bound__",
+}
+
+
+def _insert_before_render(snippet: str) -> str:
+    assert _RENDER_ANCHOR in _IMAGE_MODEL_PROGRAM
+    return _IMAGE_MODEL_PROGRAM.replace(_RENDER_ANCHOR, snippet + "\n" + _RENDER_ANCHOR, 1)
+
+
+@pytest.mark.parametrize(
+    "snippet", list(_MUTATING_POSITIONS.values()), ids=list(_MUTATING_POSITIONS)
+)
+def test_a_call_inside_an_expression_position_is_walked(snippet: str) -> None:
+    # The except type, the sub-expressions of a for/with/comprehension target and a
+    # PEP 695 bound all run before the name is bound; a mutation there must not pass.
+    comp = compare_code_to_params(_insert_before_render(snippet), _PARAMS)
+    assert not comp.passed, f"a mutation in {snippet.splitlines()[0]!r} was not caught"
+
+
+@pytest.mark.parametrize(
+    "snippet", list(_ORDINARY_POSITIONS.values()), ids=list(_ORDINARY_POSITIONS)
+)
+def test_ordinary_code_in_those_positions_still_passes(snippet: str) -> None:
+    comp = compare_code_to_params(_insert_before_render(snippet), _PARAMS)
+    assert comp.passed, comp.messages
+
+
+_CLAUSE_ORDER_AND_ALIAS_POSITIONS = {
+    "except-clause-order": (
+        "try:\n    1 / 0\n"
+        "except (kwargs_lens[0].update(theta_E=2.5) or ValueError):\n    raise\n"
+        "except ZeroDivisionError:\n    pass"
+    ),
+    "comprehension-target-uses-an-earlier-name": (
+        "L = [0]\n[0 for alias, L[alias.update(theta_E=2.5) or 0] in [(kwargs_lens[0], 1)]]"
+    ),
+    "assignment-target-uses-an-earlier-name": (
+        "L = [0]\nalias, L[alias.update(theta_E=2.5) or 0] = kwargs_lens[0], 1"
+    ),
+    "loop-target-lens-dict": (
+        "L = [0]\nfor L[0] in kwargs_lens:\n    pass\nL[0].update(theta_E=2.5)"
+    ),
+    "type-param-bound-after-rebind": (
+        "target = {}\ndef f[T: target.update(theta_E=2.5)]():\n    pass\n"
+        "target = kwargs_lens[0]\nf.__type_params__[0].__bound__"
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "snippet", list(_CLAUSE_ORDER_AND_ALIAS_POSITIONS.values()),
+    ids=list(_CLAUSE_ORDER_AND_ALIAS_POSITIONS),
+)
+def test_clause_order_and_rebinding_positions_are_caught(snippet: str) -> None:
+    comp = compare_code_to_params(_insert_before_render(snippet), _PARAMS)
+    assert not comp.passed, f"{snippet.splitlines()[0]!r} was not caught"
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "try:\n    1 / 0\nexcept (ValueError, TypeError) as exc:\n    print(exc)",
+        "for i, v in enumerate([1, 2]):\n    print(i, v)",
+        "vals = [x * 2 for x in [1, 2, 3]]\nprint(vals)",
+        "import numpy as np\ndef f[T: np.ndarray]():\n    pass\nf.__type_params__[0].__bound__",
+        "def g[T: list[int]]():\n    pass\ng.__type_params__[0].__bound__",
+        "def h[T: int | None]():\n    pass\nh.__type_params__[0].__bound__",
+        "type Alias = list[int]\nprint(Alias)",
+    ],
+    ids=[
+        "named-except",
+        "enumerate-pair",
+        "plain-comprehension",
+        "bound-np-ndarray",
+        "bound-list-int",
+        "bound-int-or-none",
+        "type-alias-static",
+    ],
+)
+def test_static_positions_keep_passing(snippet: str) -> None:
+    comp = compare_code_to_params(_insert_before_render(snippet), _PARAMS)
+    assert comp.passed, comp.messages
+
+
+@pytest.mark.skipif(sys.version_info < (3, 13), reason="type-parameter defaults need Python 3.13")
+def test_type_parameter_default_with_a_call_fails_closed() -> None:
+    snippet = (
+        "def f[T = kwargs_lens[0].update(theta_E=2.5)]():\n    pass\n"
+        "f.__type_params__[0].default_value"
+    )
+    assert not compare_code_to_params(_insert_before_render(snippet), _PARAMS).passed
+
+
+@pytest.mark.skipif(sys.version_info < (3, 13), reason="type-parameter defaults need Python 3.13")
+def test_type_parameter_default_that_is_static_keeps_passing() -> None:
+    snippet = "def f[T = int]():\n    pass\nf.__type_params__[0].default_value"
+    comp = compare_code_to_params(_insert_before_render(snippet), _PARAMS)
+    assert comp.passed, comp.messages
+
+
+_ONCE_ONLY_TARGET_POSITIONS = {
+    "walrus-index": (
+        "theta = 0.25\nslots = {}\nslots[(theta := theta * 2)] = 'x'\n"
+        "kwargs_lens = [{'theta_E': theta, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+    ),
+    "helper-index": (
+        "theta = 0.8\ndef slot():\n    global theta\n    theta += 0.1\n    return 0\n"
+        "slots = [None]\nslots[slot()] = 'x'\n"
+        "kwargs_lens = [{'theta_E': theta, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+    ),
+    "helper-attribute-base": (
+        "import types\ntheta = 0.8\nbox = types.SimpleNamespace()\n"
+        "def get_box():\n    global theta\n    theta += 0.1\n    return box\n"
+        "get_box().name = 'x'\n"
+        "kwargs_lens = [{'theta_E': theta, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+    ),
+    "walrus-annotated-index": (
+        "theta = 0.25\nslots = {}\nslots[(theta := theta * 2)]: str = 'x'\n"
+        "kwargs_lens = [{'theta_E': theta, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+    ),
+    "helper-tuple-index": (
+        "theta = 0.8\ndef slot():\n    global theta\n    theta += 0.1\n    return 0\n"
+        "slots = [None]\nslots[slot()], other = 'x', 'y'\n"
+        "kwargs_lens = [{'theta_E': theta, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+    ),
+    "helper-slice": (
+        "start = 0.8\ndef begin():\n    global start\n    start += 0.1\n    return 0\n"
+        "slots = [0, 1]\nslots[begin():] = [7]\n"
+        "kwargs_lens = [{'theta_E': start, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+    ),
+    "helper-rebinds-the-dict": (
+        "values = [1.7, 1.0]\nturn = 0\ndef slot():\n    global turn, kwargs_lens\n"
+        "    kwargs_lens = [{'theta_E': values[turn], 'e1': 0.1, 'e2': 0.0,"
+        " 'center_x': 0.0, 'center_y': 0.0}]\n    turn += 1\n    return 0\n"
+        "slots = [None]\nslots[slot()] = 'x'"
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "snippet", list(_ONCE_ONLY_TARGET_POSITIONS.values()), ids=list(_ONCE_ONLY_TARGET_POSITIONS)
+)
+def test_a_target_sub_expression_runs_once(snippet: str) -> None:
+    # Python evaluates a target's base and index once, just before the store. Walking
+    # them a second time runs the side effect twice, which can land on the value the
+    # parameters hold and let the program pass.
+    comp = compare_code_to_params(_insert_before_render(snippet), _PARAMS)
+    assert not comp.passed, f"{snippet.splitlines()[0]!r} was not caught"
+
+
+_ORDINARY_TARGET_POSITIONS = {
+    "plain-index": "slots = {}\nkey = 0\nslots[key] = 'x'",
+    "plain-attribute": "import types\nbox = types.SimpleNamespace()\nbox.name = 'x'",
+    "plain-slice": "slots = [0, 1]\nslots[:1] = [7]",
+    "tuple-target": "slots = [None]\nslots[0], other = 'x', 'y'",
+}
+
+
+@pytest.mark.parametrize(
+    "snippet", list(_ORDINARY_TARGET_POSITIONS.values()), ids=list(_ORDINARY_TARGET_POSITIONS)
+)
+def test_ordinary_target_sub_expressions_keep_passing(snippet: str) -> None:
+    comp = compare_code_to_params(_insert_before_render(snippet), _PARAMS)
+    assert comp.passed, comp.messages
+
+
+_LAZY_TYPE_EXPRESSIONS = {
+    "alias-in-helper": "def go():\n    type Alias = kwargs_lens[0].update(theta_E=1.7)\n"
+    "    Alias.__value__\ngo()",
+    "alias-in-class-body": "class Box:\n    type Alias = kwargs_lens[0].update(theta_E=1.7)\n"
+    "Box.Alias.__value__",
+    "alias-value-with-a-call": "def edit():\n    kwargs_lens[0].update(theta_E=1.7)\n"
+    "def hook(fn):\n    return fn()\ntype Alias = hook(edit)\nAlias.__value__",
+    "alias-of-a-script-class": "class Model:\n    pass\ndef tune():\n    type Models = list[Model]\n"
+    "    kwargs_lens[0].update(theta_E=1.7)\ntune()",
+    "alias-bound-with-a-call": "type Alias[T: kwargs_lens[0].update(theta_E=1.7)] = int\n"
+    "Alias.__type_params__[0].__bound__",
+    "alias-constraint-with-a-call": "type Alias[T: (int, kwargs_lens[0].update(theta_E=1.7))] = int\n"
+    "Alias.__type_params__[0].__constraints__",
+}
+
+
+@pytest.mark.parametrize(
+    "snippet", list(_LAZY_TYPE_EXPRESSIONS.values()), ids=list(_LAZY_TYPE_EXPRESSIONS)
+)
+def test_a_lazy_type_expression_that_can_run_code_fails_closed(snippet: str) -> None:
+    # A type alias value and a type parameter's bound, constraint or default run when
+    # something reads them, which can be after the names they use were rebound, and
+    # they can sit in a helper, a method or a class body the walk only reaches through
+    # a call. Anything the check cannot prove harmless leaves every field unresolved.
+    assert not compare_code_to_params(_insert_before_render(snippet), _PARAMS).passed
+
+
+_STATIC_TYPE_EXPRESSIONS = {
+    "alias-of-a-builtin-generic": "type Models = list[int]\nModels.__value__",
+    "alias-union": "type Maybe = int | None\nMaybe.__value__",
+    "alias-of-an-import": "import numpy as np\ntype Grid = np.ndarray\nGrid.__value__",
+    "generic-def-bound": "def f[T: int](x: T) -> T:\n    return x\nf(1)",
+}
+
+
+@pytest.mark.parametrize(
+    "snippet", list(_STATIC_TYPE_EXPRESSIONS.values()), ids=list(_STATIC_TYPE_EXPRESSIONS)
+)
+def test_static_type_expressions_keep_passing(snippet: str) -> None:
+    comp = compare_code_to_params(_insert_before_render(snippet), _PARAMS)
+    assert comp.passed, comp.messages
+
+
+def test_a_bare_annotation_still_walks_its_target() -> None:
+    # Nothing is stored, but Python evaluates the base and the index all the same.
+    snippet = "slots = [0]\nslots[kwargs_lens[0].update(theta_E=1.7) or 0]: int"
+    assert not compare_code_to_params(_insert_before_render(snippet), _PARAMS).passed
+
+
+def test_a_later_target_sees_what_an_earlier_target_changed() -> None:
+    # The index edits the lens before the second target is stored, so `fitted` holds
+    # the edited dict, not the one from before the edit.
+    snippet = (
+        "slots = [0]\n"
+        "slots[kwargs_lens[0].update(theta_E=1.7) or 0], fitted = 1, kwargs_lens\n"
+        "kwargs_lens = fitted"
+    )
+    assert not compare_code_to_params(_insert_before_render(snippet), _PARAMS).passed
+
+
+def test_a_call_in_a_target_that_never_returns_ends_the_block() -> None:
+    # The index raises, so the store never happens and the handler's lens is the one
+    # that renders: this is a correct script and has to pass.
+    snippet = (
+        "slots = [0]\n"
+        "def fail():\n    raise ValueError\n"
+        "kwargs_lens = [{'theta_E': 1.7, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]\n"
+        "try:\n    slots[fail()] = 1\nexcept ValueError:\n"
+        "    kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+    )
+    comp = compare_code_to_params(_insert_before_render(snippet), _PARAMS)
+    assert comp.passed, comp.messages
+
+
+def test_a_rebound_builtin_is_not_static() -> None:
+    # After `list = Odd`, reading `list[int]` runs Odd.__class_getitem__.
+    snippet = (
+        "class Odd:\n"
+        "    def __class_getitem__(cls, item):\n"
+        "        kwargs_lens[0].update(theta_E=1.7)\n"
+        "        return int\n"
+        "list = Odd\n"
+        "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]\n"
+        "def pick[T: list[int]](x):\n    return x\n"
+        "pick.__type_params__[0].__bound__"
+    )
+    assert not compare_code_to_params(_insert_before_render(snippet), _PARAMS).passed
+
+
+def test_the_scripts_own_class_and_aliases_are_static_in_a_bound() -> None:
+    snippet = (
+        "class Config:\n    seed = 3\n"
+        "type Kwargs = dict[str, float]\n"
+        "type KwargsList = list[Kwargs]\n"
+        "def load[C: Config](kind):\n    return kind()\n"
+        "print(load(Config).seed)"
+    )
+    comp = compare_code_to_params(_insert_before_render(snippet), _PARAMS)
+    assert comp.passed, comp.messages
+
+
+def test_a_class_inside_a_larger_bound_is_not_static() -> None:
+    # Even Union[Config, int] can run the script's own class code.
+    snippet = (
+        "from typing import Union\n"
+        "class Config:\n"
+        "    def __class_getitem__(cls, item):\n"
+        "        kwargs_lens[0].update(theta_E=1.7)\n"
+        "        return int\n"
+        "kwargs_lens = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]\n"
+        "def pick[T: Union[Config, int]](x):\n    return x\n"
+        "pick.__type_params__[0].__bound__"
+    )
+    assert not compare_code_to_params(_insert_before_render(snippet), _PARAMS).passed
+
+
+def test_a_context_manager_can_swallow_a_raise_while_the_target_is_bound() -> None:
+    # The target is evaluated after __enter__, so suppress() can swallow the KeyError that
+    # the helper raises after rebinding the lens; the render then uses the wrong value.
+    snippet = (
+        "import contextlib\n"
+        "L = [0]\n"
+        "def h():\n"
+        "    global kwargs_lens\n"
+        "    kwargs_lens = [\n"
+        "        dict(theta_E=2.5, e1=0.1, e2=0.0, center_x=0.0, center_y=0.0)\n"
+        "    ]\n"
+        "    raise KeyError\n"
+        "with contextlib.suppress(KeyError) as L[h()]:\n"
+        "    pass"
+    )
+    assert not compare_code_to_params(_insert_before_render(snippet), _PARAMS).passed
+
+    # An ordinary with-as target still passes.
+    plain = (
+        "import contextlib\n"
+        "with contextlib.nullcontext(1) as value:\n"
+        "    print(value)"
+    )
+    comp = compare_code_to_params(_insert_before_render(plain), _PARAMS)
+    assert comp.passed, comp.messages
+
+
+def test_an_except_type_that_rebinds_and_raises_reaches_a_swallowing_finally() -> None:
+    # The type expression runs with its own exception scope, so the rebinding survives the
+    # raise and the finally that returns cannot hide it.
+    snippet = (
+        "def h():\n"
+        "    global kwargs_lens\n"
+        "    kwargs_lens = [\n"
+        "        dict(theta_E=2.5, e1=0.1, e2=0.0, center_x=0.0, center_y=0.0)\n"
+        "    ]\n"
+        "    raise KeyError\n"
+        "def go():\n"
+        "    try:\n"
+        "        1 / 0\n"
+        "    except h():\n"
+        "        pass\n"
+        "    finally:\n"
+        "        return\n"
+        "go()"
+    )
+    assert not compare_code_to_params(_insert_before_render(snippet), _PARAMS).passed
+
+    # A type expression that only reads stays passing.
+    plain = (
+        "try:\n"
+        "    1 / 0\n"
+        "except (ValueError, ZeroDivisionError):\n"
+        "    pass"
+    )
+    comp = compare_code_to_params(_insert_before_render(plain), _PARAMS)
+    assert comp.passed, comp.messages
+
+
+def test_a_call_in_the_step_of_a_slice_target_is_walked() -> None:
+    snippet = (
+        "L = [0]\n"
+        "L[0:1:kwargs_lens[0].update(theta_E=2.5)] = [1]"
+    )
+    assert not compare_code_to_params(_insert_before_render(snippet), _PARAMS).passed
+
+    plain = (
+        "L = [0]\n"
+        "L[0:1:1] = [1]"
+    )
+    comp = compare_code_to_params(_insert_before_render(plain), _PARAMS)
+    assert comp.passed, comp.messages
+
+
+def test_signed_literals_and_unpacked_type_parameters_are_static() -> None:
+    # Literal[-1, 1] and tuple[int, *Ts] run nothing, so they must not be reported as unresolved.
+    signed = (
+        "from typing import Literal\n"
+        "type Sign = Literal[-1, 1]\n"
+        "def f[T: Literal[-1, 1]](s):\n"
+        "    return s\n"
+        "print(f(1))"
+    )
+    comp = compare_code_to_params(_insert_before_render(signed), _PARAMS)
+    assert comp.passed, comp.messages
+
+    starred = (
+        "type Arr[*Ts] = tuple[int, *Ts]\n"
+        "class Stack[*Ts]:\n"
+        "    pass\n"
+        "print(Stack[int, str])"
+    )
+    comp = compare_code_to_params(_insert_before_render(starred), _PARAMS)
+    assert comp.passed, comp.messages
+
+    # A sign or a star in front of something that is not a literal runs code, so it fails.
+    signed_call = (
+        "from typing import Literal\n"
+        "\n"
+        "def one():\n"
+        "    kwargs_lens[0].update(theta_E=1.7)\n"
+        "    return 1\n"
+        "\n"
+        "type Sign = Literal[-one()]\n"
+        "Sign.__value__"
+    )
+    comp = compare_code_to_params(_insert_before_render(signed_call), _PARAMS)
+    assert not comp.passed, comp.messages
+
+    starred_call = (
+        "def one():\n"
+        "    kwargs_lens[0].update(theta_E=1.7)\n"
+        "    return 1\n"
+        "\n"
+        "type Arr = tuple[*(one(), int)]\n"
+        "Arr.__value__"
+    )
+    comp = compare_code_to_params(_insert_before_render(starred_call), _PARAMS)
+    assert not comp.passed, comp.messages
+
+
+def test_a_target_index_that_rebinds_the_base_name_is_unresolved() -> None:
+    # Python reads the base before the index runs, so the lens is edited through the
+    # name the base was read from, not through the dict the index leaves behind.
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    code = _IMAGE_MODEL_PROGRAM.replace(
+        render,
+        "\n".join([
+            "kw = kwargs_lens[0]",
+            "kw[(kw := {}) and 'e1' or 'theta_E'] = 1.7",
+            render,
+        ]),
+        1,
+    )
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+def test_a_for_target_index_that_rebinds_the_new_name_is_unresolved() -> None:
+    # The index runs after the name is stored, so it replaces the render with another array.
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    loop = [
+        "import os, numpy as np",
+        'OUT = os.environ["DLENS_OUTPUT"]',
+        "U = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
+        "slots = [0]",
+        "def swap():",
+        "    global final",
+        "    final = U",
+        "    return 0",
+        "for final, slots[swap()] in [(image, 1)]:",
+        "    np.save(OUT, final)",
+    ]
+    code = _IMAGE_MODEL_PROGRAM.replace(render, "\n".join([render, *loop]), 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+def test_an_except_type_that_names_a_parameter_still_runs_the_handler() -> None:
+    # The name in the except type is a parameter here, so the type may not raise at all:
+    # the handler that edits the lens still has to count.
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    block = [
+        "def kind():",
+        "    raise KeyError",
+        "",
+        "def go(kind):",
+        "    try:",
+        "        1 / 0",
+        "    except kind():",
+        "        kwargs_lens[0].update(theta_E=1.7)",
+        "",
+        "go(lambda: ZeroDivisionError)",
+    ]
+    code = _IMAGE_MODEL_PROGRAM.replace(render, "\n".join([*block, render]), 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+def test_an_annotated_target_that_never_returns_ends_the_block() -> None:
+    # The index raises, so the name after it is never reached and the saved array is not the render.
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    block = [
+        "import contextlib",
+        "import os, numpy as np",
+        'OUT = os.environ["DLENS_OUTPUT"]',
+        "slots = [0]",
+        "final = U",
+        "",
+        "def fail():",
+        "    raise KeyError",
+        "",
+        "with contextlib.suppress(KeyError):",
+        "    slots[fail()]: int = 1",
+        "    final = image",
+        "np.save(OUT, final)",
+    ]
+    code = _IMAGE_MODEL_PROGRAM.replace(render, "\n".join([render, *block]), 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+def test_a_tuple_target_index_that_rebinds_the_new_name_is_unresolved() -> None:
+    # The index runs after the name is stored and replaces it with another array.
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    block = [
+        "import os, numpy as np",
+        'OUT = os.environ["DLENS_OUTPUT"]',
+        "U = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
+        "slots = [0]",
+        "",
+        "def swap():",
+        "    global image",
+        "    image = U",
+        "    return 0",
+        "",
+        "image, slots[swap()] = image, 1",
+        "np.save(OUT, image)",
+    ]
+    code = _IMAGE_MODEL_PROGRAM.replace(render, "\n".join([render, *block]), 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+def test_a_with_target_that_reads_a_missing_dict_key_never_sets_the_saved_name() -> None:
+    # The first index raises KeyError, so the index that sets ``final`` to the render never
+    # runs and the array saved is not the image.
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    block = [
+        "import contextlib",
+        "import os, numpy as np",
+        'OUT = os.environ["DLENS_OUTPUT"]',
+        "U = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
+        "slots = {}",
+        "final = U",
+        "",
+        "def fix():",
+        "    global final",
+        "    final = image",
+        "    return 0",
+        "",
+        "with contextlib.suppress(KeyError):",
+        "    with contextlib.nullcontext((1, 2)) as (slots[{}['a']], slots[fix()]):",
+        "        pass",
+        "np.save(OUT, final)",
+    ]
+    code = _IMAGE_MODEL_PROGRAM.replace(render, "\n".join([render, *block]), 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+def test_a_with_target_that_unpacks_a_scalar_never_sets_the_saved_name() -> None:
+    # Unpacking a number raises TypeError before any element binds, so the helper that would
+    # set ``final`` to the render never runs.
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    block = [
+        "import contextlib",
+        "import os, numpy as np",
+        'OUT = os.environ["DLENS_OUTPUT"]',
+        "U = np.arange(numPix * numPix, dtype=np.float64).reshape(numPix, numPix)",
+        "slots = {}",
+        "final = U",
+        "",
+        "def fix():",
+        "    global final",
+        "    final = image",
+        "    return 0",
+        "",
+        "with contextlib.suppress(TypeError):",
+        "    with contextlib.nullcontext(5) as (slots[0], slots[fix()]):",
+        "        pass",
+        "np.save(OUT, final)",
+    ]
+    code = _IMAGE_MODEL_PROGRAM.replace(render, "\n".join([render, *block]), 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+def test_a_for_target_nested_base_that_rebinds_the_lens_list_is_unresolved() -> None:
+    # The base of the store is read before the index rebinds the name, so the edit lands in
+    # the lens list the base held, not in the fresh list the index leaves behind.
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    loop = [
+        "kl = kwargs_lens",
+        "for kl[(kl := [{}]) and 0]['theta_E'] in [1.7]:",
+        "    pass",
+    ]
+    code = _IMAGE_MODEL_PROGRAM.replace(render, "\n".join([*loop, render]), 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+def test_a_nested_target_base_that_rebinds_its_own_name_is_unresolved() -> None:
+    # Same order in a plain assignment: the lens the base read is the one the store edits.
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    block = [
+        "kws = kwargs_lens",
+        "kws[(kws := [{}]) and 0]['theta_E'] = 1.7",
+    ]
+    code = _IMAGE_MODEL_PROGRAM.replace(render, "\n".join([*block, render]), 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+def test_a_tuple_target_whose_value_cannot_be_followed_does_not_end_the_block() -> None:
+    # Unpacking an unknown value may work, so the statements after it still run and the
+    # edit to the lens that follows is still seen.
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    block = [
+        "import numpy as np",
+        "xx, yy = np.meshgrid(np.arange(64), np.arange(64))",
+        "kwargs_lens[0]['theta_E'] = 1.7",
+    ]
+    code = _IMAGE_MODEL_PROGRAM.replace(render, "\n".join([*block, render]), 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+def test_a_chained_assignment_shares_one_literal_object_between_its_names() -> None:
+    # Python evaluates the right-hand side once: editing the second name edits the lens.
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    block = [
+        "kwargs_lens = kwargs_true = [{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+        "kwargs_true[0]['theta_E'] = 1.7",
+    ]
+    code = _IMAGE_MODEL_PROGRAM.replace(render, "\n".join([*block, render]), 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+def test_a_parameter_named_like_a_helper_does_not_hide_it_from_another_function() -> None:
+    # The parameter shadows the def inside setup only; prepare still calls the module-level
+    # rescale, which edits the lens.
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    block = [
+        "def rescale():",
+        "    kwargs_lens[0]['theta_E'] = 1.7",
+        "def prepare():",
+        "    rescale()",
+        "def setup(rescale=True):",
+        "    prepare()",
+        "setup()",
+    ]
+    code = _IMAGE_MODEL_PROGRAM.replace(render, "\n".join([*block, render]), 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+def test_a_store_that_raises_still_runs_the_enclosing_finally() -> None:
+    # The failing store raises KeyError, the finally body edits the lens, and the handler
+    # swallows it: the edit still counts.
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    block = [
+        "slots = {}",
+        "try:",
+        "    try:",
+        "        slots[{}['a']] = 1",
+        "    finally:",
+        "        kwargs_lens[0]['theta_E'] = 1.7",
+        "except KeyError:",
+        "    pass",
+    ]
+    code = _IMAGE_MODEL_PROGRAM.replace(render, "\n".join([*block, render]), 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+def test_a_script_class_named_nullcontext_does_not_hand_its_argument_over() -> None:
+    # Only contextlib's helper hands over its argument; this class enters with a lens of
+    # its own, so the with target is not the parameter and the render is not the parameters.
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    block = [
+        "class nullcontext:",
+        "    def __init__(self, value):",
+        "        pass",
+        "    def __enter__(self):",
+        "        return [{'theta_E': 1.7, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]",
+        "    def __exit__(self, *exc):",
+        "        pass",
+        "with nullcontext([{'theta_E': 1.0, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]) as kwargs_lens:",
+        "    pass",
+    ]
+    code = _IMAGE_MODEL_PROGRAM.replace(render, "\n".join([*block, render]), 1)
+    assert code != _IMAGE_MODEL_PROGRAM
+    assert not compare_code_to_params(code, _PARAMS).passed
+
+
+_EDIT_LENS = "kwargs_lens[0]['theta_E'] = 1.7"
+_LENS_LIST = "[{'theta_E': %s, 'e1': 0.1, 'e2': 0.0, 'center_x': 0.0, 'center_y': 0.0}]"
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        [
+            "def tune(callback=None):", "    if callback is None:", "        def callback():",
+            f"            {_EDIT_LENS}", "    callback()", "tune()",
+        ],
+        [
+            "def tune(callback=None):", "    class Hooks:", "        def callback(self):", "            pass",
+            "    callback()", "def callback():", "    pass", "def edit():", f"    {_EDIT_LENS}", "tune(edit)",
+        ],
+        [
+            "slots = {}", "def edit():", f"    {_EDIT_LENS}", "try:", "    slots[{'b': edit()}['a']] = 1",
+            "except KeyError:", "    pass",
+        ],
+        ["try:", "    try:", "        a, b = 5", "    finally:", f"        {_EDIT_LENS}", "except TypeError:", "    pass"],
+        [f"with nullcontext({_LENS_LIST % 1.0}) as kwargs_lens:", "    pass"],
+    ],
+    ids=[
+        "default-callback-def", "method-named-like-a-parameter", "dict-lookup-value-runs", "unpack-number-finally",
+        "nullcontext-not-imported",
+    ],
+)
+def test_an_edit_next_to_a_shadowed_or_raising_name_still_counts(lines: list[str]) -> None:
+    assert not compare_code_to_params(_insert_before_render("\n".join(lines)), _PARAMS).passed
+
+
+def test_a_chained_assignment_can_reuse_the_name_it_reads() -> None:
+    lines = [f"params = {{'lens': {_LENS_LIST % 1.0}}}", "params = kwargs_lens = params['lens']"]
+    comp = compare_code_to_params(_insert_before_render("\n".join(lines)), _PARAMS)
+    assert comp.passed, comp.messages
+
+
+@pytest.mark.parametrize(
+    ("lines", "passes"),
+    [
+        (["def post(arr):", "    return arr"], True),
+        (["def post(arr):", "    return np.zeros_like(arr)"], False),
+    ],
+    ids=["same-array", "zeros"],
+)
+def test_a_default_def_named_like_its_parameter_is_the_one_that_runs(lines: list[str], passes: bool) -> None:
+    render = "image = image_model.image(kwargs_lens=kwargs_lens, kwargs_source=kwargs_source)"
+    block = [
+        render, "import os, numpy as np", "def save(arr, post=None):", "    if post is None:",
+        *(f"        {line}" for line in lines), '    np.save(os.environ["DLENS_OUTPUT"], post(arr))', "save(image)",
+    ]
+    code = _IMAGE_MODEL_PROGRAM.replace(render, "\n".join(block), 1)
+    assert compare_code_to_params(code, _PARAMS).passed is passes
 # --- #699 Part 1b: whole-script builder provenance rules ---
 
 
